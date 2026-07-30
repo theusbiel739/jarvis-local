@@ -1,0 +1,132 @@
+# Jarvis Local
+
+Assistente pessoal modular, prioritariamente local, com roteamento de intenções, memória de trabalho, aprovação humana e integração opcional com modelos executados pelo Ollama.
+
+O projeto separa três responsabilidades:
+
+- o **Jarvis Core** interpreta, classifica e coordena solicitações;
+- a **MKB** fornece somente o contexto pessoal autorizado;
+- o **n8n** executa automações controladas fora do Core.
+
+O objetivo é apoiar estudos, pesquisa, carreira e leitura de documentos sem executar ações sensíveis silenciosamente ou transformar inferências em fatos pessoais.
+
+## Estado atual
+
+O repositório contém uma implementação local funcional do Core e sua documentação arquitetural.
+
+Principais capacidades:
+
+- interface de linha de comando interativa e execução de pedidos únicos;
+- classificação de intenção, avaliação de risco e roteamento por módulo;
+- aprovação humana vinculada à solicitação para ações sensíveis;
+- memória de trabalho limitada à sessão e histórico operacional;
+- acesso governado a arquivos Markdown da MKB;
+- leitura local de Markdown, TXT, DOCX e PDF com texto extraível;
+- pesquisa web e integração opcional com Ollama;
+- especialistas de estudo, pesquisa e carreira em evolução;
+- respostas estruturadas com fontes, lacunas e próxima ação sugerida.
+
+O Core não executa candidaturas, publicações ou outras ações externas. Os workflows n8n e a base pessoal de conhecimento permanecem fora deste repositório.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    U["Usuário"] --> G["Chat Gateway (CLI)"]
+    G --> C["Jarvis Core"]
+    C <--> K["MKB e memória autorizada"]
+    C --> M["Módulos especialistas"]
+    C --> A["Aprovação humana"]
+    A --> N["n8n"]
+    N --> C
+```
+
+A descrição completa está em [00_CONTEXT/ARCHITECTURE.md](00_CONTEXT/ARCHITECTURE.md). As decisões arquiteturais ficam registradas em [00_CONTEXT/DECISIONS.md](00_CONTEXT/DECISIONS.md).
+
+## Requisitos
+
+- Python 3.10 ou superior;
+- `pypdf` para leitura de PDFs e execução integral dos testes;
+- Ollama opcional para tarefas que utilizam um modelo local.
+
+Nenhum serviço pago é obrigatório.
+
+## Como executar
+
+Clone o repositório, entre na pasta e crie um ambiente virtual:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install pypdf
+```
+
+Inicie a interface interativa:
+
+```bash
+python3 -m core.cli
+```
+
+Outras opções:
+
+```bash
+python3 -m core.cli "monte um plano de estudos de Python"
+python3 -m core.cli --json "explique o que é SQL"
+python3 -m core.cli --demo
+python3 -m core.cli --demo-aprovacao
+```
+
+Quando o Ollama não está disponível, o Core mantém respostas estruturadas e informa a limitação sem interromper o fluxo.
+
+## Testes
+
+```bash
+python3 -m unittest discover -s core/tests -v
+```
+
+A suíte cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local e cenários de falha.
+
+## Estrutura
+
+```text
+Jarvis/
+├── core/                 # Core, CLI, integrações locais e testes automatizados
+├── 00_CONTEXT/           # Missão, princípios, arquitetura, decisões e roadmap
+├── 01_DOCUMENTATION/     # Contratos e documentação transversal
+├── 02_MKB/               # Limites da integração com a base pessoal
+├── 03_N8N/               # Limites e futuros artefatos de automação
+├── 04_MODULES/           # Especificações dos módulos
+├── 05_PROMPTS/           # Prompts versionados
+├── 06_TESTS/             # Estratégia e critérios de teste
+├── CONTRIBUTING.md
+├── LICENSE
+└── README.md
+```
+
+## Privacidade e segurança
+
+- credenciais, arquivos `.env`, chaves, bancos locais e dados privados são ignorados pelo Git;
+- a MKB real e os workflows locais não são incluídos;
+- ações externas exigem aprovação humana;
+- fixtures de teste usam somente dados sintéticos ou anonimizados;
+- segredos não devem ser adicionados ao código, aos prompts ou à documentação.
+
+## Roadmap
+
+O desenvolvimento é incremental:
+
+1. fundação arquitetural;
+2. conversação e Core;
+3. conhecimento e documentos;
+4. especialistas;
+5. evolução, observabilidade e novas interfaces.
+
+Consulte [00_CONTEXT/ROADMAP.md](00_CONTEXT/ROADMAP.md) para o escopo e os critérios de conclusão de cada fase.
+
+## Contribuição
+
+Antes de propor mudanças, leia [CONTRIBUTING.md](CONTRIBUTING.md). Alterações devem preservar a operação local, a aprovação humana e a separação entre decisão e execução.
+
+## Licença
+
+Distribuído sob a [Licença MIT](LICENSE).

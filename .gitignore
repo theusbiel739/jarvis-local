@@ -1,0 +1,74 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editores e ferramentas
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Segredos e configuração local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# Logs, temporários e caches
+*.log
+logs/
+tmp/
+temp/
+.cache/
+cache/
+*.tmp
+*.bak
+
+# JavaScript e TypeScript
+node_modules/
+dist/
+build/
+coverage/
+.npm/
+.pnpm-store/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# n8n local: runtime, banco e credenciais
+.n8n/
+03_N8N/.n8n/
+03_N8N/runtime/
+03_N8N/local-data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Dados pessoais ou privados locais
+02_MKB/private/
+02_MKB/local-data/
+private/
+local-data/
+
+# Artefatos derivados ou temporários
+generated/
+artifacts/
+local-output/
+tmp-output/
+06_TESTS/results/local/
+
+# Arquivos de sistema e backups
+Thumbs.db
+Desktop.ini
+*.orig

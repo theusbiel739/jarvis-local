@@ -1,0 +1,622 @@
+"""Especialistas do Jarvis (Sprint 2.4).
+
+Interface `Specialist` e o primeiro especialista funcional, `StudySpecialist`.
+
+O StudySpecialist funciona SEM IA: ele identifica o tipo de estudo pedido
+e responde de forma estruturada. Tarefas que não exigem IA (montar plano de
+estudos) são atendidas localmente por regras. Tarefas que exigem IA (resumo,
+explicação, questionário) ou leitura de PDF informam que o Ollama ainda não
+está conectado — nada é inventado.
+
+Fora de escopo (não implementado aqui): Ollama, MKB, n8n, leitura real de PDF,
+upload de arquivos, memória e chamadas externas.
+"""
+from __future__ import annotations
+
+from typing import Protocol
+import os
+import re
+import unicodedata
+
+from .contract import Solicitacao, Resposta
+from .ollama import OllamaError
+from .prompts import (
+    build_explanation_prompt, build_summary_prompt, build_quiz_prompt,
+    build_research_prompt, build_career_prompt,
+)
+from .document_reader import DocumentReader
+from .web_search import WebSearcher, WebSearchError
+
+
+class Specialist(Protocol):
+    """Interface de um especialista.
+
+    Recebe a Solicitação (campos do contrato) e o texto original do usuário,
+    que o especialista analisa no seu domínio; devolve uma Resposta.
+    """
+
+    def atender(self, solicitacao: Solicitacao, texto_usuario: str) -> Resposta: ...
+
+
+def _normalizar(texto: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", (texto or "").lower().strip())
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+
+# -- helpers compartilhados entre especialistas (reuso, sem framework) --------
+def _contexto_mkb(sol: Solicitacao) -> list:
+    ctx = sol.contexto_autorizado if isinstance(sol.contexto_autorizado, dict) else {}
+    itens = ctx.get("contexto_disponivel", [])
+    return itens if isinstance(itens, list) else []
+
+
+def _historico_recente(working, modulo: str, limite_itens: int = 3, max_chars: int = 300) -> list:
+    # Reaproveita a Working Memory (já limitada a 5 turnos). O turno atual ainda
+    # não foi registrado quando o especialista roda, então não se duplica.
+    if not working:
+        return []
+    itens = []
+    for inter in working.turnos:
+        if inter.solicitacao.modulo != modulo:
+            continue
+        res = inter.resposta.resultado or {}
+        txt = res.get("conteudo") or res.get("mensagem")
+        if txt:
+            itens.append(txt[:max_chars])
+    return itens[-limite_itens:]
+
+
+class StudySpecialist:
+    """Study Assistant — versão funcional sem IA (Sprint 2.4)."""
+
+    modulo = "study"
+
+    # Ação pedida (o QUE fazer). O PDF é uma FONTE, detectada à parte pelo caminho.
+    _ACOES = [
+        ("plano_estudos", ["plano de estudo", "plano de estudos", "cronograma", "roteiro de estudo"]),
+        ("questionario", ["questionario", "quiz", "exercicio", "teste", "simulado"]),
+        ("resumo", ["resum"]),
+        ("explicacao", ["explic", "explique", "o que e", "entender", "conceito"]),
+    ]
+    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
+
+    # Uma função de prompt por tarefa (ver core/prompts.py).
+    _BUILDERS = {
+        "explicacao": build_explanation_prompt,
+        "resumo": build_summary_prompt,
+        "questionario": build_quiz_prompt,
+    }
+
+    def __init__(self, ollama=None, working=None, doc_reader=None, max_doc_chars: int = 8000) -> None:
+        # Cliente Ollama injetado. Se None, tarefas de IA respondem "não conectada".
+        self.ollama = ollama
+        # Working memory disponível para consulta (histórico da conversa).
+        self.working = working
+        # Leitor de documentos (pdf/docx/txt/md). Construção não faz I/O.
+        self.doc_reader = doc_reader or DocumentReader()
+        self.max_doc_chars = max_doc_chars
+
+    def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        norm = _normalizar(texto_usuario)
+        caminho_doc = self._detectar_documento(texto_usuario)
+        acao = self._identificar_acao(norm)
+
+        if acao == "plano_estudos":
+            return self._plano_estudos(solicitacao, norm, caminho_doc)
+        if acao in ("resumo", "explicacao", "questionario"):
+            return self._via_ollama(solicitacao, acao, texto_usuario, caminho_doc)
+        if caminho_doc:
+            # Documento citado sem ação clara: por padrão, resume.
+            return self._via_ollama(solicitacao, "resumo", texto_usuario, caminho_doc)
+        return self._indefinido(solicitacao)
+
+    # -- identificação ----------------------------------------------------
+    def _identificar_acao(self, norm: str) -> str:
+        for acao, termos in self._ACOES:
+            if any(t in norm for t in termos):
+                return acao
+        return "indefinido"
+
+    @classmethod
+    def _detectar_documento(cls, texto: str):
+        m = cls._DOC_RE.search(texto or "")
+        return m.group(1) if m else None
+
+    def _tema(self, norm: str) -> str:
+        for prep in (" para ", " sobre ", " em "):
+            if prep in norm:
+                cand = norm.split(prep)[-1].strip(" .?!")
+                if cand:
+                    return cand
+        if " de " in norm:
+            cand = norm.split(" de ")[-1].strip(" .?!")
+            if cand and cand not in ("estudo", "estudos"):
+                return cand
+        return ""
+
+    # -- respostas por tipo ----------------------------------------------
+    def _plano_estudos(self, sol: Solicitacao, norm: str, caminho_doc=None) -> Resposta:
+        if caminho_doc:
+            res = self.doc_reader.ler(caminho_doc)
+            if res.status != "sucesso":
+                return self._documento_invalido(sol, "plano_estudos", res.tipo, caminho_doc, res.lacunas)
+            return self._plano_documento(sol, caminho_doc, res.tipo, res.total)
+        tema = self._tema(norm)
+        tema_disp = tema.title() if tema else "o tema escolhido"
+        plano = [
+            {"etapa": 1, "titulo": f"Fundamentos de {tema_disp}",
+             "foco": "conceitos essenciais e primeiros exemplos"},
+            {"etapa": 2, "titulo": "Prática guiada",
+             "foco": f"exercícios curtos e diários sobre {tema_disp}"},
+            {"etapa": 3, "titulo": "Aprofundamento",
+             "foco": "tópicos intermediários e boas práticas"},
+            {"etapa": 4, "titulo": "Projeto aplicado",
+             "foco": f"construir algo pequeno usando {tema_disp} para consolidar"},
+        ]
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=[],
+            evidencias=[],
+            lacunas=["plano_generico_sem_personalizacao_mkb"],
+            resultado={
+                "tipo": "plano_estudos",
+                "tema": tema_disp,
+                "depende_ia": False,
+                "como_sera_tratado": "gerado localmente por regras, sem IA local",
+                "plano": plano,
+                "cadencia_sugerida": "sessões curtas e regulares (ex.: 30–45 min/dia)",
+                "mensagem": f"Plano de estudos básico para {tema_disp} gerado localmente "
+                            f"(4 etapas). Sem IA nesta fase.",
+            },
+            proxima_acao_sugerida={
+                "acao": "revisar_ou_detalhar_plano",
+                "necessidade_aprovacao": False,
+            },
+        )
+
+    _ROTULO = {"resumo": "resumo", "explicacao": "explicação", "questionario": "questionário"}
+
+    def _plano_documento(self, sol: Solicitacao, caminho: str, tipo: str, total: int) -> Resposta:
+        # Plano determinístico (sem IA) baseado no documento.
+        nome = os.path.basename(caminho)
+        if total > 1:
+            rotulo = "páginas" if tipo == "pdf" else "partes"
+            faixas = _dividir_paginas(total, 4)
+            plano = [
+                {"etapa": i + 1, "titulo": f"Estudar {rotulo} {a}–{b} de {nome}",
+                 "foco": "leitura ativa, anotações e dúvidas"}
+                for i, (a, b) in enumerate(faixas)
+            ]
+        else:
+            fases = [
+                ("Leitura inicial", "ler {n} por inteiro, marcando dúvidas"),
+                ("Releitura ativa", "reler anotando os conceitos-chave"),
+                ("Prática", "exercícios e autoexplicação do conteúdo"),
+                ("Síntese", "resumo próprio e revisão final"),
+            ]
+            plano = [{"etapa": i + 1, "titulo": t, "foco": f.format(n=nome)}
+                     for i, (t, f) in enumerate(fases)]
+        resultado = {
+            "tipo": "plano_estudos",
+            "depende_ia": False,
+            "documento_utilizado": True,
+            "documento": {"arquivo": nome, "tipo": tipo, "total_partes": total},
+            "como_sera_tratado": "gerado localmente por regras, sem IA local",
+            "plano": plano,
+            "mensagem": f"Plano de estudos para o documento {nome} ({tipo}, {total} "
+                        f"{'páginas' if tipo == 'pdf' else 'parte(s)'}), em {len(plano)} etapas. Sem IA.",
+        }
+        if tipo == "pdf":  # compatibilidade com a Sprint 4.1
+            resultado["pdf_utilizada"] = True
+            resultado["pdf"] = {"arquivo": nome, "total_paginas": total}
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=[f"{tipo}:{nome}"],
+            evidencias=[],
+            lacunas=["plano_generico_sem_personalizacao_mkb"],
+            resultado=resultado,
+            proxima_acao_sugerida={"acao": "revisar_ou_detalhar_plano", "necessidade_aprovacao": False},
+        )
+
+    def _via_ollama(self, sol: Solicitacao, tipo: str, texto_usuario: str, caminho_doc=None) -> Resposta:
+        if self.ollama is None:
+            return self._ia_nao_conectada(sol, tipo)
+        itens = _contexto_mkb(sol)
+        trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
+        fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
+        historico = _historico_recente(self.working, "study")
+
+        doc_texto, doc_meta = None, None
+        if caminho_doc:
+            res = self.doc_reader.ler(caminho_doc)
+            if res.status != "sucesso":
+                return self._documento_invalido(sol, tipo, res.tipo, caminho_doc, res.lacunas)
+            doc_texto, usadas, total, truncado = res.texto_paginado(self.max_doc_chars)
+            fontes.append(f"{res.tipo}:{os.path.basename(caminho_doc)}")
+            doc_meta = {"arquivo": os.path.basename(caminho_doc), "tipo": res.tipo,
+                        "partes_usadas": usadas, "total_partes": total, "truncado": truncado}
+
+        prompt = self._BUILDERS[tipo](texto_usuario, trechos, historico, doc_texto)
+        try:
+            conteudo = self.ollama.generate(prompt)
+        except OllamaError as e:
+            return self._ia_indisponivel(sol, tipo, str(e))
+        return self._ia_sucesso(sol, tipo, conteudo, usou_mkb=bool(itens), fontes=fontes,
+                                usou_historico=bool(historico), usou_doc=bool(doc_texto), doc_meta=doc_meta)
+
+    def _ia_sucesso(self, sol: Solicitacao, tipo: str, conteudo: str,
+                    usou_mkb: bool = False, fontes=None, usou_historico: bool = False,
+                    usou_doc: bool = False, doc_meta=None) -> Resposta:
+        extras = []
+        if usou_doc:
+            extras.append("conteúdo do documento")
+        if usou_historico:
+            extras.append("contexto da conversa")
+        if usou_mkb:
+            extras.append("contexto da MKB")
+        sufixo = f" (com {' e '.join(extras)})" if extras else ""
+        resultado = {
+            "tipo": tipo,
+            "depende_ia": True,
+            "como_sera_tratado": "gerado pela IA local (Ollama)",
+            "mkb_utilizada": usou_mkb,
+            "historico_utilizado": usou_historico,
+            "documento_utilizado": usou_doc,
+            "documento": doc_meta,
+            "conteudo": conteudo,
+            "mensagem": f"{self._ROTULO[tipo].capitalize()} gerado pela IA local (Ollama){sufixo}.",
+        }
+        if usou_doc and doc_meta and doc_meta.get("tipo") == "pdf":  # compat Sprint 4.1
+            resultado["pdf_utilizada"] = True
+            resultado["pdf"] = {"arquivo": doc_meta["arquivo"],
+                                "paginas_usadas": doc_meta.get("partes_usadas"),
+                                "total_paginas": doc_meta.get("total_partes"),
+                                "truncado": doc_meta.get("truncado")}
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=fontes or [],
+            evidencias=[],
+            lacunas=["conteudo_gerado_por_ia_local_sem_validacao_mkb"],
+            resultado=resultado,
+            proxima_acao_sugerida={"acao": "revisar_conteudo", "necessidade_aprovacao": False},
+        )
+
+    def _ia_indisponivel(self, sol: Solicitacao, tipo: str, motivo: str) -> Resposta:
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="alta",
+            fontes=[],
+            evidencias=[],
+            lacunas=["ia_local_indisponivel"],
+            resultado={
+                "tipo": tipo,
+                "depende_ia": True,
+                "como_sera_tratado": "requer IA local (Ollama)",
+                "motivo": motivo,
+                "mensagem": f"Não consegui usar a IA local para o {self._ROTULO[tipo]}: {motivo}",
+            },
+            proxima_acao_sugerida={"acao": "verificar_ollama", "necessidade_aprovacao": False},
+        )
+
+    def _ia_nao_conectada(self, sol: Solicitacao, tipo: str) -> Resposta:
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="alta",
+            fontes=[],
+            evidencias=[],
+            lacunas=["ia_local_nao_conectada"],
+            resultado={
+                "tipo": tipo,
+                "depende_ia": True,
+                "como_sera_tratado": "requer IA local (Ollama) para gerar conteúdo",
+                "mensagem": f"Identifiquei um pedido de {self._ROTULO[tipo]}. Essa tarefa depende "
+                            f"da IA local, que ainda não está conectada (Ollama).",
+            },
+            proxima_acao_sugerida={
+                "acao": "aguardar_integracao_ollama",
+                "necessidade_aprovacao": False,
+            },
+        )
+
+    def _documento_invalido(self, sol: Solicitacao, tipo_tarefa: str, tipo_doc: str,
+                            caminho: str, lacunas: list) -> Resposta:
+        # PDF mantém a lacuna "pdf_invalido" (compat 4.1); demais usam "documento_invalido".
+        primaria = "pdf_invalido" if tipo_doc == "pdf" else "documento_invalido"
+        motivos = ", ".join(lacunas) if lacunas else "erro de leitura"
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="alta",
+            fontes=[],
+            evidencias=[],
+            lacunas=[primaria] + list(lacunas),
+            resultado={
+                "tipo": tipo_tarefa,
+                "depende_ia": tipo_tarefa in self._ROTULO,
+                "documento_utilizado": False,
+                "pdf_utilizada": False,
+                "como_sera_tratado": "requer um documento legível (.pdf de texto, .docx, .txt, .md)",
+                "mensagem": f"Não consegui ler o documento ({motivos}). Formatos suportados: "
+                            f"PDF de texto, DOCX, TXT e Markdown (escaneados/imagem não são suportados).",
+            },
+            proxima_acao_sugerida={"acao": "verificar_documento", "necessidade_aprovacao": False},
+        )
+
+    def _indefinido(self, sol: Solicitacao) -> Resposta:
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="baixa",
+            fontes=[],
+            evidencias=[],
+            lacunas=["tipo_estudo_nao_identificado"],
+            resultado={
+                "tipo": "indefinido",
+                "depende_ia": None,
+                "como_sera_tratado": "aguardando detalhamento",
+                "mensagem": "Não identifiquei o tipo de estudo. Você quer um plano de "
+                            "estudos, um resumo, uma explicação, um questionário ou algo com PDF?",
+            },
+            proxima_acao_sugerida={
+                "acao": "detalhar_pedido_de_estudo",
+                "necessidade_aprovacao": False,
+            },
+        )
+
+
+class ResearchSpecialist:
+    """Research Assistant — pesquisa web, compara fontes e consolida com Ollama."""
+
+    modulo = "research"
+
+    _PREFIXOS = [
+        "o que ha de novo sobre", "o que há de novo sobre", "encontre fontes sobre",
+        "encontrar fontes sobre", "encontre fontes", "novidades sobre",
+        "pesquise sobre", "pesquisar sobre", "busque sobre", "buscar sobre",
+        "pesquise", "pesquisar", "compare", "comparar",
+    ]
+
+    def __init__(self, ollama=None, searcher=None, working=None, max_fontes: int = 5) -> None:
+        self.ollama = ollama
+        self.searcher = searcher or WebSearcher()
+        self.working = working
+        self.max_fontes = max_fontes
+
+    def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        consulta = self._consulta(texto_usuario)
+        if not consulta:
+            return self._erro(solicitacao, ["consulta_vazia"],
+                              "Não identifiquei o tema da pesquisa. Diga o que pesquisar.")
+        try:
+            fontes = self.searcher.buscar(consulta, self.max_fontes)
+        except WebSearchError as e:
+            return self._erro(solicitacao, ["pesquisa_web_falhou"], f"Falha na busca web: {e}")
+        if not fontes:
+            return self._erro(solicitacao, ["fontes_insuficientes"],
+                              "Não encontrei fontes suficientes para essa pesquisa.")
+
+        referencias = [f.to_dict() for f in fontes]
+        if self.ollama is None:
+            return self._sem_consolidacao(solicitacao, consulta, referencias, "ia_local_nao_conectada")
+
+        itens = _contexto_mkb(solicitacao)
+        trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
+        historico = _historico_recente(self.working, "research")
+        prompt = build_research_prompt(consulta, referencias, trechos, historico)
+        try:
+            conteudo = self.ollama.generate(prompt)
+        except OllamaError as e:
+            return self._sem_consolidacao(solicitacao, consulta, referencias, "ia_local_indisponivel", str(e))
+        return self._sucesso(solicitacao, consulta, conteudo, referencias,
+                             usou_mkb=bool(itens), usou_historico=bool(historico))
+
+    def _consulta(self, texto_usuario: str) -> str:
+        t = (texto_usuario or "").strip()
+        low = t.lower()
+        for p in sorted(self._PREFIXOS, key=len, reverse=True):
+            if low.startswith(p):
+                return t[len(p):].strip(" :?.-")
+        return t
+
+    @staticmethod
+    def _fontes_contrato(referencias: list, extra=None) -> list:
+        urls = [r["url"] for r in referencias if r.get("url")]
+        return urls + list(extra or [])
+
+    def _sucesso(self, sol, consulta, conteudo, referencias, usou_mkb=False, usou_historico=False):
+        mkb_fontes = []
+        if usou_mkb:
+            mkb_fontes = list(dict.fromkeys(
+                f"mkb:{d.get('arquivo')}" for d in _contexto_mkb(sol)))
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=self._fontes_contrato(referencias, mkb_fontes),
+            evidencias=[],
+            lacunas=["conteudo_gerado_por_ia_local_a_partir_das_fontes"],
+            resultado={
+                "tipo": "pesquisa_web",
+                "consulta": consulta,
+                "conteudo": conteudo,
+                "referencias": referencias,
+                "mkb_utilizada": usou_mkb,
+                "historico_utilizado": usou_historico,
+                "mensagem": f"Pesquisa sobre '{consulta}' consolidada a partir de "
+                            f"{len(referencias)} fontes.",
+            },
+            proxima_acao_sugerida={"acao": "revisar_referencias", "necessidade_aprovacao": False},
+        )
+
+    def _sem_consolidacao(self, sol, consulta, referencias, lacuna, motivo=""):
+        # A busca funcionou, mas não foi possível consolidar com a IA local.
+        return Resposta(
+            id=sol.id,
+            status="parcial",
+            confianca="media",
+            fontes=self._fontes_contrato(referencias),
+            evidencias=[],
+            lacunas=[lacuna],
+            resultado={
+                "tipo": "pesquisa_web",
+                "consulta": consulta,
+                "conteudo": None,
+                "referencias": referencias,
+                "mensagem": f"Encontrei {len(referencias)} fontes sobre '{consulta}', mas não "
+                            f"consegui consolidar com a IA local"
+                            + (f" ({motivo})" if motivo else "") + ".",
+            },
+            proxima_acao_sugerida={"acao": "revisar_referencias", "necessidade_aprovacao": False},
+        )
+
+    def _erro(self, sol, lacunas, mensagem):
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="alta",
+            fontes=[],
+            evidencias=[],
+            lacunas=list(lacunas),
+            resultado={"tipo": "pesquisa_web", "referencias": [], "mensagem": mensagem},
+            proxima_acao_sugerida={"acao": "refazer_pesquisa", "necessidade_aprovacao": False},
+        )
+
+
+class CareerSpecialist:
+    """Career Assistant — analisa vaga/currículo, aderência, entrevista e plano.
+
+    Reutiliza DocumentReader, MKB (contexto_autorizado), Working Memory e,
+    quando há um link, o ResearchSpecialist. Não faz candidatura, envio,
+    edição automática nem integrações externas.
+    """
+
+    modulo = "career"
+    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
+    _URL_RE = re.compile(r'(https?://\S+)', re.IGNORECASE)
+
+    def __init__(self, ollama=None, doc_reader=None, working=None, research=None,
+                 max_doc_chars: int = 8000) -> None:
+        self.ollama = ollama
+        self.doc_reader = doc_reader or DocumentReader()
+        self.working = working
+        self.research = research
+        self.max_doc_chars = max_doc_chars
+
+    def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        acao = self._acao(_normalizar(texto_usuario))
+        fontes = []
+
+        # Documento (vaga ou currículo) — um por pedido, como no restante do sistema.
+        doc_texto, doc_meta = None, None
+        m = self._DOC_RE.search(texto_usuario or "")
+        if m:
+            caminho = m.group(1)
+            res = self.doc_reader.ler(caminho)
+            if res.status != "sucesso":
+                return self._erro_documento(solicitacao, acao, res.tipo, res.lacunas)
+            doc_texto, usadas, total, truncado = res.texto_paginado(self.max_doc_chars)
+            fontes.append(f"{res.tipo}:{os.path.basename(caminho)}")
+            doc_meta = {"arquivo": os.path.basename(caminho), "tipo": res.tipo,
+                        "partes_usadas": usadas, "total_partes": total, "truncado": truncado}
+
+        # Link de vaga -> usa o ResearchSpecialist para reunir contexto web.
+        pesquisa_texto, usou_pesquisa = None, False
+        url_match = self._URL_RE.search(texto_usuario or "")
+        if url_match and self.research is not None:
+            rsol = Solicitacao("pesquisa e sintese", solicitacao.contexto_autorizado,
+                               "research", [], "baixo", False)
+            rresp = self.research.atender(rsol, f"pesquise sobre {url_match.group(1)}")
+            rres = rresp.resultado or {}
+            if rresp.status in ("sucesso", "parcial"):
+                usou_pesquisa = True
+                pesquisa_texto = rres.get("conteudo") or ""
+                fontes += [ref["url"] for ref in rres.get("referencias", []) if ref.get("url")]
+
+        itens = _contexto_mkb(solicitacao)
+        trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
+        fontes += [f"mkb:{d.get('arquivo')}" for d in itens]
+        historico = _historico_recente(self.working, "career")
+
+        if self.ollama is None:
+            return self._erro(solicitacao, acao, ["ia_local_nao_conectada"],
+                              "A análise de carreira depende da IA local (Ollama), não conectada.")
+        prompt = build_career_prompt(acao, texto_usuario, doc_texto, trechos, historico, pesquisa_texto)
+        try:
+            conteudo = self.ollama.generate(prompt)
+        except OllamaError as e:
+            return self._erro(solicitacao, acao, ["ia_local_indisponivel"],
+                              f"Não consegui usar a IA local: {e}")
+        return self._sucesso(solicitacao, acao, conteudo, fontes, doc_meta,
+                             bool(itens), bool(historico), usou_pesquisa)
+
+    @staticmethod
+    def _acao(norm: str) -> str:
+        if "entrevista" in norm:
+            return "entrevista"
+        if "curriculo" in norm or "resume" in norm or " cv" in f" {norm}":
+            return "curriculo"
+        return "carreira"
+
+    def _sucesso(self, sol, acao, conteudo, fontes, doc_meta,
+                 usou_mkb, usou_historico, usou_pesquisa):
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=list(dict.fromkeys(fontes)),
+            evidencias=[],
+            lacunas=["conteudo_gerado_por_ia_local_sem_validacao"],
+            resultado={
+                "tipo": "carreira",
+                "acao": acao,
+                "conteudo": conteudo,
+                "documento": doc_meta,
+                "documento_utilizado": bool(doc_meta),
+                "mkb_utilizada": usou_mkb,
+                "historico_utilizado": usou_historico,
+                "pesquisa_utilizada": usou_pesquisa,
+                "mensagem": f"Análise de carreira ({acao}) gerada pela IA local.",
+            },
+            proxima_acao_sugerida={"acao": "revisar_analise", "necessidade_aprovacao": False},
+        )
+
+    def _erro(self, sol, acao, lacunas, mensagem):
+        return Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=list(lacunas),
+            resultado={"tipo": "carreira", "acao": acao, "documento_utilizado": False,
+                       "mensagem": mensagem},
+            proxima_acao_sugerida={"acao": "verificar_entrada", "necessidade_aprovacao": False},
+        )
+
+    def _erro_documento(self, sol, acao, tipo_doc, lacunas):
+        primaria = "pdf_invalido" if tipo_doc == "pdf" else "documento_invalido"
+        return Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=[primaria] + list(lacunas),
+            resultado={"tipo": "carreira", "acao": acao, "documento_utilizado": False,
+                       "mensagem": "Não consegui ler o documento fornecido (PDF de texto, DOCX, TXT ou MD)."},
+            proxima_acao_sugerida={"acao": "verificar_documento", "necessidade_aprovacao": False},
+        )
+
+
+def _dividir_paginas(total: int, partes: int) -> list:
+    """Divide 1..total em até `partes` faixas contíguas [(inicio, fim), ...]."""
+    if total <= 0:
+        return [(1, 1)]
+    partes = max(1, min(partes, total))
+    base, resto = divmod(total, partes)
+    faixas, inicio = [], 1
+    for i in range(partes):
+        tam = base + (1 if i < resto else 0)
+        faixas.append((inicio, inicio + tam - 1))
+        inicio += tam
+    return faixas

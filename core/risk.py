@@ -1,0 +1,73 @@
+"""Avaliação de risco e necessidade de aprovação.
+
+Regras derivadas de CORE_CONTRACT.md ("Regras de aprovação") e DEC-006.
+Componente TROCÁVEL: o Core depende apenas do protocolo `RiskAssessor`.
+Nesta fase a heurística é por palavras-chave; pode evoluir sem tocar no Core.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional, Protocol
+import unicodedata
+
+
+@dataclass
+class RiskResult:
+    nivel_risco: str            # "baixo" | "medio" | "alto"
+    necessidade_aprovacao: bool
+    motivos: list = field(default_factory=list)
+
+
+class RiskAssessor(Protocol):
+    def avaliar(self, texto: str, modulo: Optional[str]) -> RiskResult: ...
+
+
+def _normalizar(texto: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", texto.lower())
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+
+# Termo -> motivo, alinhado aos gatilhos de aprovação do contrato.
+_ALTO_RISCO = {
+    "enviar": "envia conteudo a terceiros",
+    "mandar": "envia conteudo a terceiros",
+    "publicar": "cria publicacao",
+    "postar": "cria publicacao",
+    "candidat": "cria candidatura",
+    "aplicar para": "cria candidatura",
+    "deletar": "remove dados",
+    "apagar": "remove dados",
+    "excluir": "remove dados",
+    "remover": "remove dados",
+    "comprar": "gera custo",
+    "pagar": "gera custo",
+    "assinar": "gera custo",
+    "agendar": "cria compromisso externo",
+    "atualizar a mkb": "altera conhecimento oficial",
+    "alterar a mkb": "altera conhecimento oficial",
+}
+
+# Ações que produzem artefato/alteração local, porém reversível.
+_MEDIO_RISCO = {
+    "gerar": "produz artefato",
+    "criar": "produz artefato",
+    "modificar": "modifica dados locais",
+    "editar": "modifica dados locais",
+    "salvar": "grava dados locais",
+}
+
+
+class KeywordRiskAssessor:
+    def avaliar(self, texto: str, modulo: Optional[str] = None) -> RiskResult:
+        norm = _normalizar(texto)
+
+        motivos = [m for termo, m in _ALTO_RISCO.items() if termo in norm]
+        if motivos:
+            return RiskResult("alto", True, sorted(set(motivos)))
+
+        motivos = [m for termo, m in _MEDIO_RISCO.items() if termo in norm]
+        if motivos:
+            # Médio risco: por padrão não bloqueia, mas o Core sinaliza para revisão.
+            return RiskResult("medio", False, sorted(set(motivos)))
+
+        return RiskResult("baixo", False, [])

@@ -1,0 +1,117 @@
+# Jarvis Local — Roadmap
+
+Status: Planejamento incremental
+Regra: cada fase deve entregar valor verificável antes da expansão seguinte
+
+## Fase 1 — Fundação
+
+### Objetivo
+
+Estabelecer a identidade, os limites e os contratos básicos do Jarvis Local.
+
+### Entregas previstas
+
+- Contexto oficial do projeto.
+- Arquitetura de referência.
+- Princípios e decisões arquiteturais.
+- Catálogo inicial de módulos.
+- Limites entre IA, MKB, n8n e ferramentas de desenvolvimento.
+- Contrato mínimo para solicitações, decisões, aprovações e resultados.
+- Critérios de segurança, privacidade e operação local.
+
+### Critério de conclusão
+
+Um desenvolvedor ou uma IA consegue explicar o sistema, suas responsabilidades e seus limites sem depender do histórico das conversas.
+
+## Fase 2 — Conversação
+
+### Objetivo
+
+Criar uma experiência única de diálogo com roteamento central.
+
+### Entregas previstas
+
+- Chat Gateway local.
+- Jarvis Core inicial.
+- Identificação de intenção.
+- Roteamento entre conversa geral e módulos existentes.
+- Memória de trabalho limitada à sessão.
+- Respostas com indicação de fontes, incertezas e próxima ação.
+- Aprovação humana integrada ao diálogo.
+
+### Critério de conclusão
+
+O usuário consegue iniciar uma conversa, pedir ajuda e receber uma resposta do módulo correto sem operar diretamente cada workflow.
+
+## Fase 3 — Conhecimento
+
+### Objetivo
+
+Permitir que o Jarvis consulte conhecimento pessoal e documentos com precisão e rastreabilidade.
+
+### Entregas previstas
+
+- Camada de acesso seletivo à MKB.
+- Busca por módulos e fontes oficiais.
+- Leitura e resumo de PDFs.
+- Pesquisa e comparação de documentos locais.
+- Registro das fontes usadas em cada resposta.
+- Separação entre memória de trabalho, histórico operacional e fatos oficiais.
+- Processo humano para propor atualizações da MKB.
+
+### Critério de conclusão
+
+As respostas baseadas em conhecimento podem ser rastreadas até suas fontes e não transformam inferências em fatos pessoais.
+
+## Fase 4 — Especialistas
+
+### Objetivo
+
+Expandir capacidades por módulos independentes e reutilizáveis.
+
+### Entregas previstas
+
+- Consolidação do Job Hunter como módulo do Jarvis.
+- Career Assistant.
+- Study Assistant.
+- Research Assistant.
+- Document Assistant.
+- Personal Organization (organização local de tarefas, prioridades e rotinas; lembretes e notificações programadas evoluem na Fase 5).
+- Contratos comuns entre Core e especialistas.
+- Reutilização de leitura, memória, aprovação e execução.
+- Testes específicos por módulo.
+
+### Critério de conclusão
+
+Cada especialista resolve seu domínio sem duplicar infraestrutura nem assumir responsabilidades do Core ou de outros módulos.
+
+## Fase 5 — Evolução
+
+### Objetivo
+
+Melhorar autonomia assistida, experiência de uso e confiabilidade sem perder o controle humano.
+
+### Entregas previstas
+
+- Notificações e resumos programados.
+- Interface por voz, se houver benefício comprovado.
+- Painel de tarefas, aprovações e resultados.
+- Seleção de modelos por custo, privacidade e qualidade.
+- Avaliação contínua de respostas e workflows.
+- Recuperação de falhas e reprocessamento seguro.
+- Sincronização opcional entre dispositivos.
+- Novos módulos orientados por necessidades reais.
+
+### Critério de conclusão
+
+O sistema opera de forma estável, observável e extensível, com autonomia proporcional ao risco e sem dependência obrigatória de serviços pagos.
+
+## Regras de evolução
+
+- Não iniciar uma fase sem critérios mínimos da anterior.
+- Validar um fluxo completo antes de multiplicar módulos.
+- Reutilizar componentes antes de criar equivalentes.
+- Manter novos recursos desativáveis e independentes.
+- Registrar decisões que alterem responsabilidades ou fontes oficiais.
+- Medir utilidade, precisão, privacidade e esforço de manutenção.
+- Tratar ideias não prioritárias como backlog, não como escopo implícito.
