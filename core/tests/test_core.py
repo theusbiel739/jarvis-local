@@ -3144,3 +3144,248 @@ class TestSprint533Truncamento(unittest.TestCase):
                                  f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {cvp}")
         self.assertEqual(r.status, "erro")
         self.assertIn("curriculo_truncado_secao_essencial", r.lacunas)
+
+
+# ===========================================================================
+# Sprint 6.1 — Runtime Local do Jarvis (serviço HTTP local mínimo, stdlib).
+# ===========================================================================
+import http.client as _http_client
+import threading as _threading
+from contextlib import redirect_stdout as _redirect_stdout
+import io as _io
+
+
+class _CoreQueExplode:
+    """Core de teste cujo processar levanta exceção (para o caminho seguro)."""
+    def processar(self, texto):
+        raise RuntimeError("falha proposital interna")
+
+
+class TestSprint61Runtime(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor
+        self.srv = criar_servidor("127.0.0.1", 0)
+        self.host, self.port = self.srv.server_address
+        self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.th.start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def _call(self, method, path, body=None):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=10)
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        c.request(method, path, body=body, headers=headers)
+        r = c.getresponse()
+        raw = r.read().decode("utf-8")
+        c.close()
+        try:
+            return r.status, _json533.loads(raw)
+        except ValueError:
+            return r.status, raw
+
+    def _post(self, obj_or_str):
+        body = obj_or_str if isinstance(obj_or_str, str) else _json533.dumps(obj_or_str)
+        return self._call("POST", "/process", body)
+
+    def test_01_health(self):
+        code, body = self._call("GET", "/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"status": "ok", "service": "jarvis-local"})
+
+    def test_02_process_valido(self):
+        from core.runtime import RUNTIME_VERSION
+        code, env = self._post({"texto": "oi", "origem": "teste"})
+        self.assertEqual(code, 200)
+        self.assertIn(env["status"], ("sucesso", "parcial", "erro", "pendente_aprovacao"))
+        self.assertTrue(env["request_id"])
+        self.assertEqual(env["runtime"]["versao"], RUNTIME_VERSION)
+        self.assertIn("duracao_ms", env["runtime"])
+        self.assertIsInstance(env["solicitacao"], dict)
+        self.assertIsInstance(env["resposta"], dict)
+
+    def test_03_process_sem_texto(self):
+        code, env = self._post({"origem": "teste"})
+        self.assertEqual(code, 400)
+        self.assertEqual(env["status"], "erro")
+        self.assertEqual(env["resposta"]["erro"], "texto_ausente")
+
+    def test_04_process_json_invalido(self):
+        code, env = self._post("{isto nao e json")
+        self.assertEqual(code, 400)
+        self.assertEqual(env["resposta"]["erro"], "json_invalido")
+
+    def test_05_process_corpo_acima_do_limite(self):
+        from core.runtime import MAX_BODY_BYTES
+        big = _json533.dumps({"texto": "x" * (MAX_BODY_BYTES + 100)})
+        code, _ = self._post(big)
+        self.assertEqual(code, 413)
+
+    def test_06_request_id_preservado(self):
+        _, env = self._post({"texto": "oi", "request_id": "req-fixo-123"})
+        self.assertEqual(env["request_id"], "req-fixo-123")
+
+    def test_07_request_id_gerado(self):
+        _, env = self._post({"texto": "oi"})
+        self.assertTrue(env["request_id"].startswith("req-"))
+
+    def test_08_origem_padrao(self):
+        _, env = self._post({"texto": "oi"})
+        self.assertEqual(env["runtime"]["origem"], "api")
+
+    def test_09_excecao_interna_convertida_em_erro_seguro(self):
+        from core.runtime import processar_requisicao
+        env, code = processar_requisicao(_CoreQueExplode(), _json533.dumps({"texto": "oi"}).encode())
+        self.assertEqual(code, 500)
+        self.assertEqual(env["resposta"]["erro"], "erro_interno")
+        self.assertNotIn("Traceback", _json533.dumps(env))
+        self.assertNotIn("falha proposital", _json533.dumps(env))
+
+    def test_10_approval_gate_preservado(self):
+        _, env = self._post({"texto": "pode enviar minha candidatura para essa vaga?"})
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        self.assertTrue(env["resposta"]["proxima_acao_sugerida"])
+
+    def test_11_resposta_compativel_com_interacao_to_dict(self):
+        from core.jarvis_core import JarvisCore, Interacao
+        inter = JarvisCore().processar("oi")
+        esperado = inter.to_dict()
+        _, env = self._post({"texto": "oi"})
+        self.assertEqual(set(env["solicitacao"].keys()), set(esperado["solicitacao"].keys()))
+        self.assertEqual(set(env["resposta"].keys()), set(esperado["resposta"].keys()))
+        self.assertIsInstance(inter, Interacao)
+
+    def test_12_cli_nao_quebrada(self):
+        from core import cli
+        buf = _io.StringIO()
+        with _redirect_stdout(buf):
+            rc = cli.main(["prog", "oi"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(buf.getvalue().strip())
+
+
+class TestSprint61RuntimeContrato(unittest.TestCase):
+    """Contrato de entrada validado sem sockets (função pura)."""
+
+    def test_validar_entrada_defaults(self):
+        from core.runtime import validar_entrada
+        ok, campos = validar_entrada({"texto": "oi"})
+        self.assertTrue(ok)
+        self.assertEqual(campos["origem"], "api")
+        self.assertEqual(campos["metadados"], {})
+        self.assertTrue(campos["request_id"].startswith("req-"))
+
+    def test_validar_entrada_metadados_invalido(self):
+        from core.runtime import validar_entrada
+        ok, err = validar_entrada({"texto": "oi", "metadados": "x"})
+        self.assertFalse(ok)
+        self.assertEqual(err["erro"], "metadados_invalido")
+
+    def test_bind_local_por_padrao(self):
+        from core.runtime import HOST_PADRAO
+        self.assertEqual(HOST_PADRAO, "127.0.0.1")
+
+
+# ===========================================================================
+# Sprint 6.2 — Primeiro Cliente n8n (workflow exportável + integração).
+# Não altera Core nem Runtime: valida a estrutura do workflow e o contrato
+# n8n ({texto, origem}) contra o Runtime HTTP real.
+# ===========================================================================
+import os as _os62
+
+
+def _caminho_workflow():
+    raiz = _os62.path.dirname(_os62.path.dirname(_os62.path.dirname(_os62.path.abspath(__file__))))
+    return _os62.path.join(raiz, "03_N8N", "jarvis_process.workflow.json")
+
+
+def _carregar_workflow():
+    with open(_caminho_workflow(), "r", encoding="utf-8") as fh:
+        return _json533.load(fh)
+
+
+def _no_por_tipo(wf, tipo):
+    return next(n for n in wf["nodes"] if n["type"] == tipo)
+
+
+class TestSprint62N8NWorkflow(unittest.TestCase):
+    """O export do n8n é válido e usa o contrato oficial contra /process."""
+
+    def setUp(self):
+        self.wf = _carregar_workflow()
+
+    def test_workflow_tem_tres_nos_encadeados(self):
+        tipos = [n["type"] for n in self.wf["nodes"]]
+        self.assertIn("n8n-nodes-base.manualTrigger", tipos)
+        self.assertIn("n8n-nodes-base.set", tipos)
+        self.assertIn("n8n-nodes-base.httpRequest", tipos)
+        conns = self.wf["connections"]
+        self.assertIn("Manual Trigger", conns)
+        self.assertIn("Set - Contrato Jarvis", conns)
+
+    def test_http_node_aponta_para_o_runtime(self):
+        http = _no_por_tipo(self.wf, "n8n-nodes-base.httpRequest")["parameters"]
+        self.assertEqual(http["method"], "POST")
+        self.assertEqual(http["url"], "http://127.0.0.1:8765/process")
+        self.assertIn("texto", http["jsonBody"])
+        self.assertIn("origem", http["jsonBody"])
+
+    def test_set_define_contrato_oficial(self):
+        assigns = _no_por_tipo(self.wf, "n8n-nodes-base.set")["parameters"]["assignments"]["assignments"]
+        contrato = {a["name"]: a["value"] for a in assigns}
+        self.assertIn("texto", contrato)
+        self.assertEqual(contrato["origem"], "n8n")
+
+    def test_http_node_tolerante_a_erro(self):
+        # onError=continueRegularOutput garante que respostas de erro (4xx) também
+        # sigam no fluxo, permitindo validar sucesso E erro.
+        http = _no_por_tipo(self.wf, "n8n-nodes-base.httpRequest")
+        self.assertEqual(http.get("onError"), "continueRegularOutput")
+
+
+class TestSprint62N8NIntegracao(unittest.TestCase):
+    """Requisição idêntica à do workflow, executada contra o Runtime real."""
+
+    def setUp(self):
+        from core.runtime import criar_servidor
+        self.srv = criar_servidor("127.0.0.1", 0)
+        self.host, self.port = self.srv.server_address
+        self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.th.start()
+        assigns = _no_por_tipo(_carregar_workflow(),
+                               "n8n-nodes-base.set")["parameters"]["assignments"]["assignments"]
+        self.contrato = {a["name"]: a["value"] for a in assigns}
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def _post(self, payload):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps(payload),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        env = _json533.loads(r.read().decode("utf-8"))
+        c.close()
+        return r.status, env
+
+    def test_cliente_n8n_sucesso(self):
+        code, env = self._post({"texto": self.contrato["texto"], "origem": self.contrato["origem"]})
+        self.assertEqual(code, 200)
+        self.assertIn(env["status"], ("sucesso", "parcial"))
+        self.assertEqual(env["runtime"]["origem"], "n8n")
+        # runtime permaneceu compatível: envelope com as chaves esperadas.
+        self.assertEqual(set(env.keys()), {"request_id", "status", "solicitacao", "resposta", "runtime"})
+
+    def test_cliente_n8n_erro_de_contrato(self):
+        code, env = self._post({"origem": "n8n"})   # sem texto
+        self.assertEqual(code, 400)
+        self.assertEqual(env["resposta"]["erro"], "texto_ausente")
+
+    def test_cliente_n8n_preserva_approval_gate(self):
+        code, env = self._post({"texto": "pode enviar minha candidatura para essa vaga?",
+                                "origem": "n8n"})
+        self.assertEqual(code, 200)
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        self.assertTrue(env["resposta"]["proxima_acao_sugerida"])

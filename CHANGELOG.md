@@ -2,6 +2,36 @@
 
 Registro das mudanças relevantes do Core. Datas no formato AAAA-MM-DD.
 
+## Sprints 6.1 e 6.2 — Runtime local e cliente n8n
+
+Status: **concluídas e homologadas em 2026-08-02**.
+
+### Adicionado
+
+- `core/runtime.py` — serviço HTTP local em biblioteca padrão, com bind padrão em
+  `127.0.0.1:8765`, `GET /health` e `POST /process`.
+- Envelope de integração com `request_id`, contratos originais de solicitação e
+  resposta, versão do Runtime, origem e duração.
+- Validação de JSON, limite de corpo, erros estruturados e serialização do Core
+  para preservar o estado da sessão e do Approval Gate.
+- `03_N8N/jarvis_process.workflow.json` — cliente n8n com o fluxo mínimo Manual
+  Trigger → Set → HTTP Request.
+- `03_N8N/smoke_test.py` e testes automatizados do Runtime, contrato n8n, erros e
+  Approval Gate.
+
+### Homologação local
+
+- n8n Community Edition `2.32.5`, executado nativamente no Mac e restrito a
+  `127.0.0.1:5678`.
+- Fluxo comprovado: n8n → `POST /process` → Runtime `6.1` → `JarvisCore` → resposta
+  JSON ao n8n.
+- Pedido de plano de estudos: HTTP 200, `status=sucesso`, `request_id`,
+  `solicitacao`, `resposta` e `runtime.origem=n8n` presentes.
+- Pedido sensível: HTTP 200 e `status=pendente_aprovacao`; o n8n não aprovou nem
+  executou automaticamente.
+- Nenhum túnel público, autenticação externa, serviço pago ou infraestrutura em
+  nuvem foi adicionado.
+
 ## Sprint 5.3 — Redesenho do Pipeline de Candidatura Assistida (fact-driven)
 
 Status: **concluída e homologada em 2026-08-02**, incluindo as estabilizações

@@ -23,10 +23,12 @@ Principais capacidades:
 - acesso governado a arquivos Markdown da MKB;
 - leitura local de Markdown, TXT, DOCX e PDF com texto extraível;
 - pesquisa web e integração opcional com Ollama;
+- Runtime HTTP local para integrações privadas;
+- cliente n8n Community local homologado para `POST /process`;
 - especialistas de estudo, pesquisa e carreira em evolução;
 - respostas estruturadas com fontes, lacunas e próxima ação sugerida.
 
-O Core não executa candidaturas, publicações ou outras ações externas. Os workflows n8n e a base pessoal de conhecimento permanecem fora deste repositório.
+O Core não executa candidaturas, publicações ou outras ações externas. A base operacional do n8n e a MKB pessoal permanecem fora deste repositório; apenas o workflow cliente homologado é versionado em `03_N8N/`.
 
 ## Arquitetura
 
@@ -77,6 +79,53 @@ python3 -m core.cli --demo-aprovacao
 ```
 
 Quando o Ollama não está disponível, o Core mantém respostas estruturadas e informa a limitação sem interromper o fluxo.
+
+## Runtime local (HTTP)
+
+Além da CLI, o Core pode ser usado por outros sistemas locais (n8n, scripts, testes) através de um runtime HTTP mínimo, em biblioteca padrão, que faz apenas o transporte: recebe JSON, encaminha ao `JarvisCore` e devolve a resposta estruturada. O Approval Gate e toda a validação factual permanecem intactos.
+
+Inicie o serviço (bind apenas em `127.0.0.1`):
+
+```bash
+python3 -m core.runtime            # http://127.0.0.1:8765
+python3 -m core.runtime --port 9000
+```
+
+Endpoints:
+
+- `GET /health` — verificação de saúde;
+- `POST /process` — processa uma solicitação.
+
+Entrada do `POST /process` (apenas `texto` é obrigatório; `request_id` é gerado se ausente, `origem` assume `api` e `metadados` é opcional):
+
+```json
+{ "request_id": "opcional", "texto": "pedido do usuário", "origem": "cli|n8n|api|teste", "metadados": {} }
+```
+
+Saída (envelope de runtime em torno do contrato do Core, sem alterá-lo):
+
+```json
+{
+  "request_id": "req-...",
+  "status": "sucesso|parcial|erro|pendente_aprovacao",
+  "solicitacao": { "...": "contrato do Core" },
+  "resposta": { "...": "contrato do Core" },
+  "runtime": { "versao": "6.1", "duracao_ms": 0, "origem": "api" }
+}
+```
+
+Exemplos com `curl`:
+
+```bash
+curl -s http://127.0.0.1:8765/health
+# {"status":"ok","service":"jarvis-local"}
+
+curl -s -X POST http://127.0.0.1:8765/process \
+  -H 'Content-Type: application/json' \
+  -d '{"texto":"monte um plano de estudos de Python","origem":"teste"}'
+```
+
+Erros de contrato (JSON inválido, `texto` ausente, corpo acima do limite) retornam um erro estruturado e nunca expõem stack trace. O runtime não abre porta em rede pública, não usa HTTPS e não possui autenticação nesta fase — é destinado a uso estritamente local.
 
 ## Testes
 
