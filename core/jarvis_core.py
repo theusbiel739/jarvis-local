@@ -24,15 +24,23 @@ from .modules import ModuleRegistry, ModuleInfo
 from .risk import RiskAssessor, KeywordRiskAssessor
 from .memory import ContextProvider, MemoryStub, MKBContextProvider
 from .approval import ApprovalGate, ApprovalParser, RegistroAprovacao
-from .specialists import Specialist, StudySpecialist, ResearchSpecialist, CareerSpecialist
+from .specialists import (
+    Specialist, StudySpecialist, ResearchSpecialist, CareerSpecialist, JobHunterSpecialist,
+)
 from .ollama import OllamaClient
+from .web_search import WebSearcher
+from .document_reader import DocumentReader
+from .assisted_application import AssistedApplication
 from .working_memory import WorkingMemory
 from .operational_history import (
     OperationalHistory, APROVACAO_CRIADA, APROVACAO_CONCEDIDA, APROVACAO_RECUSADA,
     OLLAMA_CHAMADA, OLLAMA_ERRO, PDF_LIDO, PDF_ERRO,
     DOCUMENTO_LIDO, DOCUMENTO_ERRO,
     PESQUISA_WEB_INICIADA, PESQUISA_WEB_CONCLUIDA, PESQUISA_WEB_ERRO,
-    CARREIRA_ANALISADA, CURRICULO_ANALISADO, ENTREVISTA_GERADA, CORE_ERRO,
+    CARREIRA_ANALISADA, CURRICULO_ANALISADO, ENTREVISTA_GERADA,
+    VAGAS_PESQUISADAS, VAGAS_ENCONTRADAS, VAGAS_NAO_ENCONTRADAS,
+    CANDIDATURA_ASSISTIDA_INICIADA, CANDIDATURA_ASSISTIDA_CONCLUIDA,
+    CANDIDATURA_ASSISTIDA_ERRO, CORE_ERRO,
 )
 
 
@@ -82,11 +90,20 @@ class JarvisCore:
         )
 
     def _especialistas_padrao(self) -> dict:
-        research = ResearchSpecialist(OllamaClient(), working=self.working)
+        searcher = WebSearcher()  # compartilhado entre research e job_hunter
+        research = ResearchSpecialist(OllamaClient(), searcher=searcher, working=self.working)
+        career = CareerSpecialist(OllamaClient(), working=self.working, research=research)
+        # Candidatura assistida (Sprint 5.3): pipeline orientado a fatos, chamadas
+        # curtas por etapa. O num_predict é definido POR ETAPA pelo pipeline (sem
+        # 2048 fixo); o timeout herda OLLAMA_TIMEOUT sem depender de 600s.
+        assistente = AssistedApplication(
+            OllamaClient(timeout=120.0), DocumentReader(), research, self.working)
         return {
             "study": StudySpecialist(OllamaClient(), working=self.working),
             "research": research,
-            "career": CareerSpecialist(OllamaClient(), working=self.working, research=research),
+            "career": career,
+            "job_hunter": JobHunterSpecialist(searcher=searcher, working=self.working,
+                                              research=research, assistente=assistente),
         }
 
     # -- entrada principal ------------------------------------------------
@@ -181,6 +198,26 @@ class JarvisCore:
                 self.history.registrar(CURRICULO_ANALISADO, sol.id, sol.modulo, "curriculo analisado")
             else:
                 self.history.registrar(CARREIRA_ANALISADA, sol.id, sol.modulo, "carreira analisada")
+            return
+
+        # Eventos de candidatura assistida.
+        if res.get("tipo") == "candidatura_assistida":
+            self.history.registrar(CANDIDATURA_ASSISTIDA_INICIADA, sol.id, sol.modulo, "candidatura iniciada")
+            if resposta.status in ("sucesso", "parcial"):
+                self.history.registrar(CANDIDATURA_ASSISTIDA_CONCLUIDA, sol.id, sol.modulo, "pacote gerado")
+            else:
+                self.history.registrar(CANDIDATURA_ASSISTIDA_ERRO, sol.id, sol.modulo,
+                                       "; ".join(resposta.lacunas))
+            return
+
+        # Eventos de busca de vagas.
+        if res.get("tipo") == "vagas":
+            self.history.registrar(VAGAS_PESQUISADAS, sol.id, sol.modulo, "vagas pesquisadas")
+            if resposta.status in ("sucesso", "parcial") and res.get("quantidade", 0) > 0:
+                self.history.registrar(VAGAS_ENCONTRADAS, sol.id, sol.modulo,
+                                       f"{res.get('quantidade')} vagas")
+            else:
+                self.history.registrar(VAGAS_NAO_ENCONTRADAS, sol.id, sol.modulo, "nenhuma vaga")
             return
 
         # Eventos de pesquisa web.

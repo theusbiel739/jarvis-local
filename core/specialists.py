@@ -608,6 +608,181 @@ class CareerSpecialist:
         )
 
 
+class JobHunterSpecialist:
+    """Job Hunter — localiza vagas na web, estrutura e remove duplicidades.
+
+    Reutiliza WebSearcher (busca), MKB e Working Memory (melhoram a consulta),
+    e o ResearchSpecialist (contexto de mercado no caso de perfil). NÃO faz
+    candidatura, login, envio de currículo nem integrações externas.
+    """
+
+    modulo = "job_hunter"
+    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
+
+    _PREFIXOS = [
+        "ache vagas para", "ache vagas de", "procure vagas para", "procure vagas de",
+        "encontre vagas remotas de", "encontre vagas de", "encontre vagas para",
+        "buscar vagas de", "procurar vagas de", "ache vagas", "procure vagas",
+        "encontre vagas", "buscar vagas", "procurar vagas", "vagas remotas de",
+        "vagas de", "vagas para", "vagas em", "vagas",
+    ]
+    _MODALIDADES = [
+        ("remoto", ["remoto", "remota", "home office", "teletrabalho"]),
+        ("hibrido", ["hibrido", "hibrida"]),
+        ("presencial", ["presencial"]),
+    ]
+    _TECHS = ["power bi", "powerbi", "python", "sql", "java", "javascript", "typescript",
+              "react", "node", "django", "flask", "docker", "kubernetes", "aws", "azure",
+              "gcp", "excel", "pandas", "spark", "tableau", "looker", "etl",
+              "machine learning", "data science", "scrum", "git"]
+    _STOP = {"para", "com", "meu", "minha", "que", "vaga", "vagas", "perfil", "combinam"}
+
+    def __init__(self, searcher=None, working=None, research=None, assistente=None,
+                 max_vagas: int = 6) -> None:
+        self.searcher = searcher or WebSearcher()
+        self.working = working
+        self.research = research
+        self.assistente = assistente  # AssistedApplication (candidatura assistida)
+        self.max_vagas = max_vagas
+
+    def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        norm = _normalizar(texto_usuario)
+        # Candidatura assistida: há um currículo (documento) ou intenção explícita.
+        if self.assistente is not None and (self._DOC_RE.search(texto_usuario or "") or "candidatura" in norm):
+            return self.assistente.preparar(solicitacao, texto_usuario)
+        itens = _contexto_mkb(solicitacao)
+        filtros = self._filtros(norm, itens)
+        try:
+            fontes = self.searcher.buscar(filtros["query"], self.max_vagas * 2)
+        except WebSearchError as e:
+            return self._resposta(solicitacao, "erro", filtros, [],
+                                  ["pesquisa_web_falhou"], f"Falha na busca web: {e}")
+        vagas = self._estruturar(fontes, filtros)
+        if not vagas:
+            return self._resposta(solicitacao, "erro", filtros, [],
+                                  ["vagas_nao_encontradas"], "Nenhuma vaga encontrada para os filtros informados.")
+        return self._resposta(solicitacao, "sucesso", filtros, vagas, [], None)
+
+    # -- filtros / consulta ----------------------------------------------
+    def _filtros(self, norm: str, itens: list) -> dict:
+        base = self._sem_prefixo(norm)
+        modalidade = next((m for m, ks in self._MODALIDADES if any(k in norm for k in ks)), None)
+        local = self._local(norm)
+        techs = [t for t in self._TECHS if t in norm]
+        mkb_used, mkb_fontes = False, []
+        if ("perfil" in norm or not base) and itens:
+            termos = self._mkb_termos(itens)
+            if termos:
+                base = " ".join(termos)
+                mkb_used = True
+                mkb_fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
+        historico = _historico_recente(self.working, "job_hunter")
+        partes = [base] + ([modalidade] if modalidade else []) + ([local] if local else [])
+        query = (" ".join(p for p in partes if p).strip() + " vaga emprego").strip()
+        return {"query": query, "cargo": base.strip() or "vagas", "modalidade": modalidade,
+                "localizacao": local, "tecnologias": techs, "mkb_utilizada": mkb_used,
+                "mkb_fontes": mkb_fontes, "historico_utilizado": bool(historico)}
+
+    def _sem_prefixo(self, norm: str) -> str:
+        for p in self._PREFIXOS:  # já ordenados do mais específico ao mais curto
+            idx = norm.find(p)
+            if idx >= 0:
+                return norm[idx + len(p):].strip(" :,-")
+        return norm.strip()
+
+    @staticmethod
+    def _local(norm: str) -> str:
+        if " em " in norm:
+            trecho = norm.split(" em ", 1)[1]
+            for corte in (" para ", " de ", " com "):
+                trecho = trecho.split(corte)[0]
+            return trecho.strip()[:40]
+        return ""
+
+    def _mkb_termos(self, itens: list) -> list:
+        palavras = []
+        for d in itens:
+            for w in re.findall(r"\w+", (d.get("trecho") or "").lower()):
+                if len(w) >= 4 and w not in self._STOP and w not in palavras:
+                    palavras.append(w)
+        return palavras[:5]
+
+    # -- estruturação / dedupe -------------------------------------------
+    def _estruturar(self, fontes: list, filtros: dict) -> list:
+        vagas, vistos = [], set()
+        for f in fontes:
+            chave = (f.url or (f.dominio + f.titulo)).lower()
+            if chave in vistos:
+                continue
+            vistos.add(chave)
+            cargo, empresa = self._cargo_empresa(f.titulo, f.dominio)
+            ntexto = _normalizar(f.titulo + " " + f.trecho)
+            techs = [t for t in self._TECHS if t in ntexto] or filtros["tecnologias"]
+            modalidade = (filtros["modalidade"]
+                          or next((m for m, ks in self._MODALIDADES if any(k in ntexto for k in ks)), None)
+                          or "não informado")
+            vagas.append({
+                "cargo": cargo or "não informado",
+                "empresa": empresa or "não informado",
+                "localizacao": filtros["localizacao"] or "não informado",
+                "modalidade": modalidade,
+                "link": f.url,
+                "descricao": f.trecho,
+                "tecnologias": sorted(set(techs)),
+            })
+            if len(vagas) >= self.max_vagas:
+                break
+        return vagas
+
+    @staticmethod
+    def _cargo_empresa(titulo: str, dominio: str):
+        for sep in (" - ", " | ", " – ", " — "):
+            if sep in titulo:
+                a, b = titulo.split(sep, 1)
+                return a.strip(), b.strip()
+        return titulo.strip(), dominio
+
+    # -- resposta ---------------------------------------------------------
+    def _resposta(self, sol, status, filtros, vagas, lacunas, msg_erro):
+        filtros_out = {k: filtros[k] for k in ("cargo", "modalidade", "localizacao", "tecnologias")}
+        if status != "sucesso":
+            return Resposta(
+                id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+                lacunas=list(lacunas),
+                resultado={"tipo": "vagas", "quantidade": 0, "vagas": [], "filtros": filtros_out,
+                           "resumo": msg_erro, "mensagem": msg_erro},
+                proxima_acao_sugerida={"acao": "refazer_pesquisa", "necessidade_aprovacao": False},
+            )
+        resumo = (f"Encontrei {len(vagas)} vaga(s) para '{filtros['cargo']}'"
+                  + (f", modalidade {filtros['modalidade']}" if filtros["modalidade"] else "")
+                  + (f", em {filtros['localizacao']}" if filtros["localizacao"] else "") + ".")
+        observacoes = ["Links preservados das fontes originais; nada foi inventado."]
+        if any(v["localizacao"] == "não informado" for v in vagas):
+            observacoes.append("Algumas vagas não trazem localização explícita.")
+        if any(v["modalidade"] == "não informado" for v in vagas):
+            observacoes.append("Algumas vagas não trazem modalidade explícita.")
+        # Reutiliza o ResearchSpecialist para contexto de mercado no caso de perfil.
+        if filtros["mkb_utilizada"] and self.research is not None:
+            rsol = Solicitacao("pesquisa e sintese", sol.contexto_autorizado, "research", [], "baixo", False)
+            rr = self.research.atender(rsol, f"pesquise sobre mercado de trabalho {filtros['cargo']}")
+            rconteudo = (rr.resultado or {}).get("conteudo")
+            if rr.status in ("sucesso", "parcial") and rconteudo:
+                observacoes.append("Contexto de mercado: " + rconteudo[:200])
+        fontes = list(dict.fromkeys([v["link"] for v in vagas if v["link"]] + filtros["mkb_fontes"]))
+        return Resposta(
+            id=sol.id, status="sucesso", confianca="media", fontes=fontes, evidencias=[],
+            lacunas=["links_reais_das_fontes_sem_validacao_de_conteudo"],
+            resultado={
+                "tipo": "vagas", "quantidade": len(vagas), "vagas": vagas, "filtros": filtros_out,
+                "resumo": resumo, "observacoes": observacoes,
+                "mkb_utilizada": filtros["mkb_utilizada"],
+                "historico_utilizado": filtros["historico_utilizado"],
+                "mensagem": resumo,
+            },
+            proxima_acao_sugerida={"acao": "revisar_vagas", "necessidade_aprovacao": False},
+        )
+
+
 def _dividir_paginas(total: int, partes: int) -> list:
     """Divide 1..total em até `partes` faixas contíguas [(inicio, fim), ...]."""
     if total <= 0:

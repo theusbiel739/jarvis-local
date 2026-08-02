@@ -86,3 +86,74 @@ def build_career_prompt(acao: str, texto: str, documento=None, contexto=None,
     if pesquisa:
         base += "\n\nContexto de pesquisa web:\n" + pesquisa
     return _montar(base, historico, contexto, None)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 5.3 — Pipeline de candidatura orientado a fatos.
+#
+# NÃO existe mais um prompt monolítico. A geração é dividida em chamadas curtas e
+# específicas; o currículo inteiro NUNCA é reenviado — cada prompt recebe apenas
+# os fatos necessários. Toda saída é validada de volta contra o inventário.
+# ---------------------------------------------------------------------------
+
+_REGRAS_FATO = (
+    "REGRAS INEGOCIÁVEIS: use SOMENTE os fatos fornecidos. NÃO invente nem adicione "
+    "tecnologias, competências, experiências, empresas, datas ou resultados. NÃO eleve "
+    "nível de competência. NÃO transforme requisito da vaga em experiência do candidato. "
+    "Responda em português, apenas com o texto pedido, sem títulos nem marcadores."
+)
+
+
+def build_extraction_prompt(texto: str) -> str:
+    """Fallback IA-constrito de extração factual (só para CV sem estrutura clara)."""
+    return (
+        "Extraia os fatos do currículo abaixo e responda APENAS com um objeto JSON com as "
+        "chaves: contato, links, resumo, experiencias (empresa, cargo, descricoes), formacao, "
+        "competencias (nome, nivel), tecnologias, projetos, cursos. "
+        "NÃO invente nada: use somente o que estiver escrito no texto. Se um campo não existir, "
+        "deixe-o vazio. Não escreva explicações fora do JSON.\n\nCURRÍCULO:\n" + (texto or "").strip()
+    )
+
+
+def build_resumo_prompt(resumo_oficial: str, aderencias: list, cargo: str) -> str:
+    ad = ", ".join(a for a in (aderencias or []) if a) or "as competências já declaradas"
+    return (
+        "REESCREVA_RESUMO. Reescreva, em um único parágrafo curto (até 4 linhas), o resumo "
+        "profissional abaixo, destacando o que é relevante para a vaga de "
+        + (cargo or "").strip() + ". " + _REGRAS_FATO
+        + "\n\nResumo atual (fonte da verdade): " + (resumo_oficial or "(sem resumo declarado)").strip()
+        + "\n\nPontos já comprovados que podem ser destacados: " + ad
+    )
+
+
+def build_bullets_prompt(cargo_empresa: str, descricoes: list, requisitos: list) -> str:
+    base = "\n".join(f"- {d}" for d in (descricoes or []))
+    reqs = ", ".join(r for r in (requisitos or []) if r) or "os requisitos da vaga"
+    return (
+        "REESCREVA_BULLETS. Reescreva de forma mais objetiva os itens desta experiência ("
+        + (cargo_empresa or "").strip() + "), mantendo o mesmo significado e conectando com "
+        + reqs + " quando fizer sentido. " + _REGRAS_FATO
+        + " Devolva um item por linha, começando com '- '.\n\nItens (fonte da verdade):\n" + base
+    )
+
+
+def build_mensagem_prompt(nome: str, competencias_top: list, cargo: str, empresa: str) -> str:
+    comps = ", ".join(c for c in (competencias_top or []) if c) or "minhas competências"
+    return (
+        "MENSAGEM_APRESENTACAO. Escreva uma mensagem de apresentação curta (3 a 5 linhas) para a "
+        "vaga de " + (cargo or "").strip() + (f" na {empresa}" if empresa else "") + ", em primeira "
+        "pessoa, citando apenas estas competências: " + comps + ". " + _REGRAS_FATO
+        + (f"\n\nNome do candidato: {nome}" if nome else "")
+    )
+
+
+def build_perguntas_prompt(requisitos: list, gaps: list) -> str:
+    reqs = "; ".join(r for r in (requisitos or []) if r) or "os requisitos da vaga"
+    lacunas = "; ".join(g for g in (gaps or []) if g)
+    extra = ("\nDê atenção especial a possíveis lacunas: " + lacunas) if lacunas else ""
+    return (
+        "PERGUNTAS_ENTREVISTA. Gere de 4 a 6 perguntas prováveis de entrevista (técnicas e "
+        "comportamentais) para esta vaga, com base nos requisitos. As perguntas são para o "
+        "candidato se preparar — NÃO afirme que ele já domina algo. Responda uma pergunta por "
+        "linha.\n\nRequisitos: " + reqs + extra
+    )

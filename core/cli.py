@@ -27,6 +27,9 @@ def _mensagem_humana(inter: Interacao) -> str:
         return r.resultado.get("observacao", "Aprovação registrada.")
     if r.status == "erro" and "aprovacao_recusada" in r.lacunas:
         return "Recusado. Fluxo encerrado com segurança; nenhuma ação foi executada."
+    # Candidatura assistida (Sprint 5.3): pacote estruturado orientado a fatos.
+    if r.resultado and r.resultado.get("tipo") == "candidatura_assistida" and r.status == "sucesso":
+        return _render_candidatura(r.resultado)
     # Conteúdo gerado pela IA local: mostra o texto produzido.
     if r.resultado and r.resultado.get("conteudo"):
         return r.resultado["conteudo"]
@@ -49,6 +52,31 @@ def _mensagem_humana(inter: Interacao) -> str:
     if r.status == "erro" and "entrada_vazia" in r.lacunas:
         return "Nenhum texto recebido."
     return f"[{r.status}]"
+
+
+def _render_candidatura(res: dict) -> str:
+    """Renderização legível do pacote de candidatura (rascunho para revisão humana)."""
+    linhas = ["📋 Rascunho de candidatura (revisão humana obrigatória — nada foi enviado).",
+              f"Aderência estimada: {res.get('compatibilidade', '?')}"]
+    lac = res.get("lacunas") or []
+    if lac:
+        linhas.append("Lacunas: " + ", ".join(lac))
+    linhas.append("")
+    linhas.append(res.get("curriculo_adaptado", ""))
+    if res.get("mensagem_apresentacao"):
+        linhas.append("\nMensagem de apresentação:\n" + res["mensagem_apresentacao"])
+    perguntas = res.get("perguntas_entrevista") or []
+    if perguntas:
+        linhas.append("\nPerguntas de entrevista:")
+        linhas.extend(f"- {p}" for p in perguntas)
+    recs = res.get("recomendacoes") or []
+    if recs:
+        linhas.append("\nRecomendações:")
+        linhas.extend(f"- {p}" for p in recs)
+    val = res.get("validacao") or {}
+    linhas.append(f"\n[validação factual: {'OK' if val.get('ok') else 'FALHOU'} | "
+                  f"tempo: {res.get('tempo_geracao_s', '?')}s]")
+    return "\n".join(linhas).strip()
 
 
 def _formatar(inter: Interacao, como_json: bool) -> str:

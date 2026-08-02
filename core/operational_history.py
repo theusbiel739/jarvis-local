@@ -29,6 +29,12 @@ PESQUISA_WEB_ERRO = "pesquisa_web_erro"
 CARREIRA_ANALISADA = "carreira_analisada"
 CURRICULO_ANALISADO = "curriculo_analisado"
 ENTREVISTA_GERADA = "entrevista_gerada"
+VAGAS_PESQUISADAS = "vagas_pesquisadas"
+VAGAS_ENCONTRADAS = "vagas_encontradas"
+VAGAS_NAO_ENCONTRADAS = "vagas_nao_encontradas"
+CANDIDATURA_ASSISTIDA_INICIADA = "candidatura_assistida_iniciada"
+CANDIDATURA_ASSISTIDA_CONCLUIDA = "candidatura_assistida_concluida"
+CANDIDATURA_ASSISTIDA_ERRO = "candidatura_assistida_erro"
 CORE_ERRO = "core_erro"
 
 

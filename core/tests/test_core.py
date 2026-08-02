@@ -22,6 +22,17 @@ from core.operational_history import (
     OLLAMA_CHAMADA, OLLAMA_ERRO, CORE_ERRO,
 )
 from core.mkb_access import MKBAccess
+
+# Dependência opcional de PDF: se ausente, os testes de PDF são pulados (não falham).
+try:
+    import pypdf as _pdflib  # noqa: F401
+    _HAS_PDF = True
+except ImportError:
+    try:
+        import PyPDF2 as _pdflib  # noqa: F401
+        _HAS_PDF = True
+    except ImportError:
+        _HAS_PDF = False
 from core.memory import MKBContextProvider, MemoryStub
 
 
@@ -140,6 +151,46 @@ class TestRisco(unittest.TestCase):
         self.assertEqual(r.nivel_risco, "baixo")
         self.assertFalse(r.necessidade_aprovacao)
 
+    def test_submissao_de_candidatura_sempre_dispara_gate(self):
+        # Correção 2: qualquer intenção clara de submissão ativa a aprovação.
+        submissoes = [
+            "quero me candidatar a esta vaga",
+            "candidate-se por mim nessa vaga",
+            "vou candidatar-se à vaga",
+            "submeter minha candidatura hoje",
+            "submeta meu currículo agora",           # 'submeta' (não só 'submeter')
+            "submeto o currículo na plataforma",     # 'submeto'
+            "submeter candidatura na plataforma",
+            "envie candidatura agora",
+            "enviar currículo para o recrutador",
+            "envie currículo para a vaga",
+            "aplicar para a vaga de dados",
+            "enviar para empresa o meu perfil",
+        ]
+        for texto in submissoes:
+            r = self.risk.avaliar(texto, "job_hunter")
+            self.assertEqual(r.nivel_risco, "alto", texto)
+            self.assertTrue(r.necessidade_aprovacao, texto)
+
+    def test_preparacao_de_candidatura_nao_dispara_gate(self):
+        # Preparar / adaptar / revisar / gerar candidatura NÃO é submissão.
+        preparacoes = [
+            "prepare candidatura assistida para a vaga",
+            "prepare minha candidatura para a vaga com meu curriculo",
+            "adapte meu currículo para esta vaga",
+            "revise meu currículo para a vaga",
+            "gere o pacote de candidatura",
+            "monte o pacote de candidatura",
+        ]
+        for texto in preparacoes:
+            r = self.risk.avaliar(texto, "job_hunter")
+            self.assertFalse(r.necessidade_aprovacao, texto)
+
+    def test_aplicar_fora_de_contexto_nao_dispara_gate(self):
+        # 'aplicar' genérico (não-vaga) não deve ativar o gate.
+        r = self.risk.avaliar("como aplicar recursão em um problema", "study")
+        self.assertFalse(r.necessidade_aprovacao)
+
 
 class TestCoreFluxo(unittest.TestCase):
     def setUp(self):
@@ -152,9 +203,9 @@ class TestCoreFluxo(unittest.TestCase):
         self.assertEqual(inter.solicitacao.id, inter.resposta.id)
 
     def test_especialista_indisponivel_estruturado(self):
-        # Descoberta de vaga (baixo risco) continua no job_hunter (não implementado).
-        inter = self.core.processar("quero encontrar vagas de emprego")
-        self.assertEqual(inter.solicitacao.modulo, "job_hunter")
+        # personal_organization ainda não está conectado ao Core.
+        inter = self.core.processar("preciso de um lembrete para amanhã")
+        self.assertEqual(inter.solicitacao.modulo, "personal_organization")
         self.assertEqual(inter.resposta.status, "erro")
         self.assertTrue(
             any(l.startswith("especialista_indisponivel") for l in inter.resposta.lacunas)
@@ -165,7 +216,10 @@ class TestCoreFluxo(unittest.TestCase):
         )
 
     def test_job_hunter_herda_restricoes_padrao(self):
-        inter = self.core.processar("quero achar uma vaga")
+        from core.specialists import JobHunterSpecialist
+        # buscador fake para não acessar a rede; a restrição está na Solicitação.
+        core = JarvisCore(especialistas={"job_hunter": JobHunterSpecialist(searcher=_FakeSearcher([]))})
+        inter = core.processar("quero achar uma vaga")
         self.assertIn("nao_enviar_candidatura", inter.solicitacao.restricoes)
 
     def test_acao_sensivel_exige_aprovacao_na_solicitacao(self):
@@ -492,6 +546,40 @@ class TestOllamaClient(unittest.TestCase):
                         return_value=self._resp(b'{"foo":1}')):
             with self.assertRaises(OllamaError):
                 OllamaClient().generate("x")
+
+    def test_desativa_thinking_por_padrao(self):
+        # Correção 5.2: envia think=false por padrão (evita timeout de raciocínio).
+        capturado = {}
+
+        def fake(req, timeout=None):
+            capturado["payload"] = __import__("json").loads(req.data)
+            capturado["timeout"] = timeout
+            return self._resp(b'{"response":"ok"}')
+
+        with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+            OllamaClient().generate("x")
+        self.assertIs(capturado["payload"]["think"], False)
+        self.assertGreaterEqual(capturado["timeout"], 120)   # timeout mais folgado
+
+    def test_fallback_quando_modelo_nao_suporta_think(self):
+        import io
+        import json as _json
+        import urllib.error
+        chamadas = []
+
+        def fake(req, timeout=None):
+            payload = _json.loads(req.data)
+            chamadas.append(payload)
+            if "think" in payload:
+                raise urllib.error.HTTPError(
+                    "http://x", 400, "Bad Request", {},
+                    io.BytesIO(b'{"error":"\\"qwen3\\" does not support thinking"}'))
+            return self._resp(b'{"response":"ok"}')
+
+        with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+            self.assertEqual(OllamaClient().generate("x"), "ok")
+        self.assertEqual(len(chamadas), 2)          # tentou com think, refez sem
+        self.assertNotIn("think", chamadas[1])
 
 
 class TestPromptBuilders(unittest.TestCase):
@@ -935,6 +1023,7 @@ def _escrever_pdf_fixture(destino):
         f.write(base64.b64decode(_FIXTURE_PDF_B64))
 
 
+@unittest.skipUnless(_HAS_PDF, "pypdf/PyPDF2 não instalado (pip install -r requirements.txt)")
 class TestPDFReader(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -985,6 +1074,7 @@ class TestPDFReader(unittest.TestCase):
                          ["pdf_inexistente"])
 
 
+@unittest.skipUnless(_HAS_PDF, "pypdf/PyPDF2 não instalado (pip install -r requirements.txt)")
 class TestStudyPDF(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1119,6 +1209,7 @@ class TestDocumentReader(unittest.TestCase):
         self.assertEqual(r.status, "erro")
         self.assertIn("documento_invalido", r.lacunas)
 
+    @unittest.skipUnless(_HAS_PDF, "pypdf/PyPDF2 não instalado")
     def test_pdf_ainda_funciona_pelo_document_reader(self):
         from core.document_reader import DocumentReader
         p = str(self.base / "e.pdf")
@@ -1511,3 +1602,1545 @@ class TestRoteamentoCarreira(unittest.TestCase):
         self.assertEqual(inter.solicitacao.modulo, "career")
         self.assertEqual(inter.resposta.status, "sucesso")
         self.assertEqual(inter.resposta.resultado["tipo"], "carreira")
+
+
+def _fontes_vagas():
+    from core.web_search import Fonte
+    return [
+        Fonte("Analista de BI - Empresa X", "https://vagas.com/1", "vagas.com",
+              "Vaga remota com Power BI e SQL."),
+        Fonte("Desenvolvedor Python", "https://gupy.io/2", "gupy.io",
+              "Vaga presencial em São Paulo, Django."),
+        Fonte("Analista de BI - Empresa X", "https://vagas.com/1", "vagas.com", "duplicata"),
+    ]
+
+
+class TestRoteamentoVagas(unittest.TestCase):
+    def setUp(self):
+        self.clf = RuleBasedIntentClassifier()
+
+    def _m(self, t):
+        return self.clf.classificar(t).modulo
+
+    def test_exemplos_vao_para_job_hunter(self):
+        for t in ["ache vagas para Analista de BI", "procure vagas de Power BI",
+                  "encontre vagas remotas de Python", "vagas em São Paulo para desenvolvedor",
+                  "quais vagas combinam com meu perfil?"]:
+            self.assertEqual(self._m(t), "job_hunter", t)
+
+    def test_analise_singular_continua_career(self):
+        self.assertEqual(self._m("analise esta vaga"), "career")
+
+
+class TestJobHunterSpecialist(unittest.TestCase):
+    def _sol(self, contexto=None):
+        return Solicitacao("descoberta e analise de vagas", contexto or {},
+                           "job_hunter", [], "baixo", False)
+
+    def test_estrutura_vagas_e_remove_duplicidades(self):
+        from core.specialists import JobHunterSpecialist
+        r = JobHunterSpecialist(searcher=_FakeSearcher(_fontes_vagas())).atender(
+            self._sol(), "ache vagas para Analista de BI")
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["quantidade"], 2)   # duplicata removida
+        v0 = r.resultado["vagas"][0]
+        self.assertEqual(v0["cargo"], "Analista de BI")
+        self.assertEqual(v0["empresa"], "Empresa X")
+        self.assertEqual(v0["link"], "https://vagas.com/1")
+        self.assertIn("power bi", v0["tecnologias"])
+        self.assertEqual(v0["modalidade"], "remoto")
+
+    def test_links_reais_preservados_sem_invencao(self):
+        from core.specialists import JobHunterSpecialist
+        fontes = _fontes_vagas()
+        r = JobHunterSpecialist(searcher=_FakeSearcher(fontes)).atender(
+            self._sol(), "procure vagas de python")
+        links = [v["link"] for v in r.resultado["vagas"]]
+        self.assertTrue(set(links).issubset({f.url for f in fontes}))
+        self.assertIn("https://vagas.com/1", r.fontes)
+
+    def test_falha_de_rede_erro_estruturado(self):
+        from core.specialists import JobHunterSpecialist
+        from core.web_search import WebSearchError
+        r = JobHunterSpecialist(searcher=_FakeSearcher(erro=WebSearchError("sem rede"))).atender(
+            self._sol(), "ache vagas de dados")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("pesquisa_web_falhou", r.lacunas)
+
+    def test_sem_resultados_vagas_nao_encontradas(self):
+        from core.specialists import JobHunterSpecialist
+        r = JobHunterSpecialist(searcher=_FakeSearcher([])).atender(
+            self._sol(), "ache vagas de xyzinexistente")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("vagas_nao_encontradas", r.lacunas)
+
+    def test_perfil_usa_mkb_e_research(self):
+        from core.specialists import JobHunterSpecialist
+        ctx = {"contexto_disponivel": [
+            {"arquivo": "perfil.md", "termo": "python", "trecho": "Domina Python e Power BI."}]}
+        searcher = _FakeSearcher(_fontes_vagas())
+        research = _FakeResearch(conteudo="mercado aquecido para dados")
+        r = JobHunterSpecialist(searcher=searcher, research=research).atender(
+            self._sol(ctx), "quais vagas combinam com meu perfil?")
+        self.assertTrue(r.resultado["mkb_utilizada"])
+        self.assertIn("mkb:perfil.md", r.fontes)
+        self.assertEqual(research.chamado, 1)
+        self.assertTrue(any("Contexto de mercado" in o for o in r.resultado["observacoes"]))
+        # a consulta usou termos do perfil (MKB)
+        self.assertIn("python", searcher.consultas[0])
+
+
+class TestCoreJobHunter(unittest.TestCase):
+    def _core(self, searcher):
+        from core.specialists import JobHunterSpecialist
+        return JarvisCore(especialistas={"job_hunter": JobHunterSpecialist(searcher=searcher)})
+
+    def test_core_roteia_e_registra_encontradas(self):
+        core = self._core(_FakeSearcher(_fontes_vagas()))
+        inter = core.processar("ache vagas para Analista de BI")
+        self.assertEqual(inter.solicitacao.modulo, "job_hunter")
+        self.assertEqual(inter.resposta.status, "sucesso")
+        tipos = [e.tipo for e in core.history.eventos]
+        self.assertIn("vagas_pesquisadas", tipos)
+        self.assertIn("vagas_encontradas", tipos)
+
+    def test_core_registra_nao_encontradas_em_falha(self):
+        from core.web_search import WebSearchError
+        core = self._core(_FakeSearcher(erro=WebSearchError("sem rede")))
+        inter = core.processar("procure vagas de python")
+        self.assertEqual(inter.resposta.status, "erro")
+        tipos = [e.tipo for e in core.history.eventos]
+        self.assertIn("vagas_pesquisadas", tipos)
+        self.assertIn("vagas_nao_encontradas", tipos)
+
+
+
+# ===========================================================================
+# Sprint 5.3 — Pipeline de Candidatura Assistida orientado a fatos
+# ===========================================================================
+
+# Currículo Markdown estruturado (fonte da verdade determinística).
+_CV_MD = """# Currículo — Matheus
+
+## Contato
+Nome: Matheus Silva
+Email: matheus@example.com
+GitHub: https://github.com/theus
+
+## Resumo
+Desenvolvedor backend com foco em Python e SQL.
+
+## Competências
+Python (avançado), SQL (intermediário), Excel (básico)
+
+## Experiência
+- Acme — Desenvolvedor Backend (2021-2023)
+  - Construí APIs em Django integradas a bancos SQL.
+- Loja XPTO — Auxiliar Administrativo (2018-2020)
+  - Rotinas administrativas e planilhas no Excel.
+
+## Formação
+- Ciência da Computação — UFMG (2017-2021)
+
+## Projetos
+- Bot de estudos — https://github.com/theus/bot
+
+## Cursos e Certificações
+- Scrum Foundation — Alura
+"""
+
+_VAGA_TXT = ("Vaga: Desenvolvedor Python Pleno\n"
+             "Requisitos:\n- Python\n- Django\n- SQL\n"
+             "Desejáveis:\n- Docker\n"
+             "Diferenciais:\n- Kubernetes\n")
+
+# Respostas honestas por etapa (o fake despacha pela tag do prompt).
+_MAPA_OK = {
+    "REESCREVA_RESUMO": "Desenvolvedor backend com foco em Python e SQL, voltado a APIs.",
+    "REESCREVA_BULLETS": "- Desenvolvi APIs em Django integradas a SQL.",
+    "MENSAGEM_APRESENTACAO": "Olá, sou dev backend com foco em Python e SQL. Tenho interesse na vaga.",
+    "PERGUNTAS_ENTREVISTA": "1) Fale de um projeto Django.\n2) Como modela dados em SQL?\n3) Trabalho em equipe?",
+}
+# A IA tenta inventar tecnologias e elevar nível — deve ser descartada por validação.
+_MAPA_MALICIOSO = dict(_MAPA_OK)
+_MAPA_MALICIOSO["REESCREVA_RESUMO"] = "Especialista avançado em React e Next.js, dominando Kubernetes."
+_MAPA_MALICIOSO["REESCREVA_BULLETS"] = "- Usei React, Next.js e Kubernetes em produção."
+
+
+class _FakeOllamaMulti:
+    """Cliente Ollama de teste que responde por etapa (despacho por tag no prompt)."""
+
+    def __init__(self, mapa=None, erro_em=None):
+        self.mapa = mapa or _MAPA_OK
+        self.erro_em = set(erro_em or ())
+        self.num_predict = None
+        self.chamadas = 0
+        self.prompts = []
+
+    def generate(self, prompt):
+        self.chamadas += 1
+        self.prompts.append(prompt)
+        for tag, resp in self.mapa.items():
+            if tag in prompt:
+                if tag in self.erro_em:
+                    raise OllamaError(f"falha em {tag}")
+                return resp
+        return "texto"
+
+
+def _write(path, conteudo):
+    Path(path).write_text(conteudo, encoding="utf-8")
+
+
+def _mk_assistente(ollama, research=None):
+    from core.assisted_application import AssistedApplication
+    from core.document_reader import DocumentReader
+    return AssistedApplication(ollama=ollama, doc_reader=DocumentReader(),
+                               research=research, working=None)
+
+
+class TestRoteamentoCandidatura(unittest.TestCase):
+    def test_candidatura_com_curriculo_vai_para_job_hunter(self):
+        clf = RuleBasedIntentClassifier()
+        t = "prepare uma candidatura assistida para a vaga Dev Python com meu curriculo /tmp/cv.docx"
+        self.assertEqual(clf.classificar(t).modulo, "job_hunter")
+
+    def test_preparar_candidatura_nao_e_alto_risco(self):
+        risk = KeywordRiskAssessor()
+        self.assertFalse(risk.avaliar("prepare candidatura assistida para a vaga", "job_hunter").necessidade_aprovacao)
+        # submissão (candidatar/enviar) continua alto risco
+        self.assertTrue(risk.avaliar("quero me candidatar a esta vaga", "job_hunter").necessidade_aprovacao)
+
+
+# -- Fase A: inventário factual imutável -------------------------------------
+class TestCandidateFacts(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_MD)
+
+    def test_extrai_competencias_e_niveis(self):
+        comps = {c.nome.lower(): c.nivel for c in self._facts().competencias}
+        self.assertEqual(comps.get("python"), "avancado")
+        self.assertEqual(comps.get("sql"), "intermediario")
+        self.assertEqual(comps.get("excel"), "basico")
+
+    def test_extrai_experiencias_separadas(self):
+        exps = self._facts().experiencias
+        self.assertEqual(len(exps), 2)
+        cargos = " ".join(e.cargo for e in exps).lower()
+        self.assertIn("desenvolvedor", cargos)
+        self.assertIn("administrativo", cargos)  # experiência administrativa preservada
+
+    def test_preserva_links_e_datas(self):
+        f = self._facts()
+        self.assertIn("https://github.com/theus", f.links)
+        self.assertIn("2021", f.datas)
+        self.assertIn("2018", f.datas)
+
+    def test_tecnologias_whitelist(self):
+        techs = self._facts().tecnologias
+        self.assertIn("python", techs)
+        self.assertIn("django", techs)
+        self.assertIn("sql", techs)
+        self.assertNotIn("react", techs)
+
+    def test_inventario_imutavel(self):
+        import dataclasses
+        f = self._facts()
+        with self.assertRaises(AttributeError):
+            f.competencias.append("x")           # tupla
+        with self.assertRaises(TypeError):
+            f.contato["x"] = 1                    # MappingProxy
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            f.competencias[0].nivel = "avancado"  # dataclass frozen
+
+    def test_normalizar_nivel(self):
+        from core.candidate_facts import normalizar_nivel
+        self.assertEqual(normalizar_nivel("Avançado"), "avancado")
+        self.assertEqual(normalizar_nivel("intermediário"), "intermediario")
+        self.assertEqual(normalizar_nivel("qualquer coisa"), "declarado")
+
+    def test_validar_inventario_vazio(self):
+        from core.candidate_facts import extrair_facts_markdown, validar_inventario
+        vazio = extrair_facts_markdown("Texto solto sem estrutura de currículo.")
+        self.assertFalse(validar_inventario(vazio).ok)
+        self.assertTrue(validar_inventario(self._facts()).ok)
+
+
+# -- Fase B: requisitos + match ----------------------------------------------
+class TestJobRequirements(unittest.TestCase):
+    def _req(self):
+        from core.job_requirements import extrair_requisitos
+        return extrair_requisitos(_VAGA_TXT)
+
+    def test_classifica_obrigatorios_desejaveis_diferenciais(self):
+        r = self._req()
+        self.assertEqual([x.texto for x in r.obrigatorios], ["Python", "Django", "SQL"])
+        self.assertEqual([x.texto for x in r.desejaveis], ["Docker"])
+        self.assertEqual([x.texto for x in r.diferenciais], ["Kubernetes"])
+
+    def test_cargo_nao_vira_requisito(self):
+        r = self._req()
+        self.assertIn("Python", r.cargo)
+        self.assertNotIn(r.cargo, [x.texto for x in r.obrigatorios])
+
+    def test_tecnologias_vaga(self):
+        r = self._req()
+        for t in ("python", "django", "sql", "docker", "kubernetes"):
+            self.assertIn(t, r.tecnologias_vaga)
+
+
+class TestMatchAnalysis(unittest.TestCase):
+    def _match(self):
+        from core.candidate_facts import extrair_facts_markdown
+        from core.job_requirements import extrair_requisitos
+        from core.match_analysis import comparar
+        return comparar(extrair_facts_markdown(_CV_MD), extrair_requisitos(_VAGA_TXT))
+
+    def test_aderencias_e_ausentes(self):
+        m = self._match()
+        self.assertIn("python", m.tecnologias_comprovadas)
+        self.assertIn("django", m.tecnologias_comprovadas)
+        self.assertIn("docker", m.tecnologias_ausentes)
+        self.assertIn("kubernetes", m.tecnologias_ausentes)
+
+    def test_gap_estruturado(self):
+        m = self._match()
+        docker = next(g for g in m.gaps if g.tecnologia == "docker")
+        self.assertFalse(docker.presente_no_candidato)
+        self.assertEqual(docker.severidade, "media")     # desejável
+        python = next(g for g in m.gaps if g.tecnologia == "python")
+        self.assertTrue(python.presente_no_candidato)
+        self.assertTrue(python.evidencia_id)             # aponta para evidência real
+
+    def test_score_deterministico(self):
+        self.assertTrue(0.0 <= self._match().score <= 1.0)
+
+
+# -- Fase C: validação factual -----------------------------------------------
+class TestFactualValidation(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_MD)
+
+    def test_flag_tecnologia_inexistente(self):
+        from core.factual_validation import validar_claims
+        v = validar_claims("Trabalhei muito com React e Next.js.", self._facts())
+        tipos = {x.tipo for x in v}
+        self.assertIn("tecnologia_inexistente", tipos)
+
+    def test_requisito_como_experiencia(self):
+        from core.factual_validation import validar_tecnologias_texto
+        v = validar_tecnologias_texto("Domino Docker.", self._facts(), tech_ausentes={"docker"})
+        self.assertEqual(v[0].tipo, "requisito_como_experiencia")
+
+    def test_flag_data_alterada(self):
+        from core.factual_validation import validar_datas_texto
+        v = validar_datas_texto("Trabalhei lá em 1999.", self._facts())
+        self.assertEqual(v[0].tipo, "data_alterada")
+
+    def test_flag_nivel_alterado(self):
+        from core.factual_validation import validar_niveis_texto
+        v = validar_niveis_texto("Sou especialista avançado em Excel.", self._facts())
+        self.assertEqual(v[0].tipo, "nivel_alterado")
+
+    def test_validation_report_toggle(self):
+        from core.factual_validation import ValidationReport, Violacao
+        rep = ValidationReport()
+        self.assertTrue(rep.ok)
+        rep.adicionar(Violacao("tecnologia_inexistente", "x", "", "react"))
+        self.assertFalse(rep.ok)
+
+    def test_pacote_detecta_experiencia_omitida(self):
+        from core.factual_validation import validar_pacote
+        from core.resume_builder import montar_resume
+        f = self._facts()
+        resume = montar_resume(f, None, None, gerar=None)
+        resume.experiencias = resume.experiencias[:1]   # remove uma experiência (simula omissão)
+        rep = validar_pacote(resume, "Olá", ["q?"], ["rec"], f)
+        self.assertFalse(rep.ok)
+        self.assertIn("experiencia_omitida", {v.tipo for v in rep.violacoes})
+
+    def test_pacote_detecta_link_removido(self):
+        from core.factual_validation import validar_pacote
+        from core.resume_builder import montar_resume
+        f = self._facts()
+        resume = montar_resume(f, None, None, gerar=None)
+        resume.links = []                               # remove os links
+        rep = validar_pacote(resume, "Olá", ["q?"], ["rec"], f)
+        self.assertIn("link_removido", {v.tipo for v in rep.violacoes})
+
+
+# -- Fase D: montagem do currículo -------------------------------------------
+class TestResumeBuilder(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_MD)
+
+    def test_montagem_deterministica_preserva_tudo(self):
+        from core.resume_builder import montar_resume
+        f = self._facts()
+        r = montar_resume(f, None, None, gerar=None)
+        self.assertEqual(len(r.experiencias), len(f.experiencias))
+        self.assertEqual(len(r.formacao), len(f.formacao))
+        self.assertIn("https://github.com/theus", r.links)
+        self.assertIn("github.com/theus", r.texto())
+
+    def test_reescrita_maliciosa_cai_para_fonte(self):
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        f = self._facts()
+
+        def gerar_mal(prompt, tag):
+            if tag == "resumo":
+                return "Especialista em React e Next.js."
+            if tag == "bullets":
+                return "- Usei React e Kubernetes."
+            return None
+        r = montar_resume(f, None, None, gerar=gerar_mal)
+        self.assertNotIn("react", r.texto().lower())     # invenção descartada
+        self.assertTrue(validar_pacote(r, "Olá", ["q?"], ["rec"], f).ok)
+
+
+# -- Fase E/F: pipeline integrado + Core -------------------------------------
+class TestAssistedApplication(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.cv = str(self.base / "cv.md")
+        _write(self.cv, _CV_MD)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _sol(self, contexto=None):
+        return Solicitacao("descoberta e analise de vagas", contexto or {}, "job_hunter", [], "baixo", False)
+
+    def _pedido(self, extra=""):
+        return f"prepare candidatura para a vaga: {_VAGA_TXT} {extra} com meu curriculo {self.cv}"
+
+    def test_pacote_completo_e_valido(self):
+        r = _mk_assistente(_FakeOllamaMulti(_MAPA_OK)).preparar(self._sol(), self._pedido())
+        self.assertEqual(r.status, "sucesso")
+        res = r.resultado
+        self.assertEqual(res["tipo"], "candidatura_assistida")
+        self.assertTrue(res["requer_aprovacao_humana"])
+        self.assertTrue(res["curriculo_adaptado"])
+        self.assertTrue(res["mensagem_apresentacao"])
+        self.assertTrue(res["perguntas_entrevista"])           # lista não vazia
+        self.assertTrue(res["recomendacoes"])
+        self.assertTrue(res["validacao"]["ok"])
+        self.assertIn("md:cv.md", r.fontes)
+        self.assertIn("tempo_geracao_s", res)
+        self.assertIsInstance(res["gaps"], list)               # lacunas estruturadas
+
+    def test_chamadas_ia_pequenas_e_limitadas(self):
+        ollama = _FakeOllamaMulti(_MAPA_OK)
+        _mk_assistente(ollama).preparar(self._sol(), self._pedido())
+        # Não é mais uma única chamada gigante; são várias curtas, com teto.
+        self.assertGreater(ollama.chamadas, 1)
+        self.assertLessEqual(ollama.chamadas, 6)
+        # currículo inteiro NUNCA reenviado nas etapas de redação (mensagem/perguntas).
+        for p in ollama.prompts:
+            if "MENSAGEM_APRESENTACAO" in p or "PERGUNTAS_ENTREVISTA" in p:
+                self.assertNotIn("Auxiliar Administrativo", p)
+
+    def test_protecao_factual_ia_maliciosa_nao_contamina(self):
+        r = _mk_assistente(_FakeOllamaMulti(_MAPA_MALICIOSO)).preparar(self._sol(), self._pedido())
+        self.assertEqual(r.status, "sucesso")               # fallback mantém pacote válido
+        texto = r.resultado["curriculo_adaptado"].lower()
+        self.assertNotIn("react", texto)
+        self.assertNotIn("next.js", texto)
+        self.assertTrue(r.resultado["validacao"]["ok"])
+
+    def test_preserva_github_no_curriculo(self):
+        r = _mk_assistente(_FakeOllamaMulti(_MAPA_OK)).preparar(self._sol(), self._pedido())
+        self.assertIn("github.com/theus", r.resultado["curriculo_adaptado"])
+
+    def test_erro_em_geracao_obrigatoria_aborta(self):
+        ollama = _FakeOllamaMulti(_MAPA_OK, erro_em={"PERGUNTAS_ENTREVISTA"})
+        r = _mk_assistente(ollama).preparar(self._sol(), self._pedido())
+        self.assertEqual(r.status, "erro")
+        self.assertTrue(any(l.startswith("etapa_falhou") for l in r.lacunas))
+
+    def test_curriculo_ausente(self):
+        r = _mk_assistente(_FakeOllamaMulti()).preparar(
+            self._sol(), f"prepare candidatura para a vaga {_VAGA_TXT}")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("curriculo_ausente", r.lacunas)
+
+    def test_curriculo_invalido(self):
+        ruim = str(self.base / "cv.docx")
+        Path(ruim).write_bytes(b"nao e zip")
+        r = _mk_assistente(_FakeOllamaMulti()).preparar(
+            self._sol(), f"candidatura para vaga {_VAGA_TXT} com meu curriculo {ruim}")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("documento_invalido", r.lacunas)
+
+    def test_vaga_ausente(self):
+        r = _mk_assistente(_FakeOllamaMulti()).preparar(
+            self._sol(), f"prepare candidatura com meu curriculo {self.cv}")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("vaga_ausente", r.lacunas)
+
+    def test_ollama_indisponivel(self):
+        from core.assisted_application import AssistedApplication
+        from core.document_reader import DocumentReader
+        a = AssistedApplication(ollama=None, doc_reader=DocumentReader(), research=None, working=None)
+        r = a.preparar(self._sol(), self._pedido())
+        self.assertEqual(r.status, "erro")
+        self.assertIn("ia_local_nao_conectada", r.lacunas)
+
+    def test_vaga_por_link_usa_research(self):
+        research = _FakeResearch(conteudo="Vaga: Desenvolvedor Python remoto. Requisitos: Python, Django.")
+        a = _mk_assistente(_FakeOllamaMulti(_MAPA_OK), research=research)
+        r = a.preparar(self._sol(),
+                       f"prepare candidatura para a vaga https://empresa.com/vaga com meu curriculo {self.cv}")
+        self.assertEqual(r.status, "sucesso")
+        self.assertTrue(r.resultado["pesquisa_utilizada"])
+        self.assertIn("vaga_link:https://empresa.com/vaga", r.fontes)
+
+
+class TestCoreCandidatura(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cv = str(Path(self._tmp.name) / "cv.md")
+        _write(self.cv, _CV_MD)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _pedido(self):
+        return f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {self.cv}"
+
+    def test_core_roteia_e_registra_conclusao(self):
+        from core.specialists import JobHunterSpecialist
+        assistente = _mk_assistente(_FakeOllamaMulti(_MAPA_OK))
+        core = JarvisCore(especialistas={
+            "job_hunter": JobHunterSpecialist(searcher=_FakeSearcher([]), assistente=assistente)})
+        inter = core.processar(self._pedido())
+        self.assertEqual(inter.solicitacao.modulo, "job_hunter")
+        self.assertEqual(inter.resposta.resultado["tipo"], "candidatura_assistida")
+        tipos = [e.tipo for e in core.history.eventos]
+        self.assertIn("candidatura_assistida_iniciada", tipos)
+        self.assertIn("candidatura_assistida_concluida", tipos)
+
+    def test_core_registra_erro_quando_pipeline_aborta(self):
+        from core.specialists import JobHunterSpecialist
+        assistente = _mk_assistente(_FakeOllamaMulti(_MAPA_OK, erro_em={"MENSAGEM_APRESENTACAO"}))
+        core = JarvisCore(especialistas={
+            "job_hunter": JobHunterSpecialist(searcher=_FakeSearcher([]), assistente=assistente)})
+        inter = core.processar(self._pedido())
+        self.assertEqual(inter.resposta.status, "erro")
+        tipos = [e.tipo for e in core.history.eventos]
+        self.assertIn("candidatura_assistida_erro", tipos)
+        self.assertNotIn("candidatura_assistida_concluida", tipos)
+
+    def test_discovery_continua_funcionando_com_assistente(self):
+        from core.specialists import JobHunterSpecialist
+        assistente = _mk_assistente(_FakeOllamaMulti(_MAPA_OK))
+        core = JarvisCore(especialistas={
+            "job_hunter": JobHunterSpecialist(searcher=_FakeSearcher(_fontes_vagas()), assistente=assistente)})
+        inter = core.processar("ache vagas para Analista de BI")
+        self.assertEqual(inter.resposta.resultado["tipo"], "vagas")   # sem doc/candidatura => descoberta
+
+
+# ===========================================================================
+# Sprint 5.3 (correção) — parser determinístico com o formato REAL do
+# RESUME_MASTER.md: tabelas Markdown + subseções ### + níveis em tabela.
+# Fixture fiel à ESTRUTURA real (dados pessoais são placeholders).
+# ===========================================================================
+_CV_TABELA = """# Resume Master
+
+## Regra de uso
+
+Este arquivo e a fonte oficial. Nao inventar fatos.
+
+## Dados pessoais
+
+| Campo | Informacao |
+|---|---|
+| Nome | Fulano de Tal |
+| Pais | Brasil |
+| Cidade ou regiao | Sao Paulo |
+| E-mail | <fulano@example.com> |
+| LinkedIn | <https://www.linkedin.com/in/fulano/> |
+| GitHub | <https://github.com/fulano> |
+| Portfolio | <https://fulano.netlify.app/> |
+
+## Titulo profissional
+
+Dev Web Junior.
+
+## Resumo profissional
+
+Profissional em transicao para tecnologia, com projetos web e certificacao.
+
+## Formacao
+
+### Cruzeiro do Sul
+
+| Campo | Informacao |
+|---|---|
+| Curso | Gestao da Tecnologia da Informacao |
+| Nivel | Graduacao |
+| Inicio | Segundo semestre de 2025 |
+| Conclusao prevista | Segundo semestre de 2027 |
+
+### ETEC
+
+| Campo | Informacao |
+|---|---|
+| Curso | Tecnico em Analise e Desenvolvimento de Sistemas |
+| Periodo | 2022 ate 2024 |
+| Status | Concluido |
+
+## Certificacoes
+
+### Google AI Professional Certificate
+
+| Campo | Informacao |
+|---|---|
+| Emissor | Google |
+| Plataforma | Coursera |
+| Verificacao | <https://www.coursera.org/verify/professional-cert/ABC123> |
+
+Uso em curriculo:
+
+- Priorizar a certificacao profissional como credencial principal.
+
+## Experiencia profissional
+
+### Area administrativa
+
+| Campo | Informacao |
+|---|---|
+| Cargo | Auxiliar Administrativo |
+| Empresa | MasterCam |
+| Inicio | Junho de 2025 |
+| Status | Atual |
+
+Atividades confirmadas:
+
+- Atendimento.
+- Comunicacao.
+- Excel.
+
+Regras de apresentacao:
+
+- Nao apresentar esta experiencia como experiencia tecnica.
+
+## Projetos
+
+### AUTOS
+
+| Campo | Informacao |
+|---|---|
+| Descricao | Plataforma sobre autismo |
+| Tecnologias | HTML, CSS, JavaScript, Bootstrap, Node, Express, MySQL |
+| Status | MVP publicado |
+
+Uso em curriculo:
+
+- Priorizar quando a vaga envolver desenvolvimento web.
+
+### TechBridge
+
+| Campo | Informacao |
+|---|---|
+| Tipo | Projeto de extensao |
+| Tecnologias | HTML, CSS, JavaScript |
+| Status | Publicado |
+
+## Competencias tecnicas
+
+| Competencia | Nivel oficial |
+|---|---|
+| HTML | Avancado |
+| CSS | Avancado |
+| JavaScript | Basico |
+| MySQL | Intermediario |
+| Python | Basico |
+| Git | Conhecimento inicial |
+
+## Idiomas
+
+| Idioma | Nivel |
+|---|---|
+| Portugues | Nativo |
+| Ingles | Basico |
+"""
+
+
+class TestCandidateFactsTabela(unittest.TestCase):
+    """Correção 5.3: compatibilidade do parser DET com o formato real (tabelas)."""
+
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_TABELA)
+
+    def test_01_tabela_dados_pessoais(self):
+        c = self._facts().contato
+        self.assertEqual(c.get("nome"), "Fulano de Tal")
+        self.assertEqual(c.get("email"), "fulano@example.com")
+
+    def test_02_email_sem_pipes(self):
+        email = self._facts().contato.get("email", "")
+        for lixo in ("|", "<", ">"):
+            self.assertNotIn(lixo, email)
+        self.assertNotIn(" ", email)
+
+    def test_03_links_normalizados(self):
+        links = self._facts().links
+        self.assertIn("https://github.com/fulano", links)
+        self.assertIn("https://www.linkedin.com/in/fulano/", links)
+        for u in links:
+            self.assertTrue(u.startswith("http"))
+            self.assertFalse(u[:2] == "//" or u[:1] in "<|")
+
+    def test_04_subsecao_preserva_secao_principal(self):
+        f = self._facts()
+        # ### Area administrativa / ### ETEC não podem "encerrar" a seção principal
+        self.assertTrue(f.experiencias)
+        self.assertTrue(f.formacao)
+
+    def test_05_experiencia_extraida(self):
+        exps = self._facts().experiencias
+        self.assertEqual(len(exps), 1)
+        e = exps[0]
+        self.assertEqual(e.empresa, "MasterCam")
+        self.assertIn("administrativo", e.cargo.lower())
+        self.assertEqual(e.inicio, "2025")
+        self.assertTrue(e.descricoes)  # atividades preservadas
+
+    def test_06_formacao_extraida(self):
+        forms = self._facts().formacao
+        insts = " ".join(f.instituicao for f in forms).lower()
+        self.assertEqual(len(forms), 2)
+        self.assertIn("etec", insts)
+        self.assertIn("cruzeiro do sul", insts)
+
+    def test_07_certificacao_extraida(self):
+        certs = self._facts().cursos_certificacoes
+        nomes = " ".join(c.nome for c in certs).lower()
+        self.assertIn("google ai professional certificate", nomes)
+
+    def test_08_projetos_extraidos(self):
+        projs = {p.nome.lower() for p in self._facts().projetos}
+        self.assertIn("autos", projs)
+        self.assertIn("techbridge", projs)
+
+    def test_09_competencias_e_niveis(self):
+        comps = {c.nome.lower(): c.nivel for c in self._facts().competencias}
+        self.assertEqual(comps.get("html"), "avancado")
+        self.assertEqual(comps.get("css"), "avancado")
+        self.assertEqual(comps.get("javascript"), "basico")
+        self.assertEqual(comps.get("mysql"), "intermediario")
+        self.assertEqual(comps.get("python"), "basico")
+
+    def test_10_separadores_e_cabecalhos_ignorados(self):
+        for c in self._facts().competencias:
+            self.assertNotIn("|", c.nome)
+            self.assertNotRegex(c.nome, r'^:?-{2,}:?$')
+            self.assertNotIn(c.nome.lower(), ("competencia", "nivel oficial"))
+
+    def test_11_inventario_invalido_com_lixo(self):
+        from core.candidate_facts import validar_inventario, CandidateFacts, Competencia
+        from types import MappingProxyType
+        lixo = CandidateFacts(
+            contato=MappingProxyType({"email": "x | y"}), links=("//ruim> |",),
+            resumo_oficial="", experiencias=(), formacao=(),
+            cursos_certificacoes=(), projetos=(),
+            competencias=(Competencia("comp1", "| HTML | Avancado |", "declarado"),),
+            tecnologias=(), datas=(), resultados=(), idiomas=(), fonte_hash="abc")
+        rep = validar_inventario(lixo)
+        self.assertFalse(rep.ok)
+        tipos = {v.tipo for v in rep.violacoes}
+        self.assertIn("competencia_malformada", tipos)
+        self.assertIn("email_invalido", tipos)
+        self.assertIn("link_invalido", tipos)
+
+    def test_12_fallback_habilitado_quando_incompleto(self):
+        from core.candidate_facts import extrair_facts
+
+        class _FakeOll:
+            def __init__(self):
+                self.chamou = False
+                self.num_predict = None
+
+            def generate(self, prompt):
+                self.chamou = True
+                return '{"competencias":[{"nome":"atendimento","nivel":"basico"}]}'
+
+        texto = "Fiz atendimento e organizacao no balcao da loja."  # sem estrutura -> invalido
+        oll = _FakeOll()
+        facts = extrair_facts(texto, oll)
+        self.assertTrue(oll.chamou, "fallback IA deveria ser acionado em extração incompleta")
+        nomes = {c.nome.lower() for c in facts.competencias}
+        self.assertIn("atendimento", nomes)  # campo verificado na fonte foi incorporado
+
+    def test_13_compatibilidade_formato_antigo(self):
+        from core.candidate_facts import extrair_facts_markdown, validar_inventario
+        f = extrair_facts_markdown(_CV_MD)
+        self.assertEqual(len(f.experiencias), 2)
+        comps = {c.nome.lower(): c.nivel for c in f.competencias}
+        self.assertEqual(comps.get("python"), "avancado")
+        self.assertEqual(comps.get("sql"), "intermediario")
+        self.assertIn("https://github.com/theus", f.links)
+        self.assertTrue(validar_inventario(f, _CV_MD).ok)
+
+
+# ===========================================================================
+# Sprint 5.3.1 — Estabilização (BUG 1: MatchAnalysis; BUG 2: ResumeBuilder).
+# Correções determinísticas; nenhuma nova funcionalidade. Ver 01_DOCUMENTATION.
+# ===========================================================================
+_CV_ESTUDANTE = """# Currículo — Ana
+
+## Contato
+Nome: Ana Souza
+Email: ana@example.com
+
+## Resumo
+Procuro minha primeira oportunidade.
+
+## Competências
+- HTML
+- CSS
+- JavaScript
+
+## Formação
+- Análise e Desenvolvimento de Sistemas — ETEC (2023-2025)
+"""
+
+_VAGA_FRONT_PARCIAL = ("Vaga: Desenvolvedor Front-end\n"
+                       "Requisitos:\n- HTML\n- CSS\n- JavaScript\n- React\n- Git\n")
+_VAGA_FRONT_ALTA = "Vaga: Front-end\nRequisitos:\n- HTML\n- CSS\n- JavaScript\n"
+_VAGA_INCOMPATIVEL = "Vaga: Back-end PHP\nRequisitos:\n- PHP\n- Laravel\n- Go\n"
+_VAGA_MULTITECH_LINHA = "Vaga: Front-end\nRequisitos:\n- HTML, CSS, JavaScript, React, Git\n"
+_VAGA_PROSA = ("Vaga: Front-end\nRequisitos:\n"
+               "- Experiência construindo interfaces web modernas\n"
+               "- Conhecimento de versionamento\n"
+               "Stack: HTML, CSS, JavaScript, React, Git\n")
+
+
+def _facts_md(md):
+    from core.candidate_facts import extrair_facts_markdown
+    return extrair_facts_markdown(md)
+
+
+def _match(md, vaga):
+    from core.job_requirements import extrair_requisitos
+    from core.match_analysis import comparar
+    return comparar(_facts_md(md), extrair_requisitos(vaga))
+
+
+class TestSprint531MatchAnalysis(unittest.TestCase):
+    """BUG 1: aderência deixa de ser 0% quando há competências em comum e deixa
+    de ser 100% quando falta tecnologia numa linha multi-tech. Determinístico."""
+
+    def test_aderencia_parcial(self):
+        m = _match(_CV_ESTUDANTE, _VAGA_FRONT_PARCIAL)
+        self.assertTrue(0.0 < m.score < 1.0)      # nunca mais 0% com overlap
+        self.assertEqual(m.score, 0.6)            # 3 de 5 techs, ponderado
+        self.assertIn("react", m.tecnologias_ausentes)
+        self.assertIn("html", m.tecnologias_comprovadas)
+
+    def test_aderencia_alta(self):
+        m = _match(_CV_ESTUDANTE, _VAGA_FRONT_ALTA)
+        self.assertEqual(m.score, 1.0)
+        self.assertEqual(m.tecnologias_ausentes, ())
+
+    def test_nenhuma_aderencia(self):
+        m = _match(_CV_ESTUDANTE, _VAGA_INCOMPATIVEL)
+        self.assertEqual(m.score, 0.0)
+        self.assertEqual(m.tecnologias_comprovadas, ())
+
+    def test_multitech_em_uma_linha_nao_superconta(self):
+        # Regressão: HTML,CSS,JS,React,Git numa linha só dava 100% mesmo sem React.
+        m = _match(_CV_ESTUDANTE, _VAGA_MULTITECH_LINHA)
+        self.assertLess(m.score, 1.0)
+        self.assertEqual(m.score, 0.6)
+        self.assertIn("react", m.tecnologias_ausentes)
+
+    def test_prosa_com_overlap_nao_zera(self):
+        # Regressão: requisitos em prosa + stack davam 0% apesar do overlap.
+        m = _match(_CV_ESTUDANTE, _VAGA_PROSA)
+        self.assertGreater(m.score, 0.0)
+        self.assertTrue(m.tecnologias_comprovadas)
+
+    def test_score_sempre_no_intervalo(self):
+        for vaga in (_VAGA_FRONT_PARCIAL, _VAGA_FRONT_ALTA, _VAGA_INCOMPATIVEL,
+                     _VAGA_MULTITECH_LINHA, _VAGA_PROSA):
+            self.assertTrue(0.0 <= _match(_CV_ESTUDANTE, vaga).score <= 1.0)
+
+    def test_com_experiencia_continua_valido(self):
+        # currículo com experiência (fixture antiga) segue com score coerente.
+        m = _match(_CV_MD, _VAGA_TXT)
+        self.assertTrue(0.0 < m.score <= 1.0)
+        self.assertIn("python", m.tecnologias_comprovadas)
+
+
+class TestSprint531AntiAlucinacao(unittest.TestCase):
+    """BUG 2: bloqueio determinístico de inferências profissionais inventadas."""
+
+    def _est(self):
+        return _facts_md(_CV_ESTUDANTE)
+
+    def test_estudante_sem_experiencia_profissional(self):
+        from core.factual_validation import _tem_experiencia_profissional
+        self.assertFalse(_tem_experiencia_profissional(self._est()))
+        self.assertEqual(len(self._est().experiencias), 0)
+
+    def test_com_experiencia_detectada(self):
+        from core.factual_validation import _tem_experiencia_profissional
+        self.assertTrue(_tem_experiencia_profissional(_facts_md(_CV_MD)))
+
+    def test_bloqueia_cargo_inventado(self):
+        from core.factual_validation import validar_cargos_texto
+        v = validar_cargos_texto("Como desenvolvedor entreguei sistemas.", self._est())
+        self.assertEqual(v[0].tipo, "cargo_inventado")
+
+    def test_bloqueia_experiencia_inventada(self):
+        from core.factual_validation import validar_experiencia_texto
+        v = validar_experiencia_texto("Realizei manutenção de sistemas.", self._est())
+        self.assertEqual(v[0].tipo, "experiencia_inventada")
+
+    def test_bloqueia_empresa_inventada(self):
+        from core.factual_validation import validar_entidades_texto
+        v = validar_entidades_texto("Trabalhei na empresa Google.", self._est())
+        self.assertIn("empresa_inventada", {x.tipo for x in v})
+
+    def test_exemplo_exato_do_relatorio_bloqueado(self):
+        from core.factual_validation import validar_resumo_contra_fatos
+        halluc = "Como desenvolvedor realizei criação e manutenção de sistemas."
+        rep = validar_resumo_contra_fatos(halluc, self._est())
+        self.assertFalse(rep.ok)
+        tipos = {v.tipo for v in rep.violacoes}
+        self.assertIn("cargo_inventado", tipos)
+        self.assertIn("experiencia_inventada", tipos)
+
+    def test_com_experiencia_permite_verbos_reais(self):
+        from core.factual_validation import validar_experiencia_texto
+        self.assertEqual(validar_experiencia_texto("Desenvolvi APIs em Django.",
+                                                   _facts_md(_CV_MD)), [])
+
+    def test_cargo_suportado_pela_fonte_nao_flag(self):
+        from core.factual_validation import validar_cargos_texto
+        self.assertEqual(validar_cargos_texto("Desenvolvedor backend focado em Python.",
+                                              _facts_md(_CV_MD)), [])
+
+    def test_resumo_estudante_cai_para_fonte_honesta(self):
+        from core.resume_builder import montar_resume
+
+        def gerar_mal(prompt, tag):
+            if tag == "resumo":
+                return "Como desenvolvedor sênior atuei em grandes projetos."
+            return None
+        r = montar_resume(self._est(), None, None, gerar=gerar_mal)
+        low = r.resumo_profissional.lower()
+        self.assertNotIn("desenvolvedor", low)
+        self.assertNotIn("atuei", low)
+
+    def test_resumo_sintetico_estudante_declara_em_formacao(self):
+        from core.resume_builder import _resumo_sintetico
+        f = _facts_md(_CV_ESTUDANTE.replace("Procuro minha primeira oportunidade.", ""))
+        texto = _resumo_sintetico(f, list(f.competencias)).lower()
+        self.assertIn("formação", texto)
+        self.assertNotIn("experiência prática", texto)
+
+    def test_validacao_adicional_aceita_texto_honesto(self):
+        from core.factual_validation import validar_resumo_contra_fatos
+        honesto = "Perfil em formação com base em HTML, CSS e JavaScript."
+        self.assertTrue(validar_resumo_contra_fatos(honesto, self._est()).ok)
+
+
+class TestSprint531Integracao(unittest.TestCase):
+    """Pipeline ponta-a-ponta com currículo de estudante e IA honesta."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.cv = str(self.base / "cv_est.md")
+        _write(self.cv, _CV_ESTUDANTE)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_pacote_estudante_valido_e_honesto(self):
+        mapa = {
+            "REESCREVA_RESUMO": "Perfil em formação com foco em HTML, CSS e JavaScript.",
+            "REESCREVA_BULLETS": "- Estudo prático de front-end.",
+            "MENSAGEM_APRESENTACAO": ("Olá, busco minha primeira oportunidade e trago "
+                                      "HTML, CSS e JavaScript. Tenho grande interesse na vaga."),
+            "PERGUNTAS_ENTREVISTA": "1) O que é HTML semântico?\n2) Como usa Git?\n3) Fale de um projeto.",
+        }
+        sol = Solicitacao("descoberta e analise de vagas", {}, "job_hunter", [], "baixo", False)
+        pedido = f"prepare candidatura para a vaga: {_VAGA_FRONT_PARCIAL} com meu curriculo {self.cv}"
+        r = _mk_assistente(_FakeOllamaMulti(mapa)).preparar(sol, pedido)
+        self.assertEqual(r.status, "sucesso")
+        res = r.resultado
+        self.assertTrue(res["validacao"]["ok"])
+        low = res["curriculo_adaptado"].lower()
+        self.assertNotIn("desenvolvedor", low)   # não inventou cargo
+        self.assertNotIn("realizei", low)        # não inventou atuação
+
+
+# ===========================================================================
+# Sprint 5.3.1 — correção do bug de homologação: fluxo após reprovação factual.
+# A geração inválida (IA inventando cargo) deve ser DESCARTADA e substituída
+# por fallback determinístico fact-only; o pacote é entregue e o pipeline não é
+# encerrado. A validação factual continua obrigatória e não é afrouxada.
+# ===========================================================================
+_CV_MASTER = """# RESUME_MASTER — Matheus
+
+## Contato
+Nome: Matheus Souza
+Email: matheus@example.com
+GitHub: https://github.com/theus
+
+## Resumo
+Procuro minha primeira oportunidade na área de tecnologia.
+
+## Competências
+- HTML (avançado)
+- CSS (avançado)
+- JavaScript (básico)
+- Python (básico)
+- MySQL (intermediário)
+- Git (básico)
+
+## Experiência
+- MasterCam — Auxiliar Administrativo (2025)
+  - Rotinas administrativas e organização de documentos.
+  - Atendimento a clientes e suporte à equipe.
+
+## Formação
+- Análise e Desenvolvimento de Sistemas — Cruzeiro do Sul (2025-2027)
+- Técnico em Informática — ETEC (2022-2024)
+
+## Projetos
+- AUTOS — plataforma educacional web em Node.js e MySQL. https://github.com/theus/autos
+- TechBridge — projeto front-end. https://github.com/theus/techbridge
+
+## Cursos e Certificações
+- Google AI Professional Certificate — Google
+"""
+
+_VAGA_MAGALU = ("Vaga: Desenvolvedor Front-end Júnior Magalu\n"
+                "Requisitos:\n- HTML\n- CSS\n- JavaScript\n- React\n- Git\n")
+_VAGA_ESTAGIO = ("Vaga: Estágio Desenvolvimento Web\n"
+                 "Requisitos:\n- HTML\n- CSS\n- JavaScript\n- Lógica de programação\n")
+
+
+class _FakeOllamaAlucina:
+    """Modelo local 'criativo': tenta transformar o candidato em desenvolvedor em
+    TODAS as etapas de redação. Toda tentativa deve ser barrada e descartada."""
+
+    def __init__(self):
+        self.num_predict = None
+
+    def generate(self, prompt):
+        if "REESCREVA_RESUMO" in prompt:
+            return "Como desenvolvedor front-end, atuei criando e mantendo sistemas web."
+        if "REESCREVA_BULLETS" in prompt:
+            return "- Desenvolvi interfaces como desenvolvedor front-end sênior."
+        if "MENSAGEM_APRESENTACAO" in prompt:
+            return "Olá, sou desenvolvedor front-end e busco a vaga."
+        if "PERGUNTAS_ENTREVISTA" in prompt:
+            return "1) O que é HTML semântico?\n2) Como versiona com Git?\n3) Fale de um projeto."
+        return "texto"
+
+
+class TestSprint531FallbackHomologacao(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts
+        return extrair_facts(_CV_MASTER, None)
+
+    def _executar(self, vaga):
+        from core.application_pipeline import ApplicationPipeline
+        pipe = ApplicationPipeline(_FakeOllamaAlucina())
+        return pipe.executar(_CV_MASTER, vaga, ["md:RESUME_MASTER.md"]).to_resultado()
+
+    def test_pipeline_nao_encerra_e_entrega_pacote(self):
+        # Antes: PipelineErro (cargo_inventado). Agora: entrega pacote válido.
+        for vaga in (_VAGA_MAGALU, _VAGA_ESTAGIO):
+            res = self._executar(vaga)
+            self.assertEqual(res["tipo"], "candidatura_assistida")
+            self.assertTrue(res["validacao"]["ok"])
+            self.assertTrue(res["curriculo_adaptado"])
+            self.assertTrue(res["mensagem_apresentacao"])
+            self.assertTrue(res["perguntas_entrevista"])
+            self.assertTrue(res["recomendacoes"])
+
+    def test_pacote_entregue_sem_alucinacao(self):
+        res = self._executar(_VAGA_MAGALU)
+        texto = (res["curriculo_adaptado"] + " " + res["mensagem_apresentacao"]).lower()
+        self.assertNotIn("desenvolvedor", texto)   # cargo inventado não vaza
+        self.assertNotIn("realizei", texto)        # experiência inventada não vaza
+        self.assertNotIn("atuei", texto)
+        self.assertNotIn("sênior", texto)          # senioridade inventada não vaza
+
+    def test_resumo_cai_para_fonte_deterministica(self):
+        # a geração de resumo é inválida -> mantém o resumo-fonte honesto.
+        res = self._executar(_VAGA_MAGALU)
+        self.assertIn("Procuro minha primeira oportunidade",
+                      res["curriculo_adaptado"])
+
+    def test_mensagem_deterministica_nao_injeta_cargo_da_vaga(self):
+        from core.application_pipeline import _mensagem_deterministica
+        from core.factual_validation import validar_resumo_contra_fatos
+        msg = _mensagem_deterministica("Matheus", ["HTML", "CSS"], "Desenvolvedor Front-end")
+        self.assertNotIn("desenvolvedor", msg.lower())
+        # e o fallback passa na validação factual contra os fatos do candidato
+        self.assertTrue(validar_resumo_contra_fatos(msg, self._facts()).ok)
+
+    def test_validacao_continua_barrando_invencao(self):
+        # A validação NÃO foi afrouxada: profissão ausente do inventário é barrada.
+        from core.factual_validation import validar_cargos_texto
+        v = validar_cargos_texto("Atuou como gerente de projetos.", self._facts())
+        self.assertEqual(v[0].tipo, "cargo_inventado")
+
+    def test_profissao_real_do_inventario_nao_e_falso_positivo(self):
+        # Fix A: profissão citada num campo real do inventário não é "inventada".
+        from core.candidate_facts import extrair_facts
+        from core.factual_validation import validar_cargos_texto
+        cv = _CV_MASTER.replace(
+            "projeto front-end.",
+            "projeto onde atuei como desenvolvedor front-end.")
+        f = extrair_facts(cv, None)
+        self.assertEqual(validar_cargos_texto("Trabalho como desenvolvedor.", f), [])
+
+
+# ===========================================================================
+# Sprint 5.3.2 — Normalização determinística de currículo em TEXTO PURO (PDF).
+# Fixture fiel ao texto extraído do PDF real (Curriculo_Matheus_Silva.pdf):
+# cabeçalhos sem Markdown, bullets Unicode "•", marcadores [Página N], linhas
+# quebradas pelo PDF e ausência de experiência profissional.
+# ===========================================================================
+_CV_PDF_TXT = (
+    "[Página 1]\n"
+    "Matheus Silva\n"
+    "São Paulo, SP\n"
+    "Telefone: (11) 99999-9999\n"
+    "E-mail: candidato@example.com\n"
+    "Objetivo\n"
+    "Estágio em Tecnologia da Informação, Desenvolvimento Front-End, Suporte Técnico,\n"
+    "Produto ou Operações.\n"
+    "Resumo Profissional\n"
+    "Estudante de Gestão da Tecnologia da Informação, com formação técnica em Análise e\n"
+    "Desenvolvimento de Sistemas pela ETEC. Possuo conhecimentos em desenvolvimento\n"
+    "web, suporte técnico, lógica de programação, sistemas operacionais e pacote Office.\n"
+    "Busco minha primeira oportunidade profissional na área de tecnologia.\n"
+    "Formação Acadêmica\n"
+    "• Gestão da Tecnologia da Informação (graduação em andamento).\n"
+    "• Técnico em Análise e Desenvolvimento de Sistemas (ETEC).\n"
+    "Competências Técnicas\n"
+    "• HTML5, CSS3, JavaScript (básico), Python (básico).\n"
+    "• Windows, Linux, suporte N1, instalação/configuração de softwares, atendimento ao\n"
+    "usuário, noções de redes.\n"
+    "• Microsoft Office, Google Workspace, Git (básico) e GitHub.\n"
+    "Conhecimentos\n"
+    "Desenvolvimento de interfaces responsivas, estruturação de páginas web,\n"
+    "versionamento de código, lógica de programação, documentação, testes básicos de\n"
+    "software, registro de bugs, comunicação com usuários e trabalho em equipe.\n"
+    "Idiomas\n"
+    "Inglês intermediário (curso concluído no CNA).\n"
+    "Competências Comportamentais\n"
+    "\n"
+    "[Página 2]\n"
+    "Aprendizado rápido, organização, comunicação, trabalho em equipe, proatividade,\n"
+    "responsabilidade, pensamento analítico, resolução de problemas e adaptabilidade.\n"
+    "Projetos Acadêmicos\n"
+    "Desenvolvimento de páginas utilizando HTML e CSS durante o curso técnico em ADS,\n"
+    "além de exercícios e pequenos projetos em Python voltados à lógica de programação.\n"
+    "Diferenciais\n"
+    "Formação técnica em ADS, graduação em Gestão de TI, interesse em Front-End e\n"
+    "Suporte Técnico, base em programação e infraestrutura, inglês intermediário.\n"
+)
+
+
+class TestSprint532NormalizacaoPDF(unittest.TestCase):
+    """Currículo em texto puro (PDF) passa a ser entendido pelo CandidateFacts."""
+
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_PDF_TXT)
+
+    def _nomes_comp(self):
+        return [c.nome for c in self._facts().competencias]
+
+    def test_normalizador_reconhece_cabecalho_plano_e_bullets(self):
+        from core.candidate_facts import normalizar_texto_curriculo
+        norm = normalizar_texto_curriculo(_CV_PDF_TXT)
+        self.assertIn("## Formação Acadêmica", norm)
+        self.assertIn("## Competências Técnicas", norm)
+        self.assertNotIn("[Página 1]", norm)      # marcador removido
+        self.assertNotIn("•", norm)          # bullet unicode convertido
+        self.assertIn("- Gestão da Tecnologia", norm)
+        self.assertIn("Nome: Matheus Silva", norm)
+
+    def test_inventario_deixa_de_ser_vazio(self):
+        from core.candidate_facts import validar_inventario
+        rep = validar_inventario(self._facts(), _CV_PDF_TXT)
+        self.assertTrue(rep.ok)
+        self.assertNotIn("inventario_vazio", {v.tipo for v in rep.violacoes})
+
+    def test_contato_nome_telefone_email(self):
+        c = self._facts().contato
+        self.assertEqual(c.get("nome"), "Matheus Silva")
+        self.assertEqual(c.get("telefone"), "(11) 99999-9999")
+        self.assertEqual(c.get("email"), "candidato@example.com")
+
+    def test_resumo_extraido(self):
+        self.assertIn("primeira oportunidade", self._facts().resumo_oficial.lower())
+
+    def test_formacao_academica(self):
+        cursos = " ".join(f.curso for f in self._facts().formacao)
+        self.assertEqual(len(self._facts().formacao), 2)
+        self.assertIn("Gestão da Tecnologia da Informação", cursos)
+        self.assertIn("ETEC", cursos)
+
+    def test_competencias_tecnicas_e_bullets_unicode(self):
+        nomes = self._nomes_comp()
+        self.assertIn("HTML5", nomes)
+        self.assertIn("CSS3", nomes)
+        # linha quebrada pelo PDF foi rejuntada (não virou "atendimento ao" + "usuário")
+        self.assertIn("atendimento ao usuário", nomes)
+        self.assertNotIn("atendimento ao", nomes)
+
+    def test_conhecimentos_viram_competencias(self):
+        nomes = self._nomes_comp()
+        self.assertIn("versionamento de código", nomes)
+        self.assertIn("testes básicos de software", nomes)
+
+    def test_tecnologias_detectadas(self):
+        tec = self._facts().tecnologias
+        for t in ("html", "css", "javascript", "python", "git"):
+            self.assertIn(t, tec)
+
+    def test_projetos_academicos(self):
+        projs = self._facts().projetos
+        self.assertEqual(len(projs), 1)
+        self.assertIn("HTML e CSS", projs[0].nome)
+
+    def test_idiomas(self):
+        idiomas = " ".join(self._facts().idiomas)
+        self.assertIn("Inglês", idiomas)
+
+    def test_sem_experiencia_profissional(self):
+        from core.factual_validation import _tem_experiencia_profissional
+        f = self._facts()
+        self.assertEqual(len(f.experiencias), 0)          # projetos não viram experiência
+        self.assertFalse(_tem_experiencia_profissional(f))
+
+    def test_secoes_de_borda_nao_viram_fatos(self):
+        # "Competências Comportamentais" e "Diferenciais" delimitam, mas seu
+        # conteúdo não é transformado em competência.
+        nomes = " | ".join(self._nomes_comp()).lower()
+        self.assertNotIn("adaptabilidade", nomes)
+        self.assertNotIn("infraestrutura", nomes)
+
+    def test_fallback_ia_nao_usado_quando_det_ok(self):
+        from core.candidate_facts import extrair_facts
+
+        class _OllamaProibido:
+            num_predict = None
+            def generate(self, prompt):
+                raise AssertionError("fallback IA não deveria ser chamado")
+
+        f = extrair_facts(_CV_PDF_TXT, _OllamaProibido())   # não deve chamar a IA
+        self.assertTrue(f.competencias and f.formacao)
+
+
+# ===========================================================================
+# Sprint 5.3.2 (parser) — extração de requisitos em VAGAS LONGAS.
+# Bug de homologação: vaga real longa (Magalu) → aderência 0/baixa porque a
+# introdução da empresa e os benefícios eram jogados nos baldes pontuados
+# (obrigatorios/desejaveis) como "requisitos" não-atendidos, diluindo o score.
+# Correção só em job_requirements.py: intro (antes do 1º cabeçalho) e seções de
+# benefícios/cultura/processo passam a ser ignoradas na pontuação.
+# ===========================================================================
+_VAGA_MAGALU_LONGA = (
+    "Pessoa Desenvolvedora Front-End Júnior\n\n"
+    "A Magalu é um dos maiores ecossistemas de varejo do Brasil. Acreditamos que\n"
+    "ninguém sozinho é tão bom quanto todos nós juntos. Valorizamos a diversidade\n"
+    "e construímos um time plural, com respeito às diferenças.\n"
+    "Buscamos pessoas curiosas, colaborativas e que gostem de resolver problemas.\n\n"
+    "Responsabilidades e atribuições\n\n"
+    "Desenvolver e manter interfaces web responsivas e acessíveis;\n"
+    "Colaborar com times de produto, design e back-end;\n"
+    "Escrever código limpo, testável e versionado;\n"
+    "Participar de code reviews e cerimônias ágeis;\n\n"
+    "Requisitos e qualificações\n\n"
+    "Conhecimento em HTML, CSS e JavaScript;\n"
+    "Noções de versionamento de código com Git;\n"
+    "Lógica de programação;\n"
+    "Vontade de aprender e trabalhar em equipe;\n\n"
+    "Informações adicionais\n\n"
+    "Modelo de trabalho híbrido em São Paulo. Oferecemos vale-refeição, plano de\n"
+    "saúde e odontológico, seguro de vida, Gympass e descontos exclusivos.\n"
+    "Nosso processo seletivo tem etapas com RH e com o time técnico.\n"
+    "#VempraMagalu Venha ser um Luizer e transforme o futuro do varejo.\n"
+)
+
+
+class TestSprint532ParserVagaLonga(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_PDF_TXT)     # candidato front-end (PDF)
+
+    def _match(self, vaga):
+        from core.job_requirements import extrair_requisitos
+        from core.match_analysis import comparar
+        return comparar(self._facts(), extrair_requisitos(vaga))
+
+    def _req(self, vaga):
+        from core.job_requirements import extrair_requisitos
+        return extrair_requisitos(vaga)
+
+    def test_intro_e_beneficios_nao_viram_requisito(self):
+        req = self._req(_VAGA_MAGALU_LONGA)
+        alvo = " | ".join(r.texto.lower() for r in req.obrigatorios + req.desejaveis)
+        for lixo in ("magalu", "oferecemos", "vale-refeição", "diversidade",
+                     "processo seletivo", "luizer", "gympass"):
+            self.assertNotIn(lixo, alvo)
+        self.assertLessEqual(len(req.obrigatorios), 6)   # só os requisitos reais
+
+    def test_requisitos_reais_capturados(self):
+        req = self._req(_VAGA_MAGALU_LONGA)
+        alvo = " | ".join(r.texto for r in req.obrigatorios)
+        self.assertIn("HTML", alvo)
+        self.assertIn("Git", alvo)
+
+    def test_responsabilidades_capturadas(self):
+        req = self._req(_VAGA_MAGALU_LONGA)
+        self.assertGreaterEqual(len(req.responsabilidades), 3)
+
+    def test_score_vaga_longa_saudavel(self):
+        # Antes da correção o score era diluído (~0.24). Agora reflete a aderência real.
+        m = self._match(_VAGA_MAGALU_LONGA)
+        self.assertGreater(m.score, 0.5)
+        for t in ("html", "css", "javascript", "git"):
+            self.assertIn(t, m.tecnologias_comprovadas)
+
+    def test_tecnologias_vaga_preservadas(self):
+        req = self._req(_VAGA_MAGALU_LONGA)
+        for t in ("html", "css", "javascript", "git"):
+            self.assertIn(t, req.tecnologias_vaga)
+
+    def test_vaga_simples_continua_100(self):
+        m = self._match("Vaga: Front-end\nRequisitos:\n- HTML\n- CSS\n- JavaScript\n")
+        self.assertEqual(m.score, 1.0)
+
+    def test_vaga_incompativel_continua_0(self):
+        m = self._match("Vaga: Back-end\nRequisitos:\n- PHP\n- Laravel\n- Go\n")
+        self.assertEqual(m.score, 0.0)
+
+    def test_secao_ignorada_reconhecida(self):
+        from core.job_requirements import _classe_de_cabecalho
+        self.assertEqual(_classe_de_cabecalho("Informações adicionais"), "ignorar")
+        self.assertEqual(_classe_de_cabecalho("Benefícios"), "ignorar")
+        self.assertEqual(_classe_de_cabecalho("Sobre a empresa"), "ignorar")
+        self.assertEqual(_classe_de_cabecalho("Requisitos e qualificações"), "obrigatorios")
+
+
+# ===========================================================================
+# Sprint 5.3.3 — Integridade Factual Final (bloqueadores + truncamento).
+# ===========================================================================
+import json as _json533
+
+
+class _FakeOllamaJSON:
+    """Ollama de teste que devolve um JSON fixo (para o fallback IA-constrito)."""
+    num_predict = None
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def generate(self, prompt):
+        return _json533.dumps(self.payload)
+
+
+class TestSprint533Bloqueador1(unittest.TestCase):
+    """Fallback factual valida CADA campo contra a fonte."""
+
+    def _extrair(self, fonte, payload):
+        from core.candidate_facts import extrair_facts
+        return extrair_facts(fonte, _FakeOllamaJSON(payload))
+
+    def test_python_basico_nao_vira_avancado(self):
+        f = self._extrair("Python básico\nOrganizei relatórios.",
+                          {"competencias": [{"nome": "Python", "nivel": "avançado"}]})
+        py = [c for c in f.competencias if c.nome.lower() == "python"]
+        self.assertTrue(py)
+        self.assertEqual(py[0].nivel, "basico")            # nível da fonte, não da IA
+
+    def test_empresa_existente_nao_autoriza_cargo_inventado(self):
+        f = self._extrair("ACME\nOrganizei relatórios.",
+                          {"experiencias": [{"empresa": "ACME", "cargo": "Engenheiro",
+                                             "descricoes": ["Organizei relatórios."]}]})
+        e = f.experiencias[0]
+        self.assertEqual(e.empresa, "ACME")
+        self.assertEqual(e.cargo, "não informado")         # cargo não comprovado
+
+    def test_cargo_existente_nao_autoriza_empresa_inventada(self):
+        f = self._extrair("Analista de Suporte\nAtendi usuários.",
+                          {"experiencias": [{"empresa": "Google", "cargo": "Analista de Suporte",
+                                             "descricoes": ["Atendi usuários."]}]})
+        e = f.experiencias[0]
+        self.assertEqual(e.empresa, "não informado")       # empresa não comprovada
+        self.assertIn("Analista", e.cargo)
+
+    def test_datas_inventadas_rejeitadas(self):
+        f = self._extrair("ACME\nOrganizei relatórios.",
+                          {"experiencias": [{"empresa": "ACME", "inicio": "2050",
+                                             "descricoes": ["Organizei relatórios."]}]})
+        self.assertNotIn("2050", f.datas)
+        self.assertEqual(f.experiencias[0].inicio, "")
+
+    def test_descricoes_inventadas_rejeitadas(self):
+        f = self._extrair("ACME\nOrganizei relatórios.",
+                          {"experiencias": [{"empresa": "ACME",
+                                             "descricoes": ["Liderei uma equipe internacional.",
+                                                            "Organizei relatórios."]}]})
+        descr = list(f.experiencias[0].descricoes)
+        self.assertIn("Organizei relatórios.", descr)
+        self.assertNotIn("Liderei uma equipe internacional.", descr)
+
+
+class TestSprint533Bloqueador2(unittest.TestCase):
+    """Métricas/resultados inventados são rejeitados; comprovados são aceitos."""
+
+    def _facts(self, desc):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(f"## Experiência\n- ACME — Analista (2021)\n  - {desc}")
+
+    def test_percentual_inventado_rejeitado(self):
+        from core.factual_validation import validar_resultados_texto
+        f = self._facts("Atendi usuários e organizei planilhas.")
+        v = validar_resultados_texto("Aumentei a produtividade em 50%.", f)
+        self.assertTrue(any(x.tipo == "resultado_inventado" for x in v))
+
+    def test_metrica_comprovada_aceita(self):
+        from core.factual_validation import validar_resultados_texto
+        f = self._facts("Aumentei a produtividade em 50%.")
+        self.assertEqual(validar_resultados_texto("Mantive a produtividade em 50%.", f), [])
+
+    def test_valor_monetario_inventado_rejeitado(self):
+        from core.factual_validation import validar_resultados_texto
+        f = self._facts("Atendi usuários.")
+        v = validar_resultados_texto("Economizei R$ 100.000 para a empresa.", f)
+        self.assertTrue(any(x.tipo == "resultado_inventado" for x in v))
+
+    def test_resultado_inventado_e_violacao_dura(self):
+        from core.factual_validation import validar_resumo_contra_fatos
+        f = self._facts("Atendi usuários.")
+        self.assertFalse(validar_resumo_contra_fatos("Reduzi o tempo operacional em 30%.", f).ok)
+
+    def test_texto_sem_metrica_nao_dispara(self):
+        from core.factual_validation import validar_resultados_texto
+        f = self._facts("Atendi usuários.")
+        self.assertEqual(validar_resultados_texto("Trabalhei em equipe e organizei tarefas.", f), [])
+
+
+class TestSprint533Bloqueador3(unittest.TestCase):
+    """Requisito multitecnologia gera unidades independentes e coerentes."""
+
+    def _match(self, cv_comp, vaga):
+        from core.candidate_facts import extrair_facts_markdown
+        from core.job_requirements import extrair_requisitos
+        from core.match_analysis import comparar
+        return comparar(extrair_facts_markdown(cv_comp), extrair_requisitos(vaga))
+
+    def test_multitech_uma_aderencia_dois_gaps_duas_ausentes(self):
+        m = self._match("## Competências\n- TypeScript",
+                        "Vaga: Front\nRequisitos:\n- TypeScript, React e Next.js\n")
+        aderentes = [a.tecnologia for a in m.aderencias]
+        gaps_aus = [g.tecnologia for g in m.gaps if not g.presente_no_candidato]
+        self.assertEqual(aderentes, ["typescript"])
+        self.assertEqual(set(gaps_aus), {"react", "next.js"})
+        self.assertEqual(len(gaps_aus), 2)
+        self.assertEqual(set(m.tecnologias_ausentes), {"react", "next.js"})
+        self.assertIn("typescript", m.tecnologias_comprovadas)
+
+    def test_recomendacao_reconhece_lacunas_obrigatorias(self):
+        from core.application_pipeline import _recomendacoes
+        m = self._match("## Competências\n- TypeScript",
+                        "Vaga: Front\nRequisitos:\n- TypeScript, React e Next.js\n")
+        recs = " | ".join(_recomendacoes(m)).lower()
+        self.assertIn("react", recs)
+        self.assertIn("next.js", recs)
+        self.assertNotIn("bem aderente", recs)
+
+    def test_vaga_incompativel_nao_recebe_bem_aderente(self):
+        from core.application_pipeline import _recomendacoes
+        m = self._match("## Competências\n- HTML\n- CSS",
+                        "Vaga: Back\nRequisitos:\n- PHP\n- Laravel\n- Go\n")
+        recs = " | ".join(_recomendacoes(m)).lower()
+        self.assertNotIn("bem aderente", recs)
+
+    def test_coerencia_score_gaps_ausentes(self):
+        m = self._match("## Competências\n- TypeScript",
+                        "Vaga: Front\nRequisitos:\n- TypeScript, React e Next.js\n")
+        # score reflete 1 de 3 tecnologias; gaps e ausentes concordam
+        self.assertTrue(0.0 < m.score < 1.0)
+        ausentes_gap = {g.tecnologia for g in m.gaps if not g.presente_no_candidato}
+        self.assertEqual(ausentes_gap, set(m.tecnologias_ausentes))
+
+
+class TestSprint533Truncamento(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _app(self):
+        from core.assisted_application import AssistedApplication
+        from core.document_reader import DocumentReader
+        return AssistedApplication(ollama=_FakeOllamaMulti(_MAPA_OK),
+                                   doc_reader=DocumentReader(), research=None, working=None)
+
+    def _sol(self):
+        return Solicitacao("descoberta e analise de vagas", {}, "job_hunter", [], "baixo", False)
+
+    def test_truncamento_curriculo_informado(self):
+        cv = ("## Contato\nNome: Ana Souza\nEmail: ana@example.com\n\n## Resumo\nBusco oportunidade.\n\n"
+              "## Competências\n- Python\n- SQL\n\n## Experiência\n- ACME — Analista (2021)\n"
+              "  - Organizei relatórios.\n\n## Formação\n- ADS — ETEC (2023)\n\n"
+              "## Observações\n" + ("linha de preenchimento sem valor factual. " * 400))
+        cvp = self.d / "curriculo_ana.txt"; cvp.write_text(cv, encoding="utf-8")
+        r = self._app().preparar(self._sol(),
+                                 f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {cvp}")
+        self.assertEqual(r.status, "sucesso")
+        self.assertIn("conteudo_truncado", r.lacunas)
+        trunc = {t["fonte"]: t for t in r.resultado["truncamento"]}
+        self.assertIn("curriculo", trunc)
+        self.assertEqual(trunc["curriculo"]["limite_aplicado"], 8000)
+        self.assertGreater(trunc["curriculo"]["tamanho_original"], 8000)
+
+    def test_truncamento_vaga_informado(self):
+        cv = ("## Contato\nNome: Ana\nEmail: ana@example.com\n\n## Competências\n- Python\n- SQL\n\n"
+              "## Experiência\n- ACME — Analista (2021)\n  - Organizei relatórios.\n\n"
+              "## Formação\n- ADS — ETEC (2023)\n")
+        cvp = self.d / "curriculo_ana.txt"; cvp.write_text(cv, encoding="utf-8")
+        vaga = ("Vaga: Analista\nRequisitos:\n- Python\n- SQL\n\n"
+                + ("Sobre a empresa: cultura incrível e diversa. " * 120))
+        vp = self.d / "vaga.txt"; vp.write_text(vaga, encoding="utf-8")
+        r = self._app().preparar(self._sol(),
+                                 f"prepare candidatura para a vaga descrita em {vp} com meu curriculo {cvp}")
+        self.assertEqual(r.status, "sucesso")
+        trunc = {t["fonte"]: t for t in r.resultado["truncamento"]}
+        self.assertIn("vaga", trunc)
+        self.assertEqual(trunc["vaga"]["limite_aplicado"], 3000)
+        self.assertGreater(trunc["vaga"]["tamanho_original"], 3000)
+
+    def test_truncamento_secao_essencial_gera_erro(self):
+        cv = ("## Observações\n" + ("preenchimento inicial sem valor factual. " * 320)
+              + "\n## Competências\n- Python\n\n## Formação\n- ADS — ETEC (2023)\n")
+        cvp = self.d / "curriculo_bad.txt"; cvp.write_text(cv, encoding="utf-8")
+        r = self._app().preparar(self._sol(),
+                                 f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {cvp}")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("curriculo_truncado_secao_essencial", r.lacunas)

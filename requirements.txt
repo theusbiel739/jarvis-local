@@ -1,0 +1,6 @@
+# Dependências do Jarvis Local (core/).
+# Instalar com:  pip install -r requirements.txt
+#
+# Único requisito externo do projeto: leitura de PDF.
+# (DOCX/TXT/MD e a busca web usam apenas a biblioteca padrão do Python.)
+pypdf>=3.17
