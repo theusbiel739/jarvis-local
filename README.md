@@ -127,13 +127,34 @@ curl -s -X POST http://127.0.0.1:8765/process \
 
 Erros de contrato (JSON inválido, `texto` ausente, corpo acima do limite) retornam um erro estruturado e nunca expõem stack trace. O runtime não abre porta em rede pública, não usa HTTPS e não possui autenticação nesta fase — é destinado a uso estritamente local.
 
+### Persistência operacional (SQLite)
+
+O runtime persiste automaticamente o estado operacional em um banco SQLite local (somente `sqlite3` da biblioteca padrão), para que solicitações, respostas, histórico operacional e aprovações pendentes sobrevivam a um reinício. Documentos, PDFs, CandidateFacts completos, prompts e credenciais **não** são persistidos.
+
+Caminho do banco: `data/jarvis_operational.db` por padrão, sobrescrito por `JARVIS_DB_PATH` ou pela opção `--db`:
+
+```bash
+JARVIS_DB_PATH=/caminho/local/jarvis.db python3 -m core.runtime
+python3 -m core.runtime --db /caminho/local/jarvis.db
+```
+
+O arquivo do banco (e seus auxiliares WAL/SHM) está no `.gitignore` e nunca deve ser versionado.
+
+Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
+
+- `GET /executions` — lista resumida das execuções persistidas;
+- `GET /executions/{request_id}` — execução completa (solicitação + resposta);
+- `GET /history` — eventos operacionais persistidos.
+
+A persistência foi homologada manualmente com dois reinícios do Runtime, incluindo restauração e recusa de uma aprovação pendente. Se houver mais de uma aprovação pendente, o runtime restaura de forma determinística a **mais recente**. Falhas do banco retornam erro estruturado (`persistencia_falhou`) sem gravação parcial e sem expor stack trace.
+
 ## Testes
 
 ```bash
 python3 -m unittest discover -s core/tests -v
 ```
 
-A suíte cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local e cenários de falha.
+A suíte contém 332 testes e cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local, persistência e cenários de falha.
 
 ## Estrutura
 

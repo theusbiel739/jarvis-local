@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -69,7 +70,10 @@ def main() -> int:
     assert set(contrato) >= {"texto", "origem"}, contrato
 
     parsed = urlparse(url)
-    servidor = criar_servidor(parsed.hostname, parsed.port or 80)
+    # Banco temporário para o smoke ser determinístico (não toca o banco real).
+    _tmp = tempfile.TemporaryDirectory()
+    _db = os.path.join(_tmp.name, "smoke.db")
+    servidor = criar_servidor(parsed.hostname, parsed.port or 80, db_path=_db)
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
     print(f"[smoke] runtime local em {url} | contrato do workflow: {contrato}")
 
@@ -100,6 +104,8 @@ def main() -> int:
     finally:
         servidor.shutdown()
         servidor.server_close()
+        servidor.jarvis_store.fechar()
+        _tmp.cleanup()
 
     print("\n[smoke] RESULTADO:", "OK" if ok else "FALHOU")
     return 0 if ok else 1

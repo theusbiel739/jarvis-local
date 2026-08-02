@@ -2,6 +2,52 @@
 
 Registro das mudanças relevantes do Core. Datas no formato AAAA-MM-DD.
 
+## Sprint 6.3 — Persistência operacional local (SQLite)
+
+Status: **concluída e homologada em 2026-08-02**.
+
+### Adicionado
+
+- `core/persistence.py` — camada isolada `PersistenceStore` sobre `sqlite3`
+  (biblioteca padrão, sem ORM). Só ela conhece SQL; Core, Runtime, Approval Gate,
+  Working Memory, Operational History e especialistas não dependem de SQLite.
+- Persistência automática no Runtime a cada `POST /process`: execução
+  (request/response), eventos do Operational History e estado da aprovação —
+  gravados em uma única transação (all-or-nothing).
+- Restauração após reinício: ao subir, o Runtime restaura a aprovação pendente
+  mais recente para o Approval Gate (via APIs públicas), permitindo que a próxima
+  mensagem `sim`/`não` resolva a pendência.
+- Endpoints de consulta locais (`127.0.0.1`): `GET /executions`,
+  `GET /executions/{request_id}`, `GET /history`.
+- Caminho do banco `data/jarvis_operational.db`, sobrescritível por
+  `JARVIS_DB_PATH` ou `--db`. `.gitignore` atualizado para `*.db`, `*.sqlite3`,
+  auxiliares WAL/SHM e o diretório `data/`.
+- 29 testes (store, runtime, reinício, concorrência de leitura, corrupção,
+  atomicidade, `.gitignore`). Suíte total: 332 testes verdes.
+
+### Esquema
+
+- `executions(request_id PK, solicitacao_id, origem, texto, metadados_json,
+  status, solicitacao_json, resposta_json, criado_em, atualizado_em)`;
+- `operational_events(id PK, request_id, solicitacao_id, modulo, evento, detalhe,
+  criado_em)`;
+- `approvals(solicitacao_id PK, request_id, status, solicitacao_json, motivos_json,
+  decisao, criado_em, atualizado_em)`; `schema_info(versao)` = 1.
+
+### Não persistido (por decisão de privacidade)
+
+- Documentos/PDFs/DOCX, CandidateFacts completos, prompts do Ollama, credenciais,
+  segredos, tokens, binários e cache de modelos.
+
+### Compatibilidade
+
+- Contratos públicos, CLI, Runtime HTTP, workflow n8n e regras da Sprint 5
+  preservados. Falha de banco retorna `persistencia_falhou` sem gravação parcial.
+- Homologação manual concluída com dois reinícios do Runtime: execução recuperada,
+  aprovação pendente restaurada, decisão `não` persistida e pendência encerrada.
+- Limitação conhecida: se houver múltiplas aprovações pendentes, somente a mais
+  recente é restaurada. O banco permanece local e ignorado pelo Git.
+
 ## Sprints 6.1 e 6.2 — Runtime local e cliente n8n
 
 Status: **concluídas e homologadas em 2026-08-02**.

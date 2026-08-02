@@ -3164,7 +3164,9 @@ class _CoreQueExplode:
 class TestSprint61Runtime(unittest.TestCase):
     def setUp(self):
         from core.runtime import criar_servidor
-        self.srv = criar_servidor("127.0.0.1", 0)
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "rt61.db")   # banco temporário isolado
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=db)
         self.host, self.port = self.srv.server_address
         self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.th.start()
@@ -3172,6 +3174,8 @@ class TestSprint61Runtime(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown()
         self.srv.server_close()
+        self.srv.jarvis_store.fechar()
+        self._tmp.cleanup()
 
     def _call(self, method, path, body=None):
         c = _http_client.HTTPConnection(self.host, self.port, timeout=10)
@@ -3192,7 +3196,8 @@ class TestSprint61Runtime(unittest.TestCase):
     def test_01_health(self):
         code, body = self._call("GET", "/health")
         self.assertEqual(code, 200)
-        self.assertEqual(body, {"status": "ok", "service": "jarvis-local"})
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["service"], "jarvis-local")
 
     def test_02_process_valido(self):
         from core.runtime import RUNTIME_VERSION
@@ -3349,7 +3354,9 @@ class TestSprint62N8NIntegracao(unittest.TestCase):
 
     def setUp(self):
         from core.runtime import criar_servidor
-        self.srv = criar_servidor("127.0.0.1", 0)
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "rt62.db")
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=db)
         self.host, self.port = self.srv.server_address
         self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.th.start()
@@ -3360,6 +3367,8 @@ class TestSprint62N8NIntegracao(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown()
         self.srv.server_close()
+        self.srv.jarvis_store.fechar()
+        self._tmp.cleanup()
 
     def _post(self, payload):
         c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
@@ -3389,3 +3398,278 @@ class TestSprint62N8NIntegracao(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(env["status"], "pendente_aprovacao")
         self.assertTrue(env["resposta"]["proxima_acao_sugerida"])
+
+
+# ===========================================================================
+# Sprint 6.3 — Persistência Operacional Local com SQLite.
+# Bancos temporários e dados sintéticos (sem telefone/e-mail reais).
+# ===========================================================================
+import sqlite3 as _sqlite63
+from core.persistence import PersistenceStore as _Store63, PersistenceError as _PErr63
+
+_SOL_SINT = {"id": "sol-1", "intencao": "apoio a estudos", "contexto_autorizado": {},
+             "modulo": "study", "restricoes": [], "nivel_risco": "baixo",
+             "necessidade_aprovacao": False}
+_SOL_RISCO = {"id": "sol-risco-1", "intencao": "acao sensivel", "contexto_autorizado": {},
+              "modulo": "job_hunter", "restricoes": ["nao_executar_sem_aprovacao"],
+              "nivel_risco": "alto", "necessidade_aprovacao": True}
+
+
+class _StoreEventoQuebrado(_Store63):
+    """Store que falha ao inserir evento — para testar atomicidade (rollback)."""
+    def _insert_evento(self, conn, *a, **k):
+        raise _sqlite63.OperationalError("evento quebrado (teste)")
+
+
+class TestSprint63PersistenceStore(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "sub", "op.db")   # subdir inexistente
+        self.store = _Store63(self.db).inicializar()
+
+    def tearDown(self):
+        self.store.fechar()
+        self._tmp.cleanup()
+
+    def test_01_banco_criado_automaticamente(self):
+        self.assertTrue(_os62.path.exists(self.db))
+
+    def test_02_diretorio_criado_automaticamente(self):
+        self.assertTrue(_os62.path.isdir(_os62.path.dirname(self.db)))
+
+    def test_03_tabelas_criadas(self):
+        conn = _sqlite63.connect(self.db)
+        nomes = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        conn.close()
+        self.assertTrue({"executions", "operational_events", "approvals"} <= nomes)
+
+    def test_04_inicializar_idempotente(self):
+        self.store.inicializar()
+        self.store.inicializar()
+        self.assertTrue(self.store.health()["ok"])
+
+    def test_05_salvar_execucao(self):
+        self.store.salvar_execucao("req-1", "sol-1", "teste", "oi", {}, "sucesso",
+                                   _SOL_SINT, {"status": "sucesso"})
+        self.assertIsNotNone(self.store.buscar_execucao("req-1"))
+
+    def test_06_recuperar_execucao_por_request_id(self):
+        self.store.salvar_execucao("req-2", "sol-1", "teste", "oi", {}, "sucesso", _SOL_SINT, None)
+        self.assertEqual(self.store.buscar_execucao("req-2")["request_id"], "req-2")
+
+    def test_07_listar_execucoes(self):
+        for i in range(3):
+            self.store.salvar_execucao(f"req-{i}", "sol", "teste", "oi", {}, "sucesso", _SOL_SINT, None)
+        self.assertEqual(len(self.store.listar_execucoes()), 3)
+
+    def test_08_salvar_resposta_completa(self):
+        resp = {"status": "sucesso", "resultado": {"mensagem": "OK"}, "lacunas": []}
+        self.store.salvar_execucao("req-3", "sol-1", "teste", "oi", {}, "sucesso", _SOL_SINT, resp)
+        self.assertEqual(self.store.buscar_execucao("req-3")["resposta"], resp)
+
+    def test_09_persistir_origem_e_metadados(self):
+        self.store.salvar_execucao("req-4", "sol-1", "n8n", "oi", {"k": "v", "n": 2},
+                                   "sucesso", _SOL_SINT, None)
+        rec = self.store.buscar_execucao("req-4")
+        self.assertEqual(rec["origem"], "n8n")
+        self.assertEqual(rec["metadados"], {"k": "v", "n": 2})
+
+    def test_10_persistir_evento(self):
+        self.store.salvar_evento("req-5", "sol-1", "study", "ollama_chamada", "gerou resumo")
+        self.assertEqual(len(self.store.listar_eventos("req-5")), 1)
+
+    def test_11_listar_eventos_por_request(self):
+        self.store.salvar_evento("req-6", "sol-1", "study", "e1", "d1")
+        self.store.salvar_evento("req-6", "sol-1", "study", "e2", "d2")
+        self.store.salvar_evento("req-outro", "sol-2", "study", "e3", "d3")
+        self.assertEqual([e["evento"] for e in self.store.listar_eventos("req-6")], ["e1", "e2"])
+
+    def test_12_persistir_aprovacao_pendente(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, ["risco alto"])
+        self.assertIsNotNone(self.store.buscar_aprovacao_pendente())
+
+    def test_13_recuperar_aprovacao_pendente(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, ["risco alto"])
+        pend = self.store.buscar_aprovacao_pendente()
+        self.assertEqual(pend["solicitacao_id"], "sol-risco-1")
+        self.assertEqual(pend["status"], "pendente")
+
+    def test_14_resolver_aprovacao_sim(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, [])
+        self.assertTrue(self.store.resolver_aprovacao("sol-risco-1", "sim"))
+        self.assertEqual(self.store.listar_aprovacoes()[0]["status"], "aprovada")
+
+    def test_15_resolver_aprovacao_nao(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, [])
+        self.assertTrue(self.store.resolver_aprovacao("sol-risco-1", "nao"))
+        self.assertEqual(self.store.listar_aprovacoes()[0]["status"], "recusada")
+
+    def test_16_aprovacao_resolvida_nao_volta_pendente(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, [])
+        self.store.resolver_aprovacao("sol-risco-1", "nao")
+        self.assertIsNone(self.store.buscar_aprovacao_pendente())
+
+    def test_17_reinicio_execucao_preservada(self):
+        self.store.salvar_execucao("req-r", "sol-1", "teste", "oi", {}, "sucesso", _SOL_SINT, None)
+        self.store.fechar()
+        outro = _Store63(self.db).inicializar()          # simula reinício
+        self.assertIsNotNone(outro.buscar_execucao("req-r"))
+        outro.fechar()
+
+    def test_18_reinicio_historico_preservado(self):
+        self.store.salvar_evento("req-r", "sol-1", "study", "ollama_chamada", "x")
+        self.store.fechar()
+        outro = _Store63(self.db).inicializar()
+        self.assertEqual(len(outro.listar_eventos("req-r")), 1)
+        outro.fechar()
+
+    def test_19_reinicio_aprovacao_pendente_preservada(self):
+        self.store.salvar_aprovacao("sol-risco-1", "req-7", _SOL_RISCO, ["m"])
+        self.store.fechar()
+        outro = _Store63(self.db).inicializar()
+        self.assertEqual(outro.buscar_aprovacao_pendente()["solicitacao_id"], "sol-risco-1")
+        outro.fechar()
+
+    def test_23_banco_vazio_funciona(self):
+        self.assertEqual(self.store.listar_execucoes(), [])
+        self.assertIsNone(self.store.buscar_execucao("inexistente"))
+        self.assertIsNone(self.store.buscar_aprovacao_pendente())
+
+    def test_24_caminho_inexistente_funciona(self):
+        alvo = _os62.path.join(self._tmp.name, "a", "b", "c", "novo.db")
+        st = _Store63(alvo).inicializar()
+        st.salvar_execucao("req-x", "sol", "teste", "oi", {}, "sucesso", _SOL_SINT, None)
+        self.assertTrue(_os62.path.exists(alvo))
+        st.fechar()
+
+    def test_25_banco_corrompido_erro_controlado(self):
+        ruim = _os62.path.join(self._tmp.name, "corrompido.db")
+        with open(ruim, "w", encoding="utf-8") as fh:
+            fh.write("isto definitivamente nao e um banco sqlite " * 40)
+        with self.assertRaises(_PErr63):
+            _Store63(ruim).inicializar().listar_execucoes()
+
+    def test_26_concorrencia_basica_de_leitura(self):
+        for i in range(5):
+            self.store.salvar_execucao(f"req-{i}", "sol", "teste", "oi", {}, "sucesso", _SOL_SINT, None)
+        erros = []
+
+        def ler():
+            try:
+                for _ in range(20):
+                    self.store.listar_execucoes()
+            except Exception as e:   # noqa: BLE001
+                erros.append(e)
+
+        ts = [_threading.Thread(target=ler) for _ in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(erros, [])
+
+    def test_27_falha_de_persistencia_sem_gravacao_parcial(self):
+        quebrado = _StoreEventoQuebrado(self.db)   # mesmo arquivo já inicializado
+        with self.assertRaises(_PErr63):
+            quebrado.registrar_processamento(
+                "req-atomico", _SOL_SINT, {"status": "sucesso"}, "teste", "oi", {},
+                [{"evento": "x", "detalhe": "y", "modulo": "study", "solicitacao_id": "sol-1"}])
+        # a execução NÃO pode ter sido gravada (rollback da transação inteira)
+        self.assertIsNone(self.store.buscar_execucao("req-atomico"))
+
+
+def _abrir_servidor_63(db):
+    from core.runtime import criar_servidor
+    srv = criar_servidor("127.0.0.1", 0, db_path=db)
+    _threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _call_63(srv, method, path, payload=None):
+    host, port = srv.server_address
+    c = _http_client.HTTPConnection(host, port, timeout=15)
+    body = _json533.dumps(payload) if payload is not None else None
+    c.request(method, path, body=body,
+              headers={"Content-Type": "application/json"} if body else {})
+    r = c.getresponse()
+    data = _json533.loads(r.read().decode("utf-8"))
+    c.close()
+    return r.status, data
+
+
+def _fechar_63(srv):
+    srv.shutdown()
+    srv.server_close()
+    srv.jarvis_store.fechar()
+
+
+class TestSprint63RuntimePersistencia(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "runtime.db")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_20_runtime_grava_request_e_response(self):
+        srv = _abrir_servidor_63(self.db)
+        try:
+            _, env = _call_63(srv, "POST", "/process", {"texto": "oi", "origem": "n8n"})
+            rid = env["request_id"]
+        finally:
+            _fechar_63(srv)
+        st = _Store63(self.db).inicializar()
+        rec = st.buscar_execucao(rid)
+        st.fechar()
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["origem"], "n8n")
+        self.assertIsNotNone(rec["resposta"])
+        self.assertEqual(rec["resposta"]["status"], env["status"])
+
+    def test_21_runtime_recupera_execucao_apos_reinicio(self):
+        srv1 = _abrir_servidor_63(self.db)
+        _, env = _call_63(srv1, "POST", "/process", {"texto": "oi", "origem": "n8n"})
+        rid = env["request_id"]
+        _fechar_63(srv1)                       # encerra completamente
+        srv2 = _abrir_servidor_63(self.db)     # reinicia no mesmo banco
+        try:
+            code, rec = _call_63(srv2, "GET", f"/executions/{rid}")
+            self.assertEqual(code, 200)
+            self.assertEqual(rec["request_id"], rid)
+        finally:
+            _fechar_63(srv2)
+
+    def test_22_approval_gate_funciona_apos_reinicio(self):
+        srv1 = _abrir_servidor_63(self.db)
+        _, env = _call_63(srv1, "POST", "/process",
+                          {"texto": "envie minha candidatura para esta vaga", "origem": "n8n"})
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        _fechar_63(srv1)
+        # reinício: a pendência é restaurada e a próxima decisão resolve
+        srv2 = _abrir_servidor_63(self.db)
+        try:
+            _, env2 = _call_63(srv2, "POST", "/process", {"texto": "nao", "origem": "n8n"})
+            self.assertEqual(env2["status"], "erro")
+            self.assertIn("aprovacao_recusada", env2["resposta"]["lacunas"])
+        finally:
+            _fechar_63(srv2)
+        # após decidir, não volta como pendente em um novo reinício
+        st = _Store63(self.db).inicializar()
+        self.assertIsNone(st.buscar_aprovacao_pendente())
+        st.fechar()
+
+
+class TestSprint63Gitignore(unittest.TestCase):
+    def test_28_banco_ignorado_pelo_git(self):
+        raiz = _os62.path.dirname(_os62.path.dirname(_os62.path.dirname(_os62.path.abspath(__file__))))
+        with open(_os62.path.join(raiz, ".gitignore"), encoding="utf-8") as fh:
+            conteudo = fh.read()
+        for padrao in ("*.db", "*.sqlite", "*.sqlite3", "data/"):
+            self.assertIn(padrao, conteudo)
+
+    def test_30_cli_continua_funcionando(self):
+        from core import cli
+        buf = _io.StringIO()
+        with _redirect_stdout(buf):
+            rc = cli.main(["prog", "oi"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(buf.getvalue().strip())

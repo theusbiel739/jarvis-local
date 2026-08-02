@@ -24,8 +24,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from time import perf_counter
 
-from .contract import novo_id
+from .contract import novo_id, Solicitacao
 from .jarvis_core import JarvisCore
+from .persistence import PersistenceStore, PersistenceError
 
 RUNTIME_VERSION = "6.1"
 SERVICE_NAME = "jarvis-local"
@@ -103,12 +104,41 @@ def _envelope_erro(request_id, codigo, mensagem, dur_ms=0.0):
     )
 
 
-def processar_requisicao(core: JarvisCore, body: bytes, lock=None):
+def _evento_dict(ev) -> dict:
+    """Converte um Evento do Operational History num dict para persistência."""
+    return {"solicitacao_id": getattr(ev, "solicitacao_id", None),
+            "modulo": getattr(ev, "modulo", None),
+            "evento": getattr(ev, "tipo", None),
+            "detalhe": getattr(ev, "descricao", "")}
+
+
+def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
+    """Descreve o efeito do request sobre aprovações (para persistir atomicamente)."""
+    aprov = getattr(core, "aprovacao", None)
+    if inter.resposta.status == "pendente_aprovacao":
+        reg = aprov.registro(inter.solicitacao.id) if aprov else None
+        return {"acao": "pendente", "solicitacao_id": inter.solicitacao.id,
+                "solicitacao": inter.solicitacao.to_dict(),
+                "motivos": list(reg.motivos) if reg else []}
+    if pend_antes_id and aprov is not None:
+        st = aprov.status(pend_antes_id)          # aprovada | recusada | pendente | None
+        if st in ("aprovada", "recusada"):
+            return {"acao": "resolver", "solicitacao_id": pend_antes_id,
+                    "decisao": "sim" if st == "aprovada" else "nao"}
+    return None
+
+
+def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
+    Persiste automaticamente (quando `store` é fornecido) a execução, os eventos
+    do histórico gerados por este request e o estado da aprovação — tudo em uma
+    única transação (all-or-nothing). Falha de banco → erro estruturado, sem
+    gravação parcial e sem traceback.
+
     HTTP 200 para qualquer resposta de NEGÓCIO do Core (inclui status 'erro' e
-    'pendente_aprovacao'); 400 para erro de contrato/JSON; 500 para falha interna
-    inesperada (convertida em erro seguro)."""
+    'pendente_aprovacao'); 400 para erro de contrato/JSON; 413 tamanho; 500 para
+    falha interna ou de persistência (convertida em erro seguro)."""
     if body is not None and len(body) > MAX_BODY_BYTES:
         return _envelope_erro(novo_id(), "corpo_muito_grande",
                               f"Corpo acima do limite de {MAX_BODY_BYTES} bytes."), 413
@@ -126,7 +156,22 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None):
     t0 = perf_counter()
     try:
         with (lock or nullcontext()):
+            wm = getattr(core, "working", None)
+            pend_antes = wm.solicitacao_pendente.id if (wm and wm.tem_pendencia()) else None
+            hist = getattr(core, "history", None)
+            ev_antes = len(hist) if hist is not None else 0
             inter = core.processar(campos["texto"])
+            if store is not None:
+                novos = hist.eventos[ev_antes:] if hist is not None else []
+                aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
+                store.registrar_processamento(
+                    rid, inter.solicitacao.to_dict(), inter.resposta.to_dict(),
+                    origem, campos["texto"], campos["metadados"],
+                    [_evento_dict(e) for e in novos], aprovacao)
+    except PersistenceError:
+        dur = round((perf_counter() - t0) * 1000, 3)
+        return _envelope_erro(rid, "persistencia_falhou",
+                              "Falha ao persistir a solicitação; nada foi gravado.", dur), 500
     except Exception:   # noqa: BLE001 — jamais vaza traceback ao cliente
         dur = round((perf_counter() - t0) * 1000, 3)
         return _envelope_erro(rid, "erro_interno",
@@ -137,6 +182,47 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None):
                          inter.solicitacao.to_dict(), inter.resposta.to_dict(),
                          dur_ms, origem)
     return envelope, 200
+
+
+# ---------------------------------------------------------------------------
+# Restauração do estado operacional após reinício (apenas o necessário/seguro)
+# ---------------------------------------------------------------------------
+def _solicitacao_de_dict(d: dict):
+    try:
+        return Solicitacao(
+            intencao=d["intencao"], contexto_autorizado=d.get("contexto_autorizado", {}),
+            modulo=d["modulo"], restricoes=d.get("restricoes", []),
+            nivel_risco=d["nivel_risco"], necessidade_aprovacao=d["necessidade_aprovacao"],
+            id=d["id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def restaurar_aprovacao_pendente(core, store) -> bool:
+    """Restaura no Core a aprovação pendente MAIS RECENTE persistida (regra
+    determinística). Usa apenas APIs públicas do Approval Gate / Working Memory —
+    NÃO restaura a conversa inteira. Devolve True se restaurou algo."""
+    try:
+        pend = store.buscar_aprovacao_pendente()
+    except PersistenceError:
+        return False
+    if not pend or not pend.get("solicitacao_json"):
+        return False
+    try:
+        sol_dict = json.loads(pend["solicitacao_json"])
+        motivos = json.loads(pend.get("motivos_json") or "[]")
+    except (ValueError, TypeError):
+        return False
+    sol = _solicitacao_de_dict(sol_dict)
+    if sol is None:
+        return False
+    try:
+        if core.aprovacao.registro(sol.id) is None:
+            core.aprovacao.criar_pendencia(sol, motivos)
+        core.working.definir_pendente(sol)
+    except Exception:   # noqa: BLE001 — restauração best-effort não derruba o start
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +245,36 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_GET(self):   # noqa: N802
-        if self.path.split("?", 1)[0] == "/health":
-            self._responder(200, {"status": "ok", "service": SERVICE_NAME})
-        else:
-            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+        try:
+            caminho = self.path.split("?", 1)[0]
+            store = getattr(self.server, "jarvis_store", None)
+            if caminho == "/health":
+                saude = {"status": "ok", "service": SERVICE_NAME}
+                if store is not None:
+                    try:
+                        saude["persistencia"] = store.health().get("ok", False)
+                    except PersistenceError:
+                        saude["persistencia"] = False
+                self._responder(200, saude)
+            elif caminho == "/executions" and store is not None:
+                resumos = [{"request_id": e["request_id"], "solicitacao_id": e.get("solicitacao_id"),
+                            "origem": e.get("origem"), "status": e.get("status"),
+                            "criado_em": e.get("criado_em")} for e in store.listar_execucoes()]
+                self._responder(200, {"executions": resumos})
+            elif caminho.startswith("/executions/") and store is not None:
+                rec = store.buscar_execucao(caminho[len("/executions/"):])
+                if rec:
+                    self._responder(200, rec)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "execucao_nao_encontrada"})
+            elif caminho == "/history" and store is not None:
+                self._responder(200, {"events": store.listar_eventos()})
+            else:
+                self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+        except Exception:   # noqa: BLE001
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
 
     def do_POST(self):  # noqa: N802
         try:
@@ -181,7 +293,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             body = self.rfile.read(length) if length > 0 else b""
             envelope, status = processar_requisicao(
-                self.server.jarvis_core, body, self.server.jarvis_lock)
+                self.server.jarvis_core, body, self.server.jarvis_lock,
+                getattr(self.server, "jarvis_store", None))
             self._responder(status, envelope)
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
@@ -189,31 +302,39 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
-                   core: JarvisCore = None) -> ThreadingHTTPServer:
-    """Cria o servidor HTTP local (não inicia o loop). bind apenas local."""
+                   core: JarvisCore = None, store: PersistenceStore = None,
+                   db_path: str = None) -> ThreadingHTTPServer:
+    """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
+
+    Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
+    pendente mais recente, se houver, para o Approval Gate do Core."""
     servidor = ThreadingHTTPServer((host, port), _Handler)
     servidor.jarvis_core = core or JarvisCore()
-    servidor.jarvis_lock = Lock()   # serializa o Core (estado da working memory)
+    servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
+    servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
+    restaurar_aprovacao_pendente(servidor.jarvis_core, servidor.jarvis_store)
     return servidor
 
 
-def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO) -> int:
-    servidor = criar_servidor(host, port)
+def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO, db_path: str = None) -> int:
+    servidor = criar_servidor(host, port, db_path=db_path)
     real_host, real_port = servidor.server_address[0], servidor.server_address[1]
     print(f"[{SERVICE_NAME}] runtime {RUNTIME_VERSION} em http://{real_host}:{real_port} "
-          f"(GET /health, POST /process). Ctrl-C para encerrar.")
+          f"(GET /health, /executions, /history; POST /process). "
+          f"Banco: {servidor.jarvis_store.caminho}. Ctrl-C para encerrar.")
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:
         print("\nEncerrando runtime.")
     finally:
         servidor.server_close()
+        servidor.jarvis_store.fechar()
     return 0
 
 
 def main(argv: list) -> int:
-    host, port = HOST_PADRAO, PORT_PADRAO
+    host, port, db_path = HOST_PADRAO, PORT_PADRAO, None
     args = argv[1:]
     for i, a in enumerate(args):
         if a == "--port" and i + 1 < len(args):
@@ -224,7 +345,9 @@ def main(argv: list) -> int:
                 return 2
         elif a == "--host" and i + 1 < len(args):
             host = args[i + 1]   # permite override consciente (ex.: rede confiável)
-    return servir(host, port)
+        elif a == "--db" and i + 1 < len(args):
+            db_path = args[i + 1]   # sobrescreve JARVIS_DB_PATH / caminho padrão
+    return servir(host, port, db_path)
 
 
 if __name__ == "__main__":

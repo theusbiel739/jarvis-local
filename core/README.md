@@ -59,6 +59,19 @@ Os limites por etapa (tokens, nº de reescritas por IA, retries) ficam em
 `core/application_pipeline.py` (`Limites`). O `num_predict` é definido **por
 etapa** pelo pipeline (não há mais 2048 fixo) e o timeout herda `OLLAMA_TIMEOUT`.
 
+## Persistência operacional (Sprint 6.3)
+
+`core/persistence.py` (`PersistenceStore`) é a **única** camada que conhece
+`sqlite3` — Core, Runtime, Approval Gate, Working Memory e especialistas não
+dependem de SQLite. O Runtime grava automaticamente execuções, eventos e
+aprovações a cada `POST /process` (transação all-or-nothing) e, ao reiniciar,
+restaura a aprovação pendente mais recente. Banco em `data/jarvis_operational.db`
+por padrão, sobrescrito por `JARVIS_DB_PATH` ou `--db`. Não persiste documentos,
+CandidateFacts completos, prompts nem credenciais. Consulta local:
+`GET /executions`, `GET /executions/{request_id}`, `GET /history`. A persistência
+foi homologada com dois reinícios reais; a limitação atual é restaurar somente a
+aprovação pendente mais recente. O banco é estritamente local e ignorado pelo Git.
+
 ## Rodar os testes
 
 Da raiz do repositório (`Jarvis/`):
@@ -66,6 +79,8 @@ Da raiz do repositório (`Jarvis/`):
 ```bash
 python3 -m unittest discover -s core/tests -p 'test_*.py' -v
 ```
+
+Suíte atual: 332 testes.
 
 ## Usar pela linha de comando
 
