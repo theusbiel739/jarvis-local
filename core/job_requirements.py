@@ -48,6 +48,16 @@ _COMPORTAMENTAL = ("comunicacao", "trabalho em equipe", "proatividade", "lideran
                    "flexibilidade", "adaptabilidade", "aprendizado", "relacionamento")
 
 
+# Marcadores de paginação inseridos pelo DocumentReader ("[Página N]", "[Parte N]").
+# NUNCA podem ser confundidos com cargo/título nem virar requisito (Bloqueador 4).
+_MARCADOR_PAGINA = re.compile(
+    r'^\[\s*(?:parte|p[áa]gina|pagina|page|part)\s+\d+\s*\]$', re.IGNORECASE)
+
+
+def _eh_marcador_pagina(linha: str) -> bool:
+    return bool(_MARCADOR_PAGINA.match((linha or "").strip()))
+
+
 @dataclass(frozen=True)
 class Requisito:
     texto: str
@@ -121,14 +131,23 @@ def _mk_requisito(texto: str) -> Requisito:
 
 
 def _cargo_de(texto: str) -> str:
+    """Título/cargo da vaga. Ignora marcadores de paginação; nunca os retorna como
+    cargo. Se não houver título determinável, devolve "" (o chamador usa uma
+    expressão neutra). Nunca inventa cargo (Bloqueador 4)."""
     for ln in texto.splitlines():
         s = ln.strip(" #*-")
-        if not s:
+        if not s or _eh_marcador_pagina(s):
             continue
         m = re.match(r'(?i)^(vaga|cargo|posicao|posição|título|titulo)\s*[:\-]\s*(.+)$', s)
         if m:
-            return m.group(2).strip()[:80]
-        return s[:80]  # 1ª linha não vazia como fallback
+            cand = m.group(2).strip()[:80]
+            return "" if _eh_marcador_pagina(cand) else cand
+        # Fallback: 1ª linha não vazia como título — MAS só se não for um cabeçalho
+        # de seção (Requisitos:, Responsabilidades:, ...) nem terminar com ':'.
+        # Sem título explícito determinável → "" (o chamador usa "esta oportunidade").
+        if _classe_de_cabecalho(s) is not None or s.endswith(":"):
+            return ""
+        return s[:80]
     return ""
 
 
@@ -148,7 +167,7 @@ def extrair_requisitos(vaga_texto: str) -> JobRequirements:
     _CARGO_RE = re.compile(r'(?i)^(vaga|cargo|posicao|posição|título|titulo)\s*[:\-]')
     for linha in texto.splitlines():
         s = linha.strip()
-        if not s:
+        if not s or _eh_marcador_pagina(s):   # marcador de paginação nunca é requisito
             continue
         # A linha de cargo/título não é um requisito.
         if _CARGO_RE.match(s) or (not viu_cabecalho and not baldes["obrigatorios"] and s == cargo):

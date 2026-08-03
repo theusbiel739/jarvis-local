@@ -1720,12 +1720,12 @@ class TestCoreJobHunter(unittest.TestCase):
 # ===========================================================================
 
 # Currículo Markdown estruturado (fonte da verdade determinística).
-_CV_MD = """# Currículo — Matheus
+_CV_MD = """# Currículo — Candidato
 
 ## Contato
-Nome: Matheus Silva
-Email: matheus@example.com
-GitHub: https://github.com/theus
+Nome: Candidato Exemplo
+Email: candidato@example.com
+GitHub: https://github.com/candidato
 
 ## Resumo
 Desenvolvedor backend com foco em Python e SQL.
@@ -1743,7 +1743,7 @@ Python (avançado), SQL (intermediário), Excel (básico)
 - Ciência da Computação — UFMG (2017-2021)
 
 ## Projetos
-- Bot de estudos — https://github.com/theus/bot
+- Bot de estudos — https://github.com/candidato/bot
 
 ## Cursos e Certificações
 - Scrum Foundation — Alura
@@ -1833,7 +1833,7 @@ class TestCandidateFacts(unittest.TestCase):
 
     def test_preserva_links_e_datas(self):
         f = self._facts()
-        self.assertIn("https://github.com/theus", f.links)
+        self.assertIn("https://github.com/candidato", f.links)
         self.assertIn("2021", f.datas)
         self.assertIn("2018", f.datas)
 
@@ -1983,8 +1983,8 @@ class TestResumeBuilder(unittest.TestCase):
         r = montar_resume(f, None, None, gerar=None)
         self.assertEqual(len(r.experiencias), len(f.experiencias))
         self.assertEqual(len(r.formacao), len(f.formacao))
-        self.assertIn("https://github.com/theus", r.links)
-        self.assertIn("github.com/theus", r.texto())
+        self.assertIn("https://github.com/candidato", r.links)
+        self.assertIn("github.com/candidato", r.texto())
 
     def test_reescrita_maliciosa_cai_para_fonte(self):
         from core.resume_builder import montar_resume
@@ -2055,7 +2055,7 @@ class TestAssistedApplication(unittest.TestCase):
 
     def test_preserva_github_no_curriculo(self):
         r = _mk_assistente(_FakeOllamaMulti(_MAPA_OK)).preparar(self._sol(), self._pedido())
-        self.assertIn("github.com/theus", r.resultado["curriculo_adaptado"])
+        self.assertIn("github.com/candidato", r.resultado["curriculo_adaptado"])
 
     def test_erro_em_geracao_obrigatoria_aborta(self):
         ollama = _FakeOllamaMulti(_MAPA_OK, erro_em={"PERGUNTAS_ENTREVISTA"})
@@ -2386,7 +2386,7 @@ class TestCandidateFactsTabela(unittest.TestCase):
         comps = {c.nome.lower(): c.nivel for c in f.competencias}
         self.assertEqual(comps.get("python"), "avancado")
         self.assertEqual(comps.get("sql"), "intermediario")
-        self.assertIn("https://github.com/theus", f.links)
+        self.assertIn("https://github.com/candidato", f.links)
         self.assertTrue(validar_inventario(f, _CV_MD).ok)
 
 
@@ -2591,12 +2591,12 @@ class TestSprint531Integracao(unittest.TestCase):
 # por fallback determinístico fact-only; o pacote é entregue e o pipeline não é
 # encerrado. A validação factual continua obrigatória e não é afrouxada.
 # ===========================================================================
-_CV_MASTER = """# RESUME_MASTER — Matheus
+_CV_MASTER = """# RESUME_MASTER — Candidato
 
 ## Contato
-Nome: Matheus Souza
-Email: matheus@example.com
-GitHub: https://github.com/theus
+Nome: Candidato Exemplo
+Email: candidato@example.com
+GitHub: https://github.com/candidato
 
 ## Resumo
 Procuro minha primeira oportunidade na área de tecnologia.
@@ -2619,8 +2619,8 @@ Procuro minha primeira oportunidade na área de tecnologia.
 - Técnico em Informática — ETEC (2022-2024)
 
 ## Projetos
-- AUTOS — plataforma educacional web em Node.js e MySQL. https://github.com/theus/autos
-- TechBridge — projeto front-end. https://github.com/theus/techbridge
+- AUTOS — plataforma educacional web em Node.js e MySQL. https://github.com/candidato/autos
+- TechBridge — projeto front-end. https://github.com/candidato/techbridge
 
 ## Cursos e Certificações
 - Google AI Professional Certificate — Google
@@ -2689,7 +2689,7 @@ class TestSprint531FallbackHomologacao(unittest.TestCase):
     def test_mensagem_deterministica_nao_injeta_cargo_da_vaga(self):
         from core.application_pipeline import _mensagem_deterministica
         from core.factual_validation import validar_resumo_contra_fatos
-        msg = _mensagem_deterministica("Matheus", ["HTML", "CSS"], "Desenvolvedor Front-end")
+        msg = _mensagem_deterministica("Candidato", ["HTML", "CSS"], "Desenvolvedor Front-end")
         self.assertNotIn("desenvolvedor", msg.lower())
         # e o fallback passa na validação factual contra os fatos do candidato
         self.assertTrue(validar_resumo_contra_fatos(msg, self._facts()).ok)
@@ -2713,13 +2713,13 @@ class TestSprint531FallbackHomologacao(unittest.TestCase):
 
 # ===========================================================================
 # Sprint 5.3.2 — Normalização determinística de currículo em TEXTO PURO (PDF).
-# Fixture fiel ao texto extraído do PDF real (Curriculo_Matheus_Silva.pdf):
+# Fixture fiel ao texto extraído do PDF real (Curriculo_Candidato_Silva.pdf):
 # cabeçalhos sem Markdown, bullets Unicode "•", marcadores [Página N], linhas
 # quebradas pelo PDF e ausência de experiência profissional.
 # ===========================================================================
 _CV_PDF_TXT = (
     "[Página 1]\n"
-    "Matheus Silva\n"
+    "Candidato Exemplo\n"
     "São Paulo, SP\n"
     "Telefone: (11) 99999-9999\n"
     "E-mail: candidato@example.com\n"
@@ -2777,7 +2777,7 @@ class TestSprint532NormalizacaoPDF(unittest.TestCase):
         self.assertNotIn("[Página 1]", norm)      # marcador removido
         self.assertNotIn("•", norm)          # bullet unicode convertido
         self.assertIn("- Gestão da Tecnologia", norm)
-        self.assertIn("Nome: Matheus Silva", norm)
+        self.assertIn("Nome: Candidato Exemplo", norm)
 
     def test_inventario_deixa_de_ser_vazio(self):
         from core.candidate_facts import validar_inventario
@@ -2787,7 +2787,7 @@ class TestSprint532NormalizacaoPDF(unittest.TestCase):
 
     def test_contato_nome_telefone_email(self):
         c = self._facts().contato
-        self.assertEqual(c.get("nome"), "Matheus Silva")
+        self.assertEqual(c.get("nome"), "Candidato Exemplo")
         self.assertEqual(c.get("telefone"), "(11) 99999-9999")
         self.assertEqual(c.get("email"), "candidato@example.com")
 
@@ -3673,3 +3673,1088 @@ class TestSprint63Gitignore(unittest.TestCase):
             rc = cli.main(["prog", "oi"])
         self.assertEqual(rc, 0)
         self.assertTrue(buf.getvalue().strip())
+
+
+# ===========================================================================
+# Sprint 7.1 — Dashboard Web (MVP). Servidor :3000 serve a UI e faz proxy de
+# /health e /process para o Runtime. Não altera Runtime nem Core.
+# ===========================================================================
+class TestSprint71Dashboard(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "dash.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        rt_url = f"http://127.0.0.1:{self.rt.server_address[1]}"
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=rt_url)
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", path)
+        r = c.getresponse(); raw = r.read().decode("utf-8"); c.close()
+        return r.status, raw
+
+    def _post(self, payload):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps(payload),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); env = _json533.loads(r.read().decode("utf-8")); c.close()
+        return r.status, env
+
+    def test_interface_carrega(self):
+        code, html = self._get("/")
+        self.assertEqual(code, 200)
+        for marca in ('Jarvis Local', 'id="entrada"', 'Enviar', '/process',
+                      '"dashboard"', 'Aprovar', 'Recusar'):
+            self.assertIn(marca, html)
+
+    def test_runtime_online(self):
+        code, raw = self._get("/health")
+        self.assertEqual(code, 200)
+        h = _json533.loads(raw)
+        self.assertTrue(h["online"])
+        self.assertIn("versao", h)
+        self.assertIn("persistencia", h)
+
+    def test_runtime_offline(self):
+        from core.dashboard import criar_servidor as db_srv
+        morto = db_srv("127.0.0.1", 0, runtime_url="http://127.0.0.1:1")
+        _threading.Thread(target=morto.serve_forever, daemon=True).start()
+        h, p = morto.server_address
+        try:
+            c = _http_client.HTTPConnection(h, p, timeout=5)
+            c.request("GET", "/health")
+            saude = _json533.loads(c.getresponse().read().decode()); c.close()
+            self.assertFalse(saude["online"])
+            c = _http_client.HTTPConnection(h, p, timeout=5)
+            c.request("POST", "/process", body='{"texto":"oi"}',
+                      headers={"Content-Type": "application/json"})
+            r = c.getresponse(); env = _json533.loads(r.read().decode()); c.close()
+            self.assertEqual(r.status, 502)
+            self.assertEqual(env["erro"], "runtime_indisponivel")
+        finally:
+            morto.shutdown(); morto.server_close()
+
+    def test_envio_mensagem_e_resposta(self):
+        code, env = self._post({"texto": "oi", "origem": "dashboard"})
+        self.assertEqual(code, 200)
+        self.assertIn(env["status"], ("sucesso", "parcial"))
+        self.assertTrue(env["resposta"]["resultado"])   # há conteúdo para exibir
+        self.assertEqual(env["runtime"]["origem"], "dashboard")
+
+    def test_approval_gate(self):
+        code, env = self._post({"texto": "envie minha candidatura para esta vaga",
+                                "origem": "dashboard"})
+        self.assertEqual(code, 200)
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        self.assertTrue(env["resposta"]["proxima_acao_sugerida"])
+
+    def test_aprovar(self):
+        self._post({"texto": "envie minha candidatura para esta vaga", "origem": "dashboard"})
+        code, env = self._post({"texto": "sim", "origem": "dashboard"})
+        self.assertEqual(code, 200)
+        self.assertNotEqual(env["status"], "pendente_aprovacao")   # deixou de estar pendente
+
+    def test_recusar(self):
+        self._post({"texto": "envie minha candidatura para esta vaga", "origem": "dashboard"})
+        code, env = self._post({"texto": "não", "origem": "dashboard"})
+        self.assertEqual(code, 200)
+        self.assertEqual(env["status"], "erro")
+        self.assertIn("aprovacao_recusada", env["resposta"]["lacunas"])
+
+
+# ===========================================================================
+# Sprint 7.2 — Histórico de Conversas (MVP). Sidebar do dashboard consumindo
+# GET /executions e GET /executions/{id} (proxy p/ o Runtime). API nova: nenhuma.
+# ===========================================================================
+class TestSprint72Historico(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "hist.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        rt_url = f"http://127.0.0.1:{self.rt.server_address[1]}"
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=rt_url)
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", path)
+        r = c.getresponse(); raw = r.read().decode("utf-8"); c.close()
+        return r.status, raw
+
+    def _post(self, texto):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps({"texto": texto, "origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); env = _json533.loads(r.read().decode("utf-8")); c.close()
+        return env
+
+    def _lista(self):
+        code, raw = self._get("/executions")
+        return code, _json533.loads(raw).get("executions", [])
+
+    def test_interface_tem_sidebar(self):
+        _, html = self._get("/")
+        for marca in ('id="sidebar"', 'carregarHistorico', 'abrirExecucao', 'item-sub'):
+            self.assertIn(marca, html)
+
+    def test_lista_vazia(self):
+        code, execs = self._lista()
+        self.assertEqual(code, 200)
+        self.assertEqual(execs, [])
+
+    def test_carregamento_da_lista(self):
+        self._post("plano de estudos de Python")
+        code, execs = self._lista()
+        self.assertEqual(code, 200)
+        self.assertEqual(len(execs), 1)
+        item = execs[0]
+        self.assertIn("plano de estudos", item["texto"])
+        self.assertIn("status", item)
+        self.assertIn("criado_em", item)
+
+    def test_abrir_execucao(self):
+        self._post("plano de estudos de Python")
+        _, execs = self._lista()
+        rid = execs[0]["request_id"]
+        code, raw = self._get("/executions/" + rid)
+        self.assertEqual(code, 200)
+        rec = _json533.loads(raw)
+        self.assertEqual(rec["request_id"], rid)
+        self.assertIn("plano de estudos", rec["texto"])
+        self.assertIsNotNone(rec["resposta"])
+
+    def test_atualizacao_apos_nova_mensagem(self):
+        self.assertEqual(self._lista()[1], [])
+        self._post("primeira mensagem de estudo")
+        self.assertEqual(len(self._lista()[1]), 1)
+        self._post("segunda mensagem de estudo")
+        self.assertEqual(len(self._lista()[1]), 2)
+
+    def test_aprovacao_pendente_na_lista(self):
+        self._post("envie minha candidatura para esta vaga")
+        _, execs = self._lista()
+        self.assertTrue(any(e["status"] == "pendente_aprovacao" for e in execs))
+
+    def test_execucao_inexistente(self):
+        code, raw = self._get("/executions/req-nao-existe-123")
+        self.assertEqual(code, 404)
+        self.assertEqual(_json533.loads(raw).get("erro"), "execucao_nao_encontrada")
+
+    def test_runtime_offline(self):
+        from core.dashboard import criar_servidor as db_srv
+        morto = db_srv("127.0.0.1", 0, runtime_url="http://127.0.0.1:1")
+        _threading.Thread(target=morto.serve_forever, daemon=True).start()
+        h, p = morto.server_address
+        try:
+            c = _http_client.HTTPConnection(h, p, timeout=5)
+            c.request("GET", "/executions")
+            r = c.getresponse(); env = _json533.loads(r.read().decode()); c.close()
+            self.assertEqual(r.status, 502)
+            self.assertEqual(env["erro"], "runtime_indisponivel")
+        finally:
+            morto.shutdown(); morto.server_close()
+
+
+# ===========================================================================
+# Sprint 7.2 (hotfix) — status ATUAL da aprovação na sidebar (approval_status).
+# ===========================================================================
+class TestSprint72AprovacaoStatus(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "ap.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _post(self, texto):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps({"texto": texto, "origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); r.read(); c.close()
+
+    def _execs(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", "/executions")
+        r = c.getresponse(); execs = _json533.loads(r.read().decode())["executions"]; c.close()
+        return execs
+
+    def _candidatura(self):
+        return [e for e in self._execs() if e["status"] == "pendente_aprovacao"][0]
+
+    def test_pendente_aparece_como_pendente(self):
+        self._post("envie minha candidatura para esta vaga")
+        self.assertEqual(self._candidatura()["approval_status"], "pendente")
+
+    def test_apos_recusar_sidebar_mostra_recusada(self):
+        self._post("envie minha candidatura para esta vaga")
+        self._post("não")
+        self.assertEqual(self._candidatura()["approval_status"], "recusada")
+
+    def test_apos_aprovar_sidebar_mostra_aprovada(self):
+        self._post("envie minha candidatura para esta vaga")
+        self._post("sim")
+        self.assertEqual(self._candidatura()["approval_status"], "aprovada")
+
+    def test_resolvida_nao_exibe_botoes_ativos(self):
+        # dado: aprovação resolvida (recusada) → o approval_status deixa de ser pendente,
+        # então a UI mostra o estado final e não o card ativo.
+        self._post("envie minha candidatura para esta vaga")
+        self._post("não")
+        self.assertNotEqual(self._candidatura()["approval_status"], "pendente")
+        from core.dashboard import INDEX_HTML
+        self.assertIn("approval_status", INDEX_HTML)
+        self.assertIn("já foi aprovada", INDEX_HTML)
+        self.assertIn("já foi recusada", INDEX_HTML)
+
+    def test_execucao_sem_aprovacao_mantem_status_normal(self):
+        self._post("oi")
+        e = self._execs()[0]
+        self.assertIsNone(e["approval_status"])
+        self.assertEqual(e["status"], "sucesso")
+
+    def test_contrato_executions_compativel(self):
+        self._post("oi")
+        e = self._execs()[0]
+        for k in ("request_id", "solicitacao_id", "origem", "status", "texto", "criado_em"):
+            self.assertIn(k, e)   # campos anteriores preservados
+        self.assertIn("approval_status", e)   # campo aditivo
+
+
+# ---------------------------------------------------------------------------
+# Sprint 8 — Dashboard Operacional Completo. Upload (F1), análise/geração (F2/F3),
+# Biblioteca (F4) e Fila de Aprovações (F5). O Dashboard segue apenas transportando
+# e apresentando; toda a lógica permanece no Runtime/Core. Uploads gravam em disco
+# (nunca no SQLite) e o pipeline lê pelo CAMINHO.
+# ---------------------------------------------------------------------------
+class TestSprint8Dashboard(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "s8.db")
+        self._uploads = _os62.path.join(self._tmp.name, "uploads")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0,
+                           runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}",
+                           uploads_dir=self._uploads)
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    # -- helpers ---------------------------------------------------------
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", path)
+        r = c.getresponse(); raw = r.read().decode("utf-8"); c.close()
+        return r.status, raw
+
+    def _post(self, texto):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("POST", "/process", body=_json533.dumps({"texto": texto, "origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); env = _json533.loads(r.read().decode()); c.close()
+        return env
+
+    def _upload(self, nome, conteudo, slot="curriculo"):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        corpo = conteudo if isinstance(conteudo, bytes) else conteudo.encode("utf-8")
+        c.request("POST", "/upload", body=corpo,
+                  headers={"X-Filename": nome, "X-Slot": slot,
+                           "Content-Type": "application/octet-stream"})
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode()); c.close()
+        return code, d
+
+    def _uploads_lista(self):
+        code, raw = self._get("/uploads")
+        return code, _json533.loads(raw).get("uploads", [])
+
+    def _execs(self):
+        code, raw = self._get("/executions")
+        return _json533.loads(raw).get("executions", [])
+
+    # -- F1: upload ------------------------------------------------------
+    def test_upload_salva_e_lista(self):
+        code, d = self._upload("cv.txt", "meu curriculo", "curriculo")
+        self.assertEqual(code, 200)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["slot"], "curriculo")
+        self.assertTrue(d["caminho"].endswith("cv.txt"))
+        self.assertTrue(_os62.path.isfile(d["caminho"]))   # binário em disco, não no SQLite
+        _, lst = self._uploads_lista()
+        self.assertTrue(any(u["nome"] == "cv.txt" and u["slot"] == "curriculo" for u in lst))
+
+    def test_upload_rejeita_tipo_nao_suportado(self):
+        code, d = self._upload("virus.exe", b"MZ", "curriculo")
+        self.assertEqual(code, 400)
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["erro"], "tipo_nao_suportado")
+
+    def test_upload_por_slot_curriculo_e_vaga(self):
+        self._upload("cv.md", "# CV", "curriculo")
+        self._upload("vaga.txt", "descricao da vaga", "vaga")
+        _, lst = self._uploads_lista()
+        slots = {u["slot"] for u in lst}
+        self.assertIn("curriculo", slots)
+        self.assertIn("vaga", slots)
+
+    def test_upload_substituir_mesmo_slot(self):
+        self._upload("cv.txt", "versao 1", "curriculo")
+        code, d = self._upload("cv.txt", "versao 2 atualizada", "curriculo")
+        self.assertEqual(code, 200)
+        with open(d["caminho"], "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "versao 2 atualizada")   # substituição efetiva
+
+    def test_upload_nao_faz_path_traversal(self):
+        code, d = self._upload("../../etc/passwd.txt", "x", "curriculo")
+        self.assertEqual(code, 200)
+        # o nome é saneado para o basename; o arquivo fica dentro do uploads dir
+        self.assertTrue(_os62.path.abspath(d["caminho"]).startswith(_os62.path.abspath(self._uploads)))
+
+    # -- F2/F3: análise/geração consomem o pipeline via /process ---------
+    def test_analise_consome_pipeline_via_process(self):
+        # Sem Ollama no ambiente de teste, o pipeline devolve erro estruturado —
+        # mas o Dashboard apenas transporta: a resposta chega íntegra, com o tipo
+        # do resultado preservado (candidatura_assistida). Zero lógica no Dashboard.
+        env = self._post("prepare candidatura com meu curriculo /tmp/x_cv.txt "
+                         "para a vaga /tmp/x_vaga.txt")
+        res = (env.get("resposta") or {}).get("resultado") or {}
+        self.assertEqual(res.get("tipo"), "candidatura_assistida")
+
+    def test_index_tem_ui_de_candidatura(self):
+        _, html = self._get("/")
+        for marca in ("/upload", "file-cv", "file-vaga", "btn-analisar", "Analisar candidatura",
+                      "renderAnalise", "compatibilidade", "Ver candidatura gerada",
+                      "Enviar candidatura", "subirArquivo"):
+            self.assertIn(marca, html)
+
+    # -- F4: Biblioteca --------------------------------------------------
+    def test_executions_inclui_tipo(self):
+        self._post("oi")
+        e = self._execs()[0]
+        self.assertIn("tipo", e)   # campo aditivo p/ a Biblioteca
+
+    def test_biblioteca_detecta_candidatura_por_tipo(self):
+        self._post("prepare candidatura com meu curriculo /tmp/x_cv.txt para a vaga /tmp/x_vaga.txt")
+        execs = self._execs()
+        self.assertTrue(any(e.get("tipo") == "candidatura_assistida" for e in execs))
+
+    def test_index_tem_ui_de_biblioteca(self):
+        _, html = self._get("/")
+        for marca in ("carregarBiblioteca", "Biblioteca", "Currículos", "Vagas",
+                      "Candidaturas", "reutilizarUpload"):
+            self.assertIn(marca, html)
+
+    # -- F5: Fila de Aprovações ------------------------------------------
+    def test_fila_reflete_estado_do_sqlite(self):
+        self._post("envie minha candidatura para esta vaga")   # gera pendência
+        execs = self._execs()
+        self.assertTrue(any(e.get("approval_status") == "pendente" for e in execs))
+        self._post("não")                                      # recusa
+        execs = self._execs()
+        self.assertTrue(any(e.get("approval_status") == "recusada" for e in execs))
+        self.assertFalse(any(e.get("approval_status") == "pendente" for e in execs))
+
+    def test_index_tem_ui_de_fila(self):
+        _, html = self._get("/")
+        for marca in ("carregarFila", "decidirAprovacao", "Aprovações",
+                      "Pendentes", "Aprovadas", "Recusadas"):
+            self.assertIn(marca, html)
+
+    # -- contrato/compatibilidade ---------------------------------------
+    def test_contrato_executions_preserva_campos(self):
+        self._post("oi")
+        e = self._execs()[0]
+        for k in ("request_id", "solicitacao_id", "origem", "status", "texto",
+                  "criado_em", "approval_status", "tipo"):
+            self.assertIn(k, e)
+
+    def test_upload_vazio_recusado(self):
+        code, d = self._upload("cv.txt", b"", "curriculo")
+        self.assertEqual(code, 400)
+        self.assertEqual(d["erro"], "arquivo_vazio")
+
+    def test_analise_le_curriculo_e_vaga_sem_classificar_errado(self):
+        # Regressão: o nome do currículo ("cv...") não pode vazar para a janela de
+        # classificação da vaga. Envia currículo + vaga reais e a MESMA frase que o
+        # dashboard monta; ambos os documentos precisam ser lidos (nada de
+        # vaga_ausente / documento_invalido / curriculo_ausente). A checagem vale
+        # com ou sem Ollama, pois a leitura acontece antes de qualquer etapa de IA.
+        _, dcv = self._upload("cv.md", "# CV\n## Competencias\nPython, SQL, Git\n", "curriculo")
+        _, dvaga = self._upload("vaga.txt", "Vaga Python. Requisitos: Python, SQL.", "vaga")
+        env = self._post("prepare candidatura assistida usando o meu curriculo em " +
+                         dcv["caminho"] + " e considere a descricao da vaga que esta em " +
+                         dvaga["caminho"])
+        lac = set((env.get("resposta") or {}).get("lacunas") or [])
+        self.assertFalse({"vaga_ausente", "curriculo_ausente",
+                          "documento_invalido", "documento_inexistente"} & lac,
+                         "documentos não foram lidos corretamente: %s" % lac)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 8.1 — Correção e Estabilização. Bloqueadores factuais (1/2), cargo (4),
+# perguntas (5), painel (3), botões (7), config e privacidade (8). Apenas dados
+# sintéticos.
+# ---------------------------------------------------------------------------
+_CV_SEM_EXP_81 = (
+    "## Contato\nNome: Candidato Exemplo\nEmail: candidato@example.com\n\n"
+    "## Resumo\nEstudante de TI. Possuo conhecimentos em suporte técnico e "
+    "desenvolvimento web. Busco minha primeira oportunidade profissional.\n\n"
+    "## Competências\n- Python\n- HTML\n- Git\n\n"
+    "## Formação\n- Análise e Desenvolvimento de Sistemas — ETEC\n"
+)
+
+
+class TestSprint81Factual(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_SEM_EXP_81)
+
+    # 1 — conhecimento em suporte não vira experiência
+    def test_conhecimento_nao_vira_experiencia(self):
+        from core.factual_validation import validar_claims
+        tipos = {v.tipo for v in validar_claims("Tenho experiência em suporte técnico.", self._facts())}
+        self.assertTrue({"conhecimento_como_experiencia", "experiencia_inventada"} & tipos, tipos)
+
+    # 2 — estudo/projeto não vira atuação profissional
+    def test_estudo_nao_vira_atuacao(self):
+        from core.factual_validation import validar_claims
+        tipos = {v.tipo for v in validar_claims(
+            "Trabalhei profissionalmente desenvolvendo sistemas para clientes.", self._facts())}
+        self.assertIn("experiencia_inventada", tipos)
+
+    # 3 — atividade inexistente é rejeitada
+    def test_atividade_inexistente_rejeitada(self):
+        from core.factual_validation import validar_grounding_texto
+        v = validar_grounding_texto(
+            "Responsável por manipulação de dados e atendimento a solicitações.", self._facts())
+        self.assertTrue(any(x.tipo == "atividade_sem_evidencia" for x in v))
+
+    # 4 — competência com nível oficial é preservada
+    def test_competencia_nivel_preservado(self):
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        facts = self._facts()
+        resume = montar_resume(facts, None, None)
+        rep = validar_pacote(resume, "Mensagem neutra.", ["Fale sobre você."], ["Estudar."], facts)
+        tipos = {v.tipo for v in rep.violacoes}
+        self.assertNotIn("competencia_omitida", tipos)
+        self.assertNotIn("nivel_omitido_ou_alterado", tipos)
+
+    # 5 — competência com nível não pode desaparecer silenciosamente
+    def test_competencia_omitida_reprova(self):
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        facts = self._facts()
+        resume = montar_resume(facts, None, None)
+        resume.competencias = list(resume.competencias)[:-1]   # remove uma competência
+        rep = validar_pacote(resume, "Mensagem neutra.", ["Fale sobre você."], ["Estudar."], facts)
+        self.assertIn("competencia_omitida", {v.tipo for v in rep.violacoes})
+        self.assertFalse(rep.ok)
+
+    # 6 — conteúdo factual inválido torna a validação false antes do fallback
+    def test_conteudo_invalido_reprova_antes_do_fallback(self):
+        from core.factual_validation import validar_claims_reescrito
+        v = validar_claims_reescrito(
+            "Tenho experiência em suporte técnico realizando manipulação de dados.", self._facts())
+        self.assertTrue(v)   # não-vazio → reescrita seria rejeitada (ok=false)
+
+    # 7 — conteúdo final após fallback é validado novamente e passa
+    def test_fallback_reduz_a_conteudo_valido(self):
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        facts = self._facts()
+
+        def gerar_ruim(prompt, tag):
+            return "Tenho experiência em suporte técnico e manipulação de dados de clientes."
+
+        resume = montar_resume(facts, None, None, gerar=gerar_ruim)
+        self.assertTrue(resume.avisos)   # fallback foi registrado
+        rep = validar_pacote(resume, "Sou candidato e fico à disposição.",
+                             ["Fale sobre você."], ["Estudar."], facts)
+        self.assertNotIn("atividade_sem_evidencia", {v.tipo for v in rep.violacoes})
+        self.assertTrue(rep.ok)
+
+
+class TestSprint81Cargo(unittest.TestCase):
+    def _cargo(self, vaga):
+        from core.job_requirements import extrair_requisitos
+        return extrair_requisitos(vaga).cargo
+
+    def test_parte1_nao_vira_cargo(self):                       # 11
+        self.assertEqual(self._cargo("[Parte 1]\nDesenvolvedor Front-end Júnior\nRequisitos:\n- HTML\n"),
+                         "Desenvolvedor Front-end Júnior")
+
+    def test_pagina1_nao_vira_cargo(self):                      # 12
+        self.assertEqual(self._cargo("[Página 1]\nAnalista de Dados\nRequisitos:\n- SQL\n"),
+                         "Analista de Dados")
+        self.assertEqual(self._cargo("[Parte 1]\nRequisitos:\n- X\n"), "")   # marcador+seção → sem cargo
+
+    def test_sem_cargo_usa_esta_oportunidade(self):             # 13
+        from core.prompts import _cargo_para_texto, build_mensagem_prompt
+        self.assertEqual(_cargo_para_texto(""), "esta oportunidade")
+        self.assertEqual(_cargo_para_texto("[Parte 1]"), "esta oportunidade")
+        msg = build_mensagem_prompt("Ana", ["HTML"], "[Parte 1]", "")
+        self.assertNotIn("[Parte", msg)
+        self.assertIn("esta oportunidade", msg)
+
+
+class TestSprint81Perguntas(unittest.TestCase):
+    _AUS = ["React", "Next.js"]
+
+    def test_nao_pressupoe_react(self):                         # 14
+        from core.application_pipeline import _pergunta_pressupoe_ausente
+        self.assertTrue(_pergunta_pressupoe_ausente("Explique seu projeto em React.", self._AUS))
+
+    def test_nao_pressupoe_nextjs(self):                        # 15
+        from core.application_pipeline import _pergunta_pressupoe_ausente
+        self.assertTrue(_pergunta_pressupoe_ausente("Como você utilizou Next.js no seu projeto?", self._AUS))
+
+    def test_pergunta_segura_aceita(self):                      # 16
+        from core.application_pipeline import _pergunta_pressupoe_ausente, _sanitizar_perguntas
+        self.assertFalse(_pergunta_pressupoe_ausente(
+            "Como você pretende desenvolver seus conhecimentos em React?", self._AUS))
+        self.assertFalse(_pergunta_pressupoe_ausente(
+            "Conte como sua experiência com HTML e CSS pode ajudar na transição para React.", self._AUS))
+
+        class _M:
+            tecnologias_ausentes = ("React", "Next.js")
+            tecnologias_comprovadas = ("HTML", "CSS")
+        mant, desc = _sanitizar_perguntas(
+            ["Explique seu projeto em React.", "Como você utilizou Next.js no seu projeto?",
+             "Fale sobre trabalho em equipe."], _M())
+        self.assertGreaterEqual(len(desc), 2)
+        self.assertTrue(all(not _pergunta_pressupoe_ausente(p, self._AUS) for p in mant))
+        self.assertGreaterEqual(len(mant), 4)
+
+
+class TestSprint81PainelEBotoes(unittest.TestCase):
+    def _html(self):
+        from core.dashboard import INDEX_HTML
+        return INDEX_HTML
+
+    def test_painel_mostra_fontes(self):                        # 8
+        self.assertIn("Fontes utilizadas", self._html())
+
+    def test_painel_mostra_validacao(self):                     # 9
+        self.assertIn("Validação factual", self._html())
+
+    def test_painel_mostra_avisos_e_revisao(self):              # 10
+        html = self._html()
+        self.assertIn("Revisão humana", html)
+        self.assertIn("revisão e aprovação humana", html)
+        self.assertIn("Avisos", html)
+
+    def test_botoes_recebem_disabled(self):                     # 20
+        html = self._html()
+        self.assertIn("bA.disabled = true", html)
+        self.assertIn("bR.disabled = true", html)
+
+    def test_clique_repetido_nao_reenvia(self):                 # 21
+        html = self._html()
+        self.assertIn("aprovState", html)
+        self.assertIn('st === "resolvendo"', html)   # guarda de reentrada (2º clique)
+
+    def test_reabrir_resolvida_sem_botoes_ativos(self):         # 22
+        html = self._html()
+        self.assertIn("já foi aprovada", html)
+        self.assertIn("já foi recusada", html)
+
+    def test_fila_dedup_no_front(self):                         # marcador do B6
+        html = self._html()
+        self.assertIn("dedupAprovacoes", html)
+        self.assertIn("ehDecisao", html)
+
+
+class TestSprint81ConfigEPrivacidade(unittest.TestCase):
+    def test_uploads_dir_plural(self):                          # 24
+        from core.dashboard import _uploads_padrao
+        salvos = (_os62.environ.get("JARVIS_UPLOADS_DIR"), _os62.environ.get("JARVIS_UPLOAD_DIR"))
+        try:
+            _os62.environ.pop("JARVIS_UPLOAD_DIR", None)
+            _os62.environ["JARVIS_UPLOADS_DIR"] = "/tmp/up_plural_81"
+            self.assertEqual(_uploads_padrao(), _os62.path.abspath("/tmp/up_plural_81"))
+        finally:
+            for k, v in zip(("JARVIS_UPLOADS_DIR", "JARVIS_UPLOAD_DIR"), salvos):
+                _os62.environ.pop(k, None)
+                if v is not None:
+                    _os62.environ[k] = v
+
+    def test_uploads_dir_singular_compat_e_precedencia(self):   # 25
+        from core.dashboard import _uploads_padrao
+        salvos = (_os62.environ.get("JARVIS_UPLOADS_DIR"), _os62.environ.get("JARVIS_UPLOAD_DIR"))
+        try:
+            _os62.environ.pop("JARVIS_UPLOADS_DIR", None)
+            _os62.environ["JARVIS_UPLOAD_DIR"] = "/tmp/up_singular_81"
+            self.assertEqual(_uploads_padrao(), _os62.path.abspath("/tmp/up_singular_81"))  # compat
+            _os62.environ["JARVIS_UPLOADS_DIR"] = "/tmp/up_plural_81"
+            self.assertEqual(_uploads_padrao(), _os62.path.abspath("/tmp/up_plural_81"))    # plural vence
+        finally:
+            for k, v in zip(("JARVIS_UPLOADS_DIR", "JARVIS_UPLOAD_DIR"), salvos):
+                _os62.environ.pop(k, None)
+                if v is not None:
+                    _os62.environ[k] = v
+
+    def test_fixtures_sem_pii_real(self):                       # 23
+        with open(__file__, encoding="utf-8") as _f:
+            src = _f.read().lower()
+        self.assertNotIn("@g" + "mail", src)          # sem e-mail gmail real
+        self.assertNotIn("987" + "93", src)           # sem o telefone real
+        self.assertNotIn("mat" + "heus", src)         # sem o nome real
+
+
+class TestSprint81Fila(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "fila.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _post(self, texto):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps({"texto": texto, "origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); r.read(); c.close()
+
+    def _execs(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", "/executions")
+        r = c.getresponse(); execs = _json533.loads(r.read().decode())["executions"]; c.close()
+        return execs
+
+    def test_uma_aprovacao_um_item(self):                       # 17
+        self._post("envie minha candidatura para esta vaga")
+        self._post("sim")
+        execs = self._execs()
+        com_aprovacao = [e for e in execs if e.get("approval_status")]
+        self.assertGreaterEqual(len(com_aprovacao), 2)          # original + decisão (histórico)
+        sids = {e["solicitacao_id"] for e in com_aprovacao}
+        self.assertEqual(len(sids), 1)                          # mas UMA aprovação (um solicitacao_id)
+
+    def test_decisao_sim_nao_duplica(self):                     # 18
+        self._post("envie minha candidatura para esta vaga")
+        self._post("sim")
+        sids = {e["solicitacao_id"] for e in self._execs() if e.get("approval_status") == "aprovada"}
+        self.assertEqual(len(sids), 1)
+
+    def test_decisao_nao_nao_duplica(self):                     # 19
+        self._post("envie minha candidatura para esta vaga")
+        self._post("não")
+        sids = {e["solicitacao_id"] for e in self._execs() if e.get("approval_status") == "recusada"}
+        self.assertEqual(len(sids), 1)
+
+
+# ---------------------------------------------------------------------------
+# Hotfix 8.1.1 — Bug 1: preservação dos níveis oficiais no currículo adaptado.
+# Fixtures sintéticas com níveis descritivos (não-canônicos) e canônicos.
+# ---------------------------------------------------------------------------
+_CV_NIVEIS_811 = (
+    "## Contato\nNome: Candidato Exemplo\n\n## Resumo\nBusco oportunidade.\n\n"
+    "## Competências\n"
+    "| Competência | Nível |\n| --- | --- |\n"
+    "| Git | Conhecimento inicial |\n"
+    "| GitHub | Uso frequente |\n"
+    "| macOS | Em evolução |\n"
+    "| Power BI | Conhecimento introdutório |\n"
+    "| Prompt Engineering | Uso guiado de IA |\n"
+    "| Python | Básico |\n"
+    "| SQL | Intermediário |\n"
+    "| JavaScript | Avançado |\n"
+)
+
+
+class TestSprint811Niveis(unittest.TestCase):
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(_CV_NIVEIS_811)
+
+    def _orig(self, nome):
+        for c in self._facts().competencias:
+            if c.nome.lower() == nome.lower():
+                return c.nivel_original
+        return None
+
+    def _resume_txt(self):
+        from core.resume_builder import montar_resume
+        return montar_resume(self._facts(), None, None).texto()
+
+    def test_git_conhecimento_inicial(self):            # 1
+        self.assertEqual(self._orig("Git"), "Conhecimento inicial")
+
+    def test_github_uso_frequente(self):                # 2
+        self.assertEqual(self._orig("GitHub"), "Uso frequente")
+
+    def test_macos_em_evolucao(self):                   # 3
+        self.assertEqual(self._orig("macOS"), "Em evolução")
+
+    def test_powerbi_conhecimento_introdutorio(self):   # 4
+        self.assertEqual(self._orig("Power BI"), "Conhecimento introdutório")
+
+    def test_canonico_basico(self):                     # 5
+        c = [x for x in self._facts().competencias if x.nome == "Python"][0]
+        self.assertEqual(c.nivel, "basico")
+        self.assertEqual(c.nivel_original, "Básico")
+
+    def test_canonico_intermediario(self):              # 6
+        c = [x for x in self._facts().competencias if x.nome == "SQL"][0]
+        self.assertEqual(c.nivel, "intermediario")
+
+    def test_canonico_avancado(self):                   # 7
+        c = [x for x in self._facts().competencias if x.nome == "JavaScript"][0]
+        self.assertEqual(c.nivel, "avancado")
+
+    def test_nivel_explicito_nao_desaparece_na_saida(self):   # 8
+        txt = self._resume_txt()
+        for expr in ("Conhecimento inicial", "Uso frequente", "Em evolução",
+                     "Conhecimento introdutório", "Uso guiado de IA"):
+            self.assertIn(expr, txt)
+
+    def test_nivel_perdido_gera_violacao(self):         # 9
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        from core.candidate_facts import Competencia
+        facts = self._facts()
+        resume = montar_resume(facts, None, None)
+        # simula perda do nível original de Git
+        resume.competencias = [Competencia(id=c.id, nome=c.nome, nivel=c.nivel)
+                               if c.nome == "Git" else c for c in resume.competencias]
+        rep = validar_pacote(resume, "Msg.", ["p?"], ["rec"], facts)
+        self.assertIn("nivel_omitido_ou_alterado", {v.tipo for v in rep.violacoes})
+        self.assertFalse(rep.ok)
+
+    def test_fallback_restaura_nivel_original(self):    # 10
+        from core.resume_builder import montar_resume
+        facts = self._facts()
+        resume = montar_resume(facts, None, None)   # montagem determinística = restauração
+        origs = {c.nome: c.nivel_original for c in resume.competencias}
+        self.assertEqual(origs.get("Git"), "Conhecimento inicial")
+        self.assertEqual(origs.get("macOS"), "Em evolução")
+
+    def test_validacao_ok_apos_restauracao(self):       # 11
+        from core.resume_builder import montar_resume
+        from core.factual_validation import validar_pacote
+        facts = self._facts()
+        resume = montar_resume(facts, None, None)
+        rep = validar_pacote(resume, "Msg.", ["p?"], ["rec"], facts)
+        self.assertNotIn("nivel_omitido_ou_alterado", {v.tipo for v in rep.violacoes})
+        self.assertTrue(rep.ok)
+
+    def test_dashboard_exibe_nivel_original(self):      # 12
+        from core.resume_builder import montar_resume
+        r = montar_resume(self._facts(), None, None)
+        # o dashboard renderiza curriculo_adaptado (== texto) e o estruturado
+        self.assertIn("Git (Conhecimento inicial)", r.texto())
+        comp = [c for c in r.to_dict()["competencias"] if c["nome"] == "Git"][0]
+        self.assertEqual(comp["nivel_original"], "Conhecimento inicial")
+
+    def test_nenhuma_conversao_criativa(self):          # 13
+        facts = self._facts()
+        git = [c for c in facts.competencias if c.nome == "Git"][0]
+        # "Conhecimento inicial" NÃO pode virar "básico"
+        self.assertEqual(git.nivel, "declarado")
+        self.assertEqual(git.nivel_original, "Conhecimento inicial")
+        macos = [c for c in facts.competencias if c.nome == "macOS"][0]
+        self.assertEqual(macos.nivel, "declarado")   # não virou "intermediario"
+
+
+# ---------------------------------------------------------------------------
+# Hotfix 8.1.1 — Bug 2: sincronização card principal ↔ fila lateral por
+# solicitacao_id. A lógica é client-side; os testes verificam os marcadores do
+# fluxo central no INDEX_HTML e os invariantes de dados no Runtime.
+# ---------------------------------------------------------------------------
+class TestSprint811SyncMarcadores(unittest.TestCase):
+    def _html(self):
+        from core.dashboard import INDEX_HTML
+        return INDEX_HTML
+
+    def test_fila_desabilita_card(self):                # 1
+        html = self._html()
+        self.assertIn("decidirAprovacao", html)
+        self.assertIn("travarAprovacao", html)
+        self.assertIn("data-aprov-sid", html)
+
+    def test_card_atualiza_fila(self):                  # 2
+        html = self._html()
+        self.assertIn("atualizarSidebar()", html)         # decidirAprovacao recarrega a fila
+        self.assertIn('decidirAprovacao(sid, "sim", { viaCard: true })', html)
+
+    def test_botoes_disabled_imediato(self):            # 3
+        html = self._html()
+        self.assertIn("b.disabled = true", html)          # travarAprovacao (síncrono, antes do await)
+        self.assertIn("travarAprovacao(sid)", html)
+
+    def test_segundo_clique_nao_envia(self):            # 4
+        self.assertIn('st === "resolvendo"', self._html())
+
+    def test_duplo_clique_uma_decisao(self):            # 5
+        html = self._html()
+        self.assertIn('aprovState[chave] = "resolvendo"', html)   # trava antes do await
+
+    def test_mesma_solicitacao_compartilha_estado(self):    # 6
+        html = self._html()
+        self.assertIn("elementosDaAprovacao", html)
+        self.assertIn("el.dataset.aprovSid === sid", html)
+
+    def test_reabrir_resolvida_sem_botoes(self):        # 8
+        html = self._html()
+        self.assertIn("aprovState[sid]", html)
+        self.assertIn("já foi aprovada", html)
+        self.assertIn("já foi recusada", html)
+
+    def test_recusada_em_todos_componentes(self):       # 9
+        self.assertIn("finalizarAprovacao", self._html())
+
+    def test_aprovada_em_todos_componentes(self):       # 10
+        html = self._html()
+        self.assertIn('finalizarAprovacao(sid, aprovState[chave])', html)
+
+    def test_erro_de_rede_estado_coerente(self):        # 11
+        html = self._html()
+        self.assertIn('aprovState[chave] = "pendente"', html)     # reverte
+        self.assertIn("destravarAprovacao(sid)", html)
+
+
+class TestSprint811SyncDados(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "sync.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _post(self, texto):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json533.dumps({"texto": texto, "origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); env = _json533.loads(r.read().decode()); c.close()
+        return env
+
+    def _execs(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", "/executions")
+        r = c.getresponse(); execs = _json533.loads(r.read().decode())["executions"]; c.close()
+        return execs
+
+    def test_aux_sim_nao_cria_estado_independente(self):    # 7
+        # A execução auxiliar "sim" compartilha o solicitacao_id ORIGINAL — não é
+        # uma aprovação independente. Uma decisão → um solicitacao_id de aprovação.
+        env = self._post("envie minha candidatura para esta vaga")
+        sid_orig = env["solicitacao"]["id"]
+        self._post("sim")
+        sids = {e["solicitacao_id"] for e in self._execs() if e.get("approval_status")}
+        self.assertEqual(sids, {sid_orig})
+
+    def test_execucao_comum_nao_afetada(self):              # 12
+        self._post("oi")
+        execs = self._execs()
+        self.assertTrue(execs)
+        self.assertFalse(any(e.get("approval_status") for e in execs))   # nenhuma aprovação
+
+
+# ---------------------------------------------------------------------------
+# Hotfix 8.1.2 — reabrir candidatura persistida reconstrói o painel COMPLETO a
+# partir do JSON (sem /process, sem Ollama, sem recalcular). Dashboard-only.
+# ---------------------------------------------------------------------------
+def _pacote_candidatura_812():
+    """Pacote completo sintético, como o pipeline persiste (com níveis originais)."""
+    cur = ("Candidato Exemplo\n\nResumo profissional:\nBusco primeira oportunidade.\n\n"
+           "Competências:\nGit (Conhecimento inicial), GitHub (Uso frequente), "
+           "macOS (Em evolução), Power BI (Conhecimento introdutório), "
+           "Prompt Engineering (Uso guiado de IA), Python (Básico)")
+    pkg = {
+        "tipo": "candidatura_assistida",
+        "vaga": "Analista de Suporte",
+        "resumo_vaga": "Analista de Suporte",
+        "requisitos": {"obrigatorios": ["Windows"], "desejaveis": [], "diferenciais": []},
+        "match": {"tecnologias_comprovadas": ["Git", "Python"],
+                  "tecnologias_ausentes": ["React"], "score": 0.56,
+                  "aderencias": [], "gaps": []},
+        "compatibilidade": "56%",
+        "pontos_fortes": ["Git", "Python"],
+        "gaps": [], "lacunas": ["React"],
+        "curriculo_adaptado": cur,
+        "curriculo_adaptado_estruturado": {"competencias": [
+            {"nome": "Git", "nivel": "declarado", "nivel_original": "Conhecimento inicial"},
+            {"nome": "Power BI", "nivel": "declarado", "nivel_original": "Conhecimento introdutório"}]},
+        "mensagem_apresentacao": "Tenho interesse nesta oportunidade.",
+        "perguntas_entrevista": ["Fale sobre você.", "Um desafio recente."],
+        "recomendacoes": ["Estudar/aprofundar: React"],
+        "fontes": ["md:RESUME_MASTER.md", "vaga:analista.txt"],
+        "validacao": {"ok": True, "violacoes": [], "avisos": []},
+        "observacoes": ["RASCUNHO gerado a partir das suas fontes."],
+        "requer_aprovacao_humana": True,
+        "aviso": "RASCUNHO para revisão humana.",
+    }
+    resposta = {"status": "sucesso", "confianca": "media",
+                "fontes": pkg["fontes"], "evidencias": [], "lacunas": ["rascunho_requer_aprovacao_humana"],
+                "resultado": pkg,
+                "proxima_acao_sugerida": {"acao": "revisar_e_aprovar_pacote"}}
+    sol = {"id": "sol-812", "intencao": "candidatura assistida", "modulo": "job_hunter",
+           "contexto_autorizado": {}, "restricoes": [], "nivel_risco": "baixo",
+           "necessidade_aprovacao": False}
+    return sol, resposta, pkg
+
+
+class TestSprint812Reabertura(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "reab.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self._extra = []
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        for s in self._extra:
+            try: s.shutdown(); s.server_close()
+            except Exception: pass
+        self._tmp.cleanup()
+
+    def _persistir(self):
+        sol, resposta, pkg = _pacote_candidatura_812()
+        self.rt.jarvis_store.registrar_processamento(
+            "req-812", sol, resposta, "dashboard", "prepare candidatura assistida", {}, [])
+        return pkg
+
+    def _get(self, host, port, path):
+        c = _http_client.HTTPConnection(host, port, timeout=15)
+        c.request("GET", path)
+        r = c.getresponse(); raw = r.read().decode(); c.close()
+        return r.status, _json533.loads(raw)
+
+    def _reiniciar(self):
+        """Simula reinício: novo Runtime + Dashboard sobre o MESMO banco."""
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        rt2 = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=rt2.serve_forever, daemon=True).start()
+        dash2 = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{rt2.server_address[1]}")
+        _threading.Thread(target=dash2.serve_forever, daemon=True).start()
+        self.rt = rt2; self._extra.append(dash2)
+        return dash2
+
+    def test_geracao_persiste_pacote_completo(self):
+        pkg = self._persistir()
+        code, d = self._get(*self.dash.server_address, "/executions")
+        self.assertEqual(code, 200)
+        item = [e for e in d["executions"] if e["request_id"] == "req-812"][0]
+        self.assertEqual(item["tipo"], "candidatura_assistida")
+
+    def test_reabertura_reconstroi_painel_identico(self):
+        pkg = self._persistir()
+        # painel "original": o resultado retornado logo após gerar
+        _, rec0 = self._get(*self.dash.server_address, "/executions/req-812")
+        orig = rec0["resposta"]["resultado"]
+        # reinício de Runtime + Dashboard
+        dash2 = self._reiniciar()
+        _, rec1 = self._get(*dash2.server_address, "/executions/req-812")
+        reab = rec1["resposta"]["resultado"]
+        # igualdade visual = igualdade dos dados que alimentam o painel
+        for campo in ("curriculo_adaptado", "mensagem_apresentacao", "perguntas_entrevista",
+                      "recomendacoes", "compatibilidade", "match", "fontes",
+                      "validacao", "observacoes", "requer_aprovacao_humana"):
+            self.assertEqual(reab.get(campo), orig.get(campo), campo)
+        self.assertEqual(reab, orig)                 # painel reaberto == original
+
+    def test_niveis_visiveis_apos_reinicio(self):
+        self._persistir()
+        dash2 = self._reiniciar()
+        _, rec = self._get(*dash2.server_address, "/executions/req-812")
+        cur = rec["resposta"]["resultado"]["curriculo_adaptado"]
+        for expr in ("Git (Conhecimento inicial)", "GitHub (Uso frequente)",
+                     "macOS (Em evolução)", "Power BI (Conhecimento introdutório)",
+                     "Prompt Engineering (Uso guiado de IA)"):
+            self.assertIn(expr, cur)
+
+    def test_detalhe_traz_todos_os_campos_do_painel(self):
+        self._persistir()
+        dash2 = self._reiniciar()
+        _, rec = self._get(*dash2.server_address, "/executions/req-812")
+        res = rec["resposta"]["resultado"]
+        for campo in ("curriculo_adaptado", "mensagem_apresentacao", "perguntas_entrevista",
+                      "recomendacoes", "compatibilidade", "match", "fontes", "validacao",
+                      "observacoes", "requer_aprovacao_humana", "curriculo_adaptado_estruturado"):
+            self.assertIn(campo, res)
+
+
+class TestSprint812Marcadores(unittest.TestCase):
+    def _html(self):
+        from core.dashboard import INDEX_HTML
+        return INDEX_HTML
+
+    def test_reabrir_usa_funcao_dedicada(self):
+        html = self._html()
+        self.assertIn("abrirCandidatura", html)
+        self.assertIn("renderCandidaturaGerada", html)
+
+    def test_reabrir_detecta_candidatura(self):
+        html = self._html()
+        self.assertIn('resultado.tipo === "candidatura_assistida"', html)
+        self.assertIn("abrirCandidatura(resultado)", html)
+
+    def test_reabrir_nao_faz_process(self):
+        # a reabertura reusa renderAnalise/renderCandidaturaGerada; não dispara /process
+        html = self._html()
+        # abrirCandidatura não contém chamada a processarTexto/enviar
+        i = html.find("function abrirCandidatura")
+        j = html.find("\n}", i)
+        corpo = html[i:j]
+        self.assertNotIn("processarTexto", corpo)
+        self.assertNotIn("enviar(", corpo)

@@ -104,6 +104,18 @@ def _envelope_erro(request_id, codigo, mensagem, dur_ms=0.0):
     )
 
 
+def _tipo_resultado(execucao: dict):
+    """Tipo do resultado persistido (ex.: 'candidatura_assistida'), para a
+    Biblioteca do dashboard (Sprint 8). Campo aditivo; None quando ausente.
+    `listar_execucoes` já devolve `resposta` como dict (resposta_json parseado)."""
+    resp = execucao.get("resposta")
+    if isinstance(resp, dict):
+        resultado = resp.get("resultado")
+        if isinstance(resultado, dict):
+            return resultado.get("tipo")
+    return None
+
+
 def _evento_dict(ev) -> dict:
     """Converte um Evento do Operational History num dict para persistência."""
     return {"solicitacao_id": getattr(ev, "solicitacao_id", None),
@@ -257,8 +269,15 @@ class _Handler(BaseHTTPRequestHandler):
                         saude["persistencia"] = False
                 self._responder(200, saude)
             elif caminho == "/executions" and store is not None:
+                # estado ATUAL da aprovação por solicitação (tabela approvals), sem
+                # reescrever o status histórico da execução (hotfix 7.2).
+                aprovs = {a["solicitacao_id"]: a["status"]
+                          for a in store.listar_aprovacoes(1000)}
                 resumos = [{"request_id": e["request_id"], "solicitacao_id": e.get("solicitacao_id"),
                             "origem": e.get("origem"), "status": e.get("status"),
+                            "texto": (e.get("texto") or "")[:120],   # p/ a sidebar do dashboard
+                            "tipo": _tipo_resultado(e),   # p/ a Biblioteca (Sprint 8) — aditivo
+                            "approval_status": aprovs.get(e.get("solicitacao_id")),  # null se não houver
                             "criado_em": e.get("criado_em")} for e in store.listar_execucoes()]
                 self._responder(200, {"executions": resumos})
             elif caminho.startswith("/executions/") and store is not None:

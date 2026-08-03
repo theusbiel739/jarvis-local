@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .candidate_facts import CandidateFacts, _sem_acento, normalizar_tech
-from .factual_validation import validar_claims
+from .factual_validation import validar_claims, validar_claims_reescrito
 
 
 @dataclass
@@ -30,12 +30,15 @@ class AdaptedResume:
     cursos_certificacoes: list
     links: list
     secoes_omitidas: list = field(default_factory=list)
+    avisos: list = field(default_factory=list)   # fallbacks aplicados (Bloqueador 2)
 
     def to_dict(self) -> dict:
         return {
             "cabecalho": dict(self.cabecalho),
             "resumo_profissional": self.resumo_profissional,
-            "competencias": [{"nome": c.nome, "nivel": c.nivel} for c in self.competencias],
+            "competencias": [{"nome": c.nome, "nivel": c.nivel,
+                              "nivel_original": getattr(c, "nivel_original", "")}
+                             for c in self.competencias],
             "experiencias": [{
                 "empresa": e.empresa, "cargo": e.cargo, "inicio": e.inicio, "fim": e.fim,
                 "descricoes": list(e.descricoes),
@@ -58,8 +61,7 @@ class AdaptedResume:
             linhas.append("\nResumo profissional:\n" + self.resumo_profissional)
         if self.competencias:
             linhas.append("\nCompetências:\n" + ", ".join(
-                f"{c.nome} ({c.nivel})" if c.nivel != "declarado" else c.nome
-                for c in self.competencias))
+                _rotulo_competencia(c) for c in self.competencias))
         if self.experiencias:
             linhas.append("\nExperiência:")
             for e in self.experiencias:
@@ -87,6 +89,18 @@ class AdaptedResume:
         if self.links:
             linhas.append("\nLinks: " + " ; ".join(self.links))
         return "\n".join(linhas).strip()
+
+
+def _rotulo_competencia(c) -> str:
+    """Rótulo de exibição da competência. Prioriza o TEXTO ORIGINAL do nível
+    (Bug 1 do hotfix 8.1.1); senão o nível canônico (se houver); senão só o nome.
+    Nunca infere/converte a expressão da fonte."""
+    orig = (getattr(c, "nivel_original", "") or "").strip()
+    if orig:
+        return f"{c.nome} ({orig})"
+    if c.nivel and c.nivel != "declarado":
+        return f"{c.nome} ({c.nivel})"
+    return c.nome
 
 
 def _ordenar_competencias(facts: CandidateFacts, match) -> list:
@@ -119,6 +133,7 @@ def montar_resume(facts: CandidateFacts, match, req, gerar=None) -> AdaptedResum
     """
     tech_ausentes = getattr(match, "tecnologias_ausentes", ()) if match else ()
     cargo = getattr(req, "cargo", "") if req else ""
+    avisos = []
 
     competencias = _ordenar_competencias(facts, match) if match else list(facts.competencias)
 
@@ -128,8 +143,16 @@ def montar_resume(facts: CandidateFacts, match, req, gerar=None) -> AdaptedResum
         aderencias = [a.tecnologia or a.requisito for a in (getattr(match, "aderencias", ()) or [])][:5]
         from .prompts import build_resumo_prompt
         ia = gerar(build_resumo_prompt(facts.resumo_oficial, aderencias, cargo), "resumo")
-        if ia and not validar_claims(ia, facts, tech_ausentes):
-            resumo = ia.strip()
+        # Bloqueador 1: além dos validadores factuais, exige grounding — a reescrita
+        # não pode introduzir termo/atividade sem raiz na fonte. Se falhar, mantém o
+        # resumo determinístico (fonte) e registra o fallback.
+        if ia:
+            v = validar_claims_reescrito(ia, facts, tech_ausentes)
+            if not v:
+                resumo = ia.strip()
+            else:
+                avisos.append("Resumo reescrito descartado (" + _tipos_violacao(v)
+                              + "); mantido o texto-fonte determinístico.")
 
     # -- experiências: estrutura do inventário, descrições reescritas --
     from .candidate_facts import Experiencia
@@ -142,8 +165,16 @@ def montar_resume(facts: CandidateFacts, match, req, gerar=None) -> AdaptedResum
             cab = " — ".join(x for x in (e.empresa, e.cargo) if x and x != "não informado")
             ia = gerar(build_bullets_prompt(cab, list(e.descricoes), reqs), "bullets")
             novos = _reescrever_bullets(ia) if ia else []
-            if novos and not validar_claims(" ".join(novos), facts, tech_ausentes):
-                descr = novos
+            # Bloqueador 1: bullets reescritos passam pelo grounding — nada de
+            # atividade acrescentada. Se falhar, mantém as descrições da fonte.
+            if novos:
+                v = validar_claims_reescrito(" ".join(novos), facts, tech_ausentes)
+                if not v:
+                    descr = novos
+                else:
+                    avisos.append("Bullets de '" + (cab or "experiência")
+                                  + "' descartados (" + _tipos_violacao(v)
+                                  + "); mantidas as descrições da fonte.")
         experiencias.append(Experiencia(id=e.id, empresa=e.empresa, cargo=e.cargo,
                                         inicio=e.inicio, fim=e.fim,
                                         descricoes=tuple(descr), evidencia=e.evidencia))
@@ -158,7 +189,13 @@ def montar_resume(facts: CandidateFacts, match, req, gerar=None) -> AdaptedResum
         cursos_certificacoes=list(facts.cursos_certificacoes),
         links=list(facts.links),
         secoes_omitidas=[],
+        avisos=avisos,
     )
+
+
+def _tipos_violacao(violacoes) -> str:
+    """Resumo dos TIPOS de violação (sem expor texto do modelo)."""
+    return ", ".join(sorted({v.tipo for v in violacoes})) or "violação factual"
 
 
 def _resumo_sintetico(facts: CandidateFacts, competencias: list) -> str:

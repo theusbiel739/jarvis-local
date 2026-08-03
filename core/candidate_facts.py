@@ -167,6 +167,10 @@ class Competencia:
     nivel: str          # basico|intermediario|avancado|declarado (imutável)
     evidencia_id: str = ""
     fonte: str = "curriculo"
+    # Hotfix 8.1.1 (Bug 1): texto EXATO do nível como estava na fonte, quando houver
+    # (ex.: "Conhecimento inicial", "Uso frequente"). Aditivo; "" quando não há nível
+    # explícito. A apresentação prioriza este texto; nunca é inferido/convertido.
+    nivel_original: str = ""
 
 
 @dataclass(frozen=True)
@@ -478,7 +482,8 @@ def _parse_contato(bloco: list) -> dict:
 
 
 # -- competências ------------------------------------------------------------
-def _add_competencia(comps: list, usados: set, nome: str, nivel: str) -> None:
+def _add_competencia(comps: list, usados: set, nome: str, nivel: str,
+                     nivel_original: str = "") -> None:
     nome = (nome or "").strip(" .·-–|:")
     chave = _sem_acento(nome)
     if not nome or chave in usados or len(nome) > 60:
@@ -489,14 +494,18 @@ def _add_competencia(comps: list, usados: set, nome: str, nivel: str) -> None:
         return
     usados.add(chave)
     comps.append(Competencia(id=f"comp{len(comps) + 1}", nome=nome, nivel=nivel,
-                             evidencia_id=f"ev-comp{len(comps) + 1}"))
+                             evidencia_id=f"ev-comp{len(comps) + 1}",
+                             nivel_original=(nivel_original or "").strip()))
 
 
 def _competencia_de_texto(comps: list, usados: set, p: str) -> None:
-    # nível entre parênteses/traço: "Python (avançado)"
-    m = re.match(r'^(.+?)\s*[\(\-–]\s*([a-zA-ZçÇáéíóúâêô]+)\s*\)?\s*$', p)
-    if m and normalizar_nivel(m.group(2)) != "declarado":
-        _add_competencia(comps, usados, m.group(1).strip(), normalizar_nivel(m.group(2)))
+    # nível entre parênteses "Nome (nível)" ou após traço com espaços "Nome - nível".
+    # Preserva o TEXTO ORIGINAL do nível (mesmo não-canônico, ex.: "Conhecimento
+    # inicial") — Bug 1 do hotfix 8.1.1.
+    m = re.match(r'^(.+?)\s*\(\s*(.+?)\s*\)\s*$', p) or re.match(r'^(.+?)\s+[\-–]\s+(.+?)\s*$', p)
+    if m:
+        nome_c, nivel_txt = m.group(1).strip(), m.group(2).strip()
+        _add_competencia(comps, usados, nome_c, normalizar_nivel(nivel_txt), nivel_txt)
     else:
         _add_competencia(comps, usados, p, "declarado")
 
@@ -510,7 +519,9 @@ def _parse_competencias(bloco: list) -> list:
         if _eh_linha_tabela(s):
             cells = _celulas_tabela(s)
             if len(cells) >= 2:
-                _add_competencia(comps, usados, cells[0], normalizar_nivel(cells[1]))
+                # preserva o texto original do nível da célula (Bug 1)
+                _add_competencia(comps, usados, cells[0],
+                                 normalizar_nivel(cells[1]), cells[1].strip())
             elif len(cells) == 1:
                 _competencia_de_texto(comps, usados, cells[0])
             continue

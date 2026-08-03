@@ -119,8 +119,8 @@ def build_resumo_prompt(resumo_oficial: str, aderencias: list, cargo: str) -> st
     ad = ", ".join(a for a in (aderencias or []) if a) or "as competências já declaradas"
     return (
         "REESCREVA_RESUMO. Reescreva, em um único parágrafo curto (até 4 linhas), o resumo "
-        "profissional abaixo, destacando o que é relevante para a vaga de "
-        + (cargo or "").strip() + ". " + _REGRAS_FATO
+        "profissional abaixo, destacando o que é relevante para "
+        + _cargo_para_texto(cargo) + ". " + _REGRAS_FATO
         + "\n\nResumo atual (fonte da verdade): " + (resumo_oficial or "(sem resumo declarado)").strip()
         + "\n\nPontos já comprovados que podem ser destacados: " + ad
     )
@@ -137,12 +137,23 @@ def build_bullets_prompt(cargo_empresa: str, descricoes: list, requisitos: list)
     )
 
 
+def _cargo_para_texto(cargo: str) -> str:
+    """Expressão do cargo para prosa: título limpo ou "esta oportunidade" quando
+    ausente/invalido. Nunca deixa passar marcador de paginação (Bloqueador 4)."""
+    from .job_requirements import _eh_marcador_pagina
+    c = (cargo or "").strip()
+    return c if (c and not _eh_marcador_pagina(c)) else "esta oportunidade"
+
+
 def build_mensagem_prompt(nome: str, competencias_top: list, cargo: str, empresa: str) -> str:
     comps = ", ".join(c for c in (competencias_top or []) if c) or "minhas competências"
+    alvo = _cargo_para_texto(cargo)
     return (
-        "MENSAGEM_APRESENTACAO. Escreva uma mensagem de apresentação curta (3 a 5 linhas) para a "
-        "vaga de " + (cargo or "").strip() + (f" na {empresa}" if empresa else "") + ", em primeira "
+        "MENSAGEM_APRESENTACAO. Escreva uma mensagem de apresentação curta (3 a 5 linhas) para "
+        + alvo + (f" na {empresa}" if empresa else "") + ", em primeira "
         "pessoa, citando apenas estas competências: " + comps + ". " + _REGRAS_FATO
+        + " NÃO invente o nome do cargo; se o título não foi informado, refira-se a 'esta "
+        "oportunidade'."
         + (f"\n\nNome do candidato: {nome}" if nome else "")
     )
 
@@ -150,10 +161,16 @@ def build_mensagem_prompt(nome: str, competencias_top: list, cargo: str, empresa
 def build_perguntas_prompt(requisitos: list, gaps: list) -> str:
     reqs = "; ".join(r for r in (requisitos or []) if r) or "os requisitos da vaga"
     lacunas = "; ".join(g for g in (gaps or []) if g)
-    extra = ("\nDê atenção especial a possíveis lacunas: " + lacunas) if lacunas else ""
+    extra = ("\nLacunas (tecnologias/temas que o candidato AINDA NÃO domina): " + lacunas) if lacunas else ""
     return (
         "PERGUNTAS_ENTREVISTA. Gere de 4 a 6 perguntas prováveis de entrevista (técnicas e "
         "comportamentais) para esta vaga, com base nos requisitos. As perguntas são para o "
-        "candidato se preparar — NÃO afirme que ele já domina algo. Responda uma pergunta por "
-        "linha.\n\nRequisitos: " + reqs + extra
+        "candidato se preparar.\n"
+        "REGRAS OBRIGATÓRIAS sobre as lacunas: NUNCA pressuponha que o candidato já usou, "
+        "desenvolveu ou tem projeto/experiência nas tecnologias das lacunas. Para uma lacuna, "
+        "pergunte apenas sobre INTENÇÃO DE APRENDER ou TRANSIÇÃO a partir do que ele já sabe.\n"
+        "PERMITIDO: 'Como você pretende desenvolver seus conhecimentos em React?'; "
+        "'Conte como sua experiência com HTML, CSS e JavaScript pode ajudar na transição para React.'\n"
+        "PROIBIDO: 'Explique seu projeto em React.'; 'Como você utilizou Next.js no seu projeto?'\n"
+        "Responda uma pergunta por linha.\n\nRequisitos: " + reqs + extra
     )

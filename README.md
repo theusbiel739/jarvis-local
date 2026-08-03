@@ -23,12 +23,10 @@ Principais capacidades:
 - acesso governado a arquivos Markdown da MKB;
 - leitura local de Markdown, TXT, DOCX e PDF com texto extraível;
 - pesquisa web e integração opcional com Ollama;
-- Runtime HTTP local para integrações privadas;
-- cliente n8n Community local homologado para `POST /process`;
 - especialistas de estudo, pesquisa e carreira em evolução;
 - respostas estruturadas com fontes, lacunas e próxima ação sugerida.
 
-O Core não executa candidaturas, publicações ou outras ações externas. A base operacional do n8n e a MKB pessoal permanecem fora deste repositório; apenas o workflow cliente homologado é versionado em `03_N8N/`.
+O Core não executa candidaturas, publicações ou outras ações externas. Os workflows n8n e a base pessoal de conhecimento permanecem fora deste repositório.
 
 ## Arquitetura
 
@@ -134,8 +132,8 @@ O runtime persiste automaticamente o estado operacional em um banco SQLite local
 Caminho do banco: `data/jarvis_operational.db` por padrão, sobrescrito por `JARVIS_DB_PATH` ou pela opção `--db`:
 
 ```bash
-JARVIS_DB_PATH=/caminho/local/jarvis.db python3 -m core.runtime
-python3 -m core.runtime --db /caminho/local/jarvis.db
+JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime
+python3 -m core.runtime --db /tmp/jarvis_qa.db
 ```
 
 O arquivo do banco (e seus auxiliares WAL/SHM) está no `.gitignore` e nunca deve ser versionado.
@@ -146,7 +144,51 @@ Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
 - `GET /executions/{request_id}` — execução completa (solicitação + resposta);
 - `GET /history` — eventos operacionais persistidos.
 
-A persistência foi homologada manualmente com dois reinícios do Runtime, incluindo restauração e recusa de uma aprovação pendente. Se houver mais de uma aprovação pendente, o runtime restaura de forma determinística a **mais recente**. Falhas do banco retornam erro estruturado (`persistencia_falhou`) sem gravação parcial e sem expor stack trace.
+Testar a persistência com reinício:
+
+```bash
+JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime &          # sobe o runtime
+curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
+  -d '{"texto":"envie minha candidatura para esta vaga","origem":"cli"}'   # -> pendente_aprovacao
+curl -s http://127.0.0.1:8765/executions                            # execução gravada
+kill %1                                                             # encerra o runtime
+JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime &          # reinicia no mesmo banco
+curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
+  -d '{"texto":"nao","origem":"cli"}'                              # resolve a aprovação restaurada
+```
+
+Se houver mais de uma aprovação pendente, o runtime restaura de forma determinística a **mais recente**. Falhas do banco retornam erro estruturado (`persistencia_falhou`) sem gravação parcial e sem expor stack trace.
+
+## Dashboard web (MVP)
+
+Interface web mínima para conversar com o Jarvis sem terminal/curl/JSON. É uma tela única (HTML/CSS/JS puro, tema escuro) servida por um pequeno servidor local que faz *proxy* das chamadas do navegador para o Runtime — assim o navegador usa uma única origem (sem CORS) e a interface consome **exclusivamente** o Runtime via `POST /process`. Não altera o Runtime nem o Core.
+
+Suba os dois serviços (o Runtime precisa estar rodando):
+
+```bash
+python3 -m core.runtime &                                   # Runtime em 127.0.0.1:8765
+python3 -m core.dashboard                                   # Dashboard em 127.0.0.1:3000
+# opcional: python3 -m core.dashboard --port 3000 --runtime http://127.0.0.1:8765
+```
+
+Abra **http://127.0.0.1:3000** no navegador e converse. O cabeçalho mostra o status do Runtime (Online/Offline), a versão e a persistência (via `GET /health`). Escreva no campo de texto e pressione **Enter** para enviar (**Shift+Enter** quebra linha). Cada mensagem vira `POST /process` com `origem: "dashboard"`.
+
+Quando uma resposta vem com `status = pendente_aprovacao`, aparece um card **⚠ Aprovação necessária** com os botões **Aprovar** e **Recusar**, que enviam `sim`/`não` pelo mesmo `POST /process` — o Approval Gate do Core é preservado.
+
+A tela tem uma **barra lateral de histórico** (esquerda) que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa; se estiver com aprovação pendente, o card Aprovar/Recusar reaparece. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
+
+### Fluxo de candidatura no dashboard (Sprint 8)
+
+A barra lateral tem três abas — **Histórico**, **Biblioteca** e **Aprovações** — e a área principal alterna entre **Conversa** e **Candidatura**. Na aba Candidatura você conduz quase todo o fluxo sem terminal:
+
+1. **Enviar documentos** — botões *Currículo* e *Vaga* aceitam PDF, DOCX, TXT ou Markdown. O arquivo é gravado em `data/uploads/<slot>/` (nunca no banco) e pode ser substituído. Opcionalmente, cole a descrição da vaga como texto.
+2. **Analisar candidatura** — o dashboard chama o pipeline existente via `POST /process` e mostra **compatibilidade (%)**, **tecnologias encontradas/ausentes**, **pontos fortes/fracos** e **recomendações**.
+3. **Ver candidatura gerada** — revela o **currículo adaptado**, a **mensagem de apresentação** e as **perguntas previstas** do mesmo pacote.
+4. **Enviar candidatura** — ação sensível que passa pelo **Approval Gate** e aparece na aba **Aprovações**, onde é possível aprovar/recusar.
+
+A **Biblioteca** lista os currículos e vagas enviados (de `GET /uploads`) e as candidaturas persistidas (de `GET /executions`); clicar reutiliza ou reabre o item. A **Fila de Aprovações** reflete o estado real do SQLite (pendentes/aprovadas/recusadas). O upload usa uma rota local do dashboard (`POST /upload`); o Runtime e o Core não ganharam nenhuma API nova. A **geração de texto** da candidatura depende do Ollama local (passo de homologação); upload, leitura, análise determinística, persistência e fila funcionam sem IA.
+
+Suba os dois serviços como acima; para escolher o diretório de uploads use `--uploads` ou a variável **`JARVIS_UPLOADS_DIR`** (nome oficial, no plural). O nome antigo no singular `JARVIS_UPLOAD_DIR` ainda é aceito por compatibilidade; a precedência é: `--uploads` > `JARVIS_UPLOADS_DIR` > `JARVIS_UPLOAD_DIR` > `data/uploads` (padrão).
 
 ## Testes
 
@@ -154,7 +196,9 @@ A persistência foi homologada manualmente com dois reinícios do Runtime, inclu
 python3 -m unittest discover -s core/tests -v
 ```
 
-A suíte contém 332 testes e cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local, persistência e cenários de falha.
+A suíte homologada da Sprint 8 contém **426 testes** e cobre contratos, roteamento,
+aprovação humana, memória, leitura de documentos, pesquisa, integração local,
+Dashboard operacional e cenários de falha.
 
 ## Estrutura
 

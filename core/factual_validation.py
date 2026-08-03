@@ -35,6 +35,10 @@ DURAS = {
     # 5.3.1 (BUG 2): inferências profissionais inventadas pela IA.
     "cargo_inventado", "experiencia_inventada",
     "empresa_inventada", "certificacao_inventada",
+    # 8.1 (Bloqueadores 1 e 2): conhecimento/estudo virando experiência/atuação,
+    # atividade acrescentada sem evidência na fonte, competência/nível perdidos.
+    "conhecimento_como_experiencia", "atividade_sem_evidencia",
+    "competencia_omitida", "nivel_omitido_ou_alterado",
 }
 # link_removido é auto-corrigido na montagem (reanexo) → registrado como aviso.
 
@@ -142,6 +146,11 @@ _VERBOS_EXPERIENCIA = (
     "fui responsavel", "responsavel por", "tenho experiencia",
     "possuo experiencia", "anos de experiencia", "atuacao como",
     "experiencia como", "atuando como", "trabalhando como",
+    # Sprint 8.1 (Bloqueador 1): afirmar "experiência EM/COM/DE/NA/NO <algo>" também
+    # é alegação de atuação; barra transformar "conhecimento em X" → "experiência em X"
+    # quando o candidato não tem experiência profissional real.
+    "experiencia em", "experiencia com", "experiencia de", "experiencia na",
+    "experiencia no", "experiencia pratica", "pratica em", "atuei em", "atuei na",
 )
 # Conectivos que introduzem, de forma explícita, um nome de EMPRESA/CERTIFICAÇÃO.
 # Conservador de propósito (evita falso positivo em prosa comum).
@@ -321,15 +330,119 @@ def validar_resultados_texto(texto: str, facts: CandidateFacts) -> list:
     return viol
 
 
+# ---------------------------------------------------------------------------
+# BLOQUEADOR 1 (Sprint 8.1): conhecimento/estudo/interesse → experiência/atuação.
+# ---------------------------------------------------------------------------
+# Cues que, na FONTE, marcam um tema como apenas conhecimento/estudo (não atuação).
+_CONHECIMENTO_CTX = ("conhecimento", "conhecimentos", "nocoes", "nocao", "estudo",
+                     "estudos", "estudando", "aprendizado", "interesse", "interessado",
+                     "familiaridade", "curso", "cursando", "basico", "aprender",
+                     "buscando", "busco")
+
+
+def validar_conhecimento_como_experiencia(texto: str, facts: CandidateFacts) -> list:
+    """Barra afirmar 'experiência em/com/de <tema>' quando a FONTE trata <tema>
+    apenas como conhecimento/estudo/interesse (e não como experiência)."""
+    n = _sem_acento(texto)
+    fonte = _texto_fonte_facts(facts)
+    viol, vistos = [], set()
+    for m in re.finditer(
+            r"experienc\w*\s+(?:pratica\s+|profissional\s+)?(?:em|com|de|na|no)\s+"
+            r"([a-z0-9][a-z0-9]{2,25})", n):
+        raiz = m.group(1)
+        if raiz in vistos:
+            continue
+        # A fonte já sustenta EXPERIÊNCIA nesse tema? (experienc... perto do termo)
+        if re.search(r"experienc\w*[^.]{0,40}" + re.escape(raiz), fonte) or \
+           re.search(re.escape(raiz) + r"[^.]{0,40}experienc\w*", fonte):
+            continue
+        # A fonte cita o tema num contexto de conhecimento/estudo?
+        for mm in re.finditer(re.escape(raiz), fonte):
+            jan = fonte[max(0, mm.start() - 70):mm.start() + len(raiz) + 25]
+            if any(c in jan for c in _CONHECIMENTO_CTX):
+                vistos.add(raiz)
+                viol.append(Violacao(
+                    "conhecimento_como_experiencia", "curriculo_adaptado",
+                    "conhecimento/estudo declarado na fonte",
+                    "experiência afirmada sobre: " + raiz))
+                break
+    return viol
+
+
+# ---------------------------------------------------------------------------
+# BLOQUEADOR 1 (Sprint 8.1): atividade/afirmação acrescentada sem evidência.
+# Toda palavra de conteúdo de um bloco REESCRITO pela IA (resumo, bullets) precisa
+# ter raiz presente na fonte factual. Se a IA acrescenta atividade/qualificador que
+# não existe no inventário (ex.: "atendimento a solicitações", "comunicação interna
+# e externa", "manipulação de dados"), a reescrita é rejeitada e usa-se o fallback
+# determinístico. Comparação por prefixo (5 chars) tolera flexão/plural.
+# ---------------------------------------------------------------------------
+_PREFIXO = 5
+# Palavras estruturais/enquadramento (conectivos + vocabulário dos fallbacks
+# determinísticos) que NÃO precisam estar na fonte.
+_STOPWORDS_PT = {
+    "para", "como", "mais", "menos", "muito", "pouco", "sobre", "entre", "cada",
+    "pelos", "pelas", "pelo", "pela", "seus", "suas", "este", "esta", "esse",
+    "essa", "isso", "aquilo", "quando", "onde", "porque", "tambem", "todos",
+    "todas", "outro", "outra", "outros", "outras", "mesmo", "mesma", "sendo",
+    "ainda", "apenas", "sempre", "nunca", "desde", "ate", "com", "sem", "por",
+    "que", "dos", "das", "uma", "uns", "umas", "nos", "nas", "num", "numa",
+    "foco", "voce", "meu", "minha", "minhas", "meus", "sua", "seu",
+    # framing dos resumos/mensagens determinísticos:
+    "profissional", "profissionais", "experiencia", "experiencias", "pratica",
+    "praticas", "competencia", "competencias", "principais", "principal",
+    "perfil", "formacao", "construcao", "aprendizado", "continuo", "continua",
+    "desenvolvimento", "interesse", "grande", "disposicao", "conversar",
+    "contribuir", "comprovada", "comprovadas", "oportunidade", "vaga", "vagas",
+    "atuar", "area", "areas", "sobretudo", "focar", "buscar", "posso", "tenho",
+    "fico", "sou", "estou", "possuo", "atuando", "relevante", "relevantes",
+}
+
+
+def _prefixos_fonte(facts: CandidateFacts) -> set:
+    pref = set()
+    for t in re.findall(r"[a-z]+", _texto_fonte_facts(facts)):
+        pref.add(t[:_PREFIXO] if len(t) >= _PREFIXO else t)
+    return pref
+
+
+def validar_grounding_texto(texto: str, facts: CandidateFacts) -> list:
+    """Palavras de conteúdo (≥4 letras) do texto reescrito sem raiz na fonte →
+    `atividade_sem_evidencia`. Usada só em blocos reescritos (resumo/bullets)."""
+    pref = _prefixos_fonte(facts)
+    viol, vistos = [], set()
+    for tok in re.findall(r"[a-z]+", _sem_acento(texto)):
+        if len(tok) < 4 or tok in _STOPWORDS_PT or tok in vistos:
+            continue
+        chave = tok[:_PREFIXO] if len(tok) >= _PREFIXO else tok
+        if chave in pref:
+            continue
+        vistos.add(tok)
+        viol.append(Violacao("atividade_sem_evidencia", "curriculo_adaptado",
+                             "termo sustentado pela fonte", tok))
+    return viol
+
+
 def validar_claims(texto: str, facts: CandidateFacts, tech_ausentes=()) -> list:
-    """Todas as verificações de um bloco-afirmação da IA (resumo, bullets, mensagem)."""
+    """Verificações de um bloco-afirmação da IA (resumo, bullets, mensagem).
+
+    NÃO inclui o grounding por prefixo (`validar_grounding_texto`), que é aplicado
+    apenas aos blocos REESCRITOS (resumo/bullets) — a mensagem de apresentação usa
+    linguagem de enquadramento e é coberta pelos demais validadores."""
     return (validar_tecnologias_texto(texto, facts, tech_ausentes)
             + validar_datas_texto(texto, facts)
             + validar_niveis_texto(texto, facts)
             + validar_cargos_texto(texto, facts)
             + validar_experiencia_texto(texto, facts)
+            + validar_conhecimento_como_experiencia(texto, facts)
             + validar_entidades_texto(texto, facts)
             + validar_resultados_texto(texto, facts))
+
+
+def validar_claims_reescrito(texto: str, facts: CandidateFacts, tech_ausentes=()) -> list:
+    """Como `validar_claims` + grounding por prefixo. Para blocos reescritos pela IA
+    (resumo/bullets), onde qualquer termo fora da fonte é adição indevida."""
+    return validar_claims(texto, facts, tech_ausentes) + validar_grounding_texto(texto, facts)
 
 
 def validar_resumo_contra_fatos(texto: str, facts: CandidateFacts, tech_ausentes=()) -> "ValidationReport":
@@ -470,11 +583,40 @@ def validar_pacote(resume, mensagem: str, perguntas, recomendacoes,
                                ", ".join(faltando_links), severidade="baixa"))
         rep.aviso("Links reanexados a partir do inventário: " + ", ".join(faltando_links))
 
+    # -- competências e níveis preservados (Bloqueador 1) ---------------
+    # A competência oficial (com nível) não pode sumir nem ter o nível alterado no
+    # currículo adaptado exibido ao usuário.
+    nivel_fonte = {_sem_acento(c.nome): c.nivel for c in facts.competencias}
+    nivel_resume = {_sem_acento(c.nome): c.nivel for c in getattr(resume, "competencias", [])}
+    # Bug 1 (8.1.1): o TEXTO ORIGINAL do nível também precisa ser preservado.
+    orig_fonte = {_sem_acento(c.nome): (getattr(c, "nivel_original", "") or "")
+                  for c in facts.competencias}
+    orig_resume = {_sem_acento(c.nome): (getattr(c, "nivel_original", "") or "")
+                   for c in getattr(resume, "competencias", [])}
+    for nome_norm, nivel in nivel_fonte.items():
+        if nome_norm not in nivel_resume:
+            rep.adicionar(Violacao("competencia_omitida", "competencias",
+                                   "competência da fonte preservada", nome_norm))
+            continue
+        if nivel_resume[nome_norm] != nivel:
+            rep.adicionar(Violacao("nivel_omitido_ou_alterado", "competencias",
+                                   f"nível '{nivel}' preservado",
+                                   f"'{nivel_resume[nome_norm]}' em {nome_norm}"))
+        # Um nível explícito da fonte não pode desaparecer da saída adaptada.
+        if orig_fonte.get(nome_norm) and not orig_resume.get(nome_norm):
+            rep.adicionar(Violacao("nivel_omitido_ou_alterado", "competencias",
+                                   f"nível original '{orig_fonte[nome_norm]}' preservado",
+                                   f"nível original ausente em {nome_norm}"))
+
     # -- factual em texto redigido (resumo, bullets, mensagem) ----------
-    claim = " ".join([resume.resumo_profissional]
-                     + [d for e in resume.experiencias for d in e.descricoes]
-                     + [mensagem or ""])
+    texto_resume = " ".join([resume.resumo_profissional]
+                            + [d for e in resume.experiencias for d in e.descricoes])
+    claim = texto_resume + " " + (mensagem or "")
     for v in validar_claims(claim, facts, tech_ausentes):
+        rep.adicionar(v)
+    # Grounding (Bloqueador 1): só sobre o conteúdo REESCRITO/exibido do currículo
+    # (resumo + bullets), NÃO sobre a mensagem (que usa linguagem de enquadramento).
+    for v in validar_grounding_texto(texto_resume, facts):
         rep.adicionar(v)
 
     # -- truncamento -----------------------------------------------------

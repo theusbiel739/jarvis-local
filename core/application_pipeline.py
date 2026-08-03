@@ -12,10 +12,11 @@ perguntas) aborta o pacote com erro estruturado. Somente biblioteca padrão.
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 
-from .candidate_facts import extrair_facts, validar_inventario, _sem_acento
+from .candidate_facts import extrair_facts, validar_inventario, _sem_acento, detectar_tecnologias
 from .job_requirements import extrair_requisitos
 from .match_analysis import comparar
 from .resume_builder import montar_resume
@@ -178,6 +179,79 @@ def _recomendacoes(match) -> list:
     return list(dict.fromkeys(recs))
 
 
+# ---------------------------------------------------------------------------
+# Bloqueador 5 (Sprint 8.1): perguntas de entrevista não podem pressupor
+# experiência/projeto numa tecnologia AUSENTE. Filtro determinístico + backfill.
+# ---------------------------------------------------------------------------
+# Enquadramentos de APRENDIZADO/transição são permitidos mesmo citando a lacuna.
+_APRENDIZADO_CUES = (
+    "pretende", "aprender", "aprendera", "desenvolver", "desenvolvera", "estudar",
+    "estudara", "transicao", "conhecimento", "conhecimentos", "gostaria", "planeja",
+    "interesse", "evoluir", "aprofundar", "melhorar", "comecar", "iniciar",
+    "se capacitar", "capacitacao", "aprendizado", "como pretende", "familiarizar",
+)
+# Enquadramentos que PRESSUPÕEM posse/atuação pretérita (proibidos para lacunas).
+_POSSE_CUES = (
+    "seu ", "sua ", "seus ", "suas ", "projeto", "experiencia", "utilizou", "usou",
+    "desenvolveu", "implementou", "criou", "construiu", " fez ", "trabalhou",
+    "aplicou", "domina", "dominou", "realizou", "atuou", "que voce fez",
+)
+
+
+def _pergunta_pressupoe_ausente(pergunta: str, ausentes) -> bool:
+    """True se a pergunta pressupõe posse/atuação numa tecnologia ausente (sem um
+    enquadramento de aprendizado). Determinístico, sem IA."""
+    n = _sem_acento(pergunta or "")
+    for tech in ausentes or ():
+        t = _sem_acento(tech)
+        if not t:
+            continue
+        for m in re.finditer(re.escape(t), n):
+            janela = n[max(0, m.start() - 48):m.start()]
+            if any(c in janela for c in _APRENDIZADO_CUES):
+                continue                       # transição/aprendizado é permitido
+            if any(c in janela for c in _POSSE_CUES):
+                return True
+    return False
+
+
+def _perguntas_seguras(ausentes, comprovadas) -> list:
+    """Perguntas determinísticas seguras (sobre aprender lacunas / transição)."""
+    out = []
+    for t in list(ausentes or [])[:3]:
+        out.append(f"Como você pretende desenvolver seus conhecimentos em {t}?")
+    comp = [c for c in (comprovadas or [])][:3]
+    if comp and ausentes:
+        out.append(f"Como sua experiência com {', '.join(comp)} pode ajudar na "
+                   f"transição para {list(ausentes)[0]}?")
+    out.append("Conte sobre um desafio técnico que você resolveu recentemente e o que aprendeu com ele.")
+    return out
+
+
+def _sanitizar_perguntas(perguntas, match, minimo: int = 4):
+    """Remove perguntas que pressupõem posse/atuação numa tecnologia que o candidato
+    NÃO comprovou (as ausentes da vaga + qualquer tecnologia citada na pergunta que
+    não esteja entre as comprovadas) e completa com perguntas seguras até `minimo`.
+    Devolve (perguntas, descartadas)."""
+    ausentes = tuple(getattr(match, "tecnologias_ausentes", ()) or ())
+    comprovadas = getattr(match, "tecnologias_comprovadas", ()) or ()
+    comp = {_sem_acento(c) for c in comprovadas}
+    mantidas, descartadas = [], []
+    for p in perguntas or []:
+        # tecnologias citadas na pergunta que o candidato não comprovou entram na
+        # guarda, mesmo que não sejam requisito da vaga (ex.: Next.js).
+        extra = tuple(t for t in detectar_tecnologias(p) if _sem_acento(t) not in comp)
+        alvo = ausentes + extra
+        (descartadas if _pergunta_pressupoe_ausente(p, alvo) else mantidas).append(p)
+    if len(mantidas) < minimo:
+        for s in _perguntas_seguras(ausentes, comprovadas):
+            if s not in mantidas:
+                mantidas.append(s)
+            if len(mantidas) >= minimo:
+                break
+    return mantidas, descartadas
+
+
 def _resumo_vaga(req) -> str:
     partes = []
     if req.cargo:
@@ -251,6 +325,13 @@ class ApplicationPipeline:
         perg_bruta = gerador.obrigatorio(
             build_perguntas_prompt(reqs_txt, gaps_txt), self.limites.np_perguntas, "perguntas")
         perguntas = _perguntas_lista(perg_bruta)
+        # Bloqueador 5: descarta perguntas que pressupõem tecnologia ausente e
+        # completa com perguntas seguras (aprendizado/transição). Determinístico.
+        perguntas, perg_descartadas = _sanitizar_perguntas(perguntas, match)
+        if perg_descartadas:
+            gerador.avisos.append(
+                f"{len(perg_descartadas)} pergunta(s) descartada(s) por pressupor tecnologia "
+                "ausente; substituídas por perguntas seguras sobre aprendizado/transição.")
         if not perguntas:
             raise PipelineErro(["etapa_falhou:perguntas"], "Não consegui gerar perguntas de entrevista.")
         tempos["perguntas"] = round(time.perf_counter() - t, 2)
@@ -273,7 +354,9 @@ class ApplicationPipeline:
         pontos_fortes = [a.requisito for a in match.aderencias] or list(match.tecnologias_comprovadas)
         gaps = [g.to_dict() for g in match.gaps]
         lacunas = [g.requisito for g in match.gaps if not g.presente_no_candidato]
-        observacoes = list(gerador.avisos) + list(rep.avisos)
+        # Bloqueador 2: relatório final registra os fallbacks aplicados (reescritas
+        # descartadas) e os avisos da validação, sem expor raciocínio do modelo.
+        observacoes = list(gerador.avisos) + list(getattr(resume, "avisos", [])) + list(rep.avisos)
         tempo_total = round(time.perf_counter() - t_ini, 2)
 
         return ApplicationPackage(

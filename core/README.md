@@ -80,7 +80,7 @@ Da raiz do repositório (`Jarvis/`):
 python3 -m unittest discover -s core/tests -p 'test_*.py' -v
 ```
 
-Suíte atual: 332 testes.
+Suíte homologada da Sprint 8: 426 testes.
 
 ## Usar pela linha de comando
 
