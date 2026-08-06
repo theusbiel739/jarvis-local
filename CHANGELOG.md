@@ -2,9 +2,257 @@
 
 Registro das mudanças relevantes do Core. Datas no formato AAAA-MM-DD.
 
+## Sprint 9.3.2 — Integridade temporal da síntese Web
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Corrige um bloqueador
+factual na **síntese** gerada pela IA local: o Ollama transformava um fato passado
+("o Python 3.14 foi lançado em 7 de outubro de 2025") numa previsão futura ("previsto
+para lançamento…"), contradizendo a fonte, o tempo verbal e a data atual. Só a síntese
+de pesquisa é afetada — WebSearcher, memória de estudo, schema v3, painel e contratos
+permanecem idênticos; nenhuma funcionalidade nova.
+
+### Corrigido
+
+- **Prompt do ResearchSpecialist** reforçado (`build_research_prompt`): preserve datas
+  e o tempo verbal das fontes; não transforme fato passado em previsão; distinga
+  'lançado', 'anunciado', 'previsto' e 'planejado'; nunca trate como futuro algo cuja
+  data já passou; use só afirmações sustentadas pelos trechos.
+- **Validação temporal determinística** (sem IA, em `core/specialists.py`):
+  `validar_integridade_temporal(resposta, referencias, hoje)` detecta (1) previsão/
+  futuro apontando para uma data **já passada** e (2) fonte no **passado** ("foi
+  lançado") contra resposta no **futuro** ("será lançado"/"previsto") sobre a mesma
+  data/versão. Extrai datas em PT ("7 de outubro de 2025", "outubro de 2025"),
+  ISO e numéricas. Se houver inconsistência, a síntese da IA é **descartada**.
+- **Fallback ancorado** (`_fallback_temporal`): lista título, domínio, URL e trecho de
+  cada fonte, **preservando o sentido temporal** de cada uma (verbatim), sem inventar
+  conclusões, e **sinaliza quando as fontes divergem** entre si (umas "lançado", outras
+  "previsto"). Contrato preservado (`tipo=pesquisa_web`, `referencias`, `fontes`, status
+  `parcial`); síntese **válida** é preservada intacta (status `sucesso`).
+
+### Testes
+
+- +9 testes (`TestSprint932TemporalResearch`): lançamento passado não vira previsão;
+  previsão futura permanece previsão; data não é alterada (síntese válida); "foi
+  lançado" não vira "será lançado"; data passada com verbo futuro reprova; síntese
+  inválida cai no fallback; síntese válida é preservada; fontes divergentes sinalizadas;
+  contrato do ResearchSpecialist compatível. Suíte total: **527 testes verdes**.
+
+## Sprint 9.3.1 — Hotfix da pesquisa Web real
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Corrige APENAS a
+busca web real (`core/web_search.py`); nada mais é tocado (memória de estudo, schema
+v3, painel, Conversation Memory/Interpreter, StudySpecialist, Approval Gate, pipeline
+de candidatura e contratos anteriores permanecem idênticos).
+
+### Corrigido
+
+- **Causa-raiz:** o `WebSearcher` fazia **GET** em `html.duckduckgo.com/html/` com um
+  User-Agent não usual e parseava só a classe `result__a`/`result__snippet`. O
+  DuckDuckGo passou a exigir **POST + User-Agent de navegador** (o GET antigo volta
+  vazio), então a extração falhava silenciosamente e `buscar()` devolvia `[]`.
+- **Correção:** `buscar()` agora faz **POST** com User-Agent de navegador e tenta dois
+  endpoints públicos e estáveis em ordem — `html.duckduckgo.com/html/` e, como
+  fallback, `lite.duckduckgo.com/lite/`. O parser reconhece as classes de ambos
+  (`result__a`/`result__snippet` e `result-link`/`result-snippet`) e, se o layout
+  mudar, cai num **fallback genérico** que extrai qualquer link orgânico
+  (redirecionado via `/l/?uddg=`) — sem depender de uma única classe CSS. Inclui
+  timeout explícito, tratamento de `HTTPError`/`URLError`/timeout, limite de
+  resultados, **deduplicação** por URL, descarte de links internos do DDG e extração
+  de título/URL/trecho. Bloqueio/desafio ou falha de rede viram **`WebSearchError`
+  com diagnóstico** — nunca uma lista vazia silenciosa. Só stdlib. Contrato
+  (`buscar`, `Fonte`, `WebSearchError`) preservado — o `ResearchSpecialist`/`JobHunter`
+  não mudam.
+
+### Testes
+
+- +14 testes (`TestSprint931WebSearch`): parser do formato HTML atual, classes
+  alternativas (lite), fallback genérico, descarte de links internos, título/URL/trecho,
+  deduplicação, limite, vazio legítimo, HTTP 403, timeout, bloqueio → erro estruturado,
+  fallback entre endpoints, POST + UA de navegador, contrato do ResearchSpecialist. A
+  busca real depende de rede (validada no Mac, fora da suíte unitária). Suíte total:
+  **518 testes verdes**.
+
+## Sprint 9.3 — Estudos + Pesquisa Web
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Transforma o Jarvis
+num assistente diário de estudos: memória de estudo por conversa, criação e
+**acompanhamento** de planos de estudo (progresso por etapa, durável), e pesquisa web
+combinada com o contexto da conversa. Somente alterações **aditivas**; `JarvisCore`,
+Approval Gate, CandidateFacts, MatchAnalysis e ApplicationPipeline **inalterados**.
+Sem RAG, sem embeddings, sem banco vetorial, sem endpoints REST de escrita.
+
+### Adicionado
+
+- **Persistência (esquema v3, aditivo):** tabela `study_plans` (`plan_id`,
+  `conversation_id` com FK, `tema`, `cadencia`, `origem`, `status`, `etapas_json`
+  com a flag `concluida` por etapa, timestamps) + índice. Migração automática
+  **v2→v3**: bases existentes recebem a tabela via `CREATE TABLE IF NOT EXISTS` e a
+  versão é elevada — nada destrutivo. CRUD: `criar_plano_estudo` (um plano **ativo**
+  por conversa; cria novo arquivando o anterior), `buscar_plano_ativo`, `buscar_plano`,
+  `listar_planos`, `atualizar_progresso_plano` (recalcula o status: todas concluídas →
+  `concluido`; reabrir → `ativo`), `atualizar_status_plano`.
+- **`core/study_memory.py` (novo):** memória de estudo por conversa,
+  **determinística** (sem IA). Detecta ações de acompanhamento por linguagem natural
+  ("concluí a etapa 2", "qual é meu progresso?", "o que falta estudar?", "arquivar o
+  plano") com poucos conjuntos de sinais ortogonais — não há `if` por frase. Persiste
+  o plano gerado pelo `StudySpecialist` (reusa o ativo de **mesmo tema** para preservar
+  o progresso; tema diferente cria um novo). Ancora continuações ("continue", "e
+  depois?") no **tema do plano ativo** (foco estável) e enriquece consultas de pesquisa
+  com o tema.
+- **Runtime (aditivo):** no `POST /process`, turnos de acompanhamento de um plano ativo
+  são resolvidos **sem passar pelo Core**; turnos que geram um `plano_estudos` têm o
+  plano persistido e o progresso anexado à resposta; pesquisa num contexto de estudo é
+  combinada com o tema. Endpoints **só-leitura**: `GET /study/plans?conversation_id=`
+  e `GET /study/plans/{plan_id}`.
+- **Dashboard (aditivo):** painel **só-leitura** do plano ativo dentro da conversa —
+  tema, status, progresso percentual, etapas concluídas/total, lista de etapas com
+  indicador visual, próxima etapa recomendada. Aparece só quando há plano, atualiza
+  após mensagens que criam/alteram o plano, reaparece após reinício e orienta o uso por
+  linguagem natural (sem botão de edição nesta Sprint). Abas Conversas/Histórico/
+  Biblioteca/Aprovações e o fluxo de candidatura intactos.
+
+### Preservado
+
+- Contratos HTTP existentes idênticos (o campo `conversation_id` segue opcional; sem
+  ele, comportamento legado). Approval Gate e a resolução `sim/não` intocados. A
+  memória conversacional (9.2) e o interpreter continuam compatíveis. Pesquisa web
+  usa o `WebSearcher` (DuckDuckGo) já existente; sem IA local, responde de forma
+  **ancorada nas fontes** (sem alucinar).
+
+### Testes
+
+- +33 testes (`TestSprint93Persistence`, `TestSprint93StudyMemory`,
+  `TestSprint93Runtime`, `TestSprint93Dashboard`): schema v3, migração v2→v3, CRUD e
+  progresso, etapa inválida, conclusão total, isolamento por conversa, persistência
+  após reinício, detecção de acompanhamento, reuso por tema, próxima etapa, pesquisa
+  ancorada em fontes, endpoints GET, painel do Dashboard e atualização após mensagem.
+  Suíte total: **504 testes verdes** (sem regressões).
+
+## Sprint 9.2 — Memória Conversacional Inteligente
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Primeira camada de
+*memória conversacional inteligente*. A 9.1/9.1.1 já preservava o histórico e o
+antepunha (contexto), mas o Runtime apenas **empilhava** as mensagens — preservava
+sem **interpretar**. A 9.2 acrescenta uma camada determinística (sem LLM) que
+transforma referências implícitas do turno atual numa solicitação **explícita**
+antes do Core escolher a intenção. Somente alterações **aditivas**; o `JarvisCore`
+continua exatamente igual (recebe uma solicitação melhor contextualizada).
+
+### Adicionado
+
+- **`core/conversation_memory.py` (novo):** `ConversationMemory` +
+  `ConversationInterpreter`, o embrião extensível da memória. A "inteligência" está
+  em poucos conjuntos de sinais ortogonais (anáforas, operações, interrogativos,
+  genéricos de contexto, modificadores, verbos-âncora, intenção forte) — **não** em
+  dezenas de `if` por frase. Adicionar um gatilho = acrescentar uma palavra a um
+  conjunto.
+- **Foco da conversa:** a `ConversationMemory` reconstrói o assunto corrente a
+  partir da última **âncora** (o pedido próprio mais recente, sem o verbo de comando)
+  + os **refinamentos** posteriores (só a parte nova de cada continuação, deduplicada),
+  usando **apenas** o histórico persistido.
+- **Reconstrução da intenção:** `ConversationInterpreter.interpretar()` decide se o
+  turno é continuação (referência ao foco) ou pedido novo; se for continuação,
+  reescreve para o formato explícito (2 templates: pergunta → "Sobre <assunto>, …?";
+  imperativo → "<Operação> <assunto>."). Ex.: "continue" → "Continue um plano de
+  estudos de Python para 30 minutos por dia."; "quais assuntos devo estudar
+  primeiro?" → "Sobre um plano de estudos de Python…, quais assuntos devo estudar
+  primeiro?".
+
+### Alterado
+
+- **`core/runtime.py`:** no `POST /process`, quando há `conversation_id`, sem
+  aprovação pendente e com histórico, o texto passa pela `ConversationMemory` +
+  `ConversationInterpreter` antes do `JarvisCore.processar()`. A **mensagem original**
+  continua sendo a persistida — só o processamento recebe o texto reconstruído.
+  Substitui o antigo bloco de "contexto empilhado" da 9.1.1 (helpers da 9.1.1
+  preservados).
+
+### Preservado
+
+- Approval Gate, pipeline de candidatura, Uploads, Biblioteca, Histórico e Dashboard
+  intactos. Comandos de intenção forte (candidatura, envio, documento/URL) e a
+  resolução `sim/não` **nunca** são reconstruídos. Contratos HTTP inalterados. Sem
+  RAG, embeddings ou banco vetorial.
+
+### Testes
+
+- +14 testes (`TestSprint92Interpreter`, `TestSprint92Runtime`): criação de foco,
+  reconstrução da intenção, referências curtas e longas, múltiplas conversas
+  independentes, persistência após reinício, Approval Gate dentro da conversa,
+  todos os exemplos de aceite. Suíte total: **470 testes verdes** (sem regressões).
+
+## Sprint 9.1.1 — Correção da memória conversacional
+
+Status: **implementada em 2026-08-02, aguardando homologação**. Corrige os 3
+bloqueadores da homologação da 9.1, sem novas funcionalidades nem mudança de
+arquitetura das sprints anteriores.
+
+### Corrigido
+
+- **FK ausente (Bloqueador 1):** `messages.conversation_id` passou a ter
+  `FOREIGN KEY` real para `conversations(conversation_id)` (coluna `NOT NULL`).
+  Bancos existentes são migrados automaticamente na inicialização (reconstrução da
+  tabela preservando as linhas), mantendo `CREATE TABLE IF NOT EXISTS`.
+- **Mensagem virando cópia da execution (Bloqueador 2):** a tabela `messages`
+  deixou de guardar `resultado_json` (que armazenava a candidatura/currículo/match
+  inteiros). Agora guarda **apenas** o histórico textual: `role`, `texto` exibido
+  (resumo curto), `request_id`, `status`, `criado_em`, `conversation_id`. Os
+  detalhes de cada turno continuam reconstruíveis pela execution
+  (`request_id → GET /executions/{request_id}`); o painel completo segue vindo da
+  execution persistida (Biblioteca).
+- **Persistência sem memória (Bloqueador 3):** o Runtime passou a usar
+  automaticamente uma **memória curta** — quando a mensagem pertence a uma conversa
+  e não há aprovação pendente, monta um contexto com as últimas mensagens (limite
+  configurável por `JARVIS_CONTEXT_MESSAGES`, padrão 10, ordem cronológica,
+  alternando usuário/Jarvis) e o antepõe à mensagem atual antes de
+  `JarvisCore.processar()`. Assim "agora adapte", "continue", "explique melhor" e
+  "faça menor" passam a ser entendidos. Sem RAG, sem embeddings, sem banco vetorial.
+  A mensagem original é a persistida; só o processamento recebe o contexto. Approval
+  Gate e pipeline de candidatura preservados (a resolução `sim/não` não recebe
+  contexto).
+
+### Testes
+
+- +15 testes (FK, migração, mensagens enxutas, reabertura, painel pela execution,
+  continuações, limite/ordem do contexto, Approval Gate, reinício preserva memória).
+  Suíte total: **456 testes verdes**.
+
+## Sprint 9.1 — Chat Contínuo + Memória Conversacional
+
+Status: **implementada em 2026-08-02, aguardando homologação**. Início da Fase 2
+(Jarvis Assistente Diário). Somente alterações **aditivas**; toda a Sprint 8
+(candidatura, Biblioteca, Uploads, Approval Gate, Fila, Histórico) segue igual.
+
+### Adicionado
+
+- Conceito de **conversa**: cada mensagem passa a pertencer a uma conversa
+  persistida, reaberta depois — o Dashboard vira um chat contínuo (estilo ChatGPT).
+- Persistência (SQLite, esquema v2, aditivo): tabelas `conversations`
+  (`conversation_id`, `titulo`, `origem`, `status`, `criado_em`, `atualizado_em`) e
+  `messages` (`id`, `conversation_id`, `role`, `texto`, `request_id`, `status`,
+  `resultado_json`, `criado_em`). Nenhuma tabela existente foi alterada/removida.
+- Runtime — endpoints **aditivos**: `GET /conversations` (lista), `POST
+  /conversations` (cria e devolve a conversa), `GET /conversations/{id}` (conversa
+  completa com todas as mensagens). O `POST /process` aceita um campo **opcional**
+  `conversation_id`; quando presente, persiste o turno (mensagem do usuário +
+  resposta do Jarvis) e nomeia a conversa pela primeira mensagem. Sem
+  `conversation_id`, o comportamento é idêntico ao anterior.
+- Dashboard — aba **Conversas** (padrão) com botão **+ Nova conversa**, lista das
+  conversas (mais recente no topo, conversa ativa destacada) e reabertura que mostra
+  **todas** as mensagens anteriores, com rolagem automática e título automático a
+  partir da primeira mensagem. As abas Histórico, Biblioteca e Aprovações continuam.
+- 15 testes (criar/abrir/vazia/persistência/reinício/ordem/múltiplas/isolamento,
+  Approval Gate na conversa, compatibilidade da Sprint 8, marcadores). Suíte total:
+  **441 testes verdes**.
+
+### Compatibilidade
+
+- Contratos HTTP preservados; nenhum endpoint removido. `conversation_id` é opcional
+  no `/process`. As conversas sobrevivem a reinício do Runtime e do Dashboard.
+
 ## Hotfix 8.1.2 — Reabertura da candidatura reconstrói o painel completo
 
-Status: **homologado em 2026-08-03**.
+Status: **implementado em 2026-08-02, aguardando homologação final da Sprint 8**.
 Somente o Dashboard foi alterado.
 
 ### Corrigido
@@ -28,7 +276,7 @@ Somente o Dashboard foi alterado.
 
 ## Hotfix 8.1.1 — Preservação de níveis e sincronização de aprovação
 
-Status: **homologado em 2026-08-03**.
+Status: **implementado em 2026-08-02, aguardando nova homologação da Sprint 8**.
 
 Correção de dois bugs comprovados em QA, sem novas funcionalidades, arquitetura
 ou endpoints.
@@ -56,7 +304,7 @@ ou endpoints.
 
 ## Sprint 8.1 — Correção e Estabilização do Dashboard Operacional
 
-Status: **homologada em 2026-08-03**.
+Status: **implementada em 2026-08-02, aguardando nova homologação da Sprint 8**.
 
 Correção dos bloqueadores comprovados na homologação da Sprint 8. Sem novas
 funcionalidades, sem nova arquitetura, sem endpoints novos.
@@ -99,7 +347,7 @@ funcionalidades, sem nova arquitetura, sem endpoints novos.
 
 ## Sprint 8 — Dashboard Operacional Completo
 
-Status: **homologada em 2026-08-03**.
+Status: **implementada em 2026-08-02, aguardando homologação**.
 
 Evolução incremental do Dashboard (7.x): permite conduzir quase todo o fluxo de
 candidatura sem terminal. O Dashboard continua sendo apenas *proxy* e apresentação
@@ -344,7 +592,7 @@ parcialmente válida.
 - `RESUME_MASTER.md` + vaga do Magalu: pacote entregue, lacunas de React e
   Next.js, nenhuma experiência ou nível inventado, validação factual **OK** e
   `status=sucesso`.
-- `curriculo_real.pdf` + vaga do Magalu: leitura PDF concluída sem
+- `Curriculo_Matheus_Silva.pdf` + vaga do Magalu: leitura PDF concluída sem
   `inventario_vazio`, lacunas de React, Next.js e REST, nenhuma experiência,
   cargo ou métrica inventados, validação factual **OK** e `status=sucesso`.
 

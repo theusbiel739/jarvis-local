@@ -68,9 +68,37 @@ aprovações a cada `POST /process` (transação all-or-nothing) e, ao reiniciar
 restaura a aprovação pendente mais recente. Banco em `data/jarvis_operational.db`
 por padrão, sobrescrito por `JARVIS_DB_PATH` ou `--db`. Não persiste documentos,
 CandidateFacts completos, prompts nem credenciais. Consulta local:
-`GET /executions`, `GET /executions/{request_id}`, `GET /history`. A persistência
-foi homologada com dois reinícios reais; a limitação atual é restaurar somente a
-aprovação pendente mais recente. O banco é estritamente local e ignorado pelo Git.
+`GET /executions`, `GET /executions/{request_id}`, `GET /history`.
+
+## Chat contínuo (Sprint 9.1)
+
+Esquema v2 (aditivo): tabelas `conversations` e `messages`. O Runtime expõe
+`GET /conversations`, `POST /conversations` e `GET /conversations/{id}`; o
+`POST /process` aceita um `conversation_id` opcional e, quando presente, persiste o
+turno (mensagem do usuário + resposta do Jarvis), nomeando a conversa pela primeira
+mensagem. Sem `conversation_id`, o `/process` mantém o comportamento anterior. O
+Dashboard usa esses endpoints para uma barra lateral de conversas estilo ChatGPT.
+
+## Memória conversacional inteligente (Sprint 9.2)
+
+`core/conversation_memory.py`: camada determinística (sem IA) que reconstrói
+referências implícitas do turno ("continue", "explique melhor", "quais assuntos…?")
+numa solicitação explícita, usando o foco da conversa persistida, antes do Core. O
+`JarvisCore` não muda; só recebe um texto melhor contextualizado.
+
+## Estudos + Pesquisa Web (Sprint 9.3)
+
+Esquema v3 (aditivo): tabela `study_plans` (plano de estudo ligado à conversa, com
+etapas e a flag `concluida`; migração automática v2→v3). `core/study_memory.py` é a
+memória de estudo por conversa, determinística: cria/acompanha planos, resolve turnos
+de acompanhamento por linguagem natural ("concluí a etapa 2", "qual é meu progresso?",
+"o que falta estudar?", "arquivar o plano") **sem passar pelo Core**, ancora
+continuações no tema do plano ativo e enriquece a pesquisa com o tema. O Runtime
+persiste o plano gerado pelo `StudySpecialist`, anexa o progresso à resposta e expõe
+os endpoints **só-leitura** `GET /study/plans?conversation_id=` e
+`GET /study/plans/{plan_id}`. A pesquisa web usa o `WebSearcher` existente; sem Ollama,
+responde ancorada nas fontes. O Dashboard mostra um painel só-leitura do plano ativo
+dentro da conversa (o acompanhamento é por linguagem natural, sem botão de edição).
 
 ## Rodar os testes
 
@@ -79,8 +107,6 @@ Da raiz do repositório (`Jarvis/`):
 ```bash
 python3 -m unittest discover -s core/tests -p 'test_*.py' -v
 ```
-
-Suíte homologada da Sprint 8: 426 testes.
 
 ## Usar pela linha de comando
 

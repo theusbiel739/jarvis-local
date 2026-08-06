@@ -53,6 +53,12 @@ def build_research_prompt(consulta: str, fontes, contexto=None, historico=None) 
         + "\n\nBaseie-se APENAS nas fontes abaixo. Produza: (1) um resumo objetivo; "
         "(2) uma comparação entre as fontes; (3) as divergências, se houver. "
         "Cite as fontes pelo domínio. Não invente informações nem fontes."
+        "\n\nINTEGRIDADE TEMPORAL (obrigatória): preserve exatamente o tempo verbal e as "
+        "datas das fontes. NÃO transforme um fato passado em previsão. NÃO altere nenhuma "
+        "data. Se a fonte diz que algo FOI lançado/aconteceu, NÃO escreva que 'será "
+        "lançado' nem 'está previsto'. Distinga claramente 'lançado', 'anunciado', "
+        "'previsto' e 'planejado'. Nunca trate como futuro algo cuja data já passou. Faça "
+        "apenas afirmações sustentadas pelos trechos das fontes."
     )
     linhas = "\n".join(
         f"- [{f.get('dominio')}] {f.get('titulo')}: {f.get('trecho')} ({f.get('url')})"

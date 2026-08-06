@@ -70,9 +70,12 @@ INDEX_HTML = """<!DOCTYPE html>
   #sidebar { width: 288px; flex: none; display: flex; flex-direction: column;
              border-right: 1px solid #23262d; background: #0c0e13; }
   #abas { display: flex; border-bottom: 1px solid #23262d; }
-  #abas .aba { flex: 1; background: none; border: 0; color: #8a9099; padding: 10px 4px;
-               font-size: 12px; cursor: pointer; border-bottom: 2px solid transparent; }
+  #abas .aba { flex: 1; background: none; border: 0; color: #8a9099; padding: 9px 2px;
+               font-size: 11px; cursor: pointer; border-bottom: 2px solid transparent;
+               white-space: nowrap; }
   #abas .aba.ativa { color: #e6e6e6; border-bottom-color: #1f6feb; }
+  .btn-nova { width: 100%; border: 0; border-radius: 8px; padding: 9px 10px; margin: 4px 0 8px;
+              background: #1f6feb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   #sidebar-conteudo { flex: 1; overflow-y: auto; padding: 8px; }
   .grupo { font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
            color: #6b7280; padding: 12px 8px 4px; }
@@ -105,6 +108,28 @@ INDEX_HTML = """<!DOCTYPE html>
   .btn-aprovar { background: #2ea043; color: #fff; }
   .btn-recusar { background: #da3633; color: #fff; }
   .aprovacao.resolvida button { opacity: .45; cursor: default; }
+  /* Plano de estudo (Sprint 9.3) — painel só-leitura dentro da conversa */
+  .plano-estudo { align-self: stretch; max-width: 780px; background: #10161f;
+                  border: 1px solid #23324a; border-radius: 12px; padding: 14px; }
+  .plano-estudo .pe-topo { display: flex; justify-content: space-between; align-items: baseline;
+                           gap: 10px; margin-bottom: 6px; }
+  .plano-estudo .pe-tema { font-weight: 600; font-size: 14px; }
+  .plano-estudo .pe-status { font-size: 11px; text-transform: uppercase; letter-spacing: .5px;
+                             color: #8b95a3; border: 1px solid #2b3546; border-radius: 999px;
+                             padding: 2px 8px; }
+  .plano-estudo .pe-status.concluido { color: #2ea043; border-color: #1c6b2c; }
+  .plano-estudo .pe-barra { height: 8px; background: #1b2230; border-radius: 999px; overflow: hidden;
+                            margin: 8px 0 4px; }
+  .plano-estudo .pe-barra > i { display: block; height: 100%; background: #1f6feb; width: 0; }
+  .plano-estudo .pe-resumo { font-size: 12px; color: #9aa0a6; margin-bottom: 8px; }
+  .plano-estudo ol { margin: 0; padding-left: 0; list-style: none; display: flex;
+                     flex-direction: column; gap: 4px; }
+  .plano-estudo li { font-size: 13px; display: flex; gap: 8px; align-items: flex-start; }
+  .plano-estudo li .pe-check { flex: 0 0 auto; width: 16px; text-align: center; }
+  .plano-estudo li.feita .pe-titulo { color: #8b95a3; text-decoration: line-through; }
+  .plano-estudo li.proxima .pe-titulo { color: #e6edf3; font-weight: 600; }
+  .plano-estudo li .pe-foco { color: #6b7280; }
+  .plano-estudo .pe-dica { font-size: 11px; color: #6b7280; margin-top: 8px; }
   /* Candidatura */
   #view-candidatura { padding: 16px; }
   .painel { background: #12141a; border: 1px solid #23262d; border-radius: 12px;
@@ -154,7 +179,8 @@ INDEX_HTML = """<!DOCTYPE html>
   <div id="app">
     <aside id="sidebar" aria-label="Painel lateral">
       <div id="abas">
-        <button class="aba ativa" data-aba="historico">Histórico</button>
+        <button class="aba ativa" data-aba="conversas">Conversas</button>
+        <button class="aba" data-aba="historico">Histórico</button>
         <button class="aba" data-aba="biblioteca">Biblioteca</button>
         <button class="aba" data-aba="aprovacoes">Aprovações</button>
       </div>
@@ -205,7 +231,8 @@ const btnEnviar = document.getElementById("enviar");
 const elStatus = document.getElementById("status");
 const sidebarConteudo = document.getElementById("sidebar-conteudo");
 let ocupado = false;
-const estado = { aba: "historico", cv: null, vaga: null, pacote: null };
+const estado = { aba: "conversas", cv: null, vaga: null, pacote: null,
+                 conversationId: null, conversas: [] };
 // Bug 2 (8.1.1): estado central da aprovação por solicitacao_id ORIGINAL. Card
 // principal e itens da fila que representam a MESMA aprovação compartilham este
 // estado; a proteção contra 2º clique é IMEDIATA no cliente (não depende de
@@ -327,9 +354,12 @@ function cardAprovacao(sid) {
 
 // ---- Chamada única ao Runtime -----------------------------------------
 async function processarTexto(texto) {
+  // Sprint 9.1: toda mensagem pertence à conversa ativa (garante uma se faltar).
+  if (!estado.conversationId) await novaConversa(false);
   const resp = await fetch("/process", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ texto: texto, origem: "dashboard" })
+    body: JSON.stringify({ texto: texto, origem: "dashboard",
+                           conversation_id: estado.conversationId })
   });
   return await resp.json();
 }
@@ -349,6 +379,7 @@ async function enviar(texto) {
   } finally {
     ocupado = false; btnEnviar.disabled = false; entrada.focus();
     atualizarSidebar();   // atualiza a aba ativa sem recarregar a página
+    atualizarPainelPlano(estado.conversationId);   // 9.3: cria/atualiza o painel do plano
   }
 }
 
@@ -368,7 +399,8 @@ entrada.addEventListener("keydown", (e) => {
 function atualizarSidebar() {
   if (estado.aba === "biblioteca") carregarBiblioteca();
   else if (estado.aba === "aprovacoes") carregarFila();
-  else carregarHistorico();
+  else if (estado.aba === "historico") carregarHistorico();
+  else carregarConversas();
 }
 document.querySelectorAll("#abas .aba").forEach(b => {
   b.onclick = () => {
@@ -458,6 +490,146 @@ async function carregarHistorico() {
     renderSidebar(d.executions || []);
   } catch (e) {
     sidebarConteudo.innerHTML = '<div class="hint">Histórico indisponível (Runtime offline?).</div>';
+  }
+}
+
+// ---- Conversas (chat contínuo, Sprint 9.1) ----------------------------
+async function carregarConversas() {
+  let convs = [];
+  try {
+    const r = await fetch("/conversations");
+    if (r.ok) convs = (await r.json()).conversations || [];
+  } catch (e) {}
+  estado.conversas = convs;
+  renderConversas(convs);
+}
+
+function renderConversas(convs) {
+  sidebarConteudo.innerHTML = "";
+  const btn = document.createElement("button");
+  btn.className = "btn-nova"; btn.textContent = "+ Nova conversa";
+  btn.onclick = () => novaConversa(true);
+  sidebarConteudo.appendChild(btn);
+  if (!convs || !convs.length) {
+    const h = document.createElement("div");
+    h.className = "hint"; h.textContent = "Nenhuma conversa ainda.";
+    sidebarConteudo.appendChild(h);
+    return;
+  }
+  convs.forEach((c) => {
+    const item = document.createElement("div");
+    item.className = "item" + (c.conversation_id === estado.conversationId ? " ativo" : "");
+    const top = document.createElement("div");
+    top.className = "item-top";
+    top.textContent = "💬 " + ((c.titulo || "").trim() || "Nova conversa");
+    const sub = document.createElement("div");
+    sub.className = "item-sub"; sub.textContent = horaDe(c.atualizado_em);
+    item.appendChild(top); item.appendChild(sub);
+    item.onclick = () => abrirConversa(c.conversation_id);
+    sidebarConteudo.appendChild(item);
+  });
+}
+
+async function novaConversa(focar) {
+  try {
+    const r = await fetch("/conversations", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ origem: "dashboard" })
+    });
+    const c = await r.json();
+    estado.conversationId = c.conversation_id;
+  } catch (e) { return; }
+  conversa.innerHTML = "";
+  if (focar) { trocarView("conversa"); entrada.focus(); }
+  if (estado.aba === "conversas") carregarConversas();
+}
+
+// Sprint 9.3 — painel SÓ-LEITURA do plano de estudo ativo, dentro da conversa.
+// Aparece só quando há plano; usa o endpoint GET read-only; a alteração é por
+// linguagem natural no chat (não há botão de edição nesta Sprint).
+async function atualizarPainelPlano(convId) {
+  const antigo = document.getElementById("plano-estudo");
+  if (antigo) antigo.remove();
+  if (!convId) return;
+  let plans = [];
+  try {
+    const r = await fetch("/study/plans?conversation_id=" + encodeURIComponent(convId));
+    if (r.ok) plans = (await r.json()).plans || [];
+  } catch (e) { return; }
+  const plano = plans.find((p) => p.status === "ativo") || plans[0];
+  if (!plano) return;
+  const etapas = plano.etapas || [];
+  const total = plano.total_etapas != null ? plano.total_etapas : etapas.length;
+  const feitas = plano.etapas_concluidas != null
+    ? plano.etapas_concluidas : etapas.filter((e) => e.concluida).length;
+  const pct = total ? Math.round((feitas / total) * 100) : 0;
+  const concluido = plano.status === "concluido" || (total > 0 && feitas === total);
+  const proxima = etapas.find((e) => !e.concluida);
+
+  const el = document.createElement("div");
+  el.className = "plano-estudo"; el.id = "plano-estudo";
+  const topo = document.createElement("div"); topo.className = "pe-topo";
+  const tema = document.createElement("span"); tema.className = "pe-tema";
+  tema.textContent = "📚 Plano de estudos — " + (plano.tema || "estudo");
+  const st = document.createElement("span");
+  st.className = "pe-status" + (concluido ? " concluido" : "");
+  st.textContent = concluido ? "concluído" : (plano.status || "ativo");
+  topo.appendChild(tema); topo.appendChild(st); el.appendChild(topo);
+
+  const barra = document.createElement("div"); barra.className = "pe-barra";
+  const fill = document.createElement("i"); fill.style.width = pct + "%";
+  barra.appendChild(fill); el.appendChild(barra);
+
+  const resumo = document.createElement("div"); resumo.className = "pe-resumo";
+  resumo.textContent = feitas + "/" + total + " etapas concluídas (" + pct + "%)"
+    + (proxima ? " · Próxima: etapa " + proxima.etapa + " — " + (proxima.titulo || "") : "");
+  el.appendChild(resumo);
+
+  const ol = document.createElement("ol");
+  etapas.forEach((e) => {
+    const li = document.createElement("li");
+    if (e.concluida) li.className = "feita";
+    else if (proxima && e.etapa === proxima.etapa) li.className = "proxima";
+    const ck = document.createElement("span"); ck.className = "pe-check";
+    ck.textContent = e.concluida ? "✓" : "○"; li.appendChild(ck);
+    const corpo = document.createElement("span");
+    const t = document.createElement("span"); t.className = "pe-titulo";
+    t.textContent = "Etapa " + e.etapa + ": " + (e.titulo || ""); corpo.appendChild(t);
+    if (e.foco) {
+      const f = document.createElement("span"); f.className = "pe-foco";
+      f.textContent = " — " + e.foco; corpo.appendChild(f);
+    }
+    li.appendChild(corpo); ol.appendChild(li);
+  });
+  el.appendChild(ol);
+
+  const dica = document.createElement("div"); dica.className = "pe-dica";
+  dica.textContent = "Use o chat: “concluí a etapa 1”, “qual é meu progresso?”, "
+    + "“o que falta estudar?”, “continue o plano”.";
+  el.appendChild(dica);
+
+  conversa.insertBefore(el, conversa.firstChild);
+}
+
+async function abrirConversa(id) {
+  try {
+    const r = await fetch("/conversations/" + encodeURIComponent(id));
+    if (!r.ok) { addMsg("Conversa não encontrada.", "sistema"); return; }
+    const conv = await r.json();
+    estado.conversationId = conv.conversation_id;
+    trocarView("conversa");
+    conversa.innerHTML = "";
+    // A mensagem guarda apenas o texto exibido (9.1.1); os detalhes do turno
+    // continuam reconstruíveis pela execution (request_id → Biblioteca).
+    (conv.mensagens || []).forEach((m) => {
+      addMsg(m.texto || "", m.role === "user" ? "user" : "jarvis");
+    });
+    if (!(conv.mensagens || []).length)
+      addMsg("Conversa vazia. Escreva a primeira mensagem.", "sistema");
+    await atualizarPainelPlano(conv.conversation_id);   // 9.3: plano ativo (se houver)
+    if (estado.aba === "conversas") renderConversas(estado.conversas);   // destaca a ativa
+  } catch (e) {
+    addMsg("Não foi possível abrir a conversa.", "sistema");
   }
 }
 
@@ -797,8 +969,19 @@ async function checarStatus() {
   }
 }
 
+async function iniciarChat() {
+  await carregarConversas();
+  const convs = estado.conversas || [];
+  if (convs.length) {
+    await abrirConversa(convs[0].conversation_id);   // seleciona a mais recente
+  } else {
+    await novaConversa(false);                        // ou cria a primeira
+  }
+  if (estado.aba === "conversas") carregarConversas();
+}
+
 checarStatus();
-carregarHistorico();
+iniciarChat();
 </script>
 </body>
 </html>
@@ -851,6 +1034,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(200, self._listar_uploads())
         elif caminho == "/executions" or caminho.startswith("/executions/"):
             code, dados = self._proxy_get(caminho)   # histórico/biblioteca/fila: proxy
+            self._responder(code, dados)
+        elif caminho == "/conversations" or caminho.startswith("/conversations/"):
+            code, dados = self._proxy_get(caminho)   # chat contínuo (Sprint 9.1): proxy
+            self._responder(code, dados)
+        elif caminho == "/study/plans" or caminho.startswith("/study/plans/"):
+            code, dados = self._proxy_get(self.path)  # planos de estudo (9.3): query preservada
             self._responder(code, dados)
         else:
             self._responder(404, {"erro": "nao_encontrado"})
@@ -912,6 +1101,15 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho == "/upload":
                 self._upload()
                 return
+            if caminho == "/conversations":                     # criar conversa (proxy)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    length = 0
+                body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
+                code, dados = self._proxy_post("/conversations", body)
+                self._responder(code, dados)
+                return
             if caminho != "/process":
                 self._responder(404, {"erro": "nao_encontrado"})
                 return
@@ -961,6 +1159,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._responder(200, {"ok": True, "nome": nome, "tipo": ext.lstrip("."),
                               "slot": slot, "caminho": os.path.abspath(destino)})
+
+    def _proxy_post(self, caminho: str, body: bytes):
+        """Encaminha um POST genérico ao Runtime (ex.: /conversations)."""
+        req = urllib.request.Request(
+            self.server.jarvis_runtime + caminho, data=body, method="POST",
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=_TIMEOUT_HEALTH) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except (urllib.error.URLError, OSError):
+            return 502, json.dumps({"erro": "runtime_indisponivel"},
+                                   ensure_ascii=False).encode("utf-8")
 
     def _proxy_process(self, body: bytes):
         req = urllib.request.Request(

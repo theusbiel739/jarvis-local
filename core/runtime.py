@@ -18,15 +18,28 @@ Uso:
 from __future__ import annotations
 
 import json
+import os
 import sys
+import urllib.parse
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from time import perf_counter
 
 from .contract import novo_id, Solicitacao
+from .conversation_memory import ConversationMemory, ConversationInterpreter, eh_continuacao
+from .study_memory import (
+    StudyMemory, detectar_acao_estudo, enriquecer_consulta, _render_progresso,
+)
+from .candidate_facts import _sem_acento
 from .jarvis_core import JarvisCore
 from .persistence import PersistenceStore, PersistenceError
+
+# Sprint 9.3 — gatilhos de PESQUISA (substring, texto normalizado): quando há um
+# plano de estudo ativo, a consulta é enriquecida com o tema para combinar o
+# contexto da conversa com a pesquisa web. Conservador: só afeta turnos de pesquisa.
+_GATILHOS_PESQUISA = ("pesquis", "novidade", "o que ha de novo", "estado da arte",
+                      "fontes sobre", "referencias sobre")
 
 RUNTIME_VERSION = "6.1"
 SERVICE_NAME = "jarvis-local"
@@ -78,8 +91,73 @@ def validar_entrada(dados):
     metadados = dados.get("metadados", {})
     if not isinstance(metadados, dict):
         return False, {"erro": "metadados_invalido", "mensagem": "'metadados' deve ser um objeto."}
+    # Sprint 9.1 — campo ADITIVO opcional: vincula a mensagem a uma conversa.
+    conversation_id = dados.get("conversation_id")
+    if conversation_id is not None and (not isinstance(conversation_id, str) or not conversation_id.strip()):
+        return False, {"erro": "conversation_id_invalido",
+                       "mensagem": "'conversation_id' deve ser uma string não vazia quando presente."}
     return True, {"texto": texto, "request_id": _rid_de(dados),
-                  "origem": origem.strip(), "metadados": metadados}
+                  "origem": origem.strip(), "metadados": metadados,
+                  "conversation_id": conversation_id.strip() if conversation_id else None}
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.1.1 — memória conversacional curta (Bloqueador 3). Sem RAG, sem
+# embeddings, sem banco vetorial: apenas as últimas N mensagens da conversa,
+# em ordem cronológica, alternando usuário/assistente.
+# ---------------------------------------------------------------------------
+def _limite_contexto() -> int:
+    """Nº máximo de mensagens de contexto (env JARVIS_CONTEXT_MESSAGES, padrão 10)."""
+    try:
+        n = int(os.environ.get("JARVIS_CONTEXT_MESSAGES", "10"))
+        return n if n > 0 else 10
+    except (TypeError, ValueError):
+        return 10
+
+
+def _contexto_conversa(mensagens, limite: int = None) -> str:
+    """Monta o contexto textual das últimas mensagens (cronológico)."""
+    if not mensagens:
+        return ""
+    limite = limite or _limite_contexto()
+    recentes = mensagens[-limite:]
+    linhas = []
+    for m in recentes:
+        texto = (m.get("texto") or "").strip()
+        if not texto:
+            continue
+        quem = "Usuário" if m.get("role") == "user" else "Jarvis"
+        linhas.append(f"{quem}: {texto}")
+    return "\n".join(linhas)
+
+
+def _com_contexto(contexto: str, mensagem_atual: str) -> str:
+    """Antepõe o contexto à mensagem atual (o Core interpreta o conjunto)."""
+    return ("Histórico recente da conversa (use-o para entender continuações como "
+            "'agora adapte', 'continue', 'explique melhor', 'faça menor'):\n"
+            + contexto + "\n\nMensagem atual: " + (mensagem_atual or "").strip())
+
+
+def _resumo_resposta(status, resposta: dict) -> str:
+    """Texto EXIBIDO da resposta do Jarvis (curto), para o histórico da conversa —
+    espelha o `textoDaResposta` do Dashboard. Nunca guarda o pacote completo."""
+    resp = resposta or {}
+    res = resp.get("resultado") or {}
+    prox = resp.get("proxima_acao_sugerida") or {}
+    lacunas = resp.get("lacunas") or []
+    if status == "pendente_aprovacao":
+        return prox.get("pergunta") or "Esta ação é sensível. Você aprova? (sim/não)"
+    if "aprovacao_recusada" in lacunas:
+        return "Recusado. Fluxo encerrado com segurança; nenhuma ação foi executada."
+    if res.get("aprovacao") == "aprovada":
+        return res.get("observacao") or "Aprovação registrada."
+    if res.get("tipo") == "candidatura_assistida" and status == "sucesso":
+        return ("Rascunho de candidatura gerado (revisão humana). Aderência: "
+                + str(res.get("compatibilidade") or "?") + ".")
+    if resp.get("erro") and not res.get("mensagem"):
+        return resp.get("mensagem") or ("Erro: " + str(resp.get("erro")))
+    return (res.get("conteudo") or res.get("mensagem") or prox.get("sugestao")
+            or ("[" + str(status) + "]"))
 
 
 def _envelope(request_id, status, solicitacao, resposta, dur_ms, origem=None):
@@ -102,6 +180,14 @@ def _envelope_erro(request_id, codigo, mensagem, dur_ms=0.0):
         {"status": "erro", "erro": codigo, "mensagem": mensagem, "lacunas": [codigo]},
         dur_ms,
     )
+
+
+def _query_param(path: str, nome: str):
+    """Extrai um parâmetro da query string de um caminho HTTP (ou None)."""
+    qs = urllib.parse.urlparse(path).query
+    valores = urllib.parse.parse_qs(qs).get(nome)
+    v = valores[0].strip() if valores else ""
+    return v or None
 
 
 def _tipo_resultado(execucao: dict):
@@ -140,6 +226,24 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
     return None
 
 
+def _anexar_plano_estudo(study_mem, inter, origem) -> None:
+    """Sprint 9.3 — quando o Core gera um `plano_estudos`, persiste-o (novo) ou
+    reusa o ativo de mesmo tema, e ANEXA (aditivo) o estado durável à resposta:
+    plan_id, etapas com a flag `concluida` e o progresso. Não remove nada."""
+    res = inter.resposta.resultado or {}
+    if res.get("tipo") != "plano_estudos" or inter.resposta.status not in ("sucesso", "parcial"):
+        return
+    plano = study_mem.registrar_plano(res, origem)
+    if not plano:
+        return
+    res["plan_id"] = plano.get("plan_id")
+    res["plano_status"] = plano.get("status")
+    res["etapas"] = plano.get("etapas", res.get("plano"))
+    res["total_etapas"] = plano.get("total_etapas")
+    res["etapas_concluidas"] = plano.get("etapas_concluidas")
+    res["progresso"] = _render_progresso(plano)
+
+
 def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
@@ -169,10 +273,69 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     try:
         with (lock or nullcontext()):
             wm = getattr(core, "working", None)
-            pend_antes = wm.solicitacao_pendente.id if (wm and wm.tem_pendencia()) else None
+            tem_pendencia = bool(wm and wm.tem_pendencia())
+            pend_antes = wm.solicitacao_pendente.id if tem_pendencia else None
             hist = getattr(core, "history", None)
             ev_antes = len(hist) if hist is not None else 0
-            inter = core.processar(campos["texto"])
+            conv_id = campos.get("conversation_id")
+
+            # Sprint 9.2 — MEMÓRIA CONVERSACIONAL INTELIGENTE: histórico persistido →
+            # ConversationMemory → ConversationInterpreter → JarvisCore. Quando a
+            # mensagem pertence a uma conversa e NÃO há aprovação pendente (aí o texto
+            # é sim/não), o interpreter reconstrói referências implícitas ("continue",
+            # "explique melhor", "quais assuntos...?") numa solicitação EXPLÍCITA,
+            # determinística, usando o foco da conversa. Pedido novo passa inalterado.
+            # A mensagem ORIGINAL é a persistida; só o Core recebe o texto reconstruído.
+            texto_para_core = campos["texto"]
+            if conv_id and store is not None and not tem_pendencia:
+                try:
+                    conv = store.buscar_conversa(conv_id)
+                    if conv and conv.get("mensagens"):
+                        memoria = ConversationMemory(conv["mensagens"], limite=_limite_contexto())
+                        explicito, _recon = ConversationInterpreter().interpretar(
+                            campos["texto"], memoria)
+                        texto_para_core = explicito
+                except PersistenceError:
+                    pass
+
+            # Sprint 9.3 — MEMÓRIA DE ESTUDO. Turnos de ACOMPANHAMENTO de um plano
+            # ativo ("concluí a etapa 2", "meu progresso", "arquivar o plano") são
+            # resolvidos de forma determinística SEM passar pelo Core. Os demais
+            # turnos seguem para o Core; se ele gerar um plano de estudos, ele é
+            # persistido (novo) ou reusado (mesmo tema), com o progresso anexado.
+            inter = None
+            study_mem = None
+            if conv_id and store is not None and not tem_pendencia:
+                try:
+                    study_mem = StudyMemory(store, conv_id)
+                    plano_ativo = study_mem.plano_ativo()
+                except PersistenceError:
+                    study_mem, plano_ativo = None, None
+                if plano_ativo:
+                    acao = detectar_acao_estudo(campos["texto"])
+                    norm = _sem_acento(campos["texto"])
+                    if acao.get("acao"):
+                        try:
+                            inter = study_mem.responder(acao, campos["texto"])
+                        except PersistenceError:
+                            inter = None
+                    elif any(g in norm for g in _GATILHOS_PESQUISA):
+                        # PESQUISA num contexto de estudo: combina a consulta com o
+                        # tema do plano (a partir do texto original, para não herdar
+                        # a reconstrução poluída por turnos de acompanhamento).
+                        texto_para_core = enriquecer_consulta(campos["texto"], plano_ativo)
+                    elif eh_continuacao(campos["texto"]):
+                        # Continuação de estudo: ancora no tema do plano ativo (foco
+                        # estável). Mantém o roteamento; só melhora o foco.
+                        texto_para_core = study_mem.texto_continuacao(campos["texto"])
+
+            if inter is None:
+                inter = core.processar(texto_para_core)
+                if study_mem is not None:
+                    try:
+                        _anexar_plano_estudo(study_mem, inter, origem)
+                    except PersistenceError:
+                        pass
             if store is not None:
                 novos = hist.eventos[ev_antes:] if hist is not None else []
                 aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
@@ -180,6 +343,20 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                     rid, inter.solicitacao.to_dict(), inter.resposta.to_dict(),
                     origem, campos["texto"], campos["metadados"],
                     [_evento_dict(e) for e in novos], aprovacao)
+                # Sprint 9.1 — chat contínuo: persiste o turno (usuário + Jarvis).
+                # Bloqueador 2 (9.1.1): a mensagem do Jarvis guarda só o TEXTO exibido
+                # (resumo curto), nunca o pacote completo — os detalhes vêm da
+                # execution (request_id → GET /executions/{request_id}). Best-effort.
+                if conv_id:
+                    try:
+                        store.criar_conversa(conv_id, origem=origem)   # idempotente
+                        store.adicionar_mensagem(conv_id, "user", campos["texto"], rid)
+                        store.adicionar_mensagem(
+                            conv_id, "jarvis",
+                            _resumo_resposta(inter.resposta.status, inter.resposta.to_dict()),
+                            rid, inter.resposta.status)
+                    except PersistenceError:
+                        pass
     except PersistenceError:
         dur = round((perf_counter() - t0) * 1000, 3)
         return _envelope_erro(rid, "persistencia_falhou",
@@ -288,6 +465,26 @@ class _Handler(BaseHTTPRequestHandler):
                     self._responder(404, {"status": "erro", "erro": "execucao_nao_encontrada"})
             elif caminho == "/history" and store is not None:
                 self._responder(200, {"events": store.listar_eventos()})
+            elif caminho == "/conversations" and store is not None:
+                self._responder(200, {"conversations": store.listar_conversas()})
+            elif caminho.startswith("/conversations/") and store is not None:
+                conv = store.buscar_conversa(caminho[len("/conversations/"):])
+                if conv:
+                    self._responder(200, conv)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "conversa_nao_encontrada"})
+            # Sprint 9.3 — planos de estudo (SÓ LEITURA). Aditivo; o acompanhamento
+            # (marcar etapa) continua sendo por mensagem no /process.
+            elif caminho == "/study/plans" and store is not None:
+                cid = _query_param(self.path, "conversation_id")
+                planos = store.listar_planos(cid) if cid else store.listar_planos()
+                self._responder(200, {"plans": planos})
+            elif caminho.startswith("/study/plans/") and store is not None:
+                plano = store.buscar_plano(caminho[len("/study/plans/"):])
+                if plano:
+                    self._responder(200, plano)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "plano_nao_encontrado"})
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -297,7 +494,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         try:
-            if self.path.split("?", 1)[0] != "/process":
+            caminho = self.path.split("?", 1)[0]
+            if caminho == "/conversations":
+                self._criar_conversa()
+                return
+            if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
                 return
             try:
@@ -318,6 +519,28 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
                 novo_id(), "erro_interno", "Falha interna no runtime."))
+
+    def _criar_conversa(self):
+        """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""
+        store = getattr(self.server, "jarvis_store", None)
+        if store is None:
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        dados = parse_body(self.rfile.read(length)) if 0 < length <= MAX_BODY_BYTES else {}
+        if not isinstance(dados, dict):
+            dados = {}
+        origem = dados.get("origem") if isinstance(dados.get("origem"), str) else "dashboard"
+        titulo = dados.get("titulo") if isinstance(dados.get("titulo"), str) else ""
+        try:
+            conv = store.criar_conversa("conv-" + novo_id().split("-", 1)[-1],
+                                        titulo=titulo, origem=origem or "dashboard")
+            self._responder(201, conv)
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
 
 
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,

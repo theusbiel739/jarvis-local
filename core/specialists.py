@@ -14,6 +14,7 @@ upload de arquivos, memória e chamadas externas.
 from __future__ import annotations
 
 from typing import Protocol
+from datetime import date
 import os
 import re
 import unicodedata
@@ -64,6 +65,117 @@ def _historico_recente(working, modulo: str, limite_itens: int = 3, max_chars: i
         if txt:
             itens.append(txt[:max_chars])
     return itens[-limite_itens:]
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.3.2 — Integridade temporal da síntese de pesquisa (determinística).
+# A IA local às vezes transforma um fato PASSADO em previsão futura ("Python 3.14,
+# previsto para lançamento em 7 de outubro de 2025", quando a fonte diz que FOI
+# lançado nessa data). Estas funções detectam contradições temporais simples,
+# sem IA; se a síntese contradiz as fontes/o calendário, ela é DESCARTADA e a
+# pesquisa cai num fallback ancorado diretamente nos trechos.
+# ---------------------------------------------------------------------------
+_MESES = {"janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5,
+          "junho": 6, "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10,
+          "novembro": 11, "dezembro": 12}
+_DATA_DIA_MES_ANO = re.compile(
+    r"\b(\d{1,2})\s+de\s+(" + "|".join(_MESES) + r")\s+de\s+(\d{4})\b")
+_DATA_MES_ANO = re.compile(r"\b(" + "|".join(_MESES) + r")\s+de\s+(\d{4})\b")
+_DATA_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_DATA_BR = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_ANO = re.compile(r"\b(20\d{2})\b")
+# Marcadores de FUTURO/previsão (texto normalizado, sem acento).
+_PRED_RE = re.compile(
+    r"previst[oa]s?|sera lancad|serao lancad|vai ser lancad|vao ser lancad|"
+    r"a ser lancad|dever[a]? ser lancad|planejad[oa]s? para|esta previst|"
+    r"lancamento previsto|previsto para|saira\b|chegara\b|sera liberad")
+# Marcadores de PASSADO/lançamento efetivado nas fontes.
+_PASSADO_RE = re.compile(
+    r"foi lancad|foram lancad|lancad[oa]s? em|ja (esta |esto |)disponivel|"
+    r"lancou|foi liberad|chegou em|disponivel desde|released|foi anunciad.*lancad")
+_VERSAO_RE = re.compile(r"\b\d+\.\d+(?:\.\d+)?\b")
+
+
+def _datas(texto_norm: str) -> list:
+    """Extrai datas (ano, mes, dia|None) de um texto normalizado (sem acento)."""
+    out = []
+    for d, mes, ano in _DATA_DIA_MES_ANO.findall(texto_norm):
+        out.append((int(ano), _MESES[mes], int(d)))
+    for mes, ano in _DATA_MES_ANO.findall(texto_norm):
+        out.append((int(ano), _MESES[mes], None))
+    for ano, mm, dd in _DATA_ISO.findall(texto_norm):
+        out.append((int(ano), int(mm), int(dd)))
+    for dd, mm, ano in _DATA_BR.findall(texto_norm):
+        if 1 <= int(mm) <= 12:
+            out.append((int(ano), int(mm), int(dd)))
+    for ano in _ANO.findall(texto_norm):
+        out.append((int(ano), None, None))
+    return out
+
+
+def _passou(data_tupla, hoje: date) -> bool:
+    """True se (ano, mes|None, dia|None) já ficou no passado em relação a `hoje`."""
+    ano, mes, dia = data_tupla
+    if ano != hoje.year:
+        return ano < hoje.year
+    if mes is None:
+        return False                      # só o ano atual: não afirmamos passado
+    if mes != hoje.month:
+        return mes < hoje.month
+    if dia is None:
+        return False
+    return dia < hoje.day
+
+
+def _chaves_ano_mes(texto_norm: str) -> set:
+    chaves = set()
+    for ano, mes, _dia in _datas(texto_norm):
+        chaves.add(f"{ano}-{mes:02d}" if mes else str(ano))
+    return chaves
+
+
+def validar_integridade_temporal(resposta: str, referencias: list, hoje: date = None):
+    """Valida a síntese contra as fontes e o calendário. Devolve (valido, motivos).
+
+    Contradições detectadas (determinísticas):
+      - futuro_para_data_passada: a resposta prevê/planeja algo para uma data que já passou;
+      - fonte_passado_resposta_futuro: a fonte diz que algo FOI lançado e a resposta o
+        trata como futuro (mesma data/versão)."""
+    hoje = hoje or date.today()
+    resp = _normalizar(resposta or "")
+    motivos = []
+
+    # Regra 1: marcador de previsão apontando para uma data que já passou.
+    for m in _PRED_RE.finditer(resp):
+        janela = resp[m.start():m.start() + 90]
+        if any(_passou(d, hoje) for d in _datas(janela)):
+            motivos.append("futuro_para_data_passada")
+            break
+
+    # Regra 2: fonte no passado x resposta no futuro, sobre a MESMA data ou versão.
+    fontes_norm = " ".join(
+        _normalizar((r.get("trecho") or "") + " " + (r.get("titulo") or ""))
+        for r in (referencias or []))
+    if _PASSADO_RE.search(fontes_norm) and _PRED_RE.search(resp):
+        datas_comuns = _chaves_ano_mes(fontes_norm) & _chaves_ano_mes(resp)
+        versoes_comuns = set(_VERSAO_RE.findall(fontes_norm)) & set(_VERSAO_RE.findall(resp))
+        if datas_comuns or versoes_comuns:
+            motivos.append("fonte_passado_resposta_futuro")
+
+    return (not motivos, sorted(set(motivos)))
+
+
+def _fontes_divergem(referencias: list) -> bool:
+    """True se, entre as fontes, umas dizem 'lançado' (passado) e outras 'previsto'
+    (futuro) — divergência a ser sinalizada no fallback."""
+    tem_passado = tem_futuro = False
+    for r in (referencias or []):
+        t = _normalizar((r.get("trecho") or "") + " " + (r.get("titulo") or ""))
+        if _PASSADO_RE.search(t):
+            tem_passado = True
+        if _PRED_RE.search(t):
+            tem_futuro = True
+    return tem_passado and tem_futuro
 
 
 class StudySpecialist:
@@ -415,6 +527,13 @@ class ResearchSpecialist:
             conteudo = self.ollama.generate(prompt)
         except OllamaError as e:
             return self._sem_consolidacao(solicitacao, consulta, referencias, "ia_local_indisponivel", str(e))
+        # Sprint 9.3.2 — integridade temporal: se a síntese contradiz as datas/o tempo
+        # verbal das fontes (ex.: trata um lançamento passado como futuro), DESCARTA a
+        # síntese da IA e usa o fallback ancorado diretamente nos trechos.
+        valido, motivos = validar_integridade_temporal(conteudo, referencias)
+        if not valido:
+            return self._fallback_temporal(solicitacao, consulta, referencias, motivos,
+                                           usou_mkb=bool(itens), usou_historico=bool(historico))
         return self._sucesso(solicitacao, consulta, conteudo, referencias,
                              usou_mkb=bool(itens), usou_historico=bool(historico))
 
@@ -452,6 +571,49 @@ class ResearchSpecialist:
                 "historico_utilizado": usou_historico,
                 "mensagem": f"Pesquisa sobre '{consulta}' consolidada a partir de "
                             f"{len(referencias)} fontes.",
+            },
+            proxima_acao_sugerida={"acao": "revisar_referencias", "necessidade_aprovacao": False},
+        )
+
+    def _fallback_temporal(self, sol, consulta, referencias, motivos,
+                           usou_mkb=False, usou_historico=False):
+        """Síntese descartada por inconsistência temporal → resposta ANCORADA nos
+        trechos, preservando o sentido temporal de cada fonte (sem inventar). Sinaliza
+        quando as fontes divergem entre si."""
+        linhas = [
+            f"- {r.get('titulo') or r.get('dominio')} ({r.get('dominio')}): "
+            f"{r.get('trecho') or '(sem trecho)'}\n  {r.get('url')}"
+            for r in referencias
+        ]
+        diverge = _fontes_divergem(referencias)
+        aviso = (" As fontes divergem sobre o status/datas — compare os trechos originais."
+                 if diverge else "")
+        conteudo = ("Não consolidei automaticamente: a síntese da IA contradizia as datas/o "
+                    "tempo verbal das fontes. Mostro as fontes exatamente como estão:\n\n"
+                    + "\n".join(linhas) + aviso)
+        lacunas = ["sintese_descartada_por_inconsistencia_temporal"] + list(motivos)
+        if diverge:
+            lacunas.append("fontes_divergentes")
+        return Resposta(
+            id=sol.id,
+            status="parcial",
+            confianca="media",
+            fontes=self._fontes_contrato(referencias),
+            evidencias=[],
+            lacunas=lacunas,
+            resultado={
+                "tipo": "pesquisa_web",
+                "consulta": consulta,
+                "conteudo": conteudo,
+                "referencias": referencias,
+                "sintese_descartada": True,
+                "motivos_temporais": list(motivos),
+                "fontes_divergentes": diverge,
+                "mkb_utilizada": usou_mkb,
+                "historico_utilizado": usou_historico,
+                "mensagem": (f"Pesquisa sobre '{consulta}': a síntese automática foi descartada "
+                             f"por inconsistência temporal; {len(referencias)} fontes exibidas "
+                             f"na íntegra, sem alterar datas."),
             },
             proxima_acao_sugerida={"acao": "revisar_referencias", "necessidade_aprovacao": False},
         )

@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3   # v3: study_plans (Sprint 9.3, aditivo); v2: conversations + messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -78,7 +78,79 @@ _SCHEMA = (
     )""",
     "CREATE INDEX IF NOT EXISTS ix_events_request ON operational_events(request_id)",
     "CREATE INDEX IF NOT EXISTS ix_approvals_status ON approvals(status, atualizado_em)",
+    # Sprint 9.1 — chat contínuo. Aditivo: nenhuma tabela existente é alterada.
+    """CREATE TABLE IF NOT EXISTS conversations (
+        conversation_id  TEXT PRIMARY KEY,
+        titulo           TEXT,
+        origem           TEXT,
+        status           TEXT,
+        criado_em        TEXT,
+        atualizado_em    TEXT
+    )""",
+    # 9.1.1 (Bloqueadores 1 e 2): FK real p/ conversations e SEM blobs — a mensagem
+    # guarda só o histórico textual; os detalhes são reconstruídos pela execution
+    # (via request_id → GET /executions/{request_id}).
+    """CREATE TABLE IF NOT EXISTS messages (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        conversation_id  TEXT NOT NULL,
+        role             TEXT,
+        texto            TEXT,
+        request_id       TEXT,
+        status           TEXT,
+        criado_em        TEXT,
+        FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_messages_conv ON messages(conversation_id, id)",
+    # Sprint 9.3 — planos de estudo por conversa. Aditivo: nenhuma tabela existente
+    # é alterada. Um plano pertence a uma conversa; as etapas (com a flag `concluida`)
+    # ficam em `etapas_json`. O acompanhamento sobrevive a reinício.
+    """CREATE TABLE IF NOT EXISTS study_plans (
+        plan_id          TEXT PRIMARY KEY,
+        conversation_id  TEXT NOT NULL,
+        tema             TEXT,
+        cadencia         TEXT,
+        origem           TEXT,
+        status           TEXT,
+        etapas_json      TEXT,
+        criado_em        TEXT,
+        atualizado_em    TEXT,
+        FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_study_plans_conv ON study_plans(conversation_id, status)",
 )
+_TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
+_COLS_MESSAGES = ("id", "conversation_id", "role", "texto", "request_id", "status", "criado_em")
+
+
+def _precisa_migrar_messages(conn) -> bool:
+    """True se a tabela `messages` existe mas está no formato antigo (sem FK ou com
+    a coluna `resultado_json`, que guardava blobs) — Bloqueadores 1 e 2 da 9.1.1."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+    if not cols:
+        return False
+    tem_fk = len(conn.execute("PRAGMA foreign_key_list(messages)").fetchall()) > 0
+    return (not tem_fk) or ("resultado_json" in cols)
+
+
+def _migrar_messages(conn) -> None:
+    """Reconstrói `messages` no formato novo (FK + sem blobs), preservando as
+    linhas existentes. Migração automática e idempotente."""
+    conn.execute("""CREATE TABLE messages_new (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        conversation_id  TEXT NOT NULL,
+        role             TEXT,
+        texto            TEXT,
+        request_id       TEXT,
+        status           TEXT,
+        criado_em        TEXT,
+        FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
+    )""")
+    conn.execute(
+        "INSERT INTO messages_new (id, conversation_id, role, texto, request_id, status, criado_em) "
+        "SELECT id, conversation_id, role, texto, request_id, status, criado_em FROM messages")
+    conn.execute("DROP TABLE messages")
+    conn.execute("ALTER TABLE messages_new RENAME TO messages")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_messages_conv ON messages(conversation_id, id)")
 
 
 class PersistenceStore:
@@ -112,8 +184,22 @@ class PersistenceStore:
                 with conn:
                     for ddl in _SCHEMA:
                         conn.execute(ddl)
+                    # Registra/atualiza a versão do esquema. Como todas as tabelas usam
+                    # CREATE TABLE IF NOT EXISTS, uma base v2 recebe `study_plans` (9.3)
+                    # e tem a versão elevada para v3 de forma aditiva (nada destrutivo).
                     if conn.execute("SELECT COUNT(*) FROM schema_info").fetchone()[0] == 0:
                         conn.execute("INSERT INTO schema_info(versao) VALUES (?)", (SCHEMA_VERSION,))
+                    else:
+                        conn.execute("UPDATE schema_info SET versao = ?", (SCHEMA_VERSION,))
+                # Migração automática de `messages` (9.1.1): FK + remoção de blobs.
+                # Feita fora da transação acima, com foreign_keys OFF (exigência do
+                # SQLite para o rebuild via rename).
+                if _precisa_migrar_messages(conn):
+                    conn.execute("PRAGMA foreign_keys = OFF")
+                    with conn:
+                        _migrar_messages(conn)
+                    conn.execute("PRAGMA foreign_keys = ON")
+                    conn.execute("UPDATE schema_info SET versao = ?", (SCHEMA_VERSION,))
             finally:
                 conn.close()
         except sqlite3.Error as e:
@@ -260,6 +346,158 @@ class PersistenceStore:
                 self._resolver(conn, aprovacao["solicitacao_id"], aprovacao["decisao"])
         self._transacao(_op)
 
+    # -- conversas (Sprint 9.1) -------------------------------------------
+    def criar_conversa(self, conversation_id, titulo="", origem="dashboard",
+                       status="ativa") -> dict:
+        """Cria uma conversa vazia e devolve seus dados. Idempotente por id."""
+        agora = _agora()
+
+        def _op(conn):
+            conn.execute(
+                """INSERT INTO conversations
+                     (conversation_id, titulo, origem, status, criado_em, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(conversation_id) DO NOTHING""",
+                (conversation_id, titulo or "", origem or "dashboard",
+                 status or "ativa", agora, agora))
+        self._transacao(_op)
+        return self.buscar_conversa(conversation_id, com_mensagens=False)
+
+    def listar_conversas(self, limite: int = 100) -> list:
+        rows = self._consultar(
+            "SELECT * FROM conversations ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
+            (int(limite),))
+        return [dict(r) for r in rows]
+
+    def buscar_conversa(self, conversation_id, com_mensagens: bool = True) -> dict:
+        row = self._consultar_um(
+            "SELECT * FROM conversations WHERE conversation_id = ?", (conversation_id,))
+        if not row:
+            return None
+        conv = dict(row)
+        if com_mensagens:
+            msgs = self._consultar(
+                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC",
+                (conversation_id,))
+            conv["mensagens"] = [_linha_mensagem(m) for m in msgs]
+        return conv
+
+    @staticmethod
+    def _insert_mensagem(conn, conversation_id, role, texto, request_id, status) -> None:
+        agora = _agora()
+        # Bloqueador 2 (9.1.1): a mensagem guarda SÓ o histórico textual — role,
+        # texto exibido, request_id (link p/ a execution), status e timestamp.
+        # Nada de candidatura/currículo/match/fontes/blobs.
+        conn.execute(
+            """INSERT INTO messages
+                 (conversation_id, role, texto, request_id, status, criado_em)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (conversation_id, role, texto, request_id, status, agora))
+        # título automático: a 1ª mensagem do usuário nomeia a conversa (se ainda sem título)
+        if role == "user" and (texto or "").strip():
+            conn.execute(
+                """UPDATE conversations
+                     SET atualizado_em = ?,
+                         titulo = CASE WHEN titulo IS NULL OR titulo = ''
+                                       THEN ? ELSE titulo END
+                   WHERE conversation_id = ?""",
+                (agora, (texto or "").strip()[:_TITULO_MAX], conversation_id))
+        else:
+            conn.execute(
+                "UPDATE conversations SET atualizado_em = ? WHERE conversation_id = ?",
+                (agora, conversation_id))
+
+    def adicionar_mensagem(self, conversation_id, role, texto="", request_id=None,
+                           status=None) -> None:
+        self._transacao(lambda c: self._insert_mensagem(
+            c, conversation_id, role, texto, request_id, status))
+
+    # -- planos de estudo (Sprint 9.3) -----------------------------------
+    def criar_plano_estudo(self, plan_id, conversation_id, tema="", etapas=None,
+                           cadencia="", origem="dashboard", status="ativo") -> dict:
+        """Cria um plano de estudo ligado a uma conversa. Só um plano ATIVO por
+        conversa: os ativos anteriores da mesma conversa viram 'arquivado'.
+        Idempotente por `plan_id`."""
+        agora = _agora()
+        etapas_norm = _normalizar_etapas(etapas)
+
+        def _op(conn):
+            conn.execute(
+                "UPDATE study_plans SET status='arquivado', atualizado_em=? "
+                "WHERE conversation_id=? AND status='ativo'", (agora, conversation_id))
+            conn.execute(
+                """INSERT INTO study_plans
+                     (plan_id, conversation_id, tema, cadencia, origem, status,
+                      etapas_json, criado_em, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(plan_id) DO NOTHING""",
+                (plan_id, conversation_id, tema or "", cadencia or "",
+                 origem or "dashboard", status or "ativo",
+                 _dumps(etapas_norm), agora, agora))
+        self._transacao(_op)
+        return self.buscar_plano(plan_id)
+
+    def buscar_plano(self, plan_id) -> dict:
+        row = self._consultar_um("SELECT * FROM study_plans WHERE plan_id = ?", (plan_id,))
+        return _linha_plano(row) if row else None
+
+    def buscar_plano_ativo(self, conversation_id) -> dict:
+        """Plano ATIVO mais recente da conversa (regra determinística). None se não houver."""
+        row = self._consultar_um(
+            "SELECT * FROM study_plans WHERE conversation_id = ? AND status = 'ativo' "
+            "ORDER BY atualizado_em DESC, rowid DESC LIMIT 1", (conversation_id,))
+        return _linha_plano(row) if row else None
+
+    def listar_planos(self, conversation_id=None, limite: int = 50) -> list:
+        if conversation_id is None:
+            rows = self._consultar(
+                "SELECT * FROM study_plans ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
+                (int(limite),))
+        else:
+            rows = self._consultar(
+                "SELECT * FROM study_plans WHERE conversation_id = ? "
+                "ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
+                (conversation_id, int(limite)))
+        return [_linha_plano(r) for r in rows]
+
+    def atualizar_progresso_plano(self, plan_id, etapa_numero, concluida: bool = True) -> dict:
+        """Marca uma etapa como concluída (ou reabre). Recalcula o status:
+        todas concluídas → 'concluido'; reabrir uma etapa de um plano concluído →
+        volta a 'ativo'. Devolve o plano atualizado (None se o plano não existe)."""
+        agora = _agora()
+
+        def _op(conn):
+            row = conn.execute(
+                "SELECT etapas_json, status FROM study_plans WHERE plan_id = ?",
+                (plan_id,)).fetchone()
+            if not row:
+                return
+            etapas = _json_ou(row["etapas_json"]) or []
+            achou = False
+            for e in etapas:
+                if int(e.get("etapa", 0)) == int(etapa_numero):
+                    e["concluida"] = bool(concluida)
+                    achou = True
+            if not achou:
+                return
+            novo_status = row["status"]
+            if etapas and all(e.get("concluida") for e in etapas):
+                novo_status = "concluido"
+            elif row["status"] == "concluido":
+                novo_status = "ativo"   # reabriu uma etapa
+            conn.execute(
+                "UPDATE study_plans SET etapas_json = ?, status = ?, atualizado_em = ? "
+                "WHERE plan_id = ?", (_dumps(etapas), novo_status, agora, plan_id))
+        self._transacao(_op)
+        return self.buscar_plano(plan_id)
+
+    def atualizar_status_plano(self, plan_id, status) -> dict:
+        agora = _agora()
+        self._transacao(lambda c: c.execute(
+            "UPDATE study_plans SET status = ?, atualizado_em = ? WHERE plan_id = ?",
+            (status, agora, plan_id)))
+        return self.buscar_plano(plan_id)
+
     # -- helpers de acesso ------------------------------------------------
     def _transacao(self, op):
         try:
@@ -307,4 +545,33 @@ def _linha_execucao(row) -> dict:
     d["metadados"] = _json_ou(d.pop("metadados_json", None)) or {}
     d["solicitacao"] = _json_ou(d.pop("solicitacao_json", None))
     d["resposta"] = _json_ou(d.pop("resposta_json", None))
+    return d
+
+
+def _linha_mensagem(row) -> dict:
+    # Sem blobs (9.1.1): a mensagem é só histórico textual.
+    return dict(row)
+
+
+def _normalizar_etapas(etapas) -> list:
+    """Normaliza a lista de etapas de um plano: numera, garante os campos e a
+    flag booleana `concluida`. Aceita as etapas geradas pelo StudySpecialist."""
+    norm = []
+    for i, e in enumerate(etapas or [], start=1):
+        if not isinstance(e, dict):
+            continue
+        norm.append({
+            "etapa": int(e.get("etapa", i) or i),
+            "titulo": str(e.get("titulo", "") or ""),
+            "foco": str(e.get("foco", "") or ""),
+            "concluida": bool(e.get("concluida", False)),
+        })
+    return norm
+
+
+def _linha_plano(row) -> dict:
+    d = dict(row)
+    d["etapas"] = _json_ou(d.pop("etapas_json", None)) or []
+    d["total_etapas"] = len(d["etapas"])
+    d["etapas_concluidas"] = sum(1 for e in d["etapas"] if e.get("concluida"))
     return d

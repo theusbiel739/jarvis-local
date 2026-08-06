@@ -142,7 +142,9 @@ Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
 
 - `GET /executions` — lista resumida das execuções persistidas;
 - `GET /executions/{request_id}` — execução completa (solicitação + resposta);
-- `GET /history` — eventos operacionais persistidos.
+- `GET /history` — eventos operacionais persistidos;
+- `GET /study/plans?conversation_id=` — planos de estudo de uma conversa (Sprint 9.3, só-leitura);
+- `GET /study/plans/{plan_id}` — um plano de estudo completo (só-leitura).
 
 Testar a persistência com reinício:
 
@@ -175,7 +177,11 @@ Abra **http://127.0.0.1:3000** no navegador e converse. O cabeçalho mostra o st
 
 Quando uma resposta vem com `status = pendente_aprovacao`, aparece um card **⚠ Aprovação necessária** com os botões **Aprovar** e **Recusar**, que enviam `sim`/`não` pelo mesmo `POST /process` — o Approval Gate do Core é preservado.
 
-A tela tem uma **barra lateral de histórico** (esquerda) que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa; se estiver com aprovação pendente, o card Aprovar/Recusar reaparece. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
+A barra lateral tem uma aba **Conversas** (padrão, estilo ChatGPT): o botão **+ Nova conversa** cria uma conversa e a seleciona; a lista mostra as conversas (mais recente no topo, ativa destacada) e clicar reabre **todas** as mensagens anteriores. Cada mensagem enviada pertence à conversa aberta e é persistida; a conversa é nomeada automaticamente pela primeira mensagem. As conversas sobrevivem a reinício do Runtime e do Dashboard. O Runtime ganhou endpoints aditivos `GET /conversations`, `POST /conversations` e `GET /conversations/{id}`, e o `POST /process` aceita um campo opcional `conversation_id` (sem ele, o comportamento é o de antes).
+
+Quando a conversa tem um **plano de estudos** (Sprint 9.3), um painel só-leitura aparece no topo dela com o tema, o status, o progresso percentual, as etapas concluídas/total, a lista de etapas (com indicador visual) e a próxima etapa recomendada. O plano é criado ao pedir "monte um plano de estudos de X" e o acompanhamento é por **linguagem natural** no próprio chat ("concluí a etapa 1", "qual é meu progresso?", "o que falta estudar?", "continue o plano") — não há botão de edição nesta fase. O painel lê os endpoints só-leitura `GET /study/plans?conversation_id=` e `GET /study/plans/{plan_id}`, atualiza após cada mensagem e reaparece após reinício.
+
+A mesma barra lateral também tem a aba **Histórico**, que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa; se estiver com aprovação pendente, o card Aprovar/Recusar reaparece. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
 
 ### Fluxo de candidatura no dashboard (Sprint 8)
 
@@ -196,9 +202,7 @@ Suba os dois serviços como acima; para escolher o diretório de uploads use `--
 python3 -m unittest discover -s core/tests -v
 ```
 
-A suíte homologada da Sprint 8 contém **426 testes** e cobre contratos, roteamento,
-aprovação humana, memória, leitura de documentos, pesquisa, integração local,
-Dashboard operacional e cenários de falha.
+A suíte cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local e cenários de falha.
 
 ## Estrutura
 

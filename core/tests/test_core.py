@@ -1349,7 +1349,7 @@ class TestWebSearcher(unittest.TestCase):
         with mock.patch("core.web_search.urllib.request.urlopen",
                         side_effect=urllib.error.URLError("sem rede")):
             with self.assertRaises(WebSearchError):
-                WebSearcher()._fetch("python")
+                WebSearcher()._fetch("https://html.duckduckgo.com/html/", "python")
 
 
 class TestResearchSpecialist(unittest.TestCase):
@@ -4758,3 +4758,1195 @@ class TestSprint812Marcadores(unittest.TestCase):
         corpo = html[i:j]
         self.assertNotIn("processarTexto", corpo)
         self.assertNotIn("enviar(", corpo)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.1 — Chat Contínuo + Memória Conversacional. Conversas e mensagens
+# persistidas; endpoints aditivos; Dashboard estilo ChatGPT. Preserva a Sprint 8.
+# ---------------------------------------------------------------------------
+class TestSprint91Conversas(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "conv.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+        self._extra = []
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        for s in self._extra:
+            try: s.shutdown(); s.server_close()
+            except Exception: pass
+        self._tmp.cleanup()
+
+    # -- helpers ---------------------------------------------------------
+    def _post(self, path, obj, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("POST", path, body=_json533.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode() or "{}"); c.close()
+        return code, d
+
+    def _get(self, path, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("GET", path)
+        r = c.getresponse(); code = r.status; raw = r.read().decode(); c.close()
+        return code, _json533.loads(raw or "{}")
+
+    def _nova(self):
+        code, c = self._post("/conversations", {"origem": "dashboard"})
+        return c["conversation_id"]
+
+    def _msg(self, cid, texto):
+        return self._post("/process", {"texto": texto, "origem": "dashboard", "conversation_id": cid})
+
+    def _reiniciar(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        rt2 = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=rt2.serve_forever, daemon=True).start()
+        dash2 = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{rt2.server_address[1]}")
+        _threading.Thread(target=dash2.serve_forever, daemon=True).start()
+        self.rt = rt2; self._extra.append(dash2)
+        return dash2.server_address
+
+    # -- testes ----------------------------------------------------------
+    def test_criar_conversa(self):
+        code, c = self._post("/conversations", {"origem": "dashboard"})
+        self.assertEqual(code, 201)
+        self.assertTrue(c["conversation_id"].startswith("conv-"))
+        self.assertEqual(c["titulo"], "")
+
+    def test_conversa_vazia(self):
+        cid = self._nova()
+        code, conv = self._get("/conversations/" + cid)
+        self.assertEqual(code, 200)
+        self.assertEqual(conv["mensagens"], [])
+
+    def test_mensagem_pertence_a_conversa(self):
+        cid = self._nova()
+        self._msg(cid, "monte um plano de estudos de Python")
+        _, conv = self._get("/conversations/" + cid)
+        self.assertEqual(len(conv["mensagens"]), 2)             # usuário + jarvis
+        self.assertEqual(conv["mensagens"][0]["role"], "user")
+        self.assertEqual(conv["mensagens"][1]["role"], "jarvis")
+        self.assertIn("plano de estudos", conv["mensagens"][0]["texto"])
+
+    def test_titulo_automatico_primeira_mensagem(self):
+        cid = self._nova()
+        self._msg(cid, "primeira mensagem que vira o título")
+        _, conv = self._get("/conversations/" + cid)
+        self.assertEqual(conv["titulo"], "primeira mensagem que vira o título")
+
+    def test_ordem_das_mensagens(self):
+        cid = self._nova()
+        self._msg(cid, "mensagem um de estudo")
+        self._msg(cid, "mensagem dois de estudo")
+        _, conv = self._get("/conversations/" + cid)
+        textos = [m["texto"] for m in conv["mensagens"] if m["role"] == "user"]
+        self.assertEqual(textos, ["mensagem um de estudo", "mensagem dois de estudo"])
+
+    def test_persistencia_apos_reinicio(self):
+        cid = self._nova()
+        self._msg(cid, "mensagem que precisa sobreviver")
+        host, port = self._reiniciar()
+        code, conv = self._get("/conversations/" + cid, host, port)
+        self.assertEqual(code, 200)
+        self.assertTrue(any("sobreviver" in (m["texto"] or "") for m in conv["mensagens"]))
+        code, lst = self._get("/conversations", host, port)
+        self.assertTrue(any(c["conversation_id"] == cid for c in lst["conversations"]))
+
+    def test_multiplas_conversas(self):
+        a, b = self._nova(), self._nova()
+        _, lst = self._get("/conversations")
+        ids = {c["conversation_id"] for c in lst["conversations"]}
+        self.assertIn(a, ids); self.assertIn(b, ids)
+        self.assertGreaterEqual(len(lst["conversations"]), 2)
+
+    def test_isolamento_entre_conversas(self):
+        a, b = self._nova(), self._nova()
+        self._msg(a, "segredo da conversa A")
+        self._msg(b, "assunto da conversa B")
+        _, ca = self._get("/conversations/" + a)
+        _, cb = self._get("/conversations/" + b)
+        ta = " ".join(m["texto"] or "" for m in ca["mensagens"])
+        tb = " ".join(m["texto"] or "" for m in cb["mensagens"])
+        self.assertIn("conversa A", ta); self.assertNotIn("conversa B", ta)
+        self.assertIn("conversa B", tb); self.assertNotIn("conversa A", tb)
+
+    def test_process_sem_conversation_id_nao_cria_conversa(self):
+        code, env = self._post("/process", {"texto": "oi", "origem": "dashboard"})
+        self.assertEqual(env["status"], "sucesso")             # /process legado intacto
+        _, lst = self._get("/conversations")
+        self.assertEqual(lst["conversations"], [])             # nenhuma conversa criada
+
+    def test_approval_gate_dentro_da_conversa(self):
+        cid = self._nova()
+        _, env = self._msg(cid, "envie minha candidatura para esta vaga")
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        self._msg(cid, "sim")                                  # resolve na mesma conversa
+        _, conv = self._get("/conversations/" + cid)
+        roles = [m["role"] for m in conv["mensagens"]]
+        self.assertEqual(roles.count("user"), 2)               # pedido sensível + "sim"
+        # a aprovação foi resolvida (fila reflete)
+        _, execs = self._get("/executions")
+        self.assertTrue(any(e.get("approval_status") == "aprovada" for e in execs["executions"]))
+
+    def test_biblioteca_e_historico_continuam(self):
+        cid = self._nova()
+        self._msg(cid, "prepare candidatura com meu curriculo /tmp/x.txt para a vaga /tmp/y.txt")
+        code, execs = self._get("/executions")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(e.get("tipo") == "candidatura_assistida" for e in execs["executions"]))
+
+    def test_conversation_id_invalido_recusado(self):
+        code, env = self._post("/process", {"texto": "oi", "origem": "dashboard", "conversation_id": "  "})
+        self.assertEqual(code, 400)
+        self.assertEqual(env["resposta"]["erro"], "conversation_id_invalido")
+
+    def test_conversa_inexistente_404(self):
+        code, env = self._get("/conversations/conv-nao-existe")
+        self.assertEqual(code, 404)
+        self.assertEqual(env.get("erro"), "conversa_nao_encontrada")
+
+
+class TestSprint91Marcadores(unittest.TestCase):
+    def _html(self):
+        from core.dashboard import INDEX_HTML
+        return INDEX_HTML
+
+    def test_index_tem_sidebar_de_conversas(self):
+        html = self._html()
+        for marca in ('data-aba="conversas"', "Nova conversa", "carregarConversas",
+                      "renderConversas", "abrirConversa", "novaConversa", "conversation_id"):
+            self.assertIn(marca, html)
+
+    def test_index_preserva_sprint8(self):
+        html = self._html()
+        for marca in ("carregarBiblioteca", "carregarFila", "abrirCandidatura",
+                      "decidirAprovacao", "renderAnalise", "Biblioteca", "Aprovações"):
+            self.assertIn(marca, html)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.1.1 — Correção da memória conversacional. FK real, mensagens enxutas
+# (sem blobs) e memória curta de contexto para continuações.
+# ---------------------------------------------------------------------------
+class TestSprint911Persistencia(unittest.TestCase):
+    def test_fk_existente(self):                                 # 1
+        import sqlite3
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "fk.db")
+        PersistenceStore(db).inicializar().fechar()
+        conn = sqlite3.connect(db)
+        fks = conn.execute("PRAGMA foreign_key_list(messages)").fetchall()
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+        conn.close()
+        self.assertTrue(fks and fks[0][2] == "conversations")     # FK → conversations
+        self.assertNotIn("resultado_json", cols)                  # sem blob
+
+    def test_migracao_automatica(self):                          # 2
+        import sqlite3
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "mig.db")
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE schema_info (versao INTEGER)"); c.execute("INSERT INTO schema_info VALUES (2)")
+        c.execute("CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY, titulo TEXT, "
+                  "origem TEXT, status TEXT, criado_em TEXT, atualizado_em TEXT)")
+        c.execute("INSERT INTO conversations VALUES ('conv-x','t','d','ativa','t','t')")
+        c.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT, "
+                  "role TEXT, texto TEXT, request_id TEXT, status TEXT, resultado_json TEXT, criado_em TEXT)")
+        c.execute("INSERT INTO messages (conversation_id, role, texto, request_id, status, resultado_json, criado_em) "
+                  "VALUES ('conv-x','user','linha antiga','req-1',NULL,'{\"blob\":\"grande\"}','t')")
+        c.commit(); c.close()
+        PersistenceStore(db).inicializar().fechar()              # migra
+        conn = sqlite3.connect(db)
+        fks = conn.execute("PRAGMA foreign_key_list(messages)").fetchall()
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+        row = conn.execute("SELECT texto FROM messages WHERE conversation_id='conv-x'").fetchone()
+        conn.close()
+        self.assertTrue(fks)                                      # FK adicionada
+        self.assertNotIn("resultado_json", cols)                  # blob removido
+        self.assertEqual(row[0], "linha antiga")                  # linha preservada
+
+    def test_resumo_nao_contem_candidatura(self):                # 3 e 4
+        from core.runtime import _resumo_resposta
+        pkg = {"tipo": "candidatura_assistida", "compatibilidade": "56%",
+               "curriculo_adaptado": "TEXTO GIGANTE DO CURRICULO " * 50,
+               "perguntas_entrevista": ["p"] * 20, "match": {"x": 1}}
+        resumo = _resumo_resposta("sucesso", {"resultado": pkg})
+        self.assertIn("Aderência: 56%", resumo)
+        self.assertNotIn("curriculo_adaptado", resumo)
+        self.assertNotIn("GIGANTE", resumo)
+        self.assertLess(len(resumo), 200)                         # 5: permanece pequena
+
+    def test_limite_do_historico(self):                          # 11
+        from core.runtime import _contexto_conversa
+        msgs = [{"role": "user" if i % 2 == 0 else "jarvis", "texto": f"m{i}"} for i in range(20)]
+        ctx = _contexto_conversa(msgs, limite=4)
+        self.assertEqual(ctx.count("\n"), 3)                      # 4 linhas
+        self.assertIn("m19", ctx); self.assertNotIn("m0", ctx)    # só as últimas
+
+    def test_ordem_cronologica_e_alternancia(self):              # 12
+        from core.runtime import _contexto_conversa
+        msgs = [{"role": "user", "texto": "primeira"},
+                {"role": "jarvis", "texto": "resposta"},
+                {"role": "user", "texto": "segunda"}]
+        ctx = _contexto_conversa(msgs, limite=10)
+        self.assertEqual(ctx, "Usuário: primeira\nJarvis: resposta\nUsuário: segunda")
+
+
+class TestSprint911Memoria(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "mem.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.host, self.port = self.rt.server_address
+        self._extra = []
+
+    def tearDown(self):
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        for s in self._extra:
+            try: s.shutdown(); s.server_close(); s.jarvis_store.fechar()
+            except Exception: pass
+        self._tmp.cleanup()
+
+    def _post(self, path, obj, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("POST", path, body=_json533.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode() or "{}"); c.close()
+        return code, d
+
+    def _get(self, path, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("GET", path)
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode() or "{}"); c.close()
+        return code, d
+
+    def _conv(self):
+        return self._post("/conversations", {"origem": "dashboard"})[1]["conversation_id"]
+
+    def _reiniciar(self):
+        from core.runtime import criar_servidor as rt_srv
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        rt2 = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=rt2.serve_forever, daemon=True).start()
+        self.rt = rt2; self._extra.append(rt2)
+        return rt2.server_address
+
+    def _desconhecida(self, env):
+        return "intencao_nao_reconhecida" in ((env.get("resposta") or {}).get("lacunas") or [])
+
+    def test_reabertura_continua_funcionando(self):              # 6
+        cid = self._conv()
+        self._post("/process", {"texto": "monte um plano de Python", "origem": "dashboard", "conversation_id": cid})
+        code, conv = self._get("/conversations/" + cid)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(conv["mensagens"]), 2)
+
+    def test_painel_reconstruido_pela_execution(self):           # 7
+        cid = self._conv()
+        _, env = self._post("/process", {"texto": "monte um plano de Python", "origem": "dashboard", "conversation_id": cid})
+        _, conv = self._get("/conversations/" + cid)
+        rid = conv["mensagens"][0]["request_id"]
+        self.assertTrue(rid)                                      # mensagem guarda o link
+        code, rec = self._get("/executions/" + rid)              # detalhes pela execution
+        self.assertEqual(code, 200)
+        self.assertIsNotNone(rec.get("resposta"))
+        # o detalhe completo está na execution, não na mensagem
+        self.assertNotIn("resultado", conv["mensagens"][0])
+
+    def test_mensagens_permanecem_pequenas(self):                # 3/4/5 (integração)
+        cid = self._conv()
+        self._post("/process", {"texto": "prepare candidatura com meu curriculo /tmp/x.txt "
+                                "para a vaga /tmp/y.txt", "origem": "dashboard", "conversation_id": cid})
+        _, conv = self._get("/conversations/" + cid)
+        for m in conv["mensagens"]:
+            self.assertNotIn("resultado", m)
+            self.assertLess(len(_json533.dumps(m)), 2000)        # sem blobs
+            for proibido in ("curriculo_adaptado", "perguntas_entrevista", "curriculo_adaptado_estruturado"):
+                self.assertNotIn(proibido, _json533.dumps(m))
+
+    def test_agora_adapte_entende_contexto(self):                # 8
+        cid = self._conv()
+        self._post("/process", {"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        _, env = self._post("/process", {"texto": "agora adapte para 30 minutos", "origem": "dashboard", "conversation_id": cid})
+        self.assertFalse(self._desconhecida(env))
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+
+    def test_continue_entende_contexto(self):                    # 9
+        cid = self._conv()
+        self._post("/process", {"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        _, env = self._post("/process", {"texto": "continue", "origem": "dashboard", "conversation_id": cid})
+        self.assertFalse(self._desconhecida(env))
+
+    def test_explique_melhor_entende_contexto(self):             # 10
+        cid = self._conv()
+        self._post("/process", {"texto": "explique o que é SQL", "origem": "dashboard", "conversation_id": cid})
+        _, env = self._post("/process", {"texto": "explique melhor", "origem": "dashboard", "conversation_id": cid})
+        self.assertFalse(self._desconhecida(env))
+
+    def test_sem_conversa_continua_isolada(self):
+        # controle: sem conversation_id, "continue" não tem contexto → desconhecida
+        _, env = self._post("/process", {"texto": "continue", "origem": "dashboard"})
+        self.assertTrue(self._desconhecida(env))
+
+    def test_approval_gate_continua(self):                       # 13
+        cid = self._conv()
+        _, env = self._post("/process", {"texto": "envie minha candidatura para esta vaga",
+                                         "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        _, env2 = self._post("/process", {"texto": "sim", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env2["status"], "parcial")              # aprovação resolvida
+
+    def test_historico_continua_persistindo(self):              # 14
+        cid = self._conv()
+        self._post("/process", {"texto": "monte um plano de Python", "origem": "dashboard", "conversation_id": cid})
+        code, execs = self._get("/executions")
+        self.assertEqual(code, 200)
+        self.assertTrue(execs["executions"])
+
+    def test_reinicio_preserva_memoria(self):                    # 15
+        cid = self._conv()
+        self._post("/process", {"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        host, port = self._reiniciar()
+        # após reinício, a continuação ainda entende o contexto (memória veio do SQLite)
+        _, env = self._post("/process", {"texto": "agora adapte para 30 minutos",
+                                         "origem": "dashboard", "conversation_id": cid}, host, port)
+        self.assertFalse(self._desconhecida(env))
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.2 — Memória Conversacional Inteligente. ConversationMemory (foco) +
+# ConversationInterpreter (reconstrói referências implícitas). Determinístico.
+# ---------------------------------------------------------------------------
+def _mem_92(*user_texts):
+    from core.conversation_memory import ConversationMemory
+    msgs = []
+    for t in user_texts:
+        msgs.append({"role": "user", "texto": t})
+        msgs.append({"role": "jarvis", "texto": "(resposta)"})
+    return ConversationMemory(msgs)
+
+
+class TestSprint92Interpreter(unittest.TestCase):
+    def _interp(self):
+        from core.conversation_memory import ConversationInterpreter
+        return ConversationInterpreter()
+
+    def test_criacao_de_contexto_foco(self):
+        foco = _mem_92("monte um plano de estudos de Python",
+                       "agora adapte esse plano para 30 minutos por dia").foco()
+        a = foco.assunto.lower()
+        self.assertIn("plano", a); self.assertIn("python", a)
+        self.assertIn("30", a); self.assertIn("minutos", a)
+
+    def test_reconstrucao_da_intencao(self):
+        base = _mem_92("monte um plano de estudos de Python", "agora adapte para 30 minutos")
+        txt, recon = self._interp().interpretar("continue", base)
+        self.assertTrue(recon)
+        self.assertTrue(txt.lower().startswith("continue"))
+        self.assertIn("python", txt.lower())
+        self.assertIn("30", txt)
+
+    def test_referencia_curta(self):
+        base = _mem_92("monte um plano de estudos de Python")
+        for ref in ("continue", "resuma", "explique melhor", "aprofunde esse tópico"):
+            _, recon = self._interp().interpretar(ref, base)
+            self.assertTrue(recon, ref)
+
+    def test_pergunta_contextual(self):
+        base = _mem_92("monte um plano de estudos de Python", "adapte para 30 minutos")
+        txt, recon = self._interp().interpretar("quais assuntos devo estudar primeiro?", base)
+        self.assertTrue(recon)
+        self.assertTrue(txt.startswith("Sobre "))
+        self.assertTrue(txt.endswith("?"))
+        self.assertIn("python", txt.lower())
+
+    def test_referencia_longa_fresca_nao_reconstroi(self):
+        base = _mem_92("monte um plano de estudos de Python")
+        for fresco in ("explique o que é SQL", "monte um plano de estudos de Java",
+                       "quais linguagens de programação existem"):
+            txt, recon = self._interp().interpretar(fresco, base)
+            self.assertFalse(recon, fresco)
+            self.assertEqual(txt, fresco)
+
+    def test_sem_foco_mensagem_inalterada(self):
+        vazio = _mem_92()   # conversa sem histórico
+        txt, recon = self._interp().interpretar("continue", vazio)
+        self.assertFalse(recon)
+        self.assertEqual(txt, "continue")
+
+    def test_intencao_forte_nunca_e_continuacao(self):
+        from core.conversation_memory import eh_continuacao
+        for forte in ("envie minha candidatura para esta vaga",
+                      "prepare candidatura com meu curriculo cv.pdf para a vaga vaga.txt"):
+            self.assertFalse(eh_continuacao(forte), forte)
+
+    def test_multiplas_conversas_focos_independentes(self):
+        fa = _mem_92("monte um plano de estudos de Python").foco().assunto.lower()
+        fb = _mem_92("explique o que é SQL detalhadamente").foco().assunto.lower()
+        self.assertIn("python", fa); self.assertNotIn("sql", fa)
+        self.assertIn("sql", fb); self.assertNotIn("python", fb)
+
+    def test_todos_os_exemplos_de_aceite(self):
+        base = _mem_92("monte um plano de estudos de Python", "agora adapte esse plano para 30 minutos por dia")
+        exemplos = ["continue", "explique melhor", "adapte isso para 30 minutos", "resuma",
+                    "aprofunde esse tópico", "quais assuntos devo estudar primeiro?", "e depois?",
+                    "faça uma versão mais avançada", "isso serve para Java também?"]
+        for e in exemplos:
+            txt, recon = self._interp().interpretar(e, base)
+            self.assertTrue(recon, "não reconstruiu: " + e)
+            self.assertIn("python", txt.lower(), e)   # o foco entrou na reconstrução
+
+    def test_ancora_sobrevive_conversa_longa_com_limite(self):
+        # Regressão: o `limite` deve valer para os TURNOS DO USUÁRIO, não para as
+        # linhas cruas (user+jarvis intercaladas). Numa conversa longa, a âncora
+        # original ("Python") não pode ser descartada pela janela.
+        from core.conversation_memory import ConversationMemory
+        msgs = [{"role": "user", "texto": "monte um plano de estudos de Python"},
+                {"role": "jarvis", "texto": "(resposta)"}]
+        for ref in ("continue", "explique melhor", "adapte isso para 30 minutos",
+                    "resuma", "aprofunde esse tópico"):
+            msgs.append({"role": "user", "texto": ref})
+            msgs.append({"role": "jarvis", "texto": "(resposta)"})
+        # 12 linhas cruas; com limite=10 a janela crua descartaria a âncora.
+        foco = ConversationMemory(msgs, limite=10).foco()
+        self.assertIn("python", foco.assunto.lower())
+        txt, recon = self._interp().interpretar(
+            "continue", ConversationMemory(msgs, limite=10))
+        self.assertTrue(recon)
+        self.assertIn("python", txt.lower())
+
+
+class TestSprint92Runtime(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "s92.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.host, self.port = self.rt.server_address
+        self._extra = []
+
+    def tearDown(self):
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        for s in self._extra:
+            try: s.shutdown(); s.server_close(); s.jarvis_store.fechar()
+            except Exception: pass
+        self._tmp.cleanup()
+
+    def _post(self, obj, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("POST", "/process", body=_json533.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode() or "{}"); c.close(); return d
+
+    def _conv(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("POST", "/conversations", body=_json533.dumps({"origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode()); c.close()
+        return d["conversation_id"]
+
+    def _get(self, path, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("GET", path)
+        r = c.getresponse(); d = _json533.loads(r.read().decode() or "{}"); c.close(); return d
+
+    def _desc(self, env):
+        return "intencao_nao_reconhecida" in ((env.get("resposta") or {}).get("lacunas") or [])
+
+    def _reiniciar(self):
+        from core.runtime import criar_servidor as rt_srv
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        rt2 = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=rt2.serve_forever, daemon=True).start()
+        self.rt = rt2; self._extra.append(rt2)
+        return rt2.server_address
+
+    def test_continuacao_roteia_pelo_especialista(self):
+        cid = self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        for t in ("continue", "explique melhor", "aprofunde esse tópico", "quais assuntos vêm primeiro?"):
+            env = self._post({"texto": t, "origem": "dashboard", "conversation_id": cid})
+            self.assertFalse(self._desc(env), t)
+            self.assertEqual(env["solicitacao"]["modulo"], "study", t)
+
+    def test_mensagem_persistida_e_original(self):
+        cid = self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        self._post({"texto": "continue", "origem": "dashboard", "conversation_id": cid})
+        conv = self._get("/conversations/" + cid)
+        user_texts = [m["texto"] for m in conv["mensagens"] if m["role"] == "user"]
+        self.assertEqual(user_texts, ["monte um plano de estudos de Python", "continue"])
+
+    def test_conversas_independentes_no_runtime(self):
+        a, b = self._conv(), self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": a})
+        self._post({"texto": "explique o que é SQL", "origem": "dashboard", "conversation_id": b})
+        # "continue" em cada conversa usa o foco daquela conversa (sem vazamento)
+        ea = self._post({"texto": "continue", "origem": "dashboard", "conversation_id": a})
+        eb = self._post({"texto": "continue", "origem": "dashboard", "conversation_id": b})
+        self.assertFalse(self._desc(ea)); self.assertFalse(self._desc(eb))
+        # o histórico de cada conversa contém só as suas mensagens
+        ca = self._get("/conversations/" + a); cb = self._get("/conversations/" + b)
+        ta = " ".join(m["texto"] for m in ca["mensagens"] if m["role"] == "user")
+        tb = " ".join(m["texto"] for m in cb["mensagens"] if m["role"] == "user")
+        self.assertIn("Python", ta); self.assertNotIn("SQL", ta)
+        self.assertIn("SQL", tb); self.assertNotIn("Python", tb)
+
+    def test_persistencia_reinicio_preserva_entendimento(self):
+        cid = self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        host, port = self._reiniciar()
+        env = self._post({"texto": "continue", "origem": "dashboard", "conversation_id": cid}, host, port)
+        self.assertFalse(self._desc(env))
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+
+    def test_approval_gate_dentro_da_conversa(self):
+        cid = self._conv()
+        env = self._post({"texto": "envie minha candidatura para esta vaga", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        env2 = self._post({"texto": "sim", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env2["status"], "parcial")
+
+
+# ===========================================================================
+# Sprint 9.3 — Estudos + Pesquisa Web (memória de estudo por conversa)
+# ===========================================================================
+class TestSprint93Persistence(unittest.TestCase):
+    def _store(self):
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "s93.db")
+        s = PersistenceStore(db).inicializar()
+        return s, db
+
+    def _etapas(self, n=4):
+        return [{"etapa": i, "titulo": f"E{i}", "foco": f"f{i}"} for i in range(1, n + 1)]
+
+    def test_schema_v3(self):
+        s, _ = self._store()
+        self.assertEqual(s.health()["schema_versao"], 3)
+
+    def test_migracao_v2_para_v3(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "v2.db")
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE schema_info (versao INTEGER)"); c.execute("INSERT INTO schema_info VALUES (2)")
+        c.execute("CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY, titulo TEXT, "
+                  "origem TEXT, status TEXT, criado_em TEXT, atualizado_em TEXT)")
+        c.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, "
+                  "role TEXT, texto TEXT, request_id TEXT, status TEXT, criado_em TEXT, "
+                  "FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id))")
+        c.commit(); c.close()
+        s = PersistenceStore(db).inicializar()
+        self.assertEqual(s.health()["schema_versao"], 3)          # elevado a v3
+        conn = sqlite3.connect(db)
+        existe = bool(conn.execute("SELECT name FROM sqlite_master WHERE name='study_plans'").fetchone())
+        conn.close()
+        self.assertTrue(existe)                                    # tabela nova criada (aditivo)
+
+    def test_criar_e_buscar_plano_ativo(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        a = s.buscar_plano_ativo("c1")
+        self.assertEqual(a["tema"], "Python"); self.assertEqual(a["status"], "ativo")
+        self.assertEqual(a["total_etapas"], 4); self.assertEqual(a["etapas_concluidas"], 0)
+
+    def test_listar_por_conversa(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        s.criar_plano_estudo("p2", "c1", tema="Java", etapas=self._etapas())
+        self.assertEqual({p["plan_id"] for p in s.listar_planos("c1")}, {"p1", "p2"})
+
+    def test_progresso_e_conclusao_de_etapa(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        p = s.atualizar_progresso_plano("p1", 1, True)
+        self.assertEqual(p["etapas_concluidas"], 1); self.assertEqual(p["status"], "ativo")
+        self.assertTrue(next(e for e in p["etapas"] if e["etapa"] == 1)["concluida"])
+
+    def test_etapa_invalida_nao_altera(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        p = s.atualizar_progresso_plano("p1", 99, True)
+        self.assertEqual(p["etapas_concluidas"], 0)
+
+    def test_conclusao_total_vira_concluido(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas(3))
+        for i in (1, 2, 3):
+            s.atualizar_progresso_plano("p1", i, True)
+        self.assertEqual(s.buscar_plano("p1")["status"], "concluido")
+        self.assertIsNone(s.buscar_plano_ativo("c1"))              # concluído não é "ativo"
+
+    def test_um_ativo_por_conversa(self):
+        s, _ = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        s.criar_plano_estudo("p2", "c1", tema="Java", etapas=self._etapas())
+        self.assertEqual(s.buscar_plano("p1")["status"], "arquivado")
+        self.assertEqual(s.buscar_plano_ativo("c1")["plan_id"], "p2")
+
+    def test_isolamento_por_conversation_id(self):
+        s, _ = self._store(); s.criar_conversa("c1"); s.criar_conversa("c2")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        s.criar_plano_estudo("p2", "c2", tema="Java", etapas=self._etapas())
+        self.assertEqual(s.buscar_plano_ativo("c1")["tema"], "Python")
+        self.assertEqual(s.buscar_plano_ativo("c2")["tema"], "Java")
+
+    def test_persistencia_apos_reinicio(self):
+        from core.persistence import PersistenceStore
+        s, db = self._store(); s.criar_conversa("c1")
+        s.criar_plano_estudo("p1", "c1", tema="Python", etapas=self._etapas())
+        s.atualizar_progresso_plano("p1", 1, True); s.fechar()
+        s2 = PersistenceStore(db).inicializar()                    # "reinício"
+        a = s2.buscar_plano_ativo("c1")
+        self.assertEqual(a["etapas_concluidas"], 1); self.assertEqual(a["tema"], "Python")
+
+
+class TestSprint93StudyMemory(unittest.TestCase):
+    def _store(self):
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "sm93.db")
+        s = PersistenceStore(db).inicializar(); s.criar_conversa("c1")
+        return s
+
+    def _etapas(self, n=3):
+        return [{"etapa": i, "titulo": f"E{i}", "foco": f"f{i}"} for i in range(1, n + 1)]
+
+    def test_detecta_acoes_de_acompanhamento(self):
+        from core.study_memory import detectar_acao_estudo as d
+        self.assertEqual(d("concluí a etapa 2")["acao"], "concluir_etapa")
+        self.assertEqual(d("terminei a etapa 1")["acao"], "concluir_etapa")
+        self.assertEqual(d("reabrir a etapa 2")["acao"], "reabrir_etapa")
+        self.assertEqual(d("qual é meu progresso?")["acao"], "progresso")
+        self.assertEqual(d("o que falta estudar no plano?")["acao"], "progresso")
+        self.assertEqual(d("arquivar o plano")["acao"], "arquivar")
+
+    def test_nao_confunde_continuacao_ou_criacao(self):
+        from core.study_memory import detectar_acao_estudo as d
+        for t in ("continue", "monte um plano de estudos de Python", "explique melhor", "e depois?"):
+            self.assertIsNone(d(t)["acao"], t)
+
+    def test_registrar_plano_novo_e_reuso_mesmo_tema(self):
+        from core.study_memory import StudyMemory
+        s = self._store(); sm = StudyMemory(s, "c1")
+        p1 = sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        self.assertEqual(p1["tema"], "Python")
+        # continuação (mesmo tema, ainda que "sujo") REUSA o plano — preserva progresso
+        s.atualizar_progresso_plano(p1["plan_id"], 1, True)
+        p2 = sm.registrar_plano({"tema": "python 30 minutos topico", "plano": self._etapas()})
+        self.assertEqual(p2["plan_id"], p1["plan_id"])
+        self.assertEqual(p2["etapas_concluidas"], 1)
+        # tema diferente cria um novo plano
+        p3 = sm.registrar_plano({"tema": "Java", "plano": self._etapas()})
+        self.assertNotEqual(p3["plan_id"], p1["plan_id"])
+
+    def test_responder_conclui_etapa_e_progresso(self):
+        from core.study_memory import StudyMemory, detectar_acao_estudo as d
+        s = self._store(); sm = StudyMemory(s, "c1")
+        sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        inter = sm.responder(d("concluí a etapa 1"), "concluí a etapa 1")
+        res = inter.resposta.resultado
+        self.assertEqual(res["tipo"], "acompanhamento_estudo")
+        self.assertEqual(res["plano"]["etapas_concluidas"], 1)
+        self.assertIn("1/3", res["mensagem"])
+
+    def test_responder_etapa_invalida(self):
+        from core.study_memory import StudyMemory, detectar_acao_estudo as d
+        s = self._store(); sm = StudyMemory(s, "c1")
+        sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        inter = sm.responder(d("concluí a etapa 9"), "concluí a etapa 9")
+        self.assertIn("etapa_inexistente", inter.resposta.lacunas)
+        self.assertEqual(inter.resposta.resultado["plano"]["etapas_concluidas"], 0)
+
+    def test_responder_proxima_etapa(self):
+        from core.study_memory import StudyMemory, detectar_acao_estudo as d
+        s = self._store(); sm = StudyMemory(s, "c1")
+        sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        s.atualizar_progresso_plano(sm.plano_ativo()["plan_id"], 1, True)
+        inter = sm.responder(d("o que falta estudar?"), "o que falta estudar?")
+        self.assertIn("Próxima: etapa 2", inter.resposta.resultado["mensagem"])
+
+    def test_arquivar_plano(self):
+        from core.study_memory import StudyMemory, detectar_acao_estudo as d
+        s = self._store(); sm = StudyMemory(s, "c1")
+        sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        sm.responder(d("arquivar o plano"), "arquivar o plano")
+        self.assertIsNone(sm.plano_ativo())
+
+    def test_texto_continuacao_ancora_no_tema(self):
+        from core.study_memory import StudyMemory
+        s = self._store(); sm = StudyMemory(s, "c1")
+        sm.registrar_plano({"tema": "Python", "plano": self._etapas()})
+        self.assertIn("Python", sm.texto_continuacao("continue"))
+        self.assertIn("plano de estudos", sm.texto_continuacao("continue").lower())
+        # não duplica o tema se já presente
+        self.assertEqual(sm.texto_continuacao("continue com Python"), "continue com Python")
+
+    def test_enriquecer_consulta_com_tema(self):
+        from core.study_memory import enriquecer_consulta
+        self.assertIn("Python", enriquecer_consulta("o que ha de novo sobre isso", {"tema": "Python"}))
+        self.assertEqual(enriquecer_consulta("novidades de Python", {"tema": "Python"}), "novidades de Python")
+        self.assertEqual(enriquecer_consulta("pesquise X", {"tema": "o tema escolhido"}), "pesquise X")
+
+    def test_pesquisa_fallback_ancorada_em_fontes(self):
+        # A pesquisa web integrada responde de forma DETERMINÍSTICA (sem IA) quando não
+        # há Ollama: devolve as FONTES encontradas (grounded), sem alucinar.
+        from core.specialists import ResearchSpecialist
+        from core.web_search import Fonte
+        from core.contract import Solicitacao
+
+        class _Fake:
+            def __init__(self): self.ultima = None
+            def buscar(self, consulta, max_resultados=5):
+                self.ultima = consulta
+                return [Fonte("Novidades Python", "http://ex/1", "ex", "trecho 1"),
+                        Fonte("Python 3.13", "http://ex/2", "ex", "trecho 2")]
+        fake = _Fake()
+        rs = ResearchSpecialist(ollama=None, searcher=fake)
+        sol = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
+                          restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        resp = rs.atender(sol, "pesquise novidades sobre Python")
+        self.assertEqual(resp.status, "parcial")                  # sem IA local
+        self.assertEqual(resp.resultado["tipo"], "pesquisa_web")
+        self.assertEqual(len(resp.resultado["referencias"]), 2)   # fontes ancoradas
+        self.assertIn("Python", fake.ultima)                      # consulta com o tema
+
+
+class TestSprint93Runtime(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "rt93.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.host, self.port = self.rt.server_address
+        self._extra = []
+
+    def tearDown(self):
+        try: self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        except Exception: pass
+        for s in self._extra:
+            try: s.shutdown(); s.server_close(); s.jarvis_store.fechar()
+            except Exception: pass
+        self._tmp.cleanup()
+
+    def _post(self, obj, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("POST", "/process", body=_json533.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode() or "{}"); c.close(); return d
+
+    def _get(self, path, host=None, port=None):
+        c = _http_client.HTTPConnection(host or self.host, port or self.port, timeout=20)
+        c.request("GET", path)
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode() or "{}"); c.close(); return code, d
+
+    def _conv(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("POST", "/conversations", body=_json533.dumps({"origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode()); c.close(); return d["conversation_id"]
+
+    def _reiniciar(self):
+        from core.runtime import criar_servidor as rt_srv
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        rt2 = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=rt2.serve_forever, daemon=True).start()
+        self.rt = rt2; self._extra.append(rt2)
+        return rt2.server_address
+
+    def _plano(self, cid):
+        env = self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        return env["resposta"]["resultado"]
+
+    def test_plano_persistido_no_process(self):
+        cid = self._conv(); res = self._plano(cid)
+        self.assertEqual(res["tipo"], "plano_estudos")
+        self.assertTrue(res.get("plan_id"))
+        self.assertEqual(res["etapas_concluidas"], 0)
+        self.assertIn("progresso", res)
+
+    def test_endpoint_get_planos(self):
+        cid = self._conv(); pid = self._plano(cid)["plan_id"]
+        code, d = self._get("/study/plans?conversation_id=" + cid)
+        self.assertEqual(code, 200); self.assertEqual(len(d["plans"]), 1)
+        code, p = self._get("/study/plans/" + pid)
+        self.assertEqual(code, 200); self.assertEqual(p["tema"], "Python")
+        code, _ = self._get("/study/plans/inexistente")
+        self.assertEqual(code, 404)
+
+    def test_acompanhamento_por_linguagem_natural(self):
+        cid = self._conv(); self._plano(cid)
+        env = self._post({"texto": "concluí a etapa 1", "origem": "dashboard", "conversation_id": cid})
+        res = env["resposta"]["resultado"]
+        self.assertEqual(res["tipo"], "acompanhamento_estudo")
+        self.assertEqual(res["plano"]["etapas_concluidas"], 1)
+        env = self._post({"texto": "qual é meu progresso?", "origem": "dashboard", "conversation_id": cid})
+        self.assertIn("1/4", env["resposta"]["resultado"]["mensagem"])
+
+    def test_continuidade_reusa_o_plano(self):
+        cid = self._conv(); pid = self._plano(cid)["plan_id"]
+        self._post({"texto": "concluí a etapa 1", "origem": "dashboard", "conversation_id": cid})
+        env = self._post({"texto": "continue", "origem": "dashboard", "conversation_id": cid})
+        res = env["resposta"]["resultado"]
+        self.assertEqual(res.get("plan_id"), pid)                 # mesmo plano
+        self.assertEqual(res.get("etapas_concluidas"), 1)         # progresso preservado
+
+    def test_reinicio_preserva_plano_e_progresso(self):
+        cid = self._conv(); pid = self._plano(cid)["plan_id"]
+        self._post({"texto": "concluí a etapa 1", "origem": "dashboard", "conversation_id": cid})
+        host, port = self._reiniciar()
+        code, p = self._get("/study/plans/" + pid, host, port)
+        self.assertEqual(code, 200); self.assertEqual(p["etapas_concluidas"], 1)
+        env = self._post({"texto": "concluí a etapa 2", "origem": "dashboard", "conversation_id": cid}, host, port)
+        self.assertEqual(env["resposta"]["resultado"]["plano"]["etapas_concluidas"], 2)
+
+    def test_isolamento_de_planos_por_conversa(self):
+        a, b = self._conv(), self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": a})
+        self._post({"texto": "monte um plano de estudos de Java", "origem": "dashboard", "conversation_id": b})
+        _, da = self._get("/study/plans?conversation_id=" + a)
+        _, db = self._get("/study/plans?conversation_id=" + b)
+        self.assertEqual(da["plans"][0]["tema"], "Python")
+        self.assertEqual(db["plans"][0]["tema"], "Java")
+
+    def test_pesquisa_num_contexto_de_estudo_roteia_para_research(self):
+        cid = self._conv(); self._plano(cid)
+        env = self._post({"texto": "pesquise novidades sobre isso", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env["solicitacao"]["modulo"], "research")
+        self.assertEqual((env["resposta"]["resultado"] or {}).get("tipo"), "pesquisa_web")
+
+    def test_approval_gate_intacto_com_plano_ativo(self):
+        cid = self._conv(); self._plano(cid)
+        env = self._post({"texto": "envie minha candidatura para esta vaga", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        env2 = self._post({"texto": "sim", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(env2["status"], "parcial")
+
+    def test_contrato_sem_conversation_id_inalterado(self):
+        env = self._post({"texto": "monte um plano de estudos de Python", "origem": "api"})
+        res = env["resposta"]["resultado"] or {}
+        self.assertEqual(res.get("tipo"), "plano_estudos")
+        self.assertNotIn("plan_id", res)                          # nada de plano sem conversa
+
+
+class TestSprint93Dashboard(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os62.path.join(self._tmp.name, "d93.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _req(self, method, path, body=None):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request(method, path, body=_json533.dumps(body) if body is not None else None,
+                  headers={"Content-Type": "application/json"} if body is not None else {})
+        r = c.getresponse(); code = r.status; raw = r.read().decode(); c.close()
+        try: return code, _json533.loads(raw or "{}")
+        except Exception: return code, raw
+
+    def test_index_tem_painel_de_plano(self):
+        from core.dashboard import INDEX_HTML
+        for marca in ("plano-estudo", "atualizarPainelPlano", "/study/plans?conversation_id="):
+            self.assertIn(marca, INDEX_HTML)
+
+    def test_abas_existentes_preservadas(self):
+        from core.dashboard import INDEX_HTML
+        for aba in ('data-aba="conversas"', 'data-aba="historico"',
+                    'data-aba="biblioteca"', 'data-aba="aprovacoes"'):
+            self.assertIn(aba, INDEX_HTML)
+
+    def test_proxy_get_study_plans_preserva_query(self):
+        _, conv = self._req("POST", "/conversations", {"origem": "dashboard"})
+        cid = conv["conversation_id"]
+        self._req("POST", "/process", {"texto": "monte um plano de estudos de Python",
+                                       "origem": "dashboard", "conversation_id": cid})
+        code, d = self._req("GET", "/study/plans?conversation_id=" + cid)
+        self.assertEqual(code, 200); self.assertEqual(len(d["plans"]), 1)
+        self.assertEqual(d["plans"][0]["tema"], "Python")
+
+    def test_painel_atualiza_apos_concluir_etapa(self):
+        _, conv = self._req("POST", "/conversations", {"origem": "dashboard"})
+        cid = conv["conversation_id"]
+        self._req("POST", "/process", {"texto": "monte um plano de estudos de Python",
+                                       "origem": "dashboard", "conversation_id": cid})
+        self._req("POST", "/process", {"texto": "concluí a etapa 1",
+                                       "origem": "dashboard", "conversation_id": cid})
+        _, d = self._req("GET", "/study/plans?conversation_id=" + cid)
+        self.assertEqual(d["plans"][0]["etapas_concluidas"], 1)   # o painel lê este número
+
+
+# ===========================================================================
+# Sprint 9.3.1 — Hotfix da pesquisa Web real (parser DuckDuckGo)
+# ===========================================================================
+# HTML representativo dos DOIS endpoints atuais do DuckDuckGo + um caso genérico.
+_DDG_HTML_ATUAL = '''
+<div class="result results_links_deep web-result">
+ <div class="links_main">
+  <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F&amp;rut=x">Python.org Downloads</a>
+  <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F">Baixe as versões mais recentes do Python.</a>
+ </div>
+</div>
+<div class="result web-result">
+  <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frealpython.com%2F&amp;rut=y">Real Python</a>
+  <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frealpython.com%2F">Tutoriais e novidades de Python.</a>
+</div>'''
+
+_DDG_LITE_ATUAL = '''<table>
+ <tr><td valign="top">1.&nbsp;</td><td><a rel="nofollow" class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3%2Fwhatsnew%2F">What's New in Python</a></td></tr>
+ <tr><td class="result-snippet">As novidades de cada versão do Python.</td></tr>
+ <tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpypi.org%2F">PyPI</a></td></tr>
+ <tr><td class="result-snippet">Índice de pacotes Python.</td></tr>
+</table>'''
+
+# Layout "mudou" (sem as classes conhecidas), mas ainda com links orgânicos uddg=.
+_DDG_GENERICO = '''<section><article>
+ <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexemplo.com%2Fartigo">Artigo Exemplo</a>
+</article></section>'''
+
+
+class TestSprint931WebSearch(unittest.TestCase):
+    def _searcher_fetch(self, html):
+        """WebSearcher cujo _fetch devolve `html` fixo (sem rede)."""
+        from core.web_search import WebSearcher
+
+        class _S(WebSearcher):
+            def _fetch(self, url, consulta):
+                return html
+        return _S(endpoints=("https://html.duckduckgo.com/html/",))
+
+    def test_parser_formato_html_atual(self):
+        from core.web_search import WebSearcher
+        fs = WebSearcher._parse(_DDG_HTML_ATUAL)
+        self.assertEqual(len(fs), 2)
+        self.assertEqual(fs[0].titulo, "Python.org Downloads")
+        self.assertEqual(fs[0].url, "https://www.python.org/downloads/")
+        self.assertEqual(fs[0].dominio, "python.org")
+        self.assertIn("Baixe", fs[0].trecho)
+        self.assertEqual(fs[1].dominio, "realpython.com")
+
+    def test_parser_classes_alternativas_lite(self):
+        from core.web_search import WebSearcher
+        fs = WebSearcher._parse(_DDG_LITE_ATUAL)
+        self.assertEqual(len(fs), 2)
+        self.assertEqual(fs[0].url, "https://docs.python.org/3/whatsnew/")
+        self.assertIn("novidades", fs[0].trecho)
+        self.assertEqual(fs[1].dominio, "pypi.org")
+
+    def test_parser_fallback_generico_uddg(self):
+        from core.web_search import WebSearcher
+        fs = WebSearcher._parse(_DDG_GENERICO)
+        self.assertEqual(len(fs), 1)
+        self.assertEqual(fs[0].url, "https://exemplo.com/artigo")
+        self.assertEqual(fs[0].dominio, "exemplo.com")
+
+    def test_descarta_links_internos_do_ddg(self):
+        from core.web_search import WebSearcher
+        html = ('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fabout">x</a>'
+                '<a class="result__a" href="/settings">y</a>')
+        self.assertEqual(WebSearcher._parse(html), [])   # nada de duckduckgo.com nem link relativo
+
+    def test_titulo_url_e_trecho_validos(self):
+        fs = self._searcher_fetch(_DDG_HTML_ATUAL).buscar("python")
+        for f in fs:
+            self.assertTrue(f.titulo and f.url.startswith("https://") and f.dominio)
+            self.assertNotIn("duckduckgo.com", f.dominio)
+
+    def test_deduplicacao(self):
+        # mesma URL repetida em blocos diferentes -> aparece uma vez
+        fs = self._searcher_fetch(_DDG_HTML_ATUAL + _DDG_HTML_ATUAL).buscar("python", 10)
+        urls = [f.url for f in fs]
+        self.assertEqual(len(urls), len(set(urls)))
+        self.assertEqual(len(fs), 2)
+
+    def test_limite_de_resultados(self):
+        self.assertEqual(len(self._searcher_fetch(_DDG_LITE_ATUAL).buscar("python", 1)), 1)
+
+    def test_resultado_vazio_legitimo(self):
+        # 200 com conteúdo, sem resultados e sem marcadores de bloqueio -> [] (não erro)
+        html = "<html><body>" + ("conteudo valido sem resultados " * 40) + "</body></html>"
+        self.assertEqual(self._searcher_fetch(html).buscar("python"), [])
+
+    def test_http_403_vira_erro_estruturado(self):
+        import urllib.error
+        from core.web_search import WebSearcher, WebSearchError
+        with mock.patch("core.web_search.urllib.request.urlopen",
+                        side_effect=urllib.error.HTTPError("u", 403, "Forbidden", {}, None)):
+            with self.assertRaises(WebSearchError) as ctx:
+                WebSearcher(endpoints=("https://html.duckduckgo.com/html/",)).buscar("python")
+        self.assertIn("403", str(ctx.exception))
+
+    def test_timeout_vira_erro_estruturado(self):
+        from core.web_search import WebSearcher, WebSearchError
+        with mock.patch("core.web_search.urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(WebSearchError):
+                WebSearcher(endpoints=("https://html.duckduckgo.com/html/",)).buscar("python")
+
+    def test_bloqueio_nao_vira_lista_vazia_silenciosa(self):
+        from core.web_search import WebSearchError
+        s = self._searcher_fetch("<html>Please try again — unusual traffic detected</html>")
+        with self.assertRaises(WebSearchError):
+            s.buscar("python")
+
+    def test_fallback_entre_endpoints(self):
+        # o 1º endpoint falha (rede); o 2º responde com resultados.
+        from core.web_search import WebSearcher, WebSearchError
+
+        class _S(WebSearcher):
+            def _fetch(self, url, consulta):
+                if "html.duckduckgo" in url:
+                    raise WebSearchError("rede/timeout")
+                return _DDG_LITE_ATUAL
+        fs = _S().buscar("python")
+        self.assertEqual(len(fs), 2)
+        self.assertEqual(fs[0].dominio, "docs.python.org")
+
+    def test_post_usa_user_agent_de_navegador(self):
+        # o _fetch envia POST (com body) e User-Agent de navegador (não "JarvisLocal").
+        from core.web_search import WebSearcher
+        capturado = {}
+
+        class _Resp:
+            status = 200
+            def read(self): return _DDG_LITE_ATUAL.encode("utf-8")
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_urlopen(req, timeout=0):
+            capturado["ua"] = req.get_header("User-agent")
+            capturado["tem_body"] = req.data is not None
+            return _Resp()
+        with mock.patch("core.web_search.urllib.request.urlopen", side_effect=fake_urlopen):
+            WebSearcher(endpoints=("https://lite.duckduckgo.com/lite/",)).buscar("python")
+        self.assertTrue(capturado["tem_body"])                 # POST
+        self.assertIn("Mozilla", capturado["ua"])              # UA de navegador
+        self.assertNotIn("JarvisLocal", capturado["ua"] or "")
+
+    def test_contrato_researchspecialist_preservado(self):
+        # o ResearchSpecialist continua consumindo Fonte/WebSearchError sem mudanças.
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+        sol = Solicitacao("pesquisa", {}, "research", [], "baixo", False)
+        rs = ResearchSpecialist(ollama=None, searcher=self._searcher_fetch(_DDG_HTML_ATUAL))
+        r = rs.atender(sol, "pesquise novidades sobre python")
+        self.assertEqual(r.status, "parcial")                  # sem Ollama -> ancorado nas fontes
+        self.assertEqual(len(r.resultado["referencias"]), 2)
+
+
+# ===========================================================================
+# Sprint 9.3.2 — Integridade temporal da síntese de pesquisa Web
+# ===========================================================================
+from datetime import date as _date932
+
+_FONTE_PASSADA = [{"titulo": "Python 3.14 lançado", "dominio": "python.org",
+                   "url": "https://python.org/3.14/",
+                   "trecho": "O Python 3.14 foi lançado em 7 de outubro de 2025."}]
+_HOJE932 = _date932(2026, 8, 5)
+
+
+class _OllamaFixo:
+    def __init__(self, texto): self.texto = texto
+    def generate(self, prompt): return self.texto
+
+
+class _SearcherFixo:
+    def __init__(self, fontes): self._f = fontes
+    def buscar(self, consulta, max_resultados=5):
+        from core.web_search import Fonte
+        return [Fonte(f["titulo"], f["url"], f["dominio"], f["trecho"]) for f in self._f]
+
+
+class TestSprint932TemporalResearch(unittest.TestCase):
+    def _V(self, resposta, referencias=None, hoje=_HOJE932):
+        from core.specialists import validar_integridade_temporal
+        return validar_integridade_temporal(resposta, referencias or _FONTE_PASSADA, hoje)
+
+    def test_lancamento_passado_nao_vira_previsao(self):
+        ok, motivos = self._V("Python 3.14, previsto para lançamento em 7 de outubro de 2025.")
+        self.assertFalse(ok)
+        self.assertIn("futuro_para_data_passada", motivos)
+
+    def test_previsao_futura_permanece_previsao(self):
+        ok, _ = self._V("O Python 3.15 está previsto para lançamento em outubro de 2099.")
+        self.assertTrue(ok)
+
+    def test_data_nao_e_alterada_sintese_valida(self):
+        ok, motivos = self._V("O Python 3.14 foi lançado em 7 de outubro de 2025 com melhorias.")
+        self.assertTrue(ok)
+        self.assertEqual(motivos, [])
+
+    def test_fonte_foi_lancado_nao_vira_sera_lancado(self):
+        ok, motivos = self._V("O Python 3.14 será lançado em 7 de outubro de 2025.")
+        self.assertFalse(ok)
+        self.assertIn("fonte_passado_resposta_futuro", motivos)
+
+    def test_data_passada_com_verbo_futuro_reprova(self):
+        ok, _ = self._V("O recurso está previsto para janeiro de 2024.")
+        self.assertFalse(ok)
+
+    def test_fontes_divergentes_sao_sinalizadas(self):
+        from core.specialists import _fontes_divergem
+        fontes = _FONTE_PASSADA + [{"titulo": "3.14 em breve", "dominio": "blog.x",
+                                    "url": "http://blog.x/", "trecho": "A versão 3.14 está prevista para lançamento."}]
+        self.assertTrue(_fontes_divergem(fontes))
+        self.assertFalse(_fontes_divergem(_FONTE_PASSADA))
+
+    def test_sintese_invalida_cai_no_fallback(self):
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+        sol = Solicitacao("pesquisa", {}, "research", [], "baixo", False)
+        r = ResearchSpecialist(
+            _OllamaFixo("Python 3.14, previsto para lançamento em 7 de outubro de 2025."),
+            _SearcherFixo(_FONTE_PASSADA)).atender(sol, "pesquise novidades sobre python")
+        self.assertEqual(r.status, "parcial")
+        self.assertTrue(r.resultado["sintese_descartada"])
+        self.assertIn("sintese_descartada_por_inconsistencia_temporal", r.lacunas)
+        # o fallback preserva o sentido temporal da fonte (verbatim) e mostra a URL
+        self.assertIn("foi lançado em 7 de outubro de 2025", r.resultado["conteudo"])
+        self.assertIn("https://python.org/3.14/", r.resultado["conteudo"])
+
+    def test_sintese_valida_e_preservada(self):
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+        sol = Solicitacao("pesquisa", {}, "research", [], "baixo", False)
+        texto = "O Python 3.14 foi lançado em 7 de outubro de 2025 e trouxe melhorias."
+        r = ResearchSpecialist(_OllamaFixo(texto), _SearcherFixo(_FONTE_PASSADA)).atender(
+            sol, "pesquise novidades sobre python")
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["conteudo"], texto)      # síntese válida intacta
+        self.assertNotIn("sintese_descartada", r.resultado)   # não marcada como descartada
+
+    def test_contrato_researchspecialist_compativel(self):
+        # resultado continua com tipo/consulta/referencias/mensagem e fontes (URLs).
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+        sol = Solicitacao("pesquisa", {}, "research", [], "baixo", False)
+        r = ResearchSpecialist(
+            _OllamaFixo("Python 3.14 será lançado em 7 de outubro de 2025."),
+            _SearcherFixo(_FONTE_PASSADA)).atender(sol, "pesquise sobre python")
+        self.assertEqual(r.resultado["tipo"], "pesquisa_web")
+        self.assertIn("consulta", r.resultado)
+        self.assertEqual(len(r.resultado["referencias"]), 1)
+        self.assertIn("https://python.org/3.14/", r.fontes)   # URL exibida/contrato
+        self.assertIn("mensagem", r.resultado)
