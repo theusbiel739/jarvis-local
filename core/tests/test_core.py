@@ -5334,8 +5334,17 @@ class TestSprint93Persistence(unittest.TestCase):
         return [{"etapa": i, "titulo": f"E{i}", "foco": f"f{i}"} for i in range(1, n + 1)]
 
     def test_schema_v3(self):
-        s, _ = self._store()
-        self.assertEqual(s.health()["schema_versao"], 3)
+        # A tabela study_plans (v3) existe; a versão do esquema acompanha a evolução
+        # ADITIVA (v4+ na 9.4). O que importa aqui é que o schema está na versão atual.
+        from core.persistence import SCHEMA_VERSION
+        s, db = self._store()
+        self.assertEqual(s.health()["schema_versao"], SCHEMA_VERSION)
+        self.assertGreaterEqual(SCHEMA_VERSION, 3)
+        import sqlite3
+        conn = sqlite3.connect(db)
+        existe = bool(conn.execute("SELECT name FROM sqlite_master WHERE name='study_plans'").fetchone())
+        conn.close()
+        self.assertTrue(existe)
 
     def test_migracao_v2_para_v3(self):
         import sqlite3
@@ -5349,8 +5358,9 @@ class TestSprint93Persistence(unittest.TestCase):
                   "role TEXT, texto TEXT, request_id TEXT, status TEXT, criado_em TEXT, "
                   "FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id))")
         c.commit(); c.close()
+        from core.persistence import SCHEMA_VERSION
         s = PersistenceStore(db).inicializar()
-        self.assertEqual(s.health()["schema_versao"], 3)          # elevado a v3
+        self.assertEqual(s.health()["schema_versao"], SCHEMA_VERSION)   # elevado à versão atual (aditivo)
         conn = sqlite3.connect(db)
         existe = bool(conn.execute("SELECT name FROM sqlite_master WHERE name='study_plans'").fetchone())
         conn.close()
@@ -5950,3 +5960,1493 @@ class TestSprint932TemporalResearch(unittest.TestCase):
         self.assertEqual(len(r.resultado["referencias"]), 1)
         self.assertIn("https://python.org/3.14/", r.fontes)   # URL exibida/contrato
         self.assertIn("mensagem", r.resultado)
+
+
+# ===========================================================================
+# Sprint 9.4 — Memory Engine (unificação das memórias)
+# ===========================================================================
+class TestSprint94Persistence(unittest.TestCase):
+    def _store(self):
+        from core.persistence import PersistenceStore
+        db = _os62.path.join(tempfile.mkdtemp(), "s94.db")
+        return PersistenceStore(db).inicializar(), db
+
+    def test_schema_v4(self):
+        from core.persistence import SCHEMA_VERSION
+        s, _ = self._store()
+        self.assertGreaterEqual(SCHEMA_VERSION, 4)
+        self.assertEqual(s.health()["schema_versao"], SCHEMA_VERSION)
+
+    def test_migracao_v3_para_v4_aditiva(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        db = _os62.path.join(tempfile.mkdtemp(), "v3.db")
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE schema_info (versao INTEGER)"); c.execute("INSERT INTO schema_info VALUES (3)")
+        c.execute("CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY, titulo TEXT, "
+                  "origem TEXT, status TEXT, criado_em TEXT, atualizado_em TEXT)")
+        c.execute("INSERT INTO conversations VALUES ('c1','t','d','ativa','t','t')")
+        c.commit(); c.close()
+        s = PersistenceStore(db).inicializar()
+        self.assertEqual(s.health()["schema_versao"], SCHEMA_VERSION)
+        conn = sqlite3.connect(db)
+        tabs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        preservada = conn.execute("SELECT conversation_id FROM conversations").fetchone()[0]
+        conn.close()
+        self.assertTrue({"user_profile", "projects", "preferences"} <= tabs)  # tabelas novas
+        self.assertEqual(preservada, "c1")                                    # dado preservado
+
+    def test_perfil_upsert_parcial_e_ignora_desconhecido(self):
+        s, _ = self._store()
+        self.assertIsNone(s.perfil_obter()["objetivo_profissional"])
+        s.perfil_definir(objetivo_profissional="Dev", stack_principal="Python")
+        s.perfil_definir(idioma="pt-BR")                       # não apaga os anteriores
+        s.perfil_definir(desconhecido="x")                     # ignorado
+        p = s.perfil_obter()
+        self.assertEqual((p["objetivo_profissional"], p["stack_principal"], p["idioma"]),
+                         ("Dev", "Python", "pt-BR"))
+
+    def test_projetos_e_preferencias(self):
+        s, _ = self._store()
+        s.projeto_upsert("Jarvis Local", status="ativo", tema="assistente")
+        s.projeto_upsert("Jarvis Local", ultima_atividade="9.4")   # atualização parcial
+        s.projeto_upsert("TechBridge", status="design")
+        nomes = {p["nome"] for p in s.projetos_listar()}
+        self.assertEqual(nomes, {"Jarvis Local", "TechBridge"})
+        self.assertEqual(s.projeto_obter("Jarvis Local")["ultima_atividade"], "9.4")
+        s.preferencia_definir("idioma", "pt-BR"); s.preferencia_definir("markdown", "sim")
+        s.preferencia_definir("markdown", "nao")                   # sobrescreve
+        self.assertEqual(s.preferencias_listar(), {"idioma": "pt-BR", "markdown": "nao"})
+        self.assertEqual(s.preferencia_obter("idioma"), "pt-BR")
+
+    def test_persistencia_apos_reinicio(self):
+        from core.persistence import PersistenceStore
+        s, db = self._store()
+        s.perfil_definir(ultimo_tema="Python"); s.projeto_upsert("AUTOS", status="manutencao")
+        s.preferencia_definir("nivel_detalhe", "alto"); s.fechar()
+        s2 = PersistenceStore(db).inicializar()
+        self.assertEqual(s2.perfil_obter()["ultimo_tema"], "Python")
+        self.assertEqual(s2.projeto_obter("AUTOS")["status"], "manutencao")
+        self.assertEqual(s2.preferencia_obter("nivel_detalhe"), "alto")
+
+
+def _mem_engine_94():
+    from core.persistence import PersistenceStore
+    from core.memory_engine import MemoryEngine
+    db = _os62.path.join(tempfile.mkdtemp(), "eng94.db")
+    store = PersistenceStore(db).inicializar()
+    return MemoryEngine(store), store
+
+
+class TestSprint94MemoryEngine(unittest.TestCase):
+    def test_interface_publica_das_memorias(self):
+        eng, _ = _mem_engine_94()
+        for attr in ("profile", "projects", "preferences", "preparar",
+                     "registrar_apos_core", "snapshot", "foco", "plano_ativo"):
+            self.assertTrue(hasattr(eng, attr), attr)
+
+    def test_preparar_reconstroi_continuacao(self):
+        # mesma reconstrução da 9.2, agora via engine (ConversationMemory inalterada).
+        eng, store = _mem_engine_94()
+        store.criar_conversa("c1")
+        store.adicionar_mensagem("c1", "user", "monte um plano de estudos de Python")
+        store.adicionar_mensagem("c1", "jarvis", "(ok)")
+        inter, tpc = eng.preparar("c1", "continue")
+        self.assertIsNone(inter)                              # não é acompanhamento
+        self.assertIn("python", tpc.lower())                 # foco reconstruído
+
+    def test_preparar_resolve_acompanhamento_sem_core(self):
+        # turno de acompanhamento de plano ativo é resolvido pelo engine (StudyMemory).
+        eng, store = _mem_engine_94()
+        store.criar_conversa("c1")
+        store.criar_plano_estudo("p1", "c1", tema="Python",
+                                 etapas=[{"etapa": 1, "titulo": "E1", "foco": "f"},
+                                         {"etapa": 2, "titulo": "E2", "foco": "f"}])
+        inter, _tpc = eng.preparar("c1", "concluí a etapa 1")
+        self.assertIsNotNone(inter)
+        self.assertEqual(inter.resposta.resultado["tipo"], "acompanhamento_estudo")
+        self.assertEqual(inter.resposta.resultado["plano"]["etapas_concluidas"], 1)
+
+    def test_registrar_apos_core_persiste_plano_e_tema(self):
+        from core.jarvis_core import JarvisCore
+        eng, store = _mem_engine_94()
+        store.criar_conversa("c1")
+        inter = JarvisCore().processar("monte um plano de estudos de Python")
+        eng.registrar_apos_core("c1", inter, "dashboard")
+        self.assertTrue(inter.resposta.resultado.get("plan_id"))     # plano persistido/anexado
+        self.assertEqual(store.buscar_plano_ativo("c1")["tema"], "Python")
+        self.assertEqual(store.perfil_obter()["ultimo_tema"], "Python")  # sinal no perfil
+
+    def test_snapshot_agrega_cinco_memorias(self):
+        eng, store = _mem_engine_94()
+        store.criar_conversa("c1")
+        store.criar_plano_estudo("p1", "c1", tema="Python",
+                                 etapas=[{"etapa": 1, "titulo": "E1", "foco": "f"}])
+        store.perfil_definir(stack_principal="Python")
+        store.projeto_upsert("Jarvis Local", status="ativo")
+        store.preferencia_definir("idioma", "pt-BR")
+        snap = eng.snapshot("c1")
+        self.assertEqual(sorted(snap.keys()),
+                         ["conversation", "preferences", "profile", "projects", "study"])
+        self.assertEqual(snap["study"]["tema"], "Python")
+        self.assertEqual(snap["profile"]["stack_principal"], "Python")
+        self.assertEqual(snap["projects"][0]["nome"], "Jarvis Local")
+        self.assertEqual(snap["preferences"]["idioma"], "pt-BR")
+
+    def test_preferencia_so_registra_quando_informado(self):
+        eng, _ = _mem_engine_94()
+        self.assertEqual(eng.preferences.listar(), {})        # nada inventado
+        eng.preferences.definir("formato_resposta", "markdown")
+        self.assertEqual(eng.preferences.obter("formato_resposta"), "markdown")
+
+
+class TestSprint94Runtime(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = _os62.path.join(self._tmp.name, "rt94.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=self.db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.host, self.port = self.rt.server_address
+
+    def tearDown(self):
+        try: self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        except Exception: pass
+        self._tmp.cleanup()
+
+    def _post(self, obj):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("POST", "/process", body=_json533.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode() or "{}"); c.close(); return d
+
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("GET", path)
+        r = c.getresponse(); code = r.status; d = _json533.loads(r.read().decode() or "{}"); c.close(); return code, d
+
+    def _conv(self):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=20)
+        c.request("POST", "/conversations", body=_json533.dumps({"origem": "dashboard"}),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json533.loads(r.read().decode()); c.close(); return d["conversation_id"]
+
+    def test_comportamento_estudo_identico_via_engine(self):
+        cid = self._conv()
+        e = self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        pid = e["resposta"]["resultado"].get("plan_id")
+        self.assertTrue(pid)
+        e = self._post({"texto": "concluí a etapa 1", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(e["resposta"]["resultado"]["plano"]["etapas_concluidas"], 1)
+        e = self._post({"texto": "continue", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(e["resposta"]["resultado"].get("plan_id"), pid)   # reusa o plano
+
+    def test_get_memory_agrega(self):
+        cid = self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        code, mem = self._get("/memory?conversation_id=" + cid)
+        self.assertEqual(code, 200)
+        self.assertEqual(sorted(mem.keys()),
+                         ["conversation", "preferences", "profile", "projects", "study"])
+        self.assertEqual(mem["study"]["tema"], "Python")
+        self.assertEqual(mem["profile"]["ultimo_tema"], "Python")
+
+    def test_pesquisa_registra_ultima_pesquisa_no_perfil(self):
+        cid = self._conv()
+        self._post({"texto": "monte um plano de estudos de Python", "origem": "dashboard", "conversation_id": cid})
+        self._post({"texto": "pesquise novidades sobre isso", "origem": "dashboard", "conversation_id": cid})
+        _, mem = self._get("/memory?conversation_id=" + cid)
+        self.assertTrue(mem["profile"]["ultima_pesquisa"])     # registrada mesmo sem rede
+
+    def test_endpoints_antigos_intactos(self):
+        cid = self._conv()
+        for path in ("/health", "/conversations", "/executions", "/history",
+                     "/study/plans?conversation_id=" + cid):
+            code, _ = self._get(path)
+            self.assertEqual(code, 200, path)
+
+    def test_contrato_sem_conversation_id_inalterado(self):
+        e = self._post({"texto": "monte um plano de estudos de Python", "origem": "api"})
+        self.assertEqual((e["resposta"]["resultado"] or {}).get("tipo"), "plano_estudos")
+        self.assertNotIn("plan_id", e["resposta"]["resultado"])
+
+    def test_approval_gate_intacto(self):
+        cid = self._conv()
+        e = self._post({"texto": "envie minha candidatura para esta vaga", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(e["status"], "pendente_aprovacao")
+        e2 = self._post({"texto": "sim", "origem": "dashboard", "conversation_id": cid})
+        self.assertEqual(e2["status"], "parcial")
+
+
+class TestSprint94Especialistas(unittest.TestCase):
+    def test_memory_opcional_default_none(self):
+        from core.specialists import (
+            StudySpecialist, ResearchSpecialist, CareerSpecialist, JobHunterSpecialist)
+        for esp in (StudySpecialist(), ResearchSpecialist(), CareerSpecialist(), JobHunterSpecialist()):
+            self.assertIsNone(esp.memory)                     # funciona sem memória
+
+    def test_research_registra_pesquisa_quando_memory_presente(self):
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+
+        class _MemSpy:
+            def __init__(self): self.ultima = None
+            def registrar_pesquisa(self, c): self.ultima = c
+
+        class _SearcherVazio:
+            def buscar(self, consulta, max_resultados=5): return []
+        spy = _MemSpy()
+        rs = ResearchSpecialist(ollama=None, searcher=_SearcherVazio(), memory=spy)
+        rs.atender(Solicitacao("pesquisa", {}, "research", [], "baixo", False),
+                   "pesquise sobre python")
+        self.assertEqual(spy.ultima, "python")                # registrou mesmo sem fontes
+
+    def test_research_sem_memory_nao_quebra(self):
+        from core.specialists import ResearchSpecialist
+        from core.contract import Solicitacao
+
+        class _SearcherVazio:
+            def buscar(self, consulta, max_resultados=5): return []
+        r = ResearchSpecialist(ollama=None, searcher=_SearcherVazio()).atender(
+            Solicitacao("pesquisa", {}, "research", [], "baixo", False), "pesquise sobre python")
+        self.assertEqual(r.status, "erro")                    # comportamento anterior preservado
+        self.assertIn("fontes_insuficientes", r.lacunas)
+
+
+# ===========================================================================
+# Sprint 9.5 — Runtime Manager (inicialização com um clique)
+# ===========================================================================
+class _FakePopen95:
+    def __init__(self, pid): self.pid = pid; self._poll = None
+    def poll(self): return self._poll
+    def morrer(self, code=1): self._poll = code
+
+
+def _rm_harness(ollama_up=False, n8n_up=False):
+    """Cria um RuntimeManager com TODAS as dependências injetadas (sem I/O real)."""
+    from core.runtime_manager import RuntimeManager
+    est = {"portas": set(), "pids": {}, "nav": [], "t": [0.0], "popens": {}}
+
+    def spawn(cmd, env):
+        nome = "runtime" if "core.runtime" in cmd else "dashboard"
+        pid = 4000 + len(est["pids"])
+        est["pids"][pid] = " ".join(cmd)          # ps devolve o comando (posse)
+        est["portas"].add(nome)
+        p = _FakePopen95(pid); est["popens"][nome] = p
+        return p
+
+    def porta_ocupada(port):
+        return ("runtime" in est["portas"] and int(port) == 8765) or \
+               ("dashboard" in est["portas"] and int(port) == 3000)
+
+    def http_get(url, timeout=2.0):
+        if "8765/health" in url:
+            return (200, {"status": "ok", "service": "jarvis-local", "persistencia": True}) \
+                if "runtime" in est["portas"] else (None, None)
+        if "3000/health" in url:
+            return (200, {"online": True, "service": "jarvis-local"}) \
+                if "dashboard" in est["portas"] else (None, None)
+        if "11434" in url or "/api/tags" in url:
+            return (200, {}) if ollama_up else (None, None)
+        return (200, {}) if n8n_up else (None, None)   # n8n (se configurado)
+
+    def agora(): est["t"][0] += 0.1; return est["t"][0]
+    d = _os62.path.join(tempfile.mkdtemp(), "rm")
+    m = RuntimeManager(spawn=spawn, http_get=http_get, abrir_navegador=lambda u: est["nav"].append(u),
+                       ps_args=lambda pid: est["pids"].get(pid, ""),
+                       porta_ocupada=porta_ocupada, pid_vivo=lambda pid: pid in est["pids"],
+                       sleep=lambda s: None, agora=agora, dir_estado=d, python="python3")
+    return m, est
+
+
+class TestSprint95RuntimeManager(unittest.TestCase):
+    def setUp(self):
+        self._env0 = {k: _os62.environ.get(k) for k in
+                      ("JARVIS_AUTO_OPEN_BROWSER", "JARVIS_N8N_URL",
+                       "JARVIS_RUNTIME_PORT", "JARVIS_DASHBOARD_PORT")}
+        _os62.environ["JARVIS_AUTO_OPEN_BROWSER"] = "1"
+        _os62.environ.pop("JARVIS_N8N_URL", None)
+        _os62.environ.pop("JARVIS_RUNTIME_PORT", None)
+        _os62.environ.pop("JARVIS_DASHBOARD_PORT", None)
+
+    def tearDown(self):
+        for k, v in self._env0.items():
+            if v is None: _os62.environ.pop(k, None)
+            else: _os62.environ[k] = v
+
+    def test_estado_inicial_offline(self):
+        from core.runtime_manager import OFFLINE
+        m, _ = _rm_harness()
+        self.assertEqual(m.estado, OFFLINE)
+
+    def test_portas_livres_no_inicio(self):
+        m, _ = _rm_harness()
+        self.assertEqual(m.porta_status("runtime"), "livre")
+        self.assertEqual(m.porta_status("dashboard"), "livre")
+
+    def test_porta_ocupada_por_externo_erro_claro(self):
+        from core.runtime_manager import RuntimeManagerError, ERRO
+        m, est = _rm_harness()
+        est["portas"].add("runtime")                       # ocupada...
+        m.http_get = lambda u, timeout=2.0: (200, {"nao": "jarvis"})  # ...por externo
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=1)
+        self.assertIn("ocupada por outro", str(ctx.exception))
+        self.assertEqual(m.estado, ERRO)
+
+    def test_inicia_runtime_e_dashboard_online(self):
+        from core.runtime_manager import ONLINE
+        m, est = _rm_harness(ollama_up=True)
+        saude = m.iniciar(timeout=5)
+        self.assertEqual(m.estado, ONLINE)
+        self.assertTrue(saude["pronto"])
+        self.assertEqual(est["portas"], {"runtime", "dashboard"})
+
+    def test_pids_registrados_e_estado_salvo(self):
+        import json as _j
+        m, _ = _rm_harness()
+        m.iniciar(timeout=5)
+        self.assertEqual(sorted(m._procs), ["dashboard", "runtime"])
+        self.assertTrue(all(p["pid"] and p["spawned"] for p in m._procs.values()))
+        with open(m._caminho("manager.json"), encoding="utf-8") as f:
+            salvo = _j.load(f)
+        self.assertEqual(sorted(salvo["servicos"]), ["dashboard", "runtime"])
+
+    def test_health_classificacao(self):
+        m, _ = _rm_harness(ollama_up=False)
+        m.iniciar(timeout=5)
+        s = m.health()
+        self.assertEqual(s["runtime"]["estado"], "verde")
+        self.assertEqual(s["dashboard"]["estado"], "verde")
+        self.assertEqual(s["sqlite"]["estado"], "verde")
+        self.assertEqual(s["ollama"]["estado"], "amarelo")     # opcional/offline
+        self.assertFalse(s["ollama"]["obrigatorio"])
+
+    def test_timeout_inicializacao(self):
+        from core.runtime_manager import RuntimeManagerError, ERRO
+        m, _ = _rm_harness()
+        m.http_get = lambda u, timeout=2.0: (None, None)       # nunca fica saudável
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=0.5)
+        self.assertIn("Tempo esgotado", str(ctx.exception))
+        self.assertEqual(m.estado, ERRO)
+
+    def test_falha_de_subprocesso(self):
+        from core.runtime_manager import RuntimeManagerError, ERRO
+        m, est = _rm_harness()
+        real_spawn = m.spawn
+        def spawn_morre(cmd, env):
+            p = real_spawn(cmd, env); p.morrer(1)              # sobe e morre logo
+            return p
+        m.spawn = spawn_morre
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=5)
+        self.assertIn("encerrou inesperadamente", str(ctx.exception))
+        self.assertEqual(m.estado, ERRO)
+
+    def test_encerramento_seguro_mata_so_o_que_iniciou(self):
+        from core.runtime_manager import OFFLINE
+        m, _ = _rm_harness(ollama_up=True)
+        m.iniciar(timeout=5)
+        rel = m.encerrar()
+        self.assertEqual(sorted(rel["encerrados"]), ["dashboard", "runtime"])
+        self.assertEqual(m.estado, OFFLINE)
+        self.assertEqual(m._procs, {})
+
+    def test_nao_mata_processo_externo(self):
+        m, est = _rm_harness(ollama_up=True)
+        m.iniciar(timeout=5)
+        # PID reusado por outro processo → a prova de posse falha → NÃO mata.
+        for p in m._procs.values():
+            est["pids"][p["pid"]] = "/usr/bin/outro-processo-qualquer"
+        rel = m.encerrar()
+        self.assertEqual(rel["encerrados"], [])
+        self.assertEqual(sorted(rel["ignorados"]), ["dashboard", "runtime"])
+
+    def test_segunda_instancia_bloqueada(self):
+        from core.runtime_manager import RuntimeManagerError
+        m, _ = _rm_harness()
+        m._garantir_dir()
+        with open(m._caminho("manager.lock"), "w") as f:
+            f.write("99999")
+        m.pid_vivo = lambda pid: True                          # lock de manager "vivo"
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=1)
+        self.assertIn("já está em execução", str(ctx.exception))
+
+    def test_conecta_jarvis_existente_sem_iniciar_nem_matar(self):
+        # portas já ocupadas por um Jarvis reconhecido → apenas conecta (spawned=False)
+        m, est = _rm_harness(ollama_up=True)
+        est["portas"].update({"runtime", "dashboard"})
+        saude = m.iniciar(timeout=5)
+        self.assertTrue(saude["pronto"])
+        self.assertTrue(all(p["spawned"] is False for p in m._procs.values()))
+        rel = m.encerrar()
+        self.assertEqual(rel["encerrados"], [])                # não mata o que não iniciou
+        self.assertEqual(sorted(rel["preservados"]), ["dashboard", "runtime"])
+
+    def test_ollama_opcional_nao_bloqueia(self):
+        m, _ = _rm_harness(ollama_up=False)
+        saude = m.iniciar(timeout=5)
+        self.assertTrue(saude["pronto"])                       # sobe sem Ollama
+        self.assertEqual(saude["ollama"]["estado"], "amarelo")
+
+    def test_n8n_opcional(self):
+        m, _ = _rm_harness()
+        m.iniciar(timeout=5)
+        s = m.health()
+        self.assertFalse(s["n8n"]["obrigatorio"])
+        self.assertFalse(s["n8n"]["configurado"])              # não configurado → amarelo
+        self.assertEqual(s["n8n"]["estado"], "amarelo")
+
+    def test_sqlite_obrigatorio_vermelho_quando_persistencia_falha(self):
+        m, est = _rm_harness()
+        # runtime responde, mas sem persistência → sqlite vermelho e não-pronto.
+        def http(url, timeout=2.0):
+            if "8765/health" in url and "runtime" in est["portas"]:
+                return (200, {"status": "ok", "service": "jarvis-local", "persistencia": False})
+            if "3000/health" in url and "dashboard" in est["portas"]:
+                return (200, {"online": True, "service": "jarvis-local"})
+            return (None, None)
+        m.http_get = http
+        s = m.health()
+        # (sem iniciar: nada rodando) → tudo vermelho/offline; agora com serviços:
+        est["portas"].update({"runtime", "dashboard"})
+        s = m.health()
+        self.assertEqual(s["sqlite"]["estado"], "vermelho")
+        self.assertFalse(s["pronto"])
+
+    def test_browser_abre_so_quando_configurado(self):
+        m, est = _rm_harness(ollama_up=True)
+        _os62.environ["JARVIS_AUTO_OPEN_BROWSER"] = "0"
+        m.iniciar(timeout=5)
+        self.assertEqual(est["nav"], [])                       # não abriu
+        m2, est2 = _rm_harness(ollama_up=True)
+        _os62.environ["JARVIS_AUTO_OPEN_BROWSER"] = "1"
+        m2.iniciar(timeout=5)
+        self.assertEqual(est2["nav"], ["http://127.0.0.1:3000"])
+
+    def test_compat_runtime_dashboard_existentes(self):
+        # a Sprint não alterou os módulos servidos — continuam importáveis/executáveis.
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        self.assertTrue(callable(rt_srv) and callable(db_srv))
+
+    def test_dependencias_locais(self):
+        m, _ = _rm_harness()
+        dep = m.verificar_dependencias()
+        self.assertTrue(dep["sqlite3"])                        # obrigatória, presente
+        self.assertIn("tkinter", dep)
+
+
+# ===========================================================================
+# Sprint 9.5.1 — Hotfix da UI Tkinter (renderização no macOS)
+# ===========================================================================
+class _TkWidgetFake:
+    def __init__(self, master=None, **kw):
+        self.master = master; self.kw = dict(kw); self.packed = False; self.forgotten = False
+        self.placed = False; self.pack_forget_count = 0; self.filhos = []
+        if isinstance(master, _TkWidgetFake):
+            master.filhos.append(self)
+    def pack(self, **kw): self.packed = True; self.forgotten = False; self.pack_kw = kw
+    def pack_forget(self): self.packed = False; self.forgotten = True; self.pack_forget_count += 1
+    def place(self, **kw): self.placed = True; self.place_kw = kw
+    def config(self, **kw): self.kw.update(kw)
+    configure = config
+    def cget(self, k): return self.kw.get(k)
+    def winfo_children(self): return list(self.filhos)
+
+
+class _TkRootFake(_TkWidgetFake):
+    def title(self, *a): pass
+    def geometry(self, *a): self.kw["_geometry"] = a[0] if a else None
+    def deiconify(self): pass
+    def minsize(self, *a): pass
+    def protocol(self, *a): self.kw["_proto"] = a
+    def after(self, ms, fn=None, *a): return "after-id"     # não agenda (sem loop no teste)
+    def update(self): pass
+    def update_idletasks(self): pass
+    def lift(self): pass
+    def attributes(self, *a): pass
+    def destroy(self): self.destroyed = True
+    def mainloop(self): self.looped = True
+
+
+class _TkFake:
+    Tk = _TkRootFake; Frame = _TkWidgetFake; Label = _TkWidgetFake; Button = _TkWidgetFake
+
+
+class _ManagerFake:
+    def __init__(self, estado="offline"):
+        self.estado = estado; self.ultimo_erro = ""; self.chamadas = []
+    def iniciar(self, *a, **k): self.chamadas.append("iniciar"); self.estado = "online"
+    def encerrar(self, *a, **k): self.chamadas.append("encerrar"); self.estado = "offline"; return {}
+    def abrir_dashboard(self): self.chamadas.append("abrir_dashboard")
+    def health(self):
+        return {s: {"estado": e} for s, e in (("runtime", "verde"), ("dashboard", "verde"),
+                ("sqlite", "verde"), ("ollama", "amarelo"), ("n8n", "amarelo"))}
+
+
+def _ui_montada(estado="offline"):
+    from core.runtime_manager import LauncherUI
+    m = _ManagerFake(estado)
+    ui = LauncherUI(manager=m, tk=_TkFake, runner=lambda fn: fn())   # runner síncrono
+    ui.montar()
+    return ui, m
+
+
+class TestSprint951LauncherUI(unittest.TestCase):
+    def test_montagem_cria_widgets_principais(self):
+        ui, _ = _ui_montada()
+        for chave in ("titulo", "status", "dot", "botao", "botao_dash", "diag", "health"):
+            self.assertIn(chave, ui.widgets)
+        self.assertEqual(ui.widgets["titulo"].cget("text"), "Jarvis Local")
+        self.assertEqual(sorted(ui.widgets["health"].keys()),
+                         ["dashboard", "n8n", "ollama", "runtime", "sqlite"])
+
+    def test_layout_aplicado_widgets_visiveis(self):
+        ui, _ = _ui_montada()
+        self.assertTrue(ui.widgets["titulo"].packed)
+        self.assertTrue(ui.widgets["status"].packed)
+        self.assertTrue(ui.widgets["botao"].packed)
+        self.assertTrue(ui.widgets["diag"].packed)
+
+    def test_cores_explicitas_legiveis(self):
+        # não depende de tema: bg/fg definidos e diferentes (nada de preto sobre preto).
+        ui, _ = _ui_montada()
+        for chave in ("titulo", "status", "diag", "botao"):
+            w = ui.widgets[chave]
+            self.assertIsNotNone(w.cget("bg"))
+            self.assertIsNotNone(w.cget("fg"))
+            self.assertNotEqual(w.cget("bg"), w.cget("fg"))
+
+    def test_estado_offline_renderizado_ao_iniciar(self):
+        ui, _ = _ui_montada("offline")
+        self.assertEqual(ui.widgets["status"].cget("text"), "Offline")
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Iniciar Jarvis")
+        self.assertTrue(ui.widgets["botao_dash"].packed)          # 9.5.3: sempre montado
+        self.assertEqual(ui.widgets["botao_dash"].cget("state"), "disabled")  # só desabilitado offline
+        self.assertEqual(ui.widgets["dot"].cget("fg"), "#da3633")  # vermelho
+
+    def test_botao_por_estado(self):
+        from core.runtime_manager import LauncherUI
+        self.assertEqual(LauncherUI.texto_botao("offline"), "Iniciar Jarvis")
+        self.assertEqual(LauncherUI.texto_botao("online"), "Encerrar Jarvis")
+        self.assertEqual(LauncherUI.texto_botao("erro"), "Tentar novamente")
+        self.assertEqual(LauncherUI.texto_botao("inicializando"), "Aguarde…")
+
+    def test_transicao_online_atualiza_textos_e_dashboard(self):
+        ui, m = _ui_montada("offline")
+        # 9.5.2: o health vem do snapshot (buscado em background); refletir não faz HTTP.
+        m.estado = "online"; ui.refletir(m.health())
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Encerrar Jarvis")
+        self.assertEqual(ui.widgets["botao_dash"].cget("state"), "normal")  # 9.5.3: habilitado só online
+        self.assertEqual(ui.widgets["dot"].cget("fg"), "#2ea043")  # verde
+        self.assertEqual(ui.widgets["health"]["runtime"][0].cget("fg"), "#2ea043")
+        self.assertEqual(ui.widgets["health"]["ollama"][0].cget("fg"), "#d29922")  # amarelo
+
+    def test_erro_aparece_no_diagnostico(self):
+        ui, m = _ui_montada("offline")
+        m.estado = "erro"; m.ultimo_erro = "A porta 8765 está ocupada por outro processo."
+        ui.refletir()
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Tentar novamente")
+        self.assertIn("8765", ui.widgets["diag"].cget("text"))
+
+    def test_dashboard_so_quando_online(self):
+        from core.runtime_manager import LauncherUI
+        self.assertTrue(LauncherUI.mostrar_dashboard("online"))
+        for e in ("offline", "inicializando", "encerrando", "erro"):
+            self.assertFalse(LauncherUI.mostrar_dashboard(e))
+
+    def test_botao_desabilitado_em_transicao(self):
+        ui, m = _ui_montada("inicializando")
+        ui.refletir()
+        self.assertEqual(ui.widgets["botao"].cget("state"), "disabled")
+        m.estado = "online"; ui.refletir()
+        self.assertEqual(ui.widgets["botao"].cget("state"), "normal")
+
+    def test_callback_iniciar_chama_manager(self):
+        ui, m = _ui_montada("offline")
+        ui._acao_principal()
+        self.assertIn("iniciar", m.chamadas)
+
+    def test_callback_encerrar_chama_manager(self):
+        ui, m = _ui_montada("online")
+        ui._acao_principal()
+        self.assertIn("encerrar", m.chamadas)
+
+    def test_botao_dashboard_chama_abrir(self):
+        ui, m = _ui_montada("online")
+        ui.widgets["botao_dash"].cget("command")()
+        self.assertIn("abrir_dashboard", m.chamadas)
+
+    def test_fechar_encerra_apenas_processos_proprios(self):
+        # o handler de fechamento delega ao manager.encerrar (que só mata o que iniciou).
+        ui, m = _ui_montada("online")
+        ui._ao_fechar()
+        self.assertIn("encerrar", m.chamadas)
+        self.assertTrue(getattr(ui.root, "destroyed", False))
+
+    def test_excecao_no_background_vira_erro_na_ui(self):
+        from core.runtime_manager import LauncherUI
+        class _MgrQuebra(_ManagerFake):
+            def iniciar(self, *a, **k): raise RuntimeError("boom")
+        m = _MgrQuebra("offline")
+        ui = LauncherUI(manager=m, tk=_TkFake, runner=lambda fn: fn())
+        ui.montar()
+        ui._acao_principal()
+        self.assertEqual(m.estado, "erro")
+        self.assertIn("boom", m.ultimo_erro)
+
+    def test_start_stop_nao_bloqueiam_mainloop(self):
+        # o executor recebe o trabalho pesado (thread); a ação retorna imediatamente.
+        capturado = {}
+        def runner(fn): capturado["fn"] = fn      # NÃO executa (simula thread) → não bloqueia
+        from core.runtime_manager import LauncherUI
+        m = _ManagerFake("offline")
+        ui = LauncherUI(manager=m, tk=_TkFake, runner=runner)
+        ui.montar()
+        ui._acao_principal()
+        self.assertIn("fn", capturado)            # trabalho delegado ao runner (thread)
+        self.assertEqual(m.chamadas, [])          # ainda não rodou (não bloqueou a UI)
+
+
+# ===========================================================================
+# Sprint 9.5.2 — Hotfix da sincronização thread→UI (não refletia Online)
+# ===========================================================================
+class _TkRootRec(_TkRootFake):
+    """Root fake que REGISTRA os after() e permite disparar os callbacks 0ms."""
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k); self.after_calls = []
+    def after(self, ms, fn=None, *a):
+        self.after_calls.append((ms, fn)); return "after-id"
+    def flush0(self):
+        zero = [fn for ms, fn in self.after_calls if ms == 0 and fn]
+        self.after_calls = [(m, f) for m, f in self.after_calls if m != 0]
+        for fn in zero:
+            fn()
+
+
+class _TkRec:
+    Tk = _TkRootRec; Frame = _TkWidgetFake; Label = _TkWidgetFake; Button = _TkWidgetFake
+
+
+def _ui_rec(estado="offline"):
+    from core.runtime_manager import LauncherUI
+    m = _ManagerFake(estado)
+    ui = LauncherUI(manager=m, tk=_TkRec, runner=lambda fn: fn())   # runner síncrono
+    ui.montar()
+    return ui, m
+
+
+class TestSprint952SyncUI(unittest.TestCase):
+    def test_iniciar_leva_a_online_e_agenda_after0(self):
+        ui, m = _ui_rec("offline")
+        ui._acao_principal()
+        self.assertEqual(m.estado, "online")                       # startup headless funcionou
+        self.assertIsNotNone(ui._saude_cache)                      # health buscado no background
+        self.assertTrue(any(ms == 0 for ms, _ in ui.root.after_calls))  # UI agendada na main thread
+
+    def test_apos_flush_botao_vira_encerrar_e_dashboard_aparece(self):
+        ui, m = _ui_rec("offline")
+        ui._acao_principal(); ui.root.flush0()
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Encerrar Jarvis")
+        self.assertEqual(ui.widgets["botao_dash"].cget("state"), "normal")  # 9.5.3: habilitado só online
+        self.assertEqual(ui.widgets["dot"].cget("fg"), "#2ea043")   # verde
+        self.assertEqual(ui.widgets["health"]["runtime"][0].cget("fg"), "#2ea043")
+
+    def test_encerrar_leva_a_offline_e_reflete(self):
+        ui, m = _ui_rec("online")
+        ui._saude_cache = m.health()
+        ui._acao_principal(); ui.root.flush0()
+        self.assertEqual(m.estado, "offline")
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Iniciar Jarvis")
+        self.assertEqual(ui.widgets["botao_dash"].cget("state"), "disabled")  # 9.5.3: montado, desabilitado
+
+    def test_tick_reagenda_mesmo_com_excecao(self):
+        ui, m = _ui_rec("online")
+        ui.refletir = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        ui.root.after_calls.clear()
+        ui._tick()
+        self.assertTrue(any(ms == 700 for ms, _ in ui.root.after_calls))  # loop sobrevive
+
+    def test_tick_para_apos_fechar(self):
+        ui, m = _ui_rec("online")
+        ui._vivo = False
+        ui.root.after_calls.clear()
+        ui._tick()
+        self.assertFalse(any(ms == 700 for ms, _ in ui.root.after_calls))
+
+    def test_refletir_nunca_faz_http(self):
+        ui, m = _ui_rec("online")
+        def _boom():
+            raise AssertionError("health() não pode ser chamado na thread principal")
+        m.health = _boom
+        ui._saude_cache = {s: {"estado": "verde"} for s in
+                           ("runtime", "dashboard", "sqlite", "ollama", "n8n")}
+        ui.refletir()          # não deve chamar m.health()
+
+    def test_excecao_no_startup_reflete_erro(self):
+        from core.runtime_manager import LauncherUI
+        class _MgrErro(_ManagerFake):
+            def iniciar(self, *a, **k): raise RuntimeError("porta ocupada")
+        m = _MgrErro("offline")
+        ui = LauncherUI(manager=m, tk=_TkRec, runner=lambda fn: fn())
+        ui.montar()
+        ui._acao_principal(); ui.root.flush0()
+        self.assertEqual(m.estado, "erro")
+        self.assertEqual(ui.widgets["botao"].cget("text"), "Tentar novamente")
+        self.assertIn("porta ocupada", ui.widgets["diag"].cget("text"))
+
+    def test_tick_agenda_refresh_de_saude_quando_online(self):
+        # o _tick dispara a busca de health em background (sem HTTP na main thread).
+        chamou = {"health": 0}
+        ui, m = _ui_rec("online")
+        orig = m.health
+        def _spy():
+            chamou["health"] += 1; return orig()
+        m.health = _spy
+        ui._tick()
+        self.assertGreaterEqual(chamou["health"], 1)               # buscou health (via runner sync)
+        self.assertIsNotNone(ui._saude_cache)
+
+
+# ===========================================================================
+# Sprint 9.5.3 — Hotfix do layout no macOS real (só o botão renderizava)
+# Testes ESTRUTURAIS: a estrutura macOS-safe é montada e nunca esconde
+# componentes essenciais (o estado só muda texto/cor/enabled).
+# ===========================================================================
+def _todos_widgets(root):
+    """Percorre a árvore de widgets fake e devolve TODOS os nós (menos o root)."""
+    acc = []
+    def caminha(w):
+        for c in w.winfo_children():
+            acc.append(c); caminha(c)
+    caminha(root)
+    return acc
+
+
+_ESSENCIAIS_953 = ("main_frame", "header_frame", "services_frame", "actions_frame",
+                   "titulo", "status", "dot", "diag", "botao", "botao_dash")
+_ESTADOS_953 = ("offline", "inicializando", "online", "encerrando", "erro")
+
+
+class TestSprint953UILayout(unittest.TestCase):
+    def test_frames_principais_montados(self):
+        ui, _ = _ui_montada()
+        for chave in ("main_frame", "header_frame", "services_frame", "actions_frame"):
+            self.assertIn(chave, ui.widgets)
+            self.assertTrue(ui.widgets[chave].packed, f"{chave} não foi empacotado")
+
+    def test_quantidade_minima_de_widgets(self):
+        ui, _ = _ui_montada()
+        # main+titulo+header(+2)+services(+5 linhas +10 labels)+diag+actions(+2 botões) ≈ 25
+        self.assertGreaterEqual(len(_todos_widgets(ui.root)), 20)
+
+    def test_cinco_servicos_criados(self):
+        ui, _ = _ui_montada()
+        self.assertEqual(sorted(ui.widgets["health"].keys()),
+                         ["dashboard", "n8n", "ollama", "runtime", "sqlite"])
+        for k in ("runtime", "dashboard", "sqlite", "ollama", "n8n"):
+            dot, nome = ui.widgets["health"][k]
+            self.assertTrue(dot.packed and nome.packed)            # cada serviço visível
+
+    def test_nenhum_uso_de_place(self):
+        ui, _ = _ui_montada()
+        for w in _todos_widgets(ui.root):
+            self.assertFalse(getattr(w, "placed", False), "nenhum widget pode usar place() no macOS")
+
+    def test_geometry_nao_exagerada(self):
+        ui, _ = _ui_montada()
+        self.assertEqual(ui.root.cget("_geometry"), "460x420")
+
+    def test_painel_de_servicos_nunca_escondido(self):
+        ui, _ = _ui_montada()
+        for est in _ESTADOS_953:
+            ui.manager.estado = est
+            ui.refletir(ui.manager.health())
+            self.assertTrue(ui.widgets["services_frame"].packed, f"serviços sumiram em {est}")
+            self.assertEqual(ui.widgets["services_frame"].pack_forget_count, 0)
+            for k in ui.widgets["health"]:
+                dot, nome = ui.widgets["health"][k]
+                self.assertEqual(dot.pack_forget_count, 0)
+                self.assertEqual(nome.pack_forget_count, 0)
+
+    def test_diagnostico_sempre_montado(self):
+        ui, _ = _ui_montada()
+        for est in _ESTADOS_953:
+            ui.manager.estado = est
+            ui.refletir(ui.manager.health())
+            self.assertTrue(ui.widgets["diag"].packed, f"diagnóstico sumiu em {est}")
+
+    def test_botao_principal_sempre_montado(self):
+        ui, _ = _ui_montada()
+        for est in _ESTADOS_953:
+            ui.manager.estado = est
+            ui.refletir(ui.manager.health())
+            self.assertTrue(ui.widgets["botao"].packed, f"botão principal sumiu em {est}")
+
+    def test_dashboard_sempre_montado_so_muda_estado(self):
+        ui, _ = _ui_montada()
+        for est in _ESTADOS_953:
+            ui.manager.estado = est
+            ui.refletir(ui.manager.health())
+            self.assertTrue(ui.widgets["botao_dash"].packed)      # nunca escondido (9.5.3)
+            esperado = "normal" if est == "online" else "disabled"
+            self.assertEqual(ui.widgets["botao_dash"].cget("state"), esperado)
+
+    def test_cores_com_contraste(self):
+        ui, _ = _ui_montada()
+        for chave in ("titulo", "status", "diag", "botao", "botao_dash"):
+            w = ui.widgets[chave]
+            self.assertIsNotNone(w.cget("bg")); self.assertIsNotNone(w.cget("fg"))
+            self.assertNotEqual(w.cget("bg"), w.cget("fg"))
+
+    def test_refletir_nunca_pack_forget_essenciais(self):
+        ui, _ = _ui_montada()
+        for est in _ESTADOS_953:
+            ui.manager.estado = est
+            ui.refletir(ui.manager.health())
+        for chave in _ESSENCIAIS_953:
+            self.assertEqual(ui.widgets[chave].pack_forget_count, 0,
+                             f"{chave} foi escondido via pack_forget (proibido na 9.5.3)")
+
+
+# ===========================================================================
+# Sprint 9.6 — Jarvis.app (launcher nativo macOS). Testes da CAMADA do app SEM GUI:
+# o menu bar real (rumps/pyobjc) só existe no Mac; aqui validamos toda a lógica com um
+# RuntimeManager fake que expõe SOMENTE a API pública 9.5 (se o app tocasse em algo
+# interno, quebraria). O build do .app e o QA visual do menu bar são manuais no Mac.
+# ===========================================================================
+import os as _os96
+import itertools as _it96
+
+
+class _RmFakeApp:
+    """RuntimeManager fake: só a API pública 9.5 usada pelo launcher."""
+    def __init__(self, runtime="livre", dashboard="livre", estado="offline",
+                 falha_iniciar=None):
+        self._ps = {"runtime": runtime, "dashboard": dashboard}
+        self.estado = estado
+        self.ultimo_erro = ""
+        self.chamadas = []
+        self._falha_iniciar = falha_iniciar
+
+    def porta_status(self, nome):
+        self.chamadas.append(("porta_status", nome))
+        return self._ps.get(nome, "livre")
+
+    def iniciar(self, timeout=25.0):
+        self.chamadas.append(("iniciar", timeout))
+        if self._falha_iniciar is not None:
+            self.estado = "erro"; self.ultimo_erro = str(self._falha_iniciar)
+            raise self._falha_iniciar
+        self.estado = "online"
+        self._ps = {"runtime": "jarvis", "dashboard": "jarvis"}
+        return {"pronto": True}
+
+    def encerrar(self):
+        self.chamadas.append(("encerrar",))
+        self.estado = "offline"
+        self._ps = {"runtime": "livre", "dashboard": "livre"}
+        return {"encerrados": ["runtime", "dashboard"], "preservados": [], "ignorados": []}
+
+    def abrir_dashboard(self):
+        self.chamadas.append(("abrir_dashboard",))
+
+    def health(self):
+        self.chamadas.append(("health",))
+        return {"pronto": self.estado == "online"}
+
+    def status_texto(self):
+        return {"offline": "🔴 offline", "online": "🟢 online",
+                "erro": "🔴 erro"}.get(self.estado, "⚪ ?")
+
+
+class _LogFakeApp:
+    def __init__(self):
+        self.eventos = []
+    def abertura(self, **k): self.eventos.append(("abertura", k))
+    def fechamento(self, **k): self.eventos.append(("fechamento", k))
+    def startup(self, segundos, **k): self.eventos.append(("startup", segundos, k))
+    def falha(self, motivo, **k): self.eventos.append(("falha", motivo, k))
+    def crash(self, erro, **k): self.eventos.append(("crash", erro, k))
+
+
+def _controller96(runtime="livre", dashboard="livre", estado="offline",
+                  falha_iniciar=None):
+    from app.launcher import AppController
+    m = _RmFakeApp(runtime, dashboard, estado, falha_iniciar)
+    log = _LogFakeApp()
+    clk = itertools_counter = _it96.count()
+    return AppController(manager=m, logger=log, agora=lambda: next(clk)), m, log
+
+
+class TestSprint96App(unittest.TestCase):
+    # 1) app inicia Runtime
+    def test_app_inicia_runtime(self):
+        c, m, _ = _controller96("livre", "livre", "offline")
+        r = c.abrir()
+        self.assertEqual(r["acao"], "iniciado")
+        self.assertIn(("iniciar", 25.0), m.chamadas)
+        self.assertEqual(m.estado, "online")
+
+    # 2) Runtime já ativo → não inicia outro; abre Dashboard; mensagem
+    def test_runtime_ja_ativo_nao_inicia_outro(self):
+        c, m, _ = _controller96("jarvis", "jarvis", "online")
+        r = c.abrir()
+        self.assertEqual(r["acao"], "conectado")
+        self.assertEqual(r["mensagem"], "Jarvis já está em execução")
+        self.assertIn(("abrir_dashboard",), m.chamadas)
+        self.assertNotIn("iniciar", [ch[0] for ch in m.chamadas])   # NÃO subiu outro
+
+    # 3) Dashboard abre
+    def test_dashboard_abre(self):
+        c, m, _ = _controller96("jarvis", "jarvis", "online")
+        c.acao_abrir_dashboard()
+        self.assertIn(("abrir_dashboard",), m.chamadas)
+
+    # 4) LaunchAgent instala
+    def test_launchagent_instala(self):
+        from app.launch_agent import LaunchAgent
+        with tempfile.TemporaryDirectory() as d:
+            la = LaunchAgent(label="com.teste.jarvis", plist_dir=d)
+            caminho = la.instalar(program_args=["/usr/bin/open", "-a", "Jarvis"])
+            self.assertTrue(_os96.path.exists(caminho))
+            self.assertTrue(la.instalado())
+            with open(caminho, encoding="utf-8") as _f:
+                conteudo = _f.read()
+            self.assertIn("com.teste.jarvis", conteudo)
+            self.assertIn("<key>RunAtLoad</key>", conteudo)
+            self.assertIn("/usr/bin/open", conteudo)
+
+    # 5) LaunchAgent remove (idempotente)
+    def test_launchagent_remove(self):
+        from app.launch_agent import LaunchAgent
+        with tempfile.TemporaryDirectory() as d:
+            la = LaunchAgent(label="com.teste.jarvis", plist_dir=d)
+            la.instalar()
+            self.assertTrue(la.remover())       # removeu
+            self.assertFalse(la.instalado())
+            self.assertFalse(la.remover())      # idempotente: já não havia
+
+    # 6) menu executa ações
+    def test_menu_executa_acoes(self):
+        from app.launcher import (ITENS_MENU, ABRIR_DASHBOARD, REINICIAR,
+                                  PARAR, STATUS, SAIR)
+        c, m, _ = _controller96("jarvis", "jarvis", "online")
+        self.assertEqual(list(ITENS_MENU),
+                         [ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, SAIR])
+        c.acionar(ABRIR_DASHBOARD)
+        self.assertIn(("abrir_dashboard",), m.chamadas)
+        m.chamadas.clear()
+        c.acionar(REINICIAR)
+        self.assertEqual([ch[0] for ch in m.chamadas][:2], ["encerrar", "iniciar"])
+        m.chamadas.clear()
+        c.acionar(PARAR)
+        self.assertEqual(m.chamadas, [("encerrar",)])
+        self.assertIsInstance(c.acionar(STATUS), str)
+        m.chamadas.clear()
+        c.acionar(SAIR)
+        self.assertIn(("encerrar",), m.chamadas)
+
+    def test_menu_item_invalido(self):
+        c, _, _ = _controller96()
+        with self.assertRaises(KeyError):
+            c.acionar("Item Inexistente")
+
+    # 7) shutdown seguro — delega ao encerrar() 9.5 (posse-segura; nunca pkill)
+    def test_shutdown_seguro_delega_encerrar(self):
+        c, m, log = _controller96("jarvis", "jarvis", "online")
+        r = c.acao_sair()
+        self.assertEqual(r["acao"], "saiu")
+        self.assertIn(("encerrar",), m.chamadas)
+        self.assertIn("fechamento", [e[0] for e in log.eventos])
+
+    def test_parar_reporta_relatorio_de_posse(self):
+        c, m, _ = _controller96("jarvis", "jarvis", "online")
+        r = c.acao_parar()
+        self.assertEqual(r["acao"], "parado")
+        self.assertIn("preservados", r["relatorio"])    # relatório de posse do 9.5
+
+    # 8) logs
+    def test_logs_registra_abertura_startup_falha(self):
+        from app.logs import AppLogger
+        with tempfile.TemporaryDirectory() as d:
+            log = AppLogger(dir_logs=d, agora=lambda: 123.0)
+            log.abertura(); log.startup(2.5); log.falha("porta ocupada")
+            evs = log.eventos()
+            self.assertEqual([e["evento"] for e in evs], ["abertura", "startup", "falha"])
+            self.assertEqual(evs[1]["segundos"], 2.5)
+            self.assertTrue(_os96.path.exists(log.caminho()))
+
+    def test_abrir_loga_abertura_e_startup(self):
+        c, _, log = _controller96("livre", "livre", "offline")
+        c.abrir()
+        tipos = [e[0] for e in log.eventos]
+        self.assertIn("abertura", tipos)
+        self.assertIn("startup", tipos)
+
+    def test_falha_no_iniciar_loga_falha(self):
+        from core.runtime_manager import RuntimeManagerError
+        c, _, log = _controller96("livre", "livre", "offline",
+                                  falha_iniciar=RuntimeManagerError("porta 8765 ocupada"))
+        r = c.abrir()
+        self.assertEqual(r["acao"], "erro")
+        self.assertIn("falha", [e[0] for e in log.eventos])
+
+    def test_logs_padrao_aponta_para_data_app_logs(self):
+        from app.logs import AppLogger
+        self.assertEqual(AppLogger().dir_logs, _os96.path.join("data", "app_logs"))
+
+    # 9) app NÃO altera o RuntimeManager
+    def test_app_nao_altera_runtimemanager(self):
+        from core.runtime_manager import RuntimeManager
+        from app.launcher import AppController
+        self.assertFalse(issubclass(AppController, RuntimeManager))   # composição, não herança
+        for metodo in ("iniciar", "encerrar", "health", "porta_status"):
+            self.assertNotIn(metodo, AppController.__dict__)           # o app não reimplementa
+        for metodo in ("iniciar", "encerrar", "health", "porta_status",
+                       "abrir_dashboard", "status_texto"):
+            self.assertTrue(callable(getattr(RuntimeManager, metodo, None)), metodo)
+
+    def test_controller_usa_runtimemanager_por_padrao(self):
+        from core.runtime_manager import RuntimeManager
+        from app.launcher import AppController
+        c = AppController()                       # sem injeção → RuntimeManager real
+        self.assertIsInstance(c.manager, RuntimeManager)
+
+    def test_status_texto_mostra_dashboard_quando_online(self):
+        c, _, _ = _controller96("jarvis", "jarvis", "online")
+        self.assertIn("Dashboard:", c.status_texto())
+
+
+# ===========================================================================
+# Sprint 9.6.1 — Hotfix do empacotamento py2app (faltava html.parser no bundle).
+# Testes ESTRUTURAIS da config de build (importar setup_app NÃO dispara o build:
+# o setup() fica sob __main__). Validam que os includes/packages obrigatórios estão lá.
+# ===========================================================================
+class TestSprint961Build(unittest.TestCase):
+    def test_importar_setup_nao_dispara_build(self):
+        import app.setup_app as s        # se setup() rodasse na import, o teste travaria
+        self.assertTrue(hasattr(s, "INCLUDES") and hasattr(s, "PACKAGES"))
+
+    def test_build_inclui_html_parser(self):
+        import app.setup_app as s
+        self.assertIn("html", s.INCLUDES)
+        self.assertIn("html.parser", s.INCLUDES)      # a causa do 9.6.1
+
+    def test_build_inclui_submodulos_stdlib_criticos(self):
+        import app.setup_app as s
+        # os `pacote.submódulo` da stdlib usados pelo projeto que o py2app perde
+        for mod in ("html.parser", "http.server",
+                    "urllib.request", "urllib.parse", "urllib.error"):
+            self.assertIn(mod, s.INCLUDES, f"{mod} ausente dos includes do py2app")
+
+    def test_build_inclui_core_app_e_rumps(self):
+        import app.setup_app as s
+        self.assertIn("rumps", s.INCLUDES)            # menu bar → puxa o PyObjC
+        self.assertIn("core", s.PACKAGES)
+        self.assertIn("app", s.PACKAGES)
+
+    def test_includes_stdlib_sao_modulos_reais(self):
+        # cada submódulo listado precisa existir de verdade (pega erro de digitação)
+        import importlib
+        import app.setup_app as s
+        for mod in s.STDLIB_INCLUDES:
+            self.assertTrue(importlib.import_module(mod), mod)
+
+    def test_nao_inclui_stdlib_indiscriminada(self):
+        # a correção é cirúrgica: só os pacotes html/http/urllib (+ submódulos), nada além
+        import app.setup_app as s
+        raizes = {m.split(".")[0] for m in s.STDLIB_INCLUDES}
+        self.assertEqual(raizes, {"html", "http", "urllib"})
+
+
+# ===========================================================================
+# Sprint 9.6.2/9.6.6 — como o Jarvis.app sobe Runtime/Dashboard no bundle py2app.
+# Evidência (9.6.5/9.6.6): dentro do bundle `sys.executable` = .../Contents/MacOS/python,
+# um Python REAL. Logo o comando certo é o MESMO do headless: `[sys.executable, "-m",
+# "core.runtime", ...]`; basta exportar PYTHONPATH para o subprocesso achar `core`. O
+# re-exec com `--jarvis-service` da 9.6.2 estava errado (o Python real recusava a flag:
+# "unknown option --jarvis-service") e foi removido. FORA do bundle nada muda.
+# ===========================================================================
+class TestSprint962Bundle(unittest.TestCase):
+    def test_normal_usa_interpretador_e_m(self):
+        from core.runtime_manager import RuntimeManager
+        m = RuntimeManager()
+        crt = m._comando("runtime")
+        self.assertEqual(crt[:3], [m.python, "-m", "core.runtime"])
+        cdb = m._comando("dashboard")
+        self.assertEqual(cdb[:3], [m.python, "-m", "core.dashboard"])
+        self.assertIn("--runtime", cdb)
+
+    def test_construir_manager_nao_frozen_e_identico(self):
+        from app.launcher import construir_runtime_manager
+        m = construir_runtime_manager(frozen=False)
+        self.assertIsNone(m.comando_servico)              # sem builder → comportamento 9.5
+        self.assertEqual(m._comando("runtime")[1], "-m")
+
+    def test_default_sem_comando_servico(self):
+        from core.runtime_manager import RuntimeManager
+        self.assertIsNone(RuntimeManager().comando_servico)   # compatível com o antigo
+
+    # 9.6.6: modo bundle usa `-m` com o sys.executable REAL (NÃO --jarvis-service)
+    def test_frozen_usa_m_com_python_real(self):
+        import sys as _s
+        from app.launcher import construir_runtime_manager
+        m = construir_runtime_manager(frozen=True, dir_estado="/tmp/x")
+        for nome, mod in (("runtime", "core.runtime"), ("dashboard", "core.dashboard")):
+            cmd = m._comando(nome)
+            self.assertEqual(cmd[:3], [_s.executable, "-m", mod])   # -m com o python do bundle
+            self.assertNotIn("--jarvis-service", cmd)               # nada de re-exec
+        self.assertIsNone(m.comando_servico)                        # não injeta builder
+        self.assertEqual(m.dir_estado, "/tmp/x")                    # só o dir gravável muda
+
+    def test_frozen_comandos_com_portas_e_url(self):
+        from app.launcher import construir_runtime_manager
+        from core.runtime_manager import porta_runtime, porta_dashboard, url_runtime
+        m = construir_runtime_manager(frozen=True)
+        crt = m._comando("runtime")
+        self.assertIn("--port", crt); self.assertIn(str(porta_runtime()), crt)
+        cdb = m._comando("dashboard")
+        self.assertIn("--port", cdb); self.assertIn(str(porta_dashboard()), cdb)
+        self.assertIn("--runtime", cdb); self.assertIn(url_runtime(), cdb)
+
+    def test_preparar_pythonpath_exporta_raiz_e_preserva(self):
+        from app.launcher import preparar_pythonpath
+        env = {"PYTHONPATH": "/ja/existe"}
+        pp = preparar_pythonpath(env=env, caminhos=["/proj", "/proj", "/outro"])
+        partes = pp.split(_os96.pathsep)
+        self.assertEqual(partes[0], "/proj")               # caminhos do app primeiro
+        self.assertIn("/outro", partes)
+        self.assertIn("/ja/existe", partes)                # preserva o PYTHONPATH existente
+        self.assertEqual(len(partes), len(set(partes)))    # dedup
+
+    def test_preparar_pythonpath_default_inclui_sys_path(self):
+        import sys as _s
+        from app.launcher import preparar_pythonpath
+        env = {}
+        preparar_pythonpath(env=env)                       # sem caminhos → usa o sys.path atual
+        exportado = env["PYTHONPATH"].split(_os96.pathsep)
+        self.assertTrue(any(p in exportado for p in _s.path if p))
+
+    # PIDs registrados + shutdown mata SOMENTE processos próprios (caminho -m, que É o do bundle)
+    def test_iniciar_m_registra_pid_e_encerra_so_proprios(self):
+        m, est = _rm_harness()
+        saude = m.iniciar()
+        self.assertTrue(saude["pronto"])
+        self.assertEqual(m.estado, "online")
+        for nome, p in m._procs.items():
+            self.assertIsNotNone(p["pid"])                 # PID registrado
+            self.assertEqual(p["cmd"][1], "-m")            # comando -m
+            self.assertIn("core." + nome, p["cmd"])        # marcador presente → prova de posse
+        rel = m.encerrar()
+        self.assertEqual(sorted(rel["encerrados"]), ["dashboard", "runtime"])  # só os próprios
+        self.assertEqual(rel["ignorados"], [])
+        self.assertEqual(m.estado, "offline")
+
+    def test_prova_de_posse_ok_com_comando_m(self):
+        from app.launcher import construir_runtime_manager
+        from core.runtime_manager import RuntimeManager, _MARK_RUNTIME
+        cmd = construir_runtime_manager(frozen=True)._comando("runtime")   # -m core.runtime …
+        m = RuntimeManager(ps_args=lambda pid: " ".join(cmd))              # ps mostra a linha
+        self.assertTrue(m._pertence_ao_jarvis(1234, _MARK_RUNTIME))        # marcador presente
+        m2 = RuntimeManager(ps_args=lambda pid: "/x/python --outra")
+        self.assertFalse(m2._pertence_ao_jarvis(1234, _MARK_RUNTIME))      # sem marcador → não mata
+
+    # dados graváveis do app: sem caminho pessoal hardcodado; override por env
+    def test_base_dados_sem_caminho_pessoal(self):
+        from app.launcher import base_dados_app
+        base = base_dados_app(env={})
+        self.assertNotIn("/Users/theus", base)
+        self.assertTrue(base.endswith(_os96.path.join("Application Support", "Jarvis")))
+        self.assertEqual(base_dados_app(env={"JARVIS_APP_DATA_DIR": "/tmp/jx"}), "/tmp/jx")
+
+    def test_esta_empacotado_reflete_sys_frozen(self):
+        import sys as _s
+        from app import launcher
+        self.assertFalse(launcher.esta_empacotado())      # nos testes não é frozen
+        try:
+            _s.frozen = "macosx_app"
+            self.assertTrue(launcher.esta_empacotado())
+        finally:
+            del _s.frozen
+
+
+# ===========================================================================
+# Sprint 9.6.3 — Hotfix: Status do menu bar desalinhado da realidade.
+# O Status lia `manager.estado` (stale) em vez do health real. Agora o controller
+# reconcilia: se Runtime+Dashboard+SQLite estão verdes → ONLINE (mesmo com estado
+# interno offline/erro). Opcionais (Ollama/n8n) não derrubam. Só a EXIBIÇÃO muda.
+# ===========================================================================
+class _RmSaudeFake:
+    """Manager fake com estado interno (possivelmente stale) e health por serviço."""
+    def __init__(self, estado="erro", runtime="verde", dashboard="verde",
+                 sqlite="verde", ollama="amarelo", n8n="amarelo", boom=False):
+        self.estado = estado
+        self._s = {"runtime": runtime, "dashboard": dashboard, "sqlite": sqlite,
+                   "ollama": ollama, "n8n": n8n}
+        self._boom = boom
+        self.health_chamado = 0
+        self.abriu = 0
+
+    def abrir_dashboard(self):
+        self.abriu += 1
+
+    def health(self):
+        self.health_chamado += 1
+        if self._boom:
+            raise RuntimeError("health indisponível")
+        saude = {k: {"estado": v, "obrigatorio": k in ("runtime", "dashboard", "sqlite")}
+                 for k, v in self._s.items()}
+        saude["pronto"] = all(self._s[k] == "verde"
+                              for k in ("runtime", "dashboard", "sqlite"))
+        return saude
+
+    def status_texto(self):
+        return f"· {self.estado}"
+
+
+def _ctrl_saude(**kw):
+    from app.launcher import AppController
+    return AppController(manager=_RmSaudeFake(**kw), logger=_LogFakeApp())
+
+
+class TestSprint963Status(unittest.TestCase):
+    def test_estado_erro_stale_com_obrigatorios_verdes_vira_online(self):
+        c = _ctrl_saude(estado="erro")
+        self.assertEqual(c.estado_efetivo(), "online")
+        self.assertIn("online", c.acao_status())            # o que o menu Status mostra
+
+    def test_estado_offline_stale_com_obrigatorios_verdes_vira_online(self):
+        c = _ctrl_saude(estado="offline")
+        self.assertEqual(c.estado_efetivo(), "online")
+        self.assertIn("Dashboard:", c.status_texto())       # inclui a URL quando online
+
+    def test_runtime_vermelho_nao_online(self):
+        c = _ctrl_saude(estado="offline", runtime="vermelho")
+        self.assertNotEqual(c.estado_efetivo(), "online")
+        self.assertEqual(c.estado_efetivo(), "offline")     # mantém o contexto
+
+    def test_dashboard_vermelho_nao_online(self):
+        c = _ctrl_saude(estado="erro", dashboard="vermelho")
+        self.assertNotEqual(c.estado_efetivo(), "online")
+        self.assertEqual(c.estado_efetivo(), "erro")
+
+    def test_sqlite_vermelho_nao_online(self):
+        c = _ctrl_saude(estado="offline", sqlite="vermelho")
+        self.assertNotEqual(c.estado_efetivo(), "online")
+
+    def test_ollama_vermelho_com_obrigatorios_verdes_continua_online(self):
+        c = _ctrl_saude(estado="erro", ollama="vermelho")   # opcional não derruba
+        self.assertEqual(c.estado_efetivo(), "online")
+
+    def test_n8n_vermelho_com_obrigatorios_verdes_continua_online(self):
+        c = _ctrl_saude(estado="offline", n8n="vermelho")
+        self.assertEqual(c.estado_efetivo(), "online")
+
+    def test_estado_efetivo_aceita_saude_pronta_sem_http(self):
+        # se o snapshot já vem pronto, não chama health() de novo
+        c = _ctrl_saude(estado="erro")
+        saude = c.manager.health(); c.manager.health_chamado = 0
+        self.assertEqual(c.estado_efetivo(saude), "online")
+        self.assertEqual(c.manager.health_chamado, 0)
+
+    def test_health_indisponivel_cai_no_estado_interno(self):
+        c = _ctrl_saude(estado="offline", boom=True)
+        self.assertEqual(c.estado_efetivo(), "offline")     # não derruba o app
+
+    def test_obrigatorios_verdes_ignora_opcionais(self):
+        from app.launcher import AppController
+        saude = {"runtime": {"estado": "verde"}, "dashboard": {"estado": "verde"},
+                 "sqlite": {"estado": "verde"}, "ollama": {"estado": "vermelho"},
+                 "n8n": {"estado": "vermelho"}}
+        self.assertTrue(AppController._obrigatorios_verdes(saude))
+        saude["sqlite"]["estado"] = "vermelho"
+        self.assertFalse(AppController._obrigatorios_verdes(saude))
+
+    def test_abrir_dashboard_continua_funcionando(self):
+        # a reconciliação de status não afeta as ações do menu
+        c = _ctrl_saude(estado="erro")
+        r = c.acao_abrir_dashboard()
+        self.assertEqual(r["acao"], "dashboard")
+
+
+# ===========================================================================
+# Sprint 9.6.4 — Hotfix: py2app não empacotava sqlite3 (+ a extensão nativa _sqlite3).
+# O app falhava com "Dependência obrigatória ausente: sqlite3." porque `import sqlite3`
+# em RuntimeManager.verificar_dependencias() é LAZY (modulegraph não vê) e `sqlite3`
+# depende do C ext `_sqlite3`. Correção só no build (app/setup_app.py). Testes de
+# regressão da config + sanidade do próprio sqlite3/_sqlite3 neste ambiente.
+# ===========================================================================
+class TestSprint964Sqlite(unittest.TestCase):
+    def test_build_inclui_pacote_sqlite3(self):
+        import app.setup_app as s
+        self.assertIn("sqlite3", s.PACKAGES)              # pacote Python do sqlite3
+
+    def test_build_inclui_extensao_nativa__sqlite3(self):
+        import app.setup_app as s
+        self.assertIn("_sqlite3", s.INCLUDES)             # C ext — precisa ser explícito
+
+    def test_build_declara_grupo_nativos(self):
+        import app.setup_app as s
+        # regressão: a extensão nativa do sqlite consta no grupo próprio de nativos
+        self.assertIn("_sqlite3", s.NATIVOS_INCLUDES)
+
+    def test_sqlite3_e__sqlite3_sao_modulos_reais(self):
+        import importlib
+        self.assertTrue(importlib.import_module("sqlite3"))
+        self.assertTrue(importlib.import_module("_sqlite3"))   # extensão nativa
+
+    def test_sqlite3_funcional_neste_ambiente(self):
+        import sqlite3
+        con = sqlite3.connect(":memory:")
+        try:
+            self.assertEqual(con.execute("select 1").fetchone(), (1,))
+        finally:
+            con.close()
+
+    def test_verificar_dependencias_reporta_sqlite3(self):
+        # é ESTA checagem (lazy import) que dispara a mensagem do bundle quando falta
+        from core.runtime_manager import RuntimeManager
+        self.assertTrue(RuntimeManager().verificar_dependencias().get("sqlite3"))
+
+    def test_setup_app_continua_importavel_sem_disparar_build(self):
+        import app.setup_app as s
+        self.assertTrue(hasattr(s, "NATIVOS_INCLUDES") and hasattr(s, "PACKAGES"))
+
+
+# ===========================================================================
+# Sprint 9.6.5 — Diagnóstico do subprocesso. O `core.runtime` lançado pelo bundle morria
+# no init e a mensagem era genérica ("O processo runtime encerrou inesperadamente...")
+# porque `_spawn_padrao` usa DEVNULL. O app passa a capturar stdout/stderr/argv/exit code
+# em `data/app_logs/servico_<nome>.log` e anexa o diagnóstico ao log em caso de falha.
+# ===========================================================================
+import io as _io96
+import contextlib as _ctx96
+
+
+class TestSprint965Diagnostico(unittest.TestCase):
+    def test_spawn_captura_exit_code_e_traceback(self):
+        import sys as _s
+        from app.launcher import DiagnosticoSpawn
+        from core.runtime_manager import _MARK_RUNTIME
+        with tempfile.TemporaryDirectory() as d:
+            spawn = DiagnosticoSpawn(d)
+            cmd = [_s.executable, "-c",
+                   "import sys; sys.stderr.write('TRACE_BOOM'); sys.exit(7)", _MARK_RUNTIME]
+            p = spawn(cmd, dict(_os96.environ))
+            p.wait()
+            diag = spawn.diagnostico()[0]
+            self.assertEqual(diag["servico"], "runtime")
+            self.assertEqual(diag["exit_code"], 7)             # exit code capturado
+            self.assertIn("TRACE_BOOM", diag["tail"])          # stderr/traceback capturado
+            self.assertIn(_MARK_RUNTIME, diag["argv"])         # argv registrado
+            self.assertTrue(_os96.path.exists(diag["log"]))
+
+    def test_spawn_nomeia_runtime_e_dashboard(self):
+        import sys as _s
+        from app.launcher import DiagnosticoSpawn
+        from core.runtime_manager import _MARK_RUNTIME, _MARK_DASHBOARD
+        with tempfile.TemporaryDirectory() as d:
+            spawn = DiagnosticoSpawn(d)
+            for marc, esperado in ((_MARK_RUNTIME, "runtime"), (_MARK_DASHBOARD, "dashboard")):
+                spawn([_s.executable, "-c", "pass", marc], dict(_os96.environ)).wait()
+            nomes = [p["nome"] for p in spawn.processos]
+            self.assertEqual(nomes, ["runtime", "dashboard"])
+
+    def test_log_do_servico_grava_argv_e_cwd(self):
+        import sys as _s
+        from app.launcher import DiagnosticoSpawn, _tail_arquivo
+        from core.runtime_manager import _MARK_RUNTIME
+        with tempfile.TemporaryDirectory() as d:
+            spawn = DiagnosticoSpawn(d)
+            spawn([_s.executable, "-c", "pass", _MARK_RUNTIME], dict(_os96.environ)).wait()
+            conteudo = _tail_arquivo(spawn.processos[0]["log"], 60)
+            self.assertIn("# argv:", conteudo)
+            self.assertIn("# cwd:", conteudo)
+
+    def test_exit_code_none_enquanto_vivo(self):
+        import sys as _s
+        from app.launcher import DiagnosticoSpawn
+        with tempfile.TemporaryDirectory() as d:
+            spawn = DiagnosticoSpawn(d)
+            p = spawn([_s.executable, "-c", "import time; time.sleep(30)"], dict(_os96.environ))
+            try:
+                self.assertIsNone(spawn.diagnostico()[0]["exit_code"])   # ainda rodando
+            finally:
+                p.terminate(); p.wait()
+
+    def test_construir_manager_injeta_spawn(self):
+        from app.launcher import construir_runtime_manager
+        sentinela = lambda cmd, env: None
+        self.assertIs(construir_runtime_manager(frozen=True, executavel="/x",
+                                                spawn=sentinela).spawn, sentinela)
+        m = construir_runtime_manager(frozen=False, spawn=sentinela)
+        self.assertIs(m.spawn, sentinela)
+        self.assertIsNone(m.comando_servico)               # fora do bundle segue sem re-exec
+
+    def test_traceback_do_servico_m_e_capturado_pelo_spawn(self):
+        # no caminho -m, o Python imprime o traceback do serviço no stderr por conta
+        # própria; o DiagnosticoSpawn (stderr→arquivo) captura — validado com um processo
+        # que falha como o core.runtime falharia.
+        import sys as _s
+        from app.launcher import DiagnosticoSpawn
+        from core.runtime_manager import _MARK_RUNTIME
+        with tempfile.TemporaryDirectory() as d:
+            spawn = DiagnosticoSpawn(d)
+            cmd = [_s.executable, "-c",
+                   "raise ModuleNotFoundError('No module named X')", _MARK_RUNTIME]
+            spawn(cmd, dict(_os96.environ)).wait()
+            diag = spawn.diagnostico()[0]
+            self.assertNotEqual(diag["exit_code"], 0)          # morreu
+            self.assertIn("ModuleNotFoundError", diag["tail"])  # traceback capturado
+            self.assertIn("Traceback", diag["tail"])
+
+    def test_appcontroller_anexa_diagnostico_na_falha(self):
+        from app.launcher import AppController
+        from core.runtime_manager import RuntimeManagerError
+        class _MgrFail:
+            estado = "offline"
+            def porta_status(self, n): return "livre"
+            def iniciar(self, timeout=25.0):
+                raise RuntimeManagerError("O processo runtime encerrou inesperadamente "
+                                          "durante a inicialização.")
+            def abrir_dashboard(self): pass
+        diag = [{"servico": "runtime", "exit_code": 1, "tail": "ImportError: X"}]
+        c = AppController(manager=_MgrFail(), logger=_LogFakeApp(), diagnostico=lambda: diag)
+        r = c.abrir()
+        self.assertEqual(r["acao"], "erro")
+        falha = [e for e in c.logger.eventos if e[0] == "falha"][0]
+        self.assertIn("servicos", falha[2])                # diagnóstico anexado ao log
+        self.assertEqual(falha[2]["servicos"], diag)
+
+    def test_appcontroller_sem_diagnostico_nao_quebra(self):
+        from app.launcher import AppController
+        from core.runtime_manager import RuntimeManagerError
+        class _MgrFail:
+            estado = "offline"
+            def porta_status(self, n): return "livre"
+            def iniciar(self, timeout=25.0):
+                raise RuntimeManagerError("erro X")
+            def abrir_dashboard(self): pass
+        c = AppController(manager=_MgrFail(), logger=_LogFakeApp())   # sem diagnostico
+        r = c.abrir()
+        self.assertEqual(r["acao"], "erro")
+        falha = [e for e in c.logger.eventos if e[0] == "falha"][0]
+        self.assertNotIn("servicos", falha[2])             # nada anexado, sem quebrar
+
+    def test_diagnostico_robusto_a_excecao(self):
+        # se o callable de diagnóstico falhar, o log da falha ainda acontece
+        from app.launcher import AppController
+        from core.runtime_manager import RuntimeManagerError
+        class _MgrFail:
+            estado = "offline"
+            def porta_status(self, n): return "livre"
+            def iniciar(self, timeout=25.0): raise RuntimeManagerError("erro Y")
+            def abrir_dashboard(self): pass
+        def diag_boom(): raise RuntimeError("diag quebrou")
+        c = AppController(manager=_MgrFail(), logger=_LogFakeApp(), diagnostico=diag_boom)
+        r = c.abrir()
+        self.assertEqual(r["acao"], "erro")
+        self.assertTrue(any(e[0] == "falha" for e in c.logger.eventos))

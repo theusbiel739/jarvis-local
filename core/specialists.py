@@ -199,7 +199,8 @@ class StudySpecialist:
         "questionario": build_quiz_prompt,
     }
 
-    def __init__(self, ollama=None, working=None, doc_reader=None, max_doc_chars: int = 8000) -> None:
+    def __init__(self, ollama=None, working=None, doc_reader=None, max_doc_chars: int = 8000,
+                 memory=None) -> None:
         # Cliente Ollama injetado. Se None, tarefas de IA respondem "não conectada".
         self.ollama = ollama
         # Working memory disponível para consulta (histórico da conversa).
@@ -207,6 +208,8 @@ class StudySpecialist:
         # Leitor de documentos (pdf/docx/txt/md). Construção não faz I/O.
         self.doc_reader = doc_reader or DocumentReader()
         self.max_doc_chars = max_doc_chars
+        # Sprint 9.4 — MemoryEngine OPCIONAL (default None: funciona sem memória).
+        self.memory = memory
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         norm = _normalizar(texto_usuario)
@@ -496,17 +499,25 @@ class ResearchSpecialist:
         "pesquise", "pesquisar", "compare", "comparar",
     ]
 
-    def __init__(self, ollama=None, searcher=None, working=None, max_fontes: int = 5) -> None:
+    def __init__(self, ollama=None, searcher=None, working=None, max_fontes: int = 5,
+                 memory=None) -> None:
         self.ollama = ollama
         self.searcher = searcher or WebSearcher()
         self.working = working
         self.max_fontes = max_fontes
+        # Sprint 9.4 — MemoryEngine OPCIONAL (default None). Quando presente, registra
+        # a última pesquisa via engine (efeito colateral; não altera a resposta).
+        self.memory = memory
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         consulta = self._consulta(texto_usuario)
         if not consulta:
             return self._erro(solicitacao, ["consulta_vazia"],
                               "Não identifiquei o tema da pesquisa. Diga o que pesquisar.")
+        # Efeito colateral seguro (9.4): registra a última pesquisa no perfil, se o
+        # MemoryEngine estiver injetado. Cobre todos os caminhos (inclusive erro/rede).
+        if self.memory is not None:
+            self.memory.registrar_pesquisa(consulta)
         try:
             fontes = self.searcher.buscar(consulta, self.max_fontes)
         except WebSearchError as e:
@@ -665,12 +676,13 @@ class CareerSpecialist:
     _URL_RE = re.compile(r'(https?://\S+)', re.IGNORECASE)
 
     def __init__(self, ollama=None, doc_reader=None, working=None, research=None,
-                 max_doc_chars: int = 8000) -> None:
+                 max_doc_chars: int = 8000, memory=None) -> None:
         self.ollama = ollama
         self.doc_reader = doc_reader or DocumentReader()
         self.working = working
         self.research = research
         self.max_doc_chars = max_doc_chars
+        self.memory = memory   # Sprint 9.4 — MemoryEngine OPCIONAL (default None).
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         acao = self._acao(_normalizar(texto_usuario))
@@ -800,12 +812,13 @@ class JobHunterSpecialist:
     _STOP = {"para", "com", "meu", "minha", "que", "vaga", "vagas", "perfil", "combinam"}
 
     def __init__(self, searcher=None, working=None, research=None, assistente=None,
-                 max_vagas: int = 6) -> None:
+                 max_vagas: int = 6, memory=None) -> None:
         self.searcher = searcher or WebSearcher()
         self.working = working
         self.research = research
         self.assistente = assistente  # AssistedApplication (candidatura assistida)
         self.max_vagas = max_vagas
+        self.memory = memory   # Sprint 9.4 — MemoryEngine OPCIONAL (default None).
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         norm = _normalizar(texto_usuario)

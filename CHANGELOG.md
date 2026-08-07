@@ -2,6 +2,666 @@
 
 Registro das mudanças relevantes do Core. Datas no formato AAAA-MM-DD.
 
+## Sprint 9.6.6 — Hotfix: re-exec do bundle usava `--jarvis-service` num Python real
+
+Status: **implementada em 2026-08-07, aguardando rebuild + homologação no Mac**. O
+diagnóstico da 9.6.5 (`servico_runtime.log`) revelou a causa real da morte do subprocesso
+`core.runtime` no bundle. Não altera RuntimeManager, PID ownership/shutdown nem o
+diagnóstico 9.6.5.
+
+### Causa-raiz (evidência do log, não hipótese)
+
+O `servico_runtime.log` mostrou o argv:
+`/…/Jarvis.app/Contents/MacOS/python --jarvis-service core.runtime --port 8765` →
+`unknown option --jarvis-service`. Ou seja: no bundle py2app, **`sys.executable` NÃO é o
+stub do app** (como a 9.6.2 supôs) — é um **interpretador Python REAL**
+(`Contents/MacOS/python`, que aceita `-c`/`-m`/`file`). A flag `--jarvis-service` (o
+re-exec da 9.6.2) era interpretada como opção do *python* → o processo saía na hora.
+Validado em Python real: (a) `python --jarvis-service …` → "unknown option"; (b)
+`PYTHONPATH=<raiz> python -m core.runtime --port N` (de cwd neutro) sobe o Runtime e o
+`/health` responde `{"status":"ok","service":"jarvis-local","persistencia":true}`.
+
+### Corrigido (só na camada do app; RuntimeManager preservado)
+
+- **Estratégia de lançamento = a MESMA do headless:** `[sys.executable, "-m",
+  "core.<serviço>", …]`. Como o `sys.executable` do bundle é um Python real, o comando
+  padrão do RuntimeManager já é o correto. `construir_runtime_manager(frozen=True)` **não
+  injeta mais** `comando_servico` — só define o `dir_estado` gravável.
+- **Import do `core` no subprocesso:** o app exporta `PYTHONPATH` = `sys.path` atual
+  (`preparar_pythonpath`, em `menubar._preparar_ambiente`) antes de subir os serviços.
+  Derivado de um invariante conhecido (o app JÁ importa `core`), não de hipótese sobre o
+  layout do bundle. Idempotente e preserva um `PYTHONPATH` existente.
+- **Máquina de re-exec removida** (era a hipótese errada): saíram `SERVICE_FLAG`,
+  `comando_servico_bundle`, `_main_runtime`/`_main_dashboard`, `_EXECMAP_PADRAO`,
+  `rodar_servico_se_preciso`; `app/jarvis_app.py` só abre o menu bar. **Prova de posse
+  intacta:** o comando `-m core.runtime` contém o marcador `core.runtime` que o
+  `encerrar()` procura via `ps` → shutdown seguro preservado.
+- **Diagnóstico 9.6.5 preservado:** `DiagnosticoSpawn` (stdout/stderr/argv/exit
+  code/traceback → `data/app_logs/servico_<nome>.log`) continua ligado. No caminho `-m`, o
+  próprio Python imprime o traceback do serviço no stderr → capturado do mesmo jeito.
+
+### Testes
+
+- `TestSprint962Bundle` reescrita p/ a estratégia correta: modo frozen usa `-m` com o
+  `sys.executable` real (sem `--jarvis-service`); comandos com porta/url; `preparar_pythonpath`
+  exporta a raiz e preserva/dedup o existente; `iniciar()` (caminho `-m`) registra PID e
+  `encerrar()` mata só os próprios; prova de posse OK com o comando `-m`. `TestSprint965`:
+  removidos os 2 testes do dispatch de serviço (máquina removida) e somado um que valida a
+  **captura do traceback do serviço `-m`** pelo DiagnosticoSpawn. Os 18 do RuntimeManager
+  9.5 seguem verdes. Suíte: **659** verdes (era 662; −3 por remover a máquina de re-exec).
+  Sem commit, push ou tag.
+
+### Rebuild + QA no Mac
+
+```bash
+source .venv-app/bin/activate
+rm -rf build dist
+python app/setup_app.py py2app
+dist/Jarvis.app/Contents/MacOS/Jarvis
+```
+
+Esperado agora: Runtime e Dashboard sobem (`python -m core.runtime/core.dashboard` com o
+python do bundle + PYTHONPATH); Status = online; Dashboard abre em 127.0.0.1:3000. Se
+ainda falhar, o traceback real segue em
+`~/Library/Application Support/Jarvis/app_logs/servico_runtime.log` (agora deve ser um
+`ImportError` de `core` se o PYTHONPATH não bastar — nesse caso me envie o log).
+
+## Sprint 9.6.5 — Diagnóstico do subprocesso: por que `core.runtime` morre no bundle
+
+Status: **implementada em 2026-08-07, aguardando rebuild + coleta do traceback no Mac**.
+Depois do 9.6.4, a checagem de dependências passa e o erro mudou para **"O processo
+runtime encerrou inesperadamente durante a inicialização."** — ou seja, o subprocesso
+`core.runtime` lançado pelo bundle morre no init. Como pedido, este passo **não corrige
+por hipótese**: instrumenta o lançamento para capturar a causa real. Não altera
+RuntimeManager, lifecycle, portas, MemoryEngine nem Core (usa o ponto de injeção `spawn=`
+que já existe).
+
+### Por que o traceback sumia
+
+`RuntimeManager` detecta a morte via `popen.poll() != None` e emite a mensagem genérica,
+mas o `_spawn_padrao` sobe o subprocesso com `stdout=DEVNULL, stderr=DEVNULL` — então o
+**traceback do `core.runtime` é descartado**. Não dá para saber se é módulo ausente,
+extensão nativa, caminho de dados, import, cwd ou argv sem capturar essa saída.
+
+### Adicionado (só na camada do app; RuntimeManager intacto)
+
+- **`DiagnosticoSpawn`** (`app/launcher.py`): `spawn` injetável que redireciona
+  stdout+stderr de cada serviço para `data/app_logs/servico_<runtime|dashboard>.log`,
+  grava no cabeçalho o **argv** e o **cwd**, e guarda o **exit code** (via `poll()`).
+  Semântica de processo idêntica (mesmo Popen/`pid`/`poll`) — só muda o destino da saída
+  (arquivo em vez de DEVNULL). Injetado via `construir_runtime_manager(spawn=…)` e ligado
+  no `menubar.main()`.
+- **Traceback garantido no modo serviço:** `rodar_servico_se_preciso` agora envolve a
+  chamada de `core.runtime.main`/`core.dashboard.main` num `try/except` que imprime o
+  **traceback completo no stderr** (capturado pelo log) e sai com código != 0 —
+  `SystemExit` continua propagando. Assim, se o serviço falhar por import/extensão/argv, a
+  causa fica registrada.
+- **Anexado ao log do app:** `AppController._logar_falha` acrescenta o diagnóstico por
+  serviço (argv, exit code, caminho do log e o **tail** com o traceback) ao evento de
+  `falha`/`crash` em `data/app_logs`. A **UI segue mostrando só a mensagem curta**; o log
+  guarda o detalhe. Robusto: se o diagnóstico falhar, a falha ainda é registrada.
+
+### Testes
+
+- +10 testes (`TestSprint965Diagnostico`): o spawn captura exit code e traceback do
+  subprocesso real; nomeia runtime/dashboard; grava argv/cwd no log; exit code None
+  enquanto vivo; `construir_runtime_manager` injeta o spawn (frozen e não-frozen); o
+  dispatch do serviço captura exceção (traceback no stderr, rc=1) e propaga `SystemExit`;
+  o AppController anexa o diagnóstico ao log na falha, funciona sem diagnóstico e é robusto
+  a um diagnóstico que lança. Suíte: **662** verdes (era 652). Sem commit, push ou tag.
+
+### Rebuild + coleta no Mac (é isto que revela a causa)
+
+```bash
+source .venv-app/bin/activate
+rm -rf build dist
+python app/setup_app.py py2app
+dist/Jarvis.app/Contents/MacOS/Jarvis      # tente iniciar; vai falhar como antes
+# agora o traceback REAL do runtime está em:
+cat ~/Library/Application\ Support/Jarvis/app_logs/servico_runtime.log
+cat ~/Library/Application\ Support/Jarvis/app_logs/jarvis_app.log   # falha + diagnóstico anexado
+```
+
+Me envie o conteúdo de `servico_runtime.log` — com o traceback em mãos, faço o hotfix
+mínimo (import, extensão nativa, caminho de dados, cwd ou argv, conforme o que aparecer).
+
+## Sprint 9.6.4 — Hotfix: py2app não empacotava `sqlite3` / extensão nativa `_sqlite3`
+
+Status: **implementada em 2026-08-07, aguardando rebuild + homologação no Mac**. Em teste
+limpo (Mac reiniciado, sem Terminal, sem processos antigos), o `Jarvis.app` abre e o menu
+bar funciona, mas ao iniciar os serviços aparece a notificação **"Falha ao iniciar —
+Dependência obrigatória ausente: sqlite3."**. Corrige **só o empacotamento**
+(`app/setup_app.py`). Não altera RuntimeManager, lifecycle, portas, Dashboard nem lógica.
+
+### Causa-raiz (investigada no código/build)
+
+A mensagem vem de `RuntimeManager.verificar_dependencias()` → `import sqlite3` (linha 252,
+**import LAZY dentro da função**) → `iniciar()` levanta "Dependência obrigatória ausente:
+sqlite3." (linha 314). Dois motivos para o `import` falhar **dentro do bundle**:
+
+1. Como o `import sqlite3` é lazy (não está no topo de nenhum módulo da cadeia do app), o
+   modulegraph do py2app **não o vê** e não empacota o pacote. (O comentário da 9.6.1
+   assumia erroneamente que "o modulegraph já detecta sqlite3".)
+2. `sqlite3` depende da **extensão nativa C `_sqlite3`** (`sqlite3 → dbapi2 → from
+   _sqlite3 import *`), que no macOS linka contra `libsqlite3.dylib`. Só incluir o pacote
+   Python não basta — a extensão nativa precisa ser declarada para o py2app/macholib
+   copiarem o `.so` e a dylib.
+
+### Corrigido (só `app/setup_app.py`)
+
+- `PACKAGES` agora inclui **`sqlite3`** (o pacote Python: `__init__`, `dbapi2`, `dump`).
+- Novo grupo `NATIVOS_INCLUDES = ["_sqlite3"]`, adicionado aos `includes` — a extensão
+  nativa. Com `_sqlite3` no grafo, o py2app/macholib copiam o `_sqlite3.*.so` e a
+  `libsqlite3.dylib` de que ele depende para dentro do bundle.
+- Comentário corrigido (sqlite3 **não** é auto-detectado por ser import lazy + C ext).
+- `CFBundleShortVersionString` → `9.6.4`.
+
+Nada no RuntimeManager mudou: a checagem `verificar_dependencias()` (import lazy) é
+correta e passa a encontrar o `sqlite3` porque agora ele está no bundle.
+
+### Testes
+
+- +7 testes (`TestSprint964Sqlite`): `sqlite3` em `PACKAGES`; `_sqlite3` em `INCLUDES`;
+  `_sqlite3` no grupo `NATIVOS_INCLUDES`; `sqlite3` e `_sqlite3` são módulos reais neste
+  ambiente; `sqlite3` funcional (`connect(":memory:")` + `select 1`); a checagem
+  `verificar_dependencias()["sqlite3"]` (que dispara a mensagem) reporta True;
+  `setup_app` segue importável sem disparar o build. Os 6 testes do build 9.6.1 seguem
+  verdes. Suíte: **652** verdes (era 645). Sem commit, push ou tag.
+
+### Rebuild + QA no Mac
+
+```bash
+source .venv-app/bin/activate
+rm -rf build dist
+python app/setup_app.py py2app
+dist/Jarvis.app/Contents/MacOS/Jarvis
+```
+
+Esperado: sem "Dependência obrigatória ausente: sqlite3."; Runtime/Dashboard sobem;
+Status = online; Dashboard abre em 127.0.0.1:3000. Conferência opcional de que a dylib foi
+copiada: `ls dist/Jarvis.app/Contents/Frameworks | grep -i sqlite` e
+`ls dist/Jarvis.app/Contents/Resources/lib/python*/lib-dynload | grep _sqlite3`. Se surgir
+outro `ModuleNotFoundError`/dependência, informe o traceback para ajuste incremental.
+
+## Sprint 9.6.3 — Hotfix: Status do menu bar desalinhado da realidade
+
+Status: **implementada em 2026-08-07, aguardando homologação no Mac**. No Mac, com o
+Jarvis realmente no ar (Runtime/Dashboard sobem, `Abrir Dashboard` funciona, `health()`
+mostra Runtime/Dashboard/SQLite verdes e `porta_status` devolve `jarvis`), o menu
+**Status** ainda notificava `erro`. Corrige **só a reconciliação de estado para
+exibição** no app/menu bar. Não altera spawn, py2app, Runtime, Dashboard, MemoryEngine,
+Core, Approval Gate, portas nem shutdown.
+
+### Causa-raiz
+
+O `AppController.status_texto()` formatava `manager.estado` — um campo interno que pode
+ficar **stale** (ex.: `erro`/`offline` de uma tentativa anterior) mesmo depois de os
+serviços subirem. Como o menu bar não tem laço periódico (diferente do Tkinter), o
+estado interno não era reconciliado com a realidade antes de exibir o Status.
+
+### Corrigido (só `app/launcher.py`)
+
+- **`AppController.estado_efetivo(saude=None)`**: antes de exibir, consulta o health
+  real; se os **obrigatórios** (Runtime + Dashboard + SQLite) estão todos verdes,
+  devolve `online` — mesmo que `manager.estado` esteja stale/offline/erro. Caso
+  contrário, mantém `manager.estado` (erro/offline conforme o contexto). É só leitura:
+  **não muta o manager, não faz spawn**; se o `health()` falhar, cai no estado interno
+  (nunca derruba o app).
+- **`_obrigatorios_verdes(saude)`**: checa apenas `runtime`/`dashboard`/`sqlite`.
+  Opcionais (Ollama/n8n) são ignorados de propósito e **nunca** derrubam o estado geral.
+- **`status_texto()`** passou a formatar o `estado_efetivo()` (com o mesmo emoji/rótulo e
+  a URL do Dashboard quando online). `Abrir Dashboard`, `Reiniciar`, `Parar` e `Sair`
+  seguem idênticos (posse/segurança dos PIDs preservadas).
+
+### Testes
+
+- +11 testes (`TestSprint963Status`): `estado="erro"`/`"offline"` stale + obrigatórios
+  verdes → Status online; Runtime vermelho → não online; Dashboard vermelho → não online;
+  SQLite vermelho → não online; Ollama vermelho + obrigatórios verdes → online; n8n
+  vermelho + obrigatórios verdes → online; `estado_efetivo` aceita snapshot pronto (sem
+  novo HTTP); `health()` indisponível cai no estado interno; `_obrigatorios_verdes`
+  ignora opcionais; `Abrir Dashboard` continua funcionando. Suíte: **645** verdes
+  (era 634). Sem commit, push ou tag.
+
+## Sprint 9.6.2 — Hotfix: o Jarvis.app não subia Runtime/Dashboard (sys.executable no bundle)
+
+Status: **implementada em 2026-08-07, aguardando novo build + homologação no Mac**. O
+`dist/Jarvis.app` abria (ícone/menu/notificações OK), mas Runtime e Dashboard não subiam
+(conexão recusada em 127.0.0.1:3000; Status=erro). Fora do bundle, o mesmo
+RuntimeManager/Runtime/Dashboard funcionava e ficava Online. Corrige **como os serviços
+são lançados** no bundle, sem quebrar o headless. Não altera Runtime, Dashboard, Core,
+MemoryEngine, WebSearcher, Specialists, Approval Gate, contratos HTTP, portas nem a
+prova de posse dos PIDs.
+
+### Causa-raiz (confirmada no código, não só na hipótese)
+
+`RuntimeManager.__init__` faz `self.python = python or sys.executable or "python3"` e
+`_comando()` monta `[self.python, "-m", "core.runtime"]` / `[..., "-m", "core.dashboard"]`
+(linhas 155/171-172). Num app py2app, `sys.executable` é
+`.../Jarvis.app/Contents/MacOS/Jarvis` (NÃO um Python), então o spawn viraria
+`Jarvis -m core.runtime` — o binário do app não sabe rodar `-m`, e os serviços nunca
+sobem.
+
+### Corrigido
+
+- **Estratégia de lançamento INJETÁVEL no RuntimeManager:** novo parâmetro
+  `comando_servico` (callable `nome → argv`). Padrão `None` = comportamento 9.5
+  (`interpretador + -m core.<serviço>`). Só isso muda no `core/runtime_manager.py`;
+  **fora do bundle nada é diferente**.
+- **Re-execução do próprio bundle (app):** quando empacotado (`sys.frozen`), o launcher
+  injeta um builder que gera `[sys.executable, "--jarvis-service", "core.runtime",
+  "--port", 8765]` (e idem dashboard). O `app/jarvis_app.py` intercepta `--jarvis-service`
+  **antes** do menu bar e chama `core.runtime.main`/`core.dashboard.main` in-process — o
+  bundle sobe os serviços sem `python -m`, sem Terminal e sem depender do `.venv-app`.
+- **Prova de posse preservada:** o marcador no comando é o nome do módulo
+  (`core.runtime`/`core.dashboard`) — o MESMO string que o `encerrar()` procura via `ps`.
+  Logo o shutdown continua matando **só** os processos próprios (nunca externos; sem
+  `pkill`).
+- **Diretório de dados gravável no bundle:** o `.app` é read-only e pode abrir com
+  `cwd=/`, então em modo empacotado o app usa `~/Library/Application Support/Jarvis`
+  (sem caminho pessoal hardcodado — `expanduser`; overridável por `JARVIS_APP_DATA_DIR`)
+  para o SQLite (`JARVIS_DB_PATH` herdado pelo subprocesso), o `dir_estado` (PID/lock) e
+  os logs do app. Fora do bundle, segue em `data/` relativo à raiz.
+- **Diagnóstico:** se os serviços não subirem, a causa é registrada em
+  `data/app_logs` (`AppController.abrir → logger.falha/crash`) e vira uma notificação
+  "Falha ao iniciar" — não some só como Status=erro.
+
+### Testes
+
+- +13 testes (`TestSprint962Bundle`): execução normal segue com `interpretador + -m`;
+  manager não-frozen idêntico; default sem `comando_servico`; modo bundle NÃO usa o exe
+  do `.app` como `python -m`; manager empacotado gera o re-exec; Runtime/Dashboard
+  recebem porta/url corretas; dispatch do modo serviço roteia para o `main` certo; sem
+  flag → segue para o menu bar; serviço desconhecido falha claro; `iniciar()` com comando
+  de bundle registra PID e `encerrar()` mata só os próprios; prova de posse funciona com o
+  comando de bundle; base de dados sem caminho pessoal (+override por env);
+  `esta_empacotado()` reflete `sys.frozen`. Os 18 testes do RuntimeManager 9.5 seguem
+  verdes (sem regressão). Suíte: **634** verdes (era 621).
+
+### QA no Mac (obrigatória)
+
+```bash
+source .venv-app/bin/activate
+rm -rf build dist
+python app/setup_app.py py2app
+dist/Jarvis.app/Contents/MacOS/Jarvis
+```
+
+Esperado: menu "J"; Runtime e Dashboard sobem; navegador abre 127.0.0.1:3000; Status =
+online; Abrir Dashboard/Reiniciar funcionam; Parar libera 8765/3000; Sair encerra só os
+processos próprios. Se surgir outro erro, informe o traceback para ajuste incremental
+(não será escondido). Sem commit, sem push, sem tag.
+
+## Sprint 9.6.1 — Hotfix do empacotamento py2app (faltava `html.parser` no bundle)
+
+Status: **implementada em 2026-08-07, aguardando novo build + homologação no Mac**.
+O `dist/Jarvis.app` foi gerado com sucesso, mas não iniciava — rodando
+`dist/Jarvis.app/Contents/MacOS/Jarvis` o traceback real era
+`ModuleNotFoundError: No module named 'html.parser'` (cadeia
+`app.menubar → app.launcher → core.runtime_manager → core.jarvis_core →
+core.specialists → core.web_search → from html.parser import HTMLParser`). Corrige
+**somente** o empacotamento (`app/setup_app.py`) — nenhuma alteração em RuntimeManager,
+Runtime, Dashboard, MemoryEngine, WebSearcher, Specialists, JarvisCore ou lógica.
+
+### Causa-raiz
+
+O `modulegraph` do py2app não inclui os `pacote.submódulo` da stdlib cujo `__init__` do
+pacote-pai **não os reexporta** — confirmado: `hasattr(html, "parser")`,
+`hasattr(http, "server")` e `hasattr(urllib, "request")` são todos `False`. Como
+`core/web_search.py` importa `from html.parser import HTMLParser` (linha 23, **antes** do
+`urllib`), o bundle quebrava aí. `urllib.*` (mesma cadeia, logo depois) e `http.server`
+(usado por `core/runtime.py` e `core/dashboard.py`, que sobem como **subprocessos dentro
+do bundle**) têm a **mesma** estrutura e cairiam em seguida.
+
+### Corrigido (só `app/setup_app.py`)
+
+- **Includes explícitos** (o conjunto EXATO de `pacote.submódulo` da stdlib usados pelo
+  projeto — não a stdlib inteira):
+  `html`, `html.parser`, `http`, `http.server`, `urllib`, `urllib.request`,
+  `urllib.parse`, `urllib.error`. Módulos de nível superior (json, os, sqlite3, socket,
+  subprocess, threading, uuid, …) o modulegraph já detecta. `rumps` continua em
+  `includes` (puxa o PyObjC) e `packages=["core","app"]` empacota o Core e o launcher.
+- **Config importável nos testes:** as constantes `INCLUDES`, `STDLIB_INCLUDES`,
+  `PACKAGES`, `OPTIONS` viraram nível de módulo e o `setup()` roda só sob
+  `if __name__ == "__main__"` — assim o build (`python3 app/setup_app.py py2app`)
+  funciona igual e os testes conseguem importar/validar a config sem disparar o build.
+
+### Testes
+
+- +6 testes (`TestSprint961Build`): importar `setup_app` não dispara o build; `html` e
+  `html.parser` nos includes; submódulos críticos (`http.server`, `urllib.*`) presentes;
+  `core`/`app`/`rumps` presentes; cada submódulo listado é um módulo real (pega typo); a
+  correção é cirúrgica (só `html`/`http`/`urllib`). Suíte: **621** verdes (era 615).
+
+### QA no Mac (obrigatória)
+
+```bash
+source .venv-app/bin/activate
+rm -rf build dist
+python app/setup_app.py py2app
+dist/Jarvis.app/Contents/MacOS/Jarvis
+```
+
+Esperado: sem `ModuleNotFoundError: html.parser`; o app permanece rodando; ícone/menu na
+barra do macOS. Se surgir **outro** `ModuleNotFoundError`, informe o módulo faltante para
+ajuste incremental (não será escondido). Sem commit, sem push, sem tag.
+
+## Sprint 9.6 — Jarvis.app (launcher nativo de menu bar no macOS)
+
+Status: **implementada em 2026-08-07, aguardando build + homologação manual no Mac**.
+Substitui o Tkinter como interface **oficial** por um app de **menu bar** que só
+*controla* o RuntimeManager headless (Sprint 9.5). NÃO move nem duplica lógica: o app é
+apenas um launcher. **Não altera** MemoryEngine, Runtime, Dashboard, JarvisCore,
+Specialists, Persistence, Approval Gate nem o RuntimeManager (headless idêntico). O
+Tkinter permanece só como ferramenta de desenvolvimento/diagnóstico (`--ui-debug`).
+
+### Arquitetura
+
+`Jarvis.app → RuntimeManager → Runtime → Dashboard → MemoryEngine → Jarvis Core`. Nova
+camada isolada em `app/` (composição, não herança): `AppController` (`app/launcher.py`)
+delega **tudo** à API pública 9.5 (`porta_status`, `iniciar`, `encerrar`,
+`abrir_dashboard`, `health`, `estado`, `status_texto`). O menu bar real (`rumps`) fica
+em `app/menubar.py`, com import **preguiçoso** — o pacote importa sem `rumps`/`pyobjc`
+(testes rodam em qualquer lugar); o import real só ocorre ao executar no Mac.
+
+### Funcionalidades
+
+- **Duplo-clique:** se o Jarvis já está ativo, **não** sobe outro — só abre o Dashboard e
+  avisa "Jarvis já está em execução"; senão, inicia, espera o health e o Dashboard abre.
+- **Menu bar:** Abrir Dashboard · Reiniciar Jarvis · Parar Jarvis · Status · Sair.
+- **Shutdown seguro:** Sair/Parar chamam `RuntimeManager.encerrar()` — mesma **prova de
+  posse** da 9.5 (só encerra o que o manager subiu; jamais processo externo; sem `pkill`).
+- **Logs:** `data/app_logs/jarvis_app.log` (abertura, fechamento, tempo de startup,
+  falha, crash) — `app/logs.py`, sem dados sensíveis.
+- **LaunchAgent (opcional):** `app/launch_agent.py` só *cria*/*remove* o plist em
+  `~/Library/LaunchAgents/com.jarvislocal.app.plist` — **não ativa nada** sozinho.
+- **Ícone provisório trocável:** círculo azul com "J" (`app/resources/jarvis.svg`/`.png`/
+  `.icns`; `gerar_icone.py`); troca via env `JARVIS_APP_ICON` ou substituindo o arquivo.
+- **Empacotamento:** `py2app` (`app/setup_app.py`) — sem Electron; `rumps` é a menor
+  dependência para um menu bar nativo. `LSUIElement=True` (sem ícone no Dock).
+
+### Testes
+
+- +16 testes (`TestSprint96App`): app inicia Runtime; Runtime já ativo (não sobe outro,
+  abre Dashboard, mensagem); Dashboard abre; LaunchAgent instala/remove (idempotente);
+  menu executa as 5 ações (dispatch); item inválido; shutdown seguro delega ao
+  `encerrar()`; relatório de posse; logs (abertura/startup/falha, leitura de volta,
+  caminho padrão `data/app_logs/`); falha no `iniciar` vira log de falha; **app não altera
+  o RuntimeManager** (composição, não reimplementa `iniciar/encerrar/health/porta_status`,
+  API 9.5 intacta); status com Dashboard quando Online. Toda a camada é validada com um
+  RuntimeManager **fake** que só expõe a API pública — GUI não é aberta nos testes.
+- Suíte: **615** testes verdes (era 599).
+
+### Build + homologação manual (obrigatória — Mac)
+
+`rumps`/`pyobjc`/`py2app` são macOS-only; este ambiente (Linux, sem GUI) **não** compila
+o `.app` nem roda o menu bar. No Mac:
+
+```bash
+python3 -m pip install rumps py2app
+python3 app/resources/gerar_icone.py        # (opcional) regenera o ícone
+python3 app/setup_app.py py2app             # gera dist/Jarvis.app
+open dist/Jarvis.app                         # duplo-clique → Dashboard abre, Jarvis Online
+# dev, sem empacotar:  python3 -m app.jarvis_app
+```
+
+Conferir: duplo-clique abre o Dashboard sem terminal; ícone "J" no menu bar com os 5
+itens; "Reiniciar/Parar" funcionam; abrir com o Jarvis já rodando mostra "já está em
+execução"; Sair encerra só os processos próprios; eventos aparecem em
+`data/app_logs/`. Sem commit, sem push, sem tag. Não declarar homologado só com os testes.
+
+### Limitações
+
+Build e QA visual do menu bar são manuais no Mac. Ícone é provisório. O `.app`
+pressupõe o projeto disponível para o RuntimeManager subir `-m core.runtime` (o launcher
+ajusta o diretório de trabalho para a raiz); empacotamento self-contained mais robusto
+pode exigir ajuste fino do py2app conforme o ambiente do Mac.
+
+## Sprint 9.5.3 — Hotfix do layout no macOS real (só o botão renderizava)
+
+Status: **implementada em 2026-08-06, aguardando homologação manual no Mac**. Corrige
+APENAS a montagem e a visibilidade dos widgets da janela do launcher
+(`core/runtime_manager.py`, `LauncherUI`). No macOS real, a janela "Jarvis Local" abria
+mas **só o botão "Iniciar Jarvis"** aparecia (canto superior esquerdo); título interno,
+indicador Offline/Online, os cinco serviços (Runtime/Dashboard/SQLite/Ollama/n8n), a área
+de diagnóstico e o botão "Abrir Dashboard" ficavam invisíveis. Não altera criação de
+subprocessos, segurança de PID, portas, health, Runtime, Dashboard, MemoryEngine,
+contratos nem o startup/shutdown headless.
+
+### Causa-raiz
+
+A montagem antiga empilhava widgets direto no `root` e representava estado **escondendo
+componentes** (`pack_forget` no "Abrir Dashboard"), além de depender do auto-size da
+janela. No Tk clássico do macOS (Aqua) esse arranjo colapsa: sem um `main_frame` com
+`fill/expand` e sem `geometry` explícita, os irmãos empacotados no `root` não recebem
+espaço e ficam com altura ~0 (não desenham), enquanto o botão nativo — que o Aqua desenha
+por conta própria — aparece. Os testes com fake-Tk não reproduziam isso porque não
+simulavam geometria real. **Nota:** a causa exata em pixels só é observável no Mac; a
+correção elimina toda a classe de falhas de colapso/visibilidade e vem com um inspetor de
+Tk **real** (`--ui-debug`) para o operador confirmar na máquina.
+
+### Corrigido
+
+- **Estrutura macOS-safe:** `root → main_frame → [titulo, header(dot+status),
+  services(5 serviços), diagnóstico, actions(botão + Abrir Dashboard)]`. Só `pack` dentro
+  de cada container; **sem `place`, sem `Canvas`, sem frames absolutos**. `main_frame` com
+  `pack(fill="both", expand=True)` e padding; todos os sub-frames com `pack(fill="x")`.
+- **Geometria determinística:** `geometry("460x420")` + `minsize(420,380)` — não depende
+  mais do auto-size.
+- **Estado nunca esconde componentes:** o painel de serviços, o diagnóstico e os **dois**
+  botões ficam **sempre montados**. O "Abrir Dashboard" deixou de usar `pack_forget`: só
+  alterna `state` (`normal` quando Online, `disabled` caso contrário). O estado muda
+  apenas texto/cor/`state`, nunca a presença do widget.
+- **Cores explícitas com contraste** em todos os labels/botões (fg/bg definidos e
+  diferentes), independentes do tema.
+- **Inspetor de Tk real** `python3 -m core.runtime_manager --ui-debug`: abre a janela real
+  com **borda visível por frame**, imprime a árvore de widgets (classe, manager, `mapped`,
+  tamanho, posição via `winfo_*`) e a geometria no terminal, e **NÃO** inicia
+  Runtime/Dashboard. Além de `_trazer_para_frente()` (update/deiconify/lift/-topmost) para
+  garantir que a janela desenhe e venha à frente no macOS.
+
+### Testes
+
+- +11 testes estruturais (`TestSprint953UILayout`): frames principais montados; quantidade
+  mínima de widgets; cinco serviços criados; nenhum uso de `place`; geometry não exagerada
+  (460×420); painel de serviços nunca escondido; diagnóstico sempre montado; botão
+  principal sempre montado; "Abrir Dashboard" sempre montado (só muda `state`); cores com
+  contraste; `refletir()` nunca chama `pack_forget` nos componentes essenciais.
+- Testes fake existentes mantidos; 4 asserções de `botao_dash.packed` migradas para
+  `state` (o botão agora é sempre empacotado).
+- Suíte: **599** testes verdes (era 588).
+
+### Homologação manual (obrigatória — Mac)
+
+Os testes fake **não** substituem o Tk real. No Mac, rodar nesta ordem:
+
+```bash
+TK_SILENCE_DEPRECATION=1 python3 -m core.runtime_manager --ui-debug
+# conferir: título "Jarvis Local", status Offline, os cinco serviços, diagnóstico e o
+# botão "Iniciar Jarvis" TODOS visíveis; a árvore impressa mostra mapped=1 e tamanhos > 0.
+
+TK_SILENCE_DEPRECATION=1 python3 start_jarvis.py
+# conferir o ciclo completo com a janela inteira: Offline → Inicializando → Online →
+# botão "Encerrar Jarvis" + "Abrir Dashboard" habilitado → Encerrando → Offline.
+```
+
+Sem commit, sem push, sem tag. Não declarar homologado com base só nos testes unitários.
+
+## Sprint 9.5.2 — Hotfix da sincronização thread→UI (não refletia "Online")
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Corrige APENAS a
+atualização do estado visual após startup/shutdown do launcher (`core/runtime_manager.py`,
+`LauncherUI`). O startup headless já funcionava (Runtime/Dashboard subiam, o navegador
+abria), mas a janela não passava para "Online" nem trocava o botão para "Encerrar
+Jarvis". Não altera criação de subprocessos, segurança de PID, portas, Runtime,
+Dashboard, MemoryEngine, contratos nem o startup headless.
+
+### Causa-raiz
+
+O refresh periódico `_tick` chamava `refletir()`, que no estado ONLINE fazia
+`manager.health()` — **HTTP bloqueante na thread principal**. Quando essa chamada
+levantava/travava, a exceção subia pelo callback do `after` e a linha de
+**reagendamento nunca executava** (o `_tick` reagendava só DEPOIS de `refletir()`), então
+o loop de refresh **parava silenciosamente** (o Tkinter engole exceções de callbacks
+`after`). A UI congelava no estado anterior e nunca refletia "Online".
+
+### Corrigido
+
+- **Sem HTTP na thread principal:** `refletir()` não chama mais `manager.health()`; usa um
+  **snapshot em cache** (`_saude_cache`) buscado em **background**. Ao concluir
+  `iniciar()`/`encerrar()`, a thread busca o health e agenda `root.after(0, refletir)` na
+  thread principal → **transição imediata** para Online (indicador verde, Runtime/
+  Dashboard/SQLite verdes, botão "Encerrar Jarvis", "Abrir Dashboard" visível) e para
+  Offline no encerramento.
+- **`_tick` à prova de exceção:** todo o corpo em `try/finally`; **sempre reagenda** o
+  próximo ciclo enquanto a janela existir (`_vivo`), mesmo que um ciclo falhe; erros
+  aparecem na área de diagnóstico. Enquanto Online, dispara a atualização de health em
+  background (sem bloquear a UI). Ao fechar, `_vivo=False` encerra o loop.
+- **Thread safety:** widgets nunca são tocados na thread de background; toda alteração
+  visual passa por `root.after(...)` na thread principal.
+
+### Testes
+
+- +8 testes (`TestSprint952SyncUI`): INICIALIZANDO→ONLINE agenda `after(0)`, botão vira
+  "Encerrar Jarvis" e Dashboard aparece após o flush, ENCERRANDO→OFFLINE reflete,
+  `_tick` reagenda mesmo com exceção, `_tick` para após fechar, `refletir` nunca faz
+  HTTP, exceção de startup vira erro na UI, `_tick` atualiza health em background. Suíte
+  total: **588 testes verdes** (sem regressões).
+
+## Sprint 9.5.1 — Hotfix da UI do Runtime Manager (renderização no macOS)
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Corrige APENAS a camada
+visual Tkinter do Runtime Manager (`core/runtime_manager.py`, função da janela): no
+macOS a janela "Jarvis Local" abria em branco/escuro, sem widgets. O RuntimeManager
+headless, o Runtime, o Dashboard, o MemoryEngine, o Approval Gate, a persistência e a
+segurança de processos **não** foram tocados.
+
+### Causa-raiz
+
+A UI usava **widgets `ttk`** sob o tema Aqua do macOS (sem cores explícitas): o tema
+renderizava o conteúdo invisível/escuro. Além disso, o start/stop rodava **no callback
+do botão**, bloqueando o `mainloop`, e não havia forçagem do primeiro desenho nem
+trazer a janela para frente.
+
+### Corrigido
+
+- **`LauncherUI` (reescrita da janela, classe testável):** widgets **classic `tk`** com
+  **cores explícitas** (paleta clara legível — nada de preto sobre preto), **um único
+  gerenciador de layout** (`pack`) por container, tamanho mínimo (360×340) e widgets
+  visíveis já no estado **Offline**. Indicador de estado por `●` colorido + rótulo
+  (Offline/Inicializando/Online/Encerrando/Erro), botão principal contextual, botão
+  "Abrir Dashboard" só quando **Online**, área de diagnóstico e painel dos 5 serviços
+  (Runtime/Dashboard/SQLite/Ollama/n8n) com ponto colorido (🟢/🟡/🔴).
+- **Threading/UI:** `iniciar`/`encerrar` rodam em **thread** (o `mainloop` nunca
+  bloqueia); a UI é atualizada pela thread principal via `root.after`; exceções aparecem
+  na área de diagnóstico. No arranque força `update()` + traz a janela para frente
+  (`lift`/`-topmost`), corrigindo o "não desenha até tocar" do macOS.
+- **Testabilidade:** o módulo `tk` e o executor de background são **injetáveis** e a
+  lógica de UI é pura (`texto_botao`, `mostrar_dashboard`, `indicador`, `linhas_health`)
+  — os testes não abrem janela real.
+
+### Testes
+
+- +15 testes (`TestSprint951LauncherUI`, com `tk` fake): construção e layout dos widgets,
+  cores explícitas legíveis, Offline renderizado ao iniciar, botão por estado,
+  transições atualizam textos/health, erro no diagnóstico, "Abrir Dashboard" só quando
+  Online, botão desabilitado em transição, callbacks chamam o RuntimeManager,
+  fechamento encerra só os processos próprios, exceção vira erro na UI, start/stop não
+  bloqueiam o mainloop. Suíte total: **580 testes verdes** (sem regressões).
+
+## Sprint 9.5 — Runtime Manager e inicialização com um clique
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Elimina a necessidade
+de abrir dois terminais (`python3 -m core.runtime` + `python3 -m core.dashboard`): um
+Runtime Manager sobe/derruba os dois serviços como um aplicativo. 100% aditivo — não
+altera JarvisCore, MemoryEngine, StudyMemory, ConversationMemory, WebSearcher, Approval
+Gate nem o pipeline de candidatura; nenhuma dependência externa. Ainda **não** empacota
+`Jarvis.app` (preparação para a 9.6).
+
+### Adicionado
+
+- **`core/runtime_manager.py` (novo):** `RuntimeManager` orquestra os PROCESSOS.
+  Verifica dependências (sqlite3 obrigatório) e portas (8765 Runtime, 3000 Dashboard),
+  sobe `core.runtime`/`core.dashboard`, aguarda health checks, abre o navegador
+  (quando configurado) e encerra com segurança. **Segurança de processos:** registra
+  PID + comando, prova a PROPRIEDADE antes de encerrar (o PID ainda executa o módulo
+  do Jarvis, via `ps`), encerra **somente** o que ele iniciou, nunca usa `pkill`
+  genérico, nunca mata processo externo; porta ocupada por outro processo → erro
+  claro; Jarvis já rodando e reconhecido → apenas conecta (não reinicia nem mata).
+  Instância única (lock com PID). Toda dependência com efeito colateral (subprocessos,
+  HTTP, `ps`, portas, navegador, relógio) é **injetável** — os testes não abrem janela
+  nem navegador reais.
+- **Health check** individual de Runtime, Dashboard, SQLite (obrigatórios) e Ollama,
+  n8n (opcionais): verde=disponível, amarelo=opcional/offline, vermelho=obrigatório com
+  falha. O Jarvis sobe mesmo **sem** Ollama e **sem** n8n.
+- **Launcher Tkinter** (import lazy; sem dependência externa): título "Jarvis Local",
+  indicador de status (🔴 Offline / 🟡 Inicializando / 🟢 Online / 🟡 Encerrando /
+  🔴 Erro), botão principal ("Iniciar Jarvis" → "Encerrar Jarvis"; "Abrir Dashboard";
+  "Tentar novamente" em erro) e área curta de diagnóstico. Entrypoints:
+  `python3 start_jarvis.py` e `python3 -m core.runtime_manager` (com `--headless
+  start|stop|status` para scripts, sem janela).
+- **Configuração:** reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`, `OLLAMA_MODEL`,
+  `OLLAMA_TIMEOUT`, `JARVIS_RUNTIME_URL`; adiciona (opcionais) `JARVIS_DASHBOARD_URL`,
+  `JARVIS_RUNTIME_PORT`, `JARVIS_DASHBOARD_PORT`, `JARVIS_AUTO_OPEN_BROWSER`.
+- **`.gitignore`:** ignora `data/runtime_manager/`, `*.pid`, `*.lock` (PID/lock/logs
+  temporários nunca versionados).
+
+### Testes
+
+- +18 testes (`TestSprint95RuntimeManager`, com mocks/injeção): estado offline,
+  portas livres/ocupada por externo, início de Runtime/Dashboard, PID registrado e
+  estado salvo, classificação do health, timeout, falha de subprocesso, encerramento
+  seguro, não matar processo externo, segunda instância bloqueada, conectar a um Jarvis
+  já existente sem matar, Ollama e n8n opcionais, SQLite obrigatório, navegador só
+  quando configurado, compatibilidade com Runtime/Dashboard existentes. Suíte total:
+  **565 testes verdes** (sem regressões).
+
+## Sprint 9.4 — Memory Engine (unificação das memórias)
+
+Status: **implementada em 2026-08-05, aguardando homologação**. Cria uma camada
+SUPERIOR, `MemoryEngine`, como **única interface pública de memória**, coordenando o
+que já existe — nada foi reescrito. `ConversationMemory` (9.2) e `StudyMemory` (9.3)
+continuam idênticas; o engine apenas as orquestra e centraliza o acesso à Persistence.
+100% aditivo: contratos HTTP, Runtime, Dashboard, Approval Gate, pipeline de
+candidatura, SQLite, WebSearcher, ResearchSpecialist e StudySpecialist preservados.
+
+### Adicionado
+
+- **`core/memory_engine.py` (novo):** `MemoryEngine` — carrega contexto, recupera foco
+  (9.2), recupera/atualiza plano ativo (9.3), enriquece consultas e centraliza a
+  persistência (nenhum especialista acessa o SQLite direto). Métodos usados pelo
+  Runtime: `preparar(conv_id, texto)` (reconstrução conversacional + acompanhamento de
+  plano + enriquecimento de pesquisa — comportamento idêntico ao das 9.2/9.3),
+  `registrar_apos_core(...)` (persiste/reusa o plano e grava sinais no perfil) e
+  `snapshot(...)`.
+- **Memórias estruturadas persistentes (sem IA):** `UserProfileMemory` (objetivo
+  profissional, stack principal, idioma, último tema estudado, última pesquisa),
+  `ProjectMemory` (nome, status, tema, última atividade) e `PreferenceMemory` (idioma,
+  formato de resposta, markdown, nível de detalhe — só registra o que o usuário informa).
+- **Persistência (esquema v4, aditivo):** três tabelas DEDICADAS — `user_profile`,
+  `projects`, `preferences` — reaproveitando `conversations`/`messages`/`study_plans`.
+  Migração automática v3→v4 (só cria as tabelas; nada destrutivo).
+- **Runtime:** passa a falar **só com o `MemoryEngine`** (deixou de importar
+  `ConversationMemory`/`StudyMemory` diretamente); comportamento inalterado. Novo
+  endpoint **só-leitura** `GET /memory?conversation_id=` que devolve `{conversation,
+  study, profile, projects, preferences}`. Os endpoints antigos seguem idênticos.
+- **Especialistas:** parâmetro `memory` **opcional** (default `None` → funcionam sem
+  memória; injeção gradual pelo Runtime). O `ResearchSpecialist`, quando o engine está
+  presente, registra a última pesquisa (efeito colateral; não altera a resposta). O
+  `JarvisCore` continua **agnóstico à persistência**.
+- **Dashboard:** proxy de `GET /memory` (preparação para futuras Sprints); nenhuma
+  mudança de layout/UI.
+
+### Testes
+
+- +20 testes (`TestSprint94Persistence`, `TestSprint94MemoryEngine`,
+  `TestSprint94Runtime`, `TestSprint94Especialistas`): schema v4 e migração v3→v4
+  aditiva, perfil/projetos/preferências (upsert parcial, persistência após reinício),
+  interface pública do engine, orquestração idêntica (reconstrução, acompanhamento,
+  pós-Core), `GET /memory`, última pesquisa no perfil, especialistas com/sem memória,
+  Approval Gate e endpoints antigos intactos. Suíte total: **547 testes verdes** (sem
+  regressões; os dois testes de schema da 9.3 passaram a referenciar `SCHEMA_VERSION`).
+
 ## Sprint 9.3.2 — Integridade temporal da síntese Web
 
 Status: **implementada em 2026-08-05, aguardando homologação**. Corrige um bloqueador

@@ -100,6 +100,92 @@ os endpoints **só-leitura** `GET /study/plans?conversation_id=` e
 responde ancorada nas fontes. O Dashboard mostra um painel só-leitura do plano ativo
 dentro da conversa (o acompanhamento é por linguagem natural, sem botão de edição).
 
+## Memory Engine (Sprint 9.4)
+
+`core/memory_engine.py` é a **única interface pública de memória**. Não substitui nada:
+coordena `ConversationMemory` (9.2) e `StudyMemory` (9.3) — ambas inalteradas — e
+acrescenta memórias estruturadas persistentes (sem IA): `UserProfileMemory`,
+`ProjectMemory`, `PreferenceMemory`. O `MemoryEngine` centraliza o acesso à Persistence
+(nenhum especialista fala com o SQLite direto). O Runtime passou a falar **só** com o
+engine (`preparar`/`registrar_apos_core`), com comportamento idêntico ao das 9.2/9.3, e
+expõe `GET /memory?conversation_id=` (só-leitura) devolvendo `{conversation, study,
+profile, projects, preferences}`. Esquema v4 (aditivo): tabelas `user_profile`,
+`projects`, `preferences`. Os especialistas recebem o engine de forma **opcional**
+(`memory=None` por padrão); o `ResearchSpecialist` registra a última pesquisa quando o
+engine está presente. O `JarvisCore` continua agnóstico à persistência.
+
+## Runtime Manager / inicialização com um clique (Sprint 9.5)
+
+`core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,
+sem dois terminais. Início/encerramento:
+
+```bash
+python3 start_jarvis.py                 # abre a janela (Tkinter)
+python3 -m core.runtime_manager         # idem
+python3 -m core.runtime_manager --ui-debug         # abre a janela em modo diagnóstico:
+                                        # bordas visíveis por frame + árvore de widgets no
+                                        # terminal; NÃO inicia Runtime/Dashboard (9.5.3)
+python3 -m core.runtime_manager --headless start   # sem janela (scripts)
+python3 -m core.runtime_manager --headless stop
+python3 -m core.runtime_manager --headless status
+```
+
+Estados: 🔴 Offline → (clique) 🟡 Inicializando → 🟢 Online → (clique) 🟡 Encerrando →
+🔴 Offline; 🔴 Erro quando algo obrigatório falha ("Tentar novamente"). Health:
+Runtime/Dashboard/SQLite são obrigatórios; Ollama e n8n são opcionais (o Jarvis sobe
+sem eles). Segurança de processos: registra PID+comando, **prova a propriedade** antes
+de encerrar (via `ps`), encerra só o que iniciou, nunca usa `pkill` nem mata processo
+externo; porta ocupada por outro processo → erro claro; Jarvis já rodando reconhecido →
+apenas conecta. Variáveis: reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
+`OLLAMA_MODEL`, `OLLAMA_TIMEOUT`, `JARVIS_RUNTIME_URL`; adiciona (opcionais)
+`JARVIS_DASHBOARD_URL`, `JARVIS_RUNTIME_PORT`, `JARVIS_DASHBOARD_PORT`,
+`JARVIS_AUTO_OPEN_BROWSER`. Arquivos temporários (PID/lock) ficam em
+`data/runtime_manager/` (gitignored). A janela **Tkinter** deixou de ser a interface
+oficial na Sprint 9.6 — permanece só como ferramenta de desenvolvimento/diagnóstico
+(`--ui-debug`). **O RuntimeManager headless não muda.**
+
+## Jarvis.app / launcher de menu bar no macOS (Sprint 9.6)
+
+`app/` é a interface oficial: um app de **menu bar** (rumps) que só *controla* o
+RuntimeManager headless — **nenhuma lógica de orquestração é movida ou duplicada**. O
+`AppController` (`app/launcher.py`) delega tudo à API pública 9.5 (`porta_status`,
+`iniciar`, `encerrar`, `abrir_dashboard`, `health`, `status_texto`). Fluxo do
+duplo-clique: se o Jarvis já está ativo, **não** sobe outro (só abre o Dashboard e avisa
+"Jarvis já está em execução"); senão, inicia, espera o health e o Dashboard abre.
+
+- **Menu bar:** Abrir Dashboard · Reiniciar Jarvis · Parar Jarvis · Status · Sair.
+- **Shutdown seguro:** Sair/Parar chamam `RuntimeManager.encerrar()` — a mesma prova de
+  posse da 9.5 (só encerra o que o manager subiu; nunca processo externo).
+- **Logs:** `data/app_logs/jarvis_app.log` (abertura, fechamento, tempo de startup,
+  falha, crash) — `app/logs.py`.
+- **LaunchAgent (opcional):** `app/launch_agent.py` só *cria*/*remove* o plist em
+  `~/Library/LaunchAgents/com.jarvislocal.app.plist` (não ativa nada sozinho).
+- **Ícone provisório trocável:** `app/resources/jarvis.svg`/`.png`/`.icns`
+  (`app/resources/gerar_icone.py`); ou aponte a env `JARVIS_APP_ICON`.
+
+Construir e rodar (só no macOS):
+
+```bash
+python3 -m pip install rumps py2app
+python3 app/resources/gerar_icone.py     # (opcional) regenera o ícone
+python3 app/setup_app.py py2app          # gera dist/Jarvis.app
+open dist/Jarvis.app
+# dev, sem empacotar:  python3 -m app.jarvis_app   (requer rumps)
+```
+
+Se ainda não houver `.icns`, gere um a partir de um PNG 1024×1024 no Mac sem Pillow:
+
+```bash
+mkdir Jarvis.iconset && sips -z 512 512 app/resources/jarvis.png \
+  --out Jarvis.iconset/icon_512x512.png && iconutil -c icns Jarvis.iconset \
+  -o app/resources/jarvis.icns
+```
+
+**Limitação:** `rumps`/`pyobjc`/`py2app` são macOS-only — o `.app` é
+construído/rodado **no Mac**. Os testes cobrem a *camada* do app (lógica, menu,
+LaunchAgent, logs) com um RuntimeManager fake; o build e o QA visual do menu bar são
+**manuais no macOS**. O Core continua stdlib-only (a dependência vive só em `app/`).
+
 ## Rodar os testes
 
 Da raiz do repositório (`Jarvis/`):

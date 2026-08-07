@@ -1041,6 +1041,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif caminho == "/study/plans" or caminho.startswith("/study/plans/"):
             code, dados = self._proxy_get(self.path)  # planos de estudo (9.3): query preservada
             self._responder(code, dados)
+        elif caminho == "/memory":
+            code, dados = self._proxy_get(self.path)  # visão agregada (9.4): query preservada
+            self._responder(code, dados)
         else:
             self._responder(404, {"erro": "nao_encontrado"})
 

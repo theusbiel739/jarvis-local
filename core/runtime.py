@@ -27,19 +27,12 @@ from threading import Lock
 from time import perf_counter
 
 from .contract import novo_id, Solicitacao
-from .conversation_memory import ConversationMemory, ConversationInterpreter, eh_continuacao
-from .study_memory import (
-    StudyMemory, detectar_acao_estudo, enriquecer_consulta, _render_progresso,
-)
-from .candidate_facts import _sem_acento
+# Sprint 9.4 — o Runtime fala SÓ com o MemoryEngine (única interface de memória).
+# ConversationMemory e StudyMemory continuam existindo, mas agora são coordenadas
+# internamente pelo MemoryEngine — o Runtime não as conhece diretamente.
+from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .persistence import PersistenceStore, PersistenceError
-
-# Sprint 9.3 — gatilhos de PESQUISA (substring, texto normalizado): quando há um
-# plano de estudo ativo, a consulta é enriquecida com o tema para combinar o
-# contexto da conversa com a pesquisa web. Conservador: só afeta turnos de pesquisa.
-_GATILHOS_PESQUISA = ("pesquis", "novidade", "o que ha de novo", "estado da arte",
-                      "fontes sobre", "referencias sobre")
 
 RUNTIME_VERSION = "6.1"
 SERVICE_NAME = "jarvis-local"
@@ -226,24 +219,6 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
     return None
 
 
-def _anexar_plano_estudo(study_mem, inter, origem) -> None:
-    """Sprint 9.3 — quando o Core gera um `plano_estudos`, persiste-o (novo) ou
-    reusa o ativo de mesmo tema, e ANEXA (aditivo) o estado durável à resposta:
-    plan_id, etapas com a flag `concluida` e o progresso. Não remove nada."""
-    res = inter.resposta.resultado or {}
-    if res.get("tipo") != "plano_estudos" or inter.resposta.status not in ("sucesso", "parcial"):
-        return
-    plano = study_mem.registrar_plano(res, origem)
-    if not plano:
-        return
-    res["plan_id"] = plano.get("plan_id")
-    res["plano_status"] = plano.get("status")
-    res["etapas"] = plano.get("etapas", res.get("plano"))
-    res["total_etapas"] = plano.get("total_etapas")
-    res["etapas_concluidas"] = plano.get("etapas_concluidas")
-    res["progresso"] = _render_progresso(plano)
-
-
 def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
@@ -279,63 +254,23 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             ev_antes = len(hist) if hist is not None else 0
             conv_id = campos.get("conversation_id")
 
-            # Sprint 9.2 — MEMÓRIA CONVERSACIONAL INTELIGENTE: histórico persistido →
-            # ConversationMemory → ConversationInterpreter → JarvisCore. Quando a
-            # mensagem pertence a uma conversa e NÃO há aprovação pendente (aí o texto
-            # é sim/não), o interpreter reconstrói referências implícitas ("continue",
-            # "explique melhor", "quais assuntos...?") numa solicitação EXPLÍCITA,
-            # determinística, usando o foco da conversa. Pedido novo passa inalterado.
-            # A mensagem ORIGINAL é a persistida; só o Core recebe o texto reconstruído.
+            # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
+            # interface. O engine encapsula, sem mudar o comportamento, a memória
+            # conversacional inteligente (9.2) e a memória de estudo (9.3): reconstrói
+            # referências implícitas, resolve turnos de acompanhamento de plano SEM
+            # passar pelo Core, enriquece a pesquisa com o tema e ancora continuações.
+            # Quando há aprovação pendente, o texto é sim/não → memória não interfere.
+            engine = MemoryEngine(store) if store is not None else None
+            usou_engine = engine is not None and bool(conv_id) and not tem_pendencia
             texto_para_core = campos["texto"]
-            if conv_id and store is not None and not tem_pendencia:
-                try:
-                    conv = store.buscar_conversa(conv_id)
-                    if conv and conv.get("mensagens"):
-                        memoria = ConversationMemory(conv["mensagens"], limite=_limite_contexto())
-                        explicito, _recon = ConversationInterpreter().interpretar(
-                            campos["texto"], memoria)
-                        texto_para_core = explicito
-                except PersistenceError:
-                    pass
-
-            # Sprint 9.3 — MEMÓRIA DE ESTUDO. Turnos de ACOMPANHAMENTO de um plano
-            # ativo ("concluí a etapa 2", "meu progresso", "arquivar o plano") são
-            # resolvidos de forma determinística SEM passar pelo Core. Os demais
-            # turnos seguem para o Core; se ele gerar um plano de estudos, ele é
-            # persistido (novo) ou reusado (mesmo tema), com o progresso anexado.
             inter = None
-            study_mem = None
-            if conv_id and store is not None and not tem_pendencia:
-                try:
-                    study_mem = StudyMemory(store, conv_id)
-                    plano_ativo = study_mem.plano_ativo()
-                except PersistenceError:
-                    study_mem, plano_ativo = None, None
-                if plano_ativo:
-                    acao = detectar_acao_estudo(campos["texto"])
-                    norm = _sem_acento(campos["texto"])
-                    if acao.get("acao"):
-                        try:
-                            inter = study_mem.responder(acao, campos["texto"])
-                        except PersistenceError:
-                            inter = None
-                    elif any(g in norm for g in _GATILHOS_PESQUISA):
-                        # PESQUISA num contexto de estudo: combina a consulta com o
-                        # tema do plano (a partir do texto original, para não herdar
-                        # a reconstrução poluída por turnos de acompanhamento).
-                        texto_para_core = enriquecer_consulta(campos["texto"], plano_ativo)
-                    elif eh_continuacao(campos["texto"]):
-                        # Continuação de estudo: ancora no tema do plano ativo (foco
-                        # estável). Mantém o roteamento; só melhora o foco.
-                        texto_para_core = study_mem.texto_continuacao(campos["texto"])
+            if usou_engine:
+                inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
 
             if inter is None:
                 inter = core.processar(texto_para_core)
-                if study_mem is not None:
-                    try:
-                        _anexar_plano_estudo(study_mem, inter, origem)
-                    except PersistenceError:
-                        pass
+                if usou_engine:
+                    engine.registrar_apos_core(conv_id, inter, origem)
             if store is not None:
                 novos = hist.eventos[ev_antes:] if hist is not None else []
                 aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
@@ -485,6 +420,11 @@ class _Handler(BaseHTTPRequestHandler):
                     self._responder(200, plano)
                 else:
                     self._responder(404, {"status": "erro", "erro": "plano_nao_encontrado"})
+            # Sprint 9.4 — visão AGREGADA das memórias (SÓ LEITURA). Preparação para
+            # futuras Sprints; os endpoints antigos continuam funcionando iguais.
+            elif caminho == "/memory" and store is not None:
+                cid = _query_param(self.path, "conversation_id")
+                self._responder(200, MemoryEngine(store).snapshot(cid))
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -555,8 +495,25 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
+    # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
+    # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
+    # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros
+    # (ex.: registrar a última pesquisa). O JarvisCore continua agnóstico à persistência.
+    _injetar_memory_engine(servidor.jarvis_core, servidor.jarvis_store)
     restaurar_aprovacao_pendente(servidor.jarvis_core, servidor.jarvis_store)
     return servidor
+
+
+def _injetar_memory_engine(core, store) -> None:
+    """Liga um MemoryEngine (opcional) aos especialistas que o aceitam. Best-effort e
+    totalmente aditivo: especialistas sem o atributo `memory` são ignorados."""
+    if store is None:
+        return
+    engine = MemoryEngine(store)
+    especialistas = getattr(core, "especialistas", None) or {}
+    for esp in especialistas.values():
+        if hasattr(esp, "memory"):
+            esp.memory = engine
 
 
 def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO, db_path: str = None) -> int:

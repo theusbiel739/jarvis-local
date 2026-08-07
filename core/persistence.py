@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 3   # v3: study_plans (Sprint 9.3, aditivo); v2: conversations + messages (9.1)
+SCHEMA_VERSION = 4   # v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -117,8 +117,37 @@ _SCHEMA = (
         FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
     )""",
     "CREATE INDEX IF NOT EXISTS ix_study_plans_conv ON study_plans(conversation_id, status)",
+    # Sprint 9.4 — Memory Engine. Três tabelas DEDICADAS (aditivas), coordenadas pelo
+    # MemoryEngine; nenhuma tabela existente é alterada.
+    # Perfil do usuário local (linha única id='local').
+    """CREATE TABLE IF NOT EXISTS user_profile (
+        id                     TEXT PRIMARY KEY,
+        objetivo_profissional  TEXT,
+        stack_principal        TEXT,
+        idioma                 TEXT,
+        ultimo_tema            TEXT,
+        ultima_pesquisa        TEXT,
+        atualizado_em          TEXT
+    )""",
+    # Projetos acompanhados (Jarvis Local, TechBridge, AUTÓS, ...).
+    """CREATE TABLE IF NOT EXISTS projects (
+        nome              TEXT PRIMARY KEY,
+        status            TEXT,
+        tema              TEXT,
+        ultima_atividade  TEXT,
+        atualizado_em     TEXT
+    )""",
+    # Preferências explícitas (idioma, formato_resposta, markdown, nivel_detalhe, ...).
+    """CREATE TABLE IF NOT EXISTS preferences (
+        chave          TEXT PRIMARY KEY,
+        valor          TEXT,
+        atualizado_em  TEXT
+    )""",
 )
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
+_PROFILE_ID = "local"   # perfil único do usuário local
+_PROFILE_CAMPOS = ("objetivo_profissional", "stack_principal", "idioma",
+                   "ultimo_tema", "ultima_pesquisa")
 _COLS_MESSAGES = ("id", "conversation_id", "role", "texto", "request_id", "status", "criado_em")
 
 
@@ -497,6 +526,85 @@ class PersistenceStore:
             "UPDATE study_plans SET status = ?, atualizado_em = ? WHERE plan_id = ?",
             (status, agora, plan_id)))
         return self.buscar_plano(plan_id)
+
+    # -- Memory Engine (Sprint 9.4): perfil / projetos / preferências -----
+    def perfil_obter(self) -> dict:
+        """Perfil do usuário local (sempre um dict; campos ausentes vêm como None)."""
+        row = self._consultar_um("SELECT * FROM user_profile WHERE id = ?", (_PROFILE_ID,))
+        base = {c: None for c in _PROFILE_CAMPOS}
+        if row:
+            d = dict(row)
+            base.update({c: d.get(c) for c in _PROFILE_CAMPOS})
+            base["atualizado_em"] = d.get("atualizado_em")
+        return base
+
+    def perfil_definir(self, **campos) -> dict:
+        """Atualiza SOMENTE os campos informados do perfil (upsert). Ignora chaves
+        desconhecidas. Grava apenas quando o usuário/‌sistema realmente informa algo."""
+        validos = {k: v for k, v in campos.items() if k in _PROFILE_CAMPOS and v is not None}
+        if not validos:
+            return self.perfil_obter()
+        agora = _agora()
+
+        def _op(conn):
+            conn.execute("INSERT INTO user_profile(id, atualizado_em) VALUES(?, ?) "
+                         "ON CONFLICT(id) DO NOTHING", (_PROFILE_ID, agora))
+            sets = ", ".join(f"{k} = ?" for k in validos) + ", atualizado_em = ?"
+            conn.execute(f"UPDATE user_profile SET {sets} WHERE id = ?",
+                         (*validos.values(), agora, _PROFILE_ID))
+        self._transacao(_op)
+        return self.perfil_obter()
+
+    def projeto_upsert(self, nome, status=None, tema=None, ultima_atividade=None) -> dict:
+        """Cria/atualiza um projeto (só os campos informados). Idempotente por nome."""
+        if not (nome or "").strip():
+            return None
+        nome = nome.strip()
+        agora = _agora()
+
+        def _op(conn):
+            conn.execute("INSERT INTO projects(nome, atualizado_em) VALUES(?, ?) "
+                         "ON CONFLICT(nome) DO NOTHING", (nome, agora))
+            campos = {"status": status, "tema": tema, "ultima_atividade": ultima_atividade}
+            validos = {k: v for k, v in campos.items() if v is not None}
+            if validos:
+                sets = ", ".join(f"{k} = ?" for k in validos) + ", atualizado_em = ?"
+                conn.execute(f"UPDATE projects SET {sets} WHERE nome = ?",
+                             (*validos.values(), agora, nome))
+        self._transacao(_op)
+        return self.projeto_obter(nome)
+
+    def projeto_obter(self, nome) -> dict:
+        row = self._consultar_um("SELECT * FROM projects WHERE nome = ?", ((nome or "").strip(),))
+        return dict(row) if row else None
+
+    def projetos_listar(self, limite: int = 100) -> list:
+        rows = self._consultar(
+            "SELECT * FROM projects ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
+            (int(limite),))
+        return [dict(r) for r in rows]
+
+    def preferencia_definir(self, chave, valor) -> dict:
+        """Registra uma preferência explícita. Só grava quando o usuário informa."""
+        if not (chave or "").strip():
+            return None
+        chave = chave.strip()
+        agora = _agora()
+        self._transacao(lambda c: c.execute(
+            "INSERT INTO preferences(chave, valor, atualizado_em) VALUES(?, ?, ?) "
+            "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, "
+            "atualizado_em = excluded.atualizado_em",
+            (chave, valor, agora)))
+        return {"chave": chave, "valor": valor}
+
+    def preferencia_obter(self, chave, padrao=None):
+        row = self._consultar_um("SELECT valor FROM preferences WHERE chave = ?",
+                                 ((chave or "").strip(),))
+        return row["valor"] if row else padrao
+
+    def preferencias_listar(self) -> dict:
+        rows = self._consultar("SELECT chave, valor FROM preferences ORDER BY chave", ())
+        return {r["chave"]: r["valor"] for r in rows}
 
     # -- helpers de acesso ------------------------------------------------
     def _transacao(self, op):

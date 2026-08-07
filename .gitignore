@@ -82,3 +82,9 @@ tmp-output/
 Thumbs.db
 Desktop.ini
 *.orig
+
+# Runtime Manager (Sprint 9.5) — PID/lock/logs temporários; nunca versionar
+data/runtime_manager/
+*.pid
+*.lock
+.venv-app/

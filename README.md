@@ -144,7 +144,8 @@ Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
 - `GET /executions/{request_id}` — execução completa (solicitação + resposta);
 - `GET /history` — eventos operacionais persistidos;
 - `GET /study/plans?conversation_id=` — planos de estudo de uma conversa (Sprint 9.3, só-leitura);
-- `GET /study/plans/{plan_id}` — um plano de estudo completo (só-leitura).
+- `GET /study/plans/{plan_id}` — um plano de estudo completo (só-leitura);
+- `GET /memory?conversation_id=` — visão agregada das memórias (Sprint 9.4, só-leitura): `{conversation, study, profile, projects, preferences}`.
 
 Testar a persistência com reinício:
 
@@ -165,7 +166,53 @@ Se houver mais de uma aprovação pendente, o runtime restaura de forma determin
 
 Interface web mínima para conversar com o Jarvis sem terminal/curl/JSON. É uma tela única (HTML/CSS/JS puro, tema escuro) servida por um pequeno servidor local que faz *proxy* das chamadas do navegador para o Runtime — assim o navegador usa uma única origem (sem CORS) e a interface consome **exclusivamente** o Runtime via `POST /process`. Não altera o Runtime nem o Core.
 
-Suba os dois serviços (o Runtime precisa estar rodando):
+**Abrir com um duplo-clique — Jarvis.app (Sprint 9.6, macOS).** A experiência oficial é
+o **Jarvis.app**: um app de **menu bar** que só *controla* o RuntimeManager headless
+(Sprint 9.5) — não reimplementa nada. Duplo-clique → sobe Runtime + Dashboard → health
+OK → o Dashboard abre no navegador. Sem terminal, sem comandos, sem Tkinter.
+
+Construir o `.app` uma vez (no macOS):
+
+```bash
+python3 -m pip install rumps py2app          # dependências só do app (macOS)
+python3 app/resources/gerar_icone.py         # (opcional) regenera o ícone provisório
+python3 app/setup_app.py py2app              # gera dist/Jarvis.app
+open dist/Jarvis.app
+```
+
+O menu bar (ícone "J") tem: **Abrir Dashboard**, **Reiniciar Jarvis**, **Parar Jarvis**,
+**Status**, **Sair**. Se o Jarvis já estiver rodando ao abrir, ele **não sobe outro** —
+só abre o Dashboard e avisa "Jarvis já está em execução". Ao **Sair/Parar**, encerra
+**somente** os processos que o próprio manager iniciou (prova de posse da Sprint 9.5 —
+nunca mata processo externo). Eventos (abertura, fechamento, tempo de startup, falhas,
+crash) ficam em `data/app_logs/`. Início automático no login é **opcional** via
+LaunchAgent (o app só oferece *instalar*/*remover* o `~/Library/LaunchAgents/
+com.jarvislocal.app.plist`; nada é ativado sozinho). O ícone é um placeholder trocável
+(`app/resources/`; ou aponte `JARVIS_APP_ICON`).
+
+Modo desenvolvimento / scripts (o **RuntimeManager headless permanece idêntico**):
+
+```bash
+python3 -m core.runtime_manager --headless start|stop|status   # sem janela
+python3 -m app.jarvis_app                                       # menu bar em dev (requer rumps)
+python3 start_jarvis.py                                         # janela Tkinter — só p/ desenvolvimento
+```
+
+> A janela **Tkinter** (Sprint 9.5.x) deixou de ser a interface oficial; permanece apenas
+> como ferramenta de desenvolvimento/diagnóstico (`--ui-debug`). Ao ficar **Online**, o
+> Dashboard abre automaticamente (desligue com `JARVIS_AUTO_OPEN_BROWSER=0`). O manager
+> avisa se a porta 8765/3000 já estiver ocupada por outro processo. Variáveis opcionais:
+> `JARVIS_RUNTIME_PORT`, `JARVIS_DASHBOARD_PORT`, `JARVIS_DASHBOARD_URL`,
+> `JARVIS_AUTO_OPEN_BROWSER` (reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
+> `OLLAMA_*`, `JARVIS_RUNTIME_URL`).
+
+**Limitações (9.6):** o `.app` só é **construído/rodado no macOS** (rumps/pyobjc/py2app
+não existem em Linux) — por isso os testes cobrem a *camada* do app (lógica, menu,
+LaunchAgent, logs) com um RuntimeManager fake, e o build + QA visual do menu bar são
+**manuais no Mac**. O ícone é provisório. O app pressupõe o projeto disponível para o
+RuntimeManager subir `-m core.runtime` (o launcher ajusta o diretório de trabalho).
+
+Alternativa manual (dois serviços; o Runtime precisa estar rodando):
 
 ```bash
 python3 -m core.runtime &                                   # Runtime em 127.0.0.1:8765
@@ -209,6 +256,7 @@ A suíte cobre contratos, roteamento, aprovação humana, memória, leitura de d
 ```text
 Jarvis/
 ├── core/                 # Core, CLI, integrações locais e testes automatizados
+├── app/                  # Jarvis.app (Sprint 9.6): launcher de menu bar do RuntimeManager
 ├── 00_CONTEXT/           # Missão, princípios, arquitetura, decisões e roadmap
 ├── 01_DOCUMENTATION/     # Contratos e documentação transversal
 ├── 02_MKB/               # Limites da integração com a base pessoal

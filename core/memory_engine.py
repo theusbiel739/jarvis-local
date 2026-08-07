@@ -1,0 +1,246 @@
+"""Memory Engine (Sprint 9.4) — unificação das memórias.
+
+Camada SUPERIOR e ÚNICA interface pública de memória. NÃO substitui nem reescreve
+nada: coordena o que já existe. Toda a inteligência das sprints anteriores continua
+idêntica — o MemoryEngine apenas orquestra.
+
+    Runtime → MemoryEngine → JarvisCore
+
+Internamente:
+    MemoryEngine
+    ├── ConversationMemory      (9.2 — foco/reconstrução de referências)   [inalterado]
+    ├── ConversationInterpreter (9.2 — referência implícita → explícita)    [inalterado]
+    ├── StudyMemory             (9.3 — plano, progresso, continuação)       [inalterado]
+    ├── UserProfileMemory       (9.4 — perfil estruturado persistente)
+    ├── ProjectMemory           (9.4 — projetos acompanhados)
+    └── PreferenceMemory        (9.4 — preferências explícitas)
+
+Responsabilidades: carregar contexto, recuperar foco, recuperar/atualizar plano
+ativo, atualizar perfil, recuperar preferências, enriquecer consultas e
+CENTRALIZAR o acesso à Persistence — nenhum especialista fala com o SQLite direto.
+
+Somente biblioteca padrão. Determinístico, sem IA.
+"""
+from __future__ import annotations
+
+import os
+
+from .conversation_memory import (
+    ConversationMemory, ConversationInterpreter, eh_continuacao,
+)
+from .study_memory import (
+    StudyMemory, detectar_acao_estudo, enriquecer_consulta,
+    _render_progresso, _plano_publico,
+)
+from .candidate_facts import _sem_acento
+from .persistence import PersistenceError
+
+# Gatilhos de PESQUISA (substring, texto normalizado) — herdado do runtime 9.3.
+_GATILHOS_PESQUISA = ("pesquis", "novidade", "o que ha de novo", "estado da arte",
+                      "fontes sobre", "referencias sobre")
+
+
+def _limite_contexto() -> int:
+    """Nº máximo de mensagens de contexto (env JARVIS_CONTEXT_MESSAGES, padrão 10)."""
+    try:
+        n = int(os.environ.get("JARVIS_CONTEXT_MESSAGES", "10"))
+        return n if n > 0 else 10
+    except (TypeError, ValueError):
+        return 10
+
+
+def _anexar_plano_estudo(study_mem, inter, origem) -> None:
+    """Quando o Core gera um `plano_estudos`, persiste-o (novo) ou reusa o ativo de
+    mesmo tema, e ANEXA (aditivo) o estado durável à resposta. Herdado da 9.3, sem
+    mudança de comportamento."""
+    res = inter.resposta.resultado or {}
+    if res.get("tipo") != "plano_estudos" or inter.resposta.status not in ("sucesso", "parcial"):
+        return
+    plano = study_mem.registrar_plano(res, origem)
+    if not plano:
+        return
+    res["plan_id"] = plano.get("plan_id")
+    res["plano_status"] = plano.get("status")
+    res["etapas"] = plano.get("etapas", res.get("plano"))
+    res["total_etapas"] = plano.get("total_etapas")
+    res["etapas_concluidas"] = plano.get("etapas_concluidas")
+    res["progresso"] = _render_progresso(plano)
+
+
+# ---------------------------------------------------------------------------
+# Memórias estruturadas (9.4) — envelopam a Persistence com acessores tipados.
+# ---------------------------------------------------------------------------
+class UserProfileMemory:
+    """Perfil persistente do usuário local (sem IA, só dados estruturados)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    def obter(self) -> dict:
+        return self.store.perfil_obter()
+
+    def definir(self, **campos) -> dict:
+        return self.store.perfil_definir(**campos)
+
+    def registrar_tema(self, tema: str) -> None:
+        if tema and tema.strip():
+            self.store.perfil_definir(ultimo_tema=tema.strip())
+
+    def registrar_pesquisa(self, consulta: str) -> None:
+        if consulta and consulta.strip():
+            self.store.perfil_definir(ultima_pesquisa=consulta.strip())
+
+
+class ProjectMemory:
+    """Memória simples de projetos acompanhados (sem IA)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    def listar(self) -> list:
+        return self.store.projetos_listar()
+
+    def obter(self, nome: str) -> dict:
+        return self.store.projeto_obter(nome)
+
+    def upsert(self, nome: str, **campos) -> dict:
+        return self.store.projeto_upsert(nome, **campos)
+
+
+class PreferenceMemory:
+    """Preferências explícitas do usuário. Só registra o que o usuário informa —
+    nunca inventa preferências."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    def listar(self) -> dict:
+        return self.store.preferencias_listar()
+
+    def obter(self, chave: str, padrao=None):
+        return self.store.preferencia_obter(chave, padrao)
+
+    def definir(self, chave: str, valor) -> dict:
+        return self.store.preferencia_definir(chave, valor)
+
+
+# ---------------------------------------------------------------------------
+# MemoryEngine — orquestrador (única interface pública de memória).
+# ---------------------------------------------------------------------------
+class MemoryEngine:
+    """Coordena todas as memórias. O Runtime fala SÓ com esta classe; os
+    especialistas recebem-na de forma OPCIONAL (nenhum depende dela para funcionar)."""
+
+    def __init__(self, store, limite: int = None) -> None:
+        self.store = store
+        self._limite = limite or _limite_contexto()
+        self.profile = UserProfileMemory(store)
+        self.projects = ProjectMemory(store)
+        self.preferences = PreferenceMemory(store)
+
+    # -- memória conversacional (9.2) ------------------------------------
+    def conversation_memory(self, conversation_id: str):
+        """Reconstrói a ConversationMemory a partir do histórico persistido (ou None)."""
+        conv = self.store.buscar_conversa(conversation_id)
+        if conv and conv.get("mensagens"):
+            return ConversationMemory(conv["mensagens"], limite=self._limite)
+        return None
+
+    def foco(self, conversation_id: str):
+        memoria = self.conversation_memory(conversation_id)
+        return memoria.foco() if memoria else None
+
+    # -- memória de estudo (9.3) -----------------------------------------
+    def study_memory(self, conversation_id: str) -> StudyMemory:
+        return StudyMemory(self.store, conversation_id)
+
+    def plano_ativo(self, conversation_id: str):
+        return StudyMemory(self.store, conversation_id).plano_ativo()
+
+    # -- orquestração do turno (mesma lógica do runtime 9.2 + 9.3) -------
+    def preparar(self, conversation_id: str, texto: str):
+        """Devolve (inter_ou_None, texto_para_core). Replica EXATAMENTE o fluxo atual:
+        reconstrução conversacional (9.2) + memória de estudo (9.3: turno de
+        acompanhamento resolvido direto; pesquisa enriquecida com o tema; continuação
+        ancorada no tema). Best-effort — falha de persistência não derruba o turno."""
+        texto_para_core = texto
+        # 9.2 — referência implícita → solicitação explícita.
+        try:
+            memoria = self.conversation_memory(conversation_id)
+            if memoria:
+                explicito, _recon = ConversationInterpreter().interpretar(texto, memoria)
+                texto_para_core = explicito
+        except PersistenceError:
+            pass
+
+        # 9.3 — memória de estudo.
+        inter = None
+        try:
+            sm = StudyMemory(self.store, conversation_id)
+            plano_ativo = sm.plano_ativo()
+        except PersistenceError:
+            sm, plano_ativo = None, None
+        if plano_ativo:
+            acao = detectar_acao_estudo(texto)
+            norm = _sem_acento(texto)
+            if acao.get("acao"):
+                try:
+                    inter = sm.responder(acao, texto)
+                except PersistenceError:
+                    inter = None
+            elif any(g in norm for g in _GATILHOS_PESQUISA):
+                texto_para_core = enriquecer_consulta(texto, plano_ativo)
+            elif eh_continuacao(texto):
+                texto_para_core = sm.texto_continuacao(texto)
+        return inter, texto_para_core
+
+    def registrar_apos_core(self, conversation_id: str, inter, origem: str) -> None:
+        """Pós-Core: persiste/reusa o plano gerado (anexando o progresso à resposta) e
+        grava sinais seguros no perfil (último tema estudado, última pesquisa). Só
+        atualiza quando há um sinal concreto — nunca inventa. Best-effort."""
+        try:
+            sm = StudyMemory(self.store, conversation_id)
+            _anexar_plano_estudo(sm, inter, origem)
+        except PersistenceError:
+            pass
+        res = (getattr(inter, "resposta", None) and inter.resposta.resultado) or {}
+        try:
+            if res.get("tipo") == "plano_estudos" and res.get("tema"):
+                self.profile.registrar_tema(res.get("tema"))
+            elif res.get("tipo") == "pesquisa_web" and res.get("consulta"):
+                self.profile.registrar_pesquisa(res.get("consulta"))
+        except PersistenceError:
+            pass
+
+    # -- pesquisa: registrar a última consulta (usado pelo ResearchSpecialist) --
+    def registrar_pesquisa(self, consulta: str) -> None:
+        try:
+            self.profile.registrar_pesquisa(consulta)
+        except PersistenceError:
+            pass
+
+    # -- visão agregada (GET /memory) ------------------------------------
+    def snapshot(self, conversation_id: str = None) -> dict:
+        """Agrega as 5 memórias num único retorno (preparação para futuras Sprints)."""
+        conversation, study = {}, {}
+        if conversation_id:
+            try:
+                foco = self.foco(conversation_id)
+                if foco and foco.assunto:
+                    conversation = {"assunto": foco.assunto, "ancora": foco.ancora,
+                                    "refinamentos": list(foco.refinamentos)}
+            except PersistenceError:
+                pass
+            try:
+                plano = StudyMemory(self.store, conversation_id).plano_ativo()
+                if plano:
+                    study = _plano_publico(plano)
+            except PersistenceError:
+                pass
+        return {
+            "conversation": conversation,
+            "study": study,
+            "profile": self.profile.obter(),
+            "projects": self.projects.listar(),
+            "preferences": self.preferences.listar(),
+        }
