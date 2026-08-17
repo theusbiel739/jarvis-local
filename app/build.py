@@ -49,6 +49,9 @@ CLASSES_TESTE = (
     "TestSprint1ImportRoots", "TestSprint1SmokeIsolamento", "TestSprint1Preflight",
     "TestSprint2Instalador", "TestSprint2Smoke", "TestSprint2Reinstalacao",
     "TestSprint2Diagnostico", "TestSprint2Pipeline",
+    "TestSprint3Secrets", "TestSprint3Audit", "TestSprint3Policy",
+    "TestSprint3Health", "TestSprint3CoreIntegracao",
+    "TestSprint3PainelSaude", "TestSprint3AuditoriaFluxo",
 )
 
 

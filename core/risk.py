@@ -68,15 +68,16 @@ _MEDIO_RISCO = {
 
 class KeywordRiskAssessor:
     def avaliar(self, texto: str, modulo: Optional[str] = None) -> RiskResult:
+        # Fonte única da regra de aprovação: core/policy.exige_aprovacao (Sprint 3). Antes o
+        # MÉDIO não bloqueava; agora médio E alto exigem aprovação (critério de aceite 2).
+        from .policy import exige_aprovacao
         norm = _normalizar(texto)
 
         motivos = [m for termo, m in _ALTO_RISCO.items() if termo in norm]
         if motivos:
-            return RiskResult("alto", True, sorted(set(motivos)))
-
-        motivos = [m for termo, m in _MEDIO_RISCO.items() if termo in norm]
-        if motivos:
-            # Médio risco: por padrão não bloqueia, mas o Core sinaliza para revisão.
-            return RiskResult("medio", False, sorted(set(motivos)))
-
-        return RiskResult("baixo", False, [])
+            nivel = "alto"
+        elif [m for termo, m in _MEDIO_RISCO.items() if termo in norm]:
+            nivel, motivos = "medio", [m for termo, m in _MEDIO_RISCO.items() if termo in norm]
+        else:
+            nivel, motivos = "baixo", []
+        return RiskResult(nivel, exige_aprovacao(nivel), sorted(set(motivos)))

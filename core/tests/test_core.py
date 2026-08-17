@@ -7200,8 +7200,10 @@ class TestSprint962Bundle(unittest.TestCase):
 class _RmSaudeFake:
     """Manager fake com estado interno (possivelmente stale) e health por serviço."""
     def __init__(self, estado="erro", runtime="verde", dashboard="verde",
-                 sqlite="verde", ollama="amarelo", n8n="amarelo", boom=False):
+                 sqlite="verde", ollama="amarelo", n8n="amarelo", boom=False,
+                 ultimo_erro=""):
         self.estado = estado
+        self.ultimo_erro = ultimo_erro          # aditivo (Sprint 3): usado por saude_resumida
         self._s = {"runtime": runtime, "dashboard": dashboard, "sqlite": sqlite,
                    "ollama": ollama, "n8n": n8n}
         self._boom = boom
@@ -8728,3 +8730,298 @@ class TestSprint2Pipeline(unittest.TestCase):
             I.instalar = orig
         self.assertEqual(rc, 1)
         self.assertIn("ERRO", buf.getvalue())
+
+
+# ===========================================================================
+# Sprint 3 — Observabilidade, segurança e permissões (fundação). Auditoria transversal
+# (AuditEvent/AuditTrail, correlation_id=Solicitacao.id), política capability×risco×aprovação
+# (médio/alto exigem aprovação; fail-closed), SecretProvider local-first, health mínimo
+# composto sobre RuntimeManager.health(). Preserva Approval Gate/contratos/RuntimeManager.
+# ---------------------------------------------------------------------------
+class TestSprint3Secrets(unittest.TestCase):
+    def test_get_e_exists(self):
+        from core.secrets import SecretProvider
+        sp = SecretProvider(fonte={"JARVIS_SECRET_N8N_TOKEN": "abc"})
+        self.assertTrue(sp.exists("n8n_token"))
+        self.assertEqual(sp.get("n8n_token"), "abc")
+        self.assertFalse(sp.exists("ausente"))
+        self.assertIsNone(sp.get("ausente"))
+
+    def test_obrigatorio_ausente_levanta(self):
+        from core.secrets import SecretProvider, SecretError
+        with self.assertRaises(SecretError):
+            SecretProvider(fonte={}).get("x", obrigatorio=True)
+
+    def test_nomes_e_repr_nao_vazam_valor(self):
+        from core.secrets import SecretProvider
+        sp = SecretProvider(fonte={"JARVIS_SECRET_A": "valor1", "JARVIS_SECRET_B": "valor2",
+                                   "OUTRA_VAR": "z"})
+        self.assertEqual(sp.nomes(), ["a", "b"])          # só NOMES, sem valores
+        self.assertNotIn("valor1", repr(sp))
+        self.assertNotIn("valor2", repr(sp))
+
+
+class TestSprint3Audit(unittest.TestCase):
+    def test_redige_home_e_segredos(self):
+        from core.audit import redigir
+        self.assertEqual(redigir("/Users/fulano/x"), "/Users/<user>/x")
+        self.assertIn("<redacted>", redigir("Authorization: Bearer abc123def"))
+        self.assertIn("<redacted>", redigir("api_key=SEGREDO"))
+
+    def test_evento_redige_no_to_dict(self):
+        from core.audit import AuditTrail
+        tr = AuditTrail(relogio=lambda: 1.0)
+        ev = tr.registrar(correlation_id="req-1", actor="usuario_local", intent="estudar",
+                          capability="study", risk="baixo", decision="permitido",
+                          status="sucesso", error="falha em /Users/fulano/app.py")
+        d = ev.to_dict()
+        self.assertNotIn("/Users/fulano", d["error"])
+        self.assertEqual(d["timestamp"], 1.0)
+        self.assertEqual(d["correlation_id"], "req-1")
+
+    def test_decisao_invalida_reprova(self):
+        from core.audit import AuditTrail
+        with self.assertRaises(ValueError):
+            AuditTrail().registrar(correlation_id="r", actor="a", intent="i", capability="c",
+                                   risk="baixo", decision="xpto", status="sucesso")
+
+    def test_por_correlation_e_sink(self):
+        from core.audit import AuditTrail
+        saidas = []
+        tr = AuditTrail(sink=saidas.append)
+        tr.registrar(correlation_id="req-9", actor="a", intent="i", capability="c",
+                     risk="alto", decision="aprovado", status="parcial")
+        self.assertEqual(len(tr.por_correlation("req-9")), 1)
+        self.assertEqual(saidas[0]["decision"], "aprovado")
+
+    def test_segredo_nao_aparece_serializado(self):
+        import json
+        from core.audit import AuditTrail
+        tr = AuditTrail()
+        ev = tr.registrar(correlation_id="r", actor="a", intent="token=SEGREDO123",
+                          capability="c", risk="baixo", decision="permitido", status="sucesso")
+        self.assertNotIn("SEGREDO123", json.dumps(ev.to_dict()))
+
+
+class TestSprint3Policy(unittest.TestCase):
+    def test_medio_e_alto_exigem_aprovacao(self):
+        from core.policy import exige_aprovacao
+        self.assertTrue(exige_aprovacao("medio"))
+        self.assertTrue(exige_aprovacao("alto"))
+        self.assertFalse(exige_aprovacao("baixo"))
+
+    def test_capability_desconhecida_negada(self):
+        from core.policy import decidir
+        self.assertFalse(decidir("plugin_x", "baixo").permitido)   # desconhecida → negada
+        self.assertTrue(decidir("study", "baixo").permitido)
+
+    def test_pode_executar_fail_closed(self):
+        from core.policy import pode_executar
+        self.assertFalse(pode_executar("alto", aprovado=True, auditoria_ok=False))   # auditoria falhou
+        self.assertFalse(pode_executar("alto", aprovado=False, auditoria_ok=True))    # não aprovado
+        self.assertTrue(pode_executar("alto", aprovado=True, auditoria_ok=True))
+        self.assertTrue(pode_executar("baixo", aprovado=False, auditoria_ok=False))   # baixo não é arriscado
+
+    def test_risco_medio_fecha_o_gap_no_avaliador(self):
+        from core.risk import KeywordRiskAssessor
+        r = KeywordRiskAssessor().avaliar("quero salvar minhas anotacoes", "study")
+        self.assertEqual(r.nivel_risco, "medio")
+        self.assertTrue(r.necessidade_aprovacao)          # antes era False (gap fechado)
+
+
+class TestSprint3Health(unittest.TestCase):
+    def test_resume_ok(self):
+        from core.health import resumir_saude, OK
+        mh = {"runtime": {"estado": "verde"}, "dashboard": {"estado": "verde"},
+              "sqlite": {"estado": "verde"}, "pronto": True}
+        r = resumir_saude(mh)
+        self.assertEqual(r["estado"], OK)
+        self.assertEqual(r["componentes"]["persistence"], OK)
+
+    def test_resume_down_e_last_error_redigido(self):
+        from core.health import resumir_saude, DOWN
+        mh = {"runtime": {"estado": "vermelho"}, "dashboard": {"estado": "verde"},
+              "sqlite": {"estado": "verde"}, "pronto": False}
+        r = resumir_saude(mh, ultimo_erro="falha em /Users/fulano/x", correlation_id="req-7")
+        self.assertEqual(r["componentes"]["runtime"], DOWN)
+        self.assertEqual(r["estado"], DOWN)
+        self.assertNotIn("/Users/fulano", r["last_error"]["mensagem"])
+        self.assertEqual(r["last_error"]["correlation_id"], "req-7")
+
+    def test_degraded_quando_opcional_amarelo(self):
+        from core.health import resumir_saude, DEGRADED
+        mh = {"runtime": {"estado": "verde"}, "dashboard": {"estado": "amarelo"},
+              "sqlite": {"estado": "verde"}, "pronto": False}
+        self.assertEqual(resumir_saude(mh)["estado"], DEGRADED)
+
+
+class TestSprint3CoreIntegracao(unittest.TestCase):
+    def _core(self, **kw):
+        from core.jarvis_core import JarvisCore
+        from core.audit import AuditTrail
+        kw.setdefault("especialistas", {})                # sem especialistas reais (rápido)
+        kw.setdefault("auditoria", AuditTrail(relogio=lambda: 1.0))
+        return JarvisCore(**kw)
+
+    def test_correlation_propagado_para_auditoria(self):
+        core = self._core()
+        inter = core.processar("olá")                     # baixo risco → executa
+        evs = core.auditoria.por_correlation(inter.solicitacao.id)
+        self.assertTrue(evs)                              # há evento com o mesmo correlation_id
+        self.assertEqual(evs[-1].actor, "usuario_local")
+
+    def test_medio_bloqueado_sem_aprovacao(self):
+        core = self._core()
+        inter = core.processar("salvar minhas anotacoes")  # médio → exige aprovação
+        self.assertEqual(inter.resposta.status, "pendente_aprovacao")
+        self.assertTrue(inter.solicitacao.necessidade_aprovacao)
+        decisoes = [e.decision for e in core.auditoria.por_correlation(inter.solicitacao.id)]
+        self.assertIn("pendente_aprovacao", decisoes)      # auditado como pendente, não executado
+
+    def test_aprovacao_libera_somente_a_acao_aprovada(self):
+        core = self._core()
+        p = core.processar("envie minha candidatura")      # alto → pendente
+        cid = p.solicitacao.id
+        r = core.processar("sim")                          # aprova
+        self.assertEqual(r.solicitacao.id, cid)            # mesma ação (correlation preservado)
+        decisoes = [e.decision for e in core.auditoria.por_correlation(cid)]
+        self.assertEqual(decisoes, ["pendente_aprovacao", "aprovado"])
+        self.assertEqual(r.resposta.status, "parcial")     # aprovada (execução não conectada)
+
+    def test_recusa_permanece_recusa(self):
+        core = self._core()
+        p = core.processar("envie minha candidatura")
+        r = core.processar("não")
+        self.assertEqual(r.resposta.status, "erro")
+        self.assertIn("aprovacao_recusada", r.resposta.lacunas)
+        decisoes = [e.decision for e in core.auditoria.por_correlation(p.solicitacao.id)]
+        self.assertEqual(decisoes[-1], "recusado")
+
+    def test_erro_carrega_correlation_id(self):
+        class _Boom:
+            def classificar(self, texto):
+                raise RuntimeError("classificador quebrou")
+        core = self._core(classificador=_Boom())
+        inter = core.processar("qualquer coisa")
+        self.assertEqual(inter.resposta.status, "erro")
+        evs = core.auditoria.por_correlation(inter.solicitacao.id)
+        self.assertTrue(evs)                               # o erro tem correlation_id
+        self.assertEqual(evs[-1].decision, "negado")
+        self.assertEqual(evs[-1].status, "erro")
+
+    def test_falha_de_auditoria_nao_libera_acao_arriscada(self):
+        # fail-closed: aprovada, mas a auditoria falha ao registrar → ação NÃO liberada
+        class _AuditQuebrada:
+            def registrar(self, **kw):
+                raise RuntimeError("trilha indisponível")
+
+            def por_correlation(self, cid):
+                return []
+        core = self._core(auditoria=_AuditQuebrada())
+        core.processar("envie minha candidatura")          # alto → pendente
+        r = core.processar("sim")                          # aprova, mas auditoria falha
+        self.assertEqual(r.resposta.status, "erro")
+        self.assertIn("auditoria_indisponivel", r.resposta.lacunas)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 3 — Gap 1: painel mínimo de saúde exposto pela superfície de Status existente
+# (AppController.saude_resumida), COMPONDO manager.health() sem alterá-lo nem mudar a UI.
+class TestSprint3PainelSaude(unittest.TestCase):
+    def test_saude_resumida_ok(self):
+        from core.health import OK
+        c = _ctrl_saude()                                  # 3 obrigatórios verdes
+        r = c.saude_resumida()
+        self.assertEqual(r["estado"], OK)
+        for comp in ("app", "runtime", "dashboard", "persistence"):
+            self.assertEqual(r["componentes"][comp], OK)
+        self.assertIsNone(r["last_error"]["mensagem"])
+
+    def test_saude_resumida_down_e_erro_redigido(self):
+        from core.health import DOWN
+        c = _ctrl_saude(estado="erro", runtime="vermelho",
+                        ultimo_erro="dyld falhou em /Users/fulano/Jarvis.app")
+        r = c.saude_resumida()
+        self.assertEqual(r["componentes"]["runtime"], DOWN)   # persistence via 'sqlite'
+        self.assertEqual(r["componentes"]["persistence"], "ok")
+        self.assertEqual(r["estado"], DOWN)
+        self.assertIsNotNone(r["last_error"]["mensagem"])
+        self.assertNotIn("/Users/fulano", r["last_error"]["mensagem"])   # PII redigida
+
+    def test_saude_resumida_nao_derruba_com_health_indisponivel(self):
+        c = _ctrl_saude(estado="offline", boom=True)       # health() lança
+        r = c.saude_resumida()                             # não propaga exceção
+        self.assertEqual(r["componentes"]["app"], "down")
+
+    def test_formato_health_original_intacto(self):
+        # REGRESSÃO: o formato consumido pelo dashboard/estado_efetivo NÃO muda.
+        c = _ctrl_saude(estado="offline")
+        saude = c.manager.health()
+        self.assertEqual(saude["runtime"]["estado"], "verde")   # verde/amarelo/vermelho
+        self.assertTrue(saude["runtime"]["obrigatorio"])
+        self.assertIn("pronto", saude)
+        self.assertEqual(c.estado_efetivo(saude), "online")     # reconciliação intacta
+        self.assertIn("Dashboard:", c.status_texto(saude))      # string de status inalterada
+
+
+# ---------------------------------------------------------------------------
+# Sprint 3 — Gap 2: auditoria PONTA A PONTA de uma capability externa existente, controlada
+# (sem internet). Prova todos os campos do AuditEvent e que risco alto NÃO executa antes da
+# aprovação.
+class _FakeEspecialista:
+    """Especialista controlado (stub da ferramenta externa): registra se foi chamado."""
+    def __init__(self, resposta):
+        self.resposta = resposta
+        self.chamado = 0
+        self.ultimo_texto = None
+
+    def atender(self, solicitacao, texto):
+        self.chamado += 1
+        self.ultimo_texto = texto
+        return self.resposta
+
+
+class TestSprint3AuditoriaFluxo(unittest.TestCase):
+    def _core(self, **kw):
+        from core.jarvis_core import JarvisCore
+        from core.audit import AuditTrail
+        kw.setdefault("auditoria", AuditTrail(relogio=lambda: 1.0))
+        return JarvisCore(**kw)
+
+    def test_fluxo_completo_capability_externa_audita_tudo(self):
+        # pedido → intent → risk/policy → (baixo: sem aprovação) → capability → resultado → audit
+        from core.contract import Resposta
+        resp = Resposta(id="req-x", status="sucesso", confianca="alta", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={"acao": "nenhuma"},
+                        resultado={"tipo": "explicacao", "texto": "..."})
+        fake = _FakeEspecialista(resp)
+        core = self._core(especialistas={"study": fake})
+        inter = core.processar("me explique recursão")     # baixo risco → study
+        self.assertEqual(inter.solicitacao.modulo, "study")
+        self.assertEqual(fake.chamado, 1)                  # a capability foi EXECUTADA
+        ev = core.auditoria.por_correlation(inter.solicitacao.id)[-1]
+        self.assertEqual(ev.actor, "usuario_local")        # actor
+        self.assertTrue(ev.intent)                         # intent
+        self.assertEqual(ev.capability, "study")           # capability/tool
+        self.assertEqual(ev.decision, "permitido")         # decision
+        self.assertEqual(ev.status, "sucesso")             # result/status
+        self.assertEqual(ev.risk, "baixo")                 # risk
+        self.assertEqual(ev.correlation_id, inter.solicitacao.id)   # correlation_id
+
+    def test_capability_risco_alto_nao_executa_antes_da_aprovacao(self):
+        from core.contract import Resposta
+        resp = Resposta(id="r", status="parcial", confianca="alta", fontes=[],
+                        lacunas=["x"], proxima_acao_sugerida={"acao": "nenhuma"},
+                        resultado={"tipo": "vagas"})
+        fake = _FakeEspecialista(resp)
+        core = self._core(especialistas={"job_hunter": fake})
+        p = core.processar("envie minha candidatura")      # alto → pendente
+        self.assertEqual(p.resposta.status, "pendente_aprovacao")
+        self.assertEqual(fake.chamado, 0)                  # NÃO executou antes da aprovação
+        dec = [e.decision for e in core.auditoria.por_correlation(p.solicitacao.id)]
+        self.assertEqual(dec, ["pendente_aprovacao"])
+        r = core.processar("sim")                          # aprova
+        self.assertEqual(r.solicitacao.id, p.solicitacao.id)         # mesma ação (correlation)
+        self.assertEqual(fake.chamado, 0)                  # execução externa não conectada
+        dec2 = [e.decision for e in core.auditoria.por_correlation(p.solicitacao.id)]
+        self.assertEqual(dec2, ["pendente_aprovacao", "aprovado"])

@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .contract import Solicitacao, Resposta
+from .audit import (AuditTrail, PERMITIDO, NEGADO, PENDENTE_APROVACAO, APROVADO, RECUSADO)
+from . import policy
 from .intent import IntentClassifier, RuleBasedIntentClassifier
 from .modules import ModuleRegistry, ModuleInfo
 from .risk import RiskAssessor, KeywordRiskAssessor
@@ -70,6 +72,8 @@ class JarvisCore:
         especialistas: Optional[dict] = None,
         working: Optional[WorkingMemory] = None,
         history: Optional[OperationalHistory] = None,
+        auditoria: Optional[AuditTrail] = None,
+        actor: str = "usuario_local",
     ) -> None:
         self.classificador = classificador or RuleBasedIntentClassifier()
         self.registro = registro or ModuleRegistry()
@@ -82,6 +86,10 @@ class JarvisCore:
         self.working = working or WorkingMemory()
         # Histórico operacional (RAM): apenas eventos importantes.
         self.history = history or OperationalHistory()
+        # Trilha de auditoria transversal (Sprint 3): ator/intenção/capability/risco/decisão/
+        # resultado por correlation_id (=Solicitacao.id). NÃO substitui o history.
+        self.auditoria = auditoria or AuditTrail()
+        self.actor = actor
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).
         self.especialistas: dict = (
@@ -117,6 +125,19 @@ class JarvisCore:
         # Atualiza a memória de trabalho automaticamente a cada turno.
         self.working.registrar_turno(inter)
         return inter
+
+    def _auditar(self, sol: Solicitacao, decision: str, status: str,
+                 error: Optional[str] = None) -> bool:
+        """Registra um AuditEvent (correlation_id = Solicitacao.id). Devolve False se a
+        auditoria falhar — usado no fail-closed de ações arriscadas."""
+        try:
+            self.auditoria.registrar(
+                correlation_id=sol.id, actor=self.actor, intent=sol.intencao,
+                capability=sol.modulo, risk=sol.nivel_risco, decision=decision,
+                status=status, error=error)
+            return True
+        except Exception:   # noqa: BLE001 — auditoria indisponível não pode explodir o turno
+            return False
 
     def _processar_interno(self, texto_usuario: str) -> Interacao:
         # Turno de decisão: se há pendência na working memory, o texto é sim/não.
@@ -154,12 +175,15 @@ class JarvisCore:
             self.working.definir_pendente(solicitacao)
             self.history.registrar(APROVACAO_CRIADA, solicitacao.id, solicitacao.modulo,
                                    f"aprovacao solicitada (risco {solicitacao.nivel_risco})")
+            self._auditar(solicitacao, PENDENTE_APROVACAO, "pendente_aprovacao")
             return Interacao(solicitacao, self._resposta_pendente(solicitacao, reg))
 
         if intent.categoria == "geral":
             resposta = self._resposta_geral(solicitacao)
+            decisao = PERMITIDO
         elif intent.categoria == "desconhecida":
             resposta = self._resposta_desconhecida(solicitacao)
+            decisao = NEGADO           # capability não reconhecida → nunca executa
         else:  # especialista
             especialista = self.especialistas.get(intent.modulo)
             if especialista is not None:
@@ -167,10 +191,13 @@ class JarvisCore:
                 # pedido e devolve uma Resposta compatível com o CORE_CONTRACT.
                 resposta = especialista.atender(solicitacao, texto_usuario)
                 self._registrar_eventos_estudo(solicitacao, resposta)
+                decisao = PERMITIDO
             else:
                 # Nenhum especialista conectado a este módulo ainda.
                 resposta = self._resposta_indisponivel(solicitacao, self.registro.get(intent.modulo))
+                decisao = NEGADO       # módulo/capability indisponível
 
+        self._auditar(solicitacao, decisao, resposta.status)
         return Interacao(solicitacao, resposta)
 
     def _registrar_eventos_estudo(self, sol: Solicitacao, resposta: Resposta) -> None:
@@ -256,12 +283,18 @@ class JarvisCore:
         reg = self.aprovacao.registrar_decisao(sol_id, aprovado)
         self.working.limpar_pendente()  # pendência resolvida; não é reutilizável
 
-        modulo = reg.solicitacao.modulo
+        sol = reg.solicitacao
+        modulo = sol.modulo
         if aprovado:
             self.history.registrar(APROVACAO_CONCEDIDA, sol_id, modulo, "aprovacao concedida")
-            return Interacao(reg.solicitacao, self._resposta_aprovada(reg))
+            # FAIL-CLOSED: uma ação de risco só é liberada se a auditoria for registrada.
+            audit_ok = self._auditar(sol, APROVADO, "parcial")
+            if not policy.pode_executar(sol.nivel_risco, aprovado=True, auditoria_ok=audit_ok):
+                return Interacao(sol, self._resposta_auditoria_indisponivel(reg))
+            return Interacao(sol, self._resposta_aprovada(reg))
         self.history.registrar(APROVACAO_RECUSADA, sol_id, modulo, "aprovacao recusada")
-        return Interacao(reg.solicitacao, self._resposta_recusada(reg))
+        self._auditar(sol, RECUSADO, "erro")
+        return Interacao(sol, self._resposta_recusada(reg))
 
     # -- construção de restrições ----------------------------------------
     def _montar_restricoes(self, modulo: Optional[str], aprovacao: bool) -> list:
@@ -416,6 +449,24 @@ class JarvisCore:
             },
         )
 
+    def _resposta_auditoria_indisponivel(self, reg: RegistroAprovacao) -> Resposta:
+        # FAIL-CLOSED: aprovada, mas a auditoria não pôde ser registrada → ação NÃO liberada.
+        return Resposta(
+            id=reg.solicitacao_id,
+            status="erro",
+            confianca="alta",
+            fontes=[],
+            evidencias=[],
+            lacunas=["auditoria_indisponivel", "acao_arriscada_nao_liberada"],
+            resultado=None,
+            proxima_acao_sugerida={
+                "acao": "tentar_novamente",
+                "observacao": "Ação de risco não liberada: a trilha de auditoria está "
+                              "indisponível. Nada foi executado.",
+                "necessidade_aprovacao": True,
+            },
+        )
+
     def _interacao_erro_core(self, erro: Exception) -> Interacao:
         # Falha inesperada tratada com segurança (PRINCIPLES 12).
         sol = Solicitacao(
@@ -437,6 +488,8 @@ class JarvisCore:
                 "necessidade_aprovacao": False,
             },
         )
+        # a falha carrega o correlation_id (=sol.id) na auditoria, para correlacionar depois
+        self._auditar(sol, NEGADO, "erro", error=type(erro).__name__)
         return Interacao(sol, resp)
 
     def _interacao_entrada_vazia(self) -> Interacao:

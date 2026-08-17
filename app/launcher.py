@@ -194,6 +194,23 @@ class AppController:
             return f"{base} · Dashboard: {url_dashboard()}"
         return base
 
+    # -- observabilidade mínima (Sprint 3) -------------------------------
+    def saude_resumida(self) -> dict:
+        """Resumo mínimo de saúde para a superfície de Status: app/runtime/dashboard/
+        persistence em `ok|degraded|down`, com o último erro REDIGIDO e o `correlation_id`
+        quando houver. COMPÕE `manager.health()` (não altera o health nem a UI). Read-only;
+        nunca derruba o menu."""
+        from core.health import resumir_saude
+        try:
+            saude = self.manager.health()
+        except Exception:   # noqa: BLE001 — Status nunca pode derrubar o app
+            saude = {}
+        ultimo = getattr(self.manager, "ultimo_erro", "") or None
+        # correlation_id da falha só existe onde a ação é rastreada (AuditTrail do Core);
+        # no nível do manager pode não haver — reportado como None (quando disponível).
+        cid = getattr(self.manager, "ultimo_correlation_id", None)
+        return resumir_saude(saude, ultimo_erro=ultimo, correlation_id=cid)
+
     # -- dispatch do menu (usado pelo wrapper rumps e pelos testes) ------
     def _mapa_acoes(self) -> dict:
         return {ABRIR_DASHBOARD: self.acao_abrir_dashboard,
