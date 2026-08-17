@@ -171,23 +171,30 @@ o **Jarvis.app**: um app de **menu bar** que só *controla* o RuntimeManager hea
 (Sprint 9.5) — não reimplementa nada. Duplo-clique → sobe Runtime + Dashboard → health
 OK → o Dashboard abre no navegador. Sem terminal, sem comandos, sem Tkinter.
 
-Construir o `.app` uma vez (no macOS):
+**Build reproduzível (Sprint 9.7).** Um único comando roda testes → limpa → build →
+valida o bundle (no macOS, da raiz do projeto, com o venv do app ativo):
 
 ```bash
-python3 -m pip install rumps py2app          # dependências só do app (macOS)
-python3 app/resources/gerar_icone.py         # (opcional) regenera o ícone provisório
-python3 app/setup_app.py py2app              # gera dist/Jarvis.app
-open dist/Jarvis.app
+python3 -m pip install rumps py2app          # dependências só do app (macOS), uma vez
+python3 app/build.py all                     # test + clean + build + validate
+python3 app/build.py install                 # copia dist/Jarvis.app → /Applications (ditto)
+open /Applications/Jarvis.app                # ou abra pelo Finder
 ```
 
+Etapas avulsas: `python3 app/build.py test|clean|build|validate|install`. A validação
+(`app/validar_bundle.py`) confere os essenciais do bundle (o `Contents/MacOS/python`, o
+`Info.plist` com `LSUIElement`, o pacote `core`, a extensão nativa `_sqlite3` e a
+`libsqlite3.dylib`). **Os dados do usuário ficam FORA do bundle** em
+`~/Library/Application Support/Jarvis` (SQLite, PID/lock e `app_logs/`) — por isso copiar
+o `.app` para `/Applications` não perde nada.
+
 O menu bar (ícone "J") tem: **Abrir Dashboard**, **Reiniciar Jarvis**, **Parar Jarvis**,
-**Status**, **Sair**. Se o Jarvis já estiver rodando ao abrir, ele **não sobe outro** —
-só abre o Dashboard e avisa "Jarvis já está em execução". Ao **Sair/Parar**, encerra
-**somente** os processos que o próprio manager iniciou (prova de posse da Sprint 9.5 —
-nunca mata processo externo). Eventos (abertura, fechamento, tempo de startup, falhas,
-crash) ficam em `data/app_logs/`. Início automático no login é **opcional** via
-LaunchAgent (o app só oferece *instalar*/*remover* o `~/Library/LaunchAgents/
-com.jarvislocal.app.plist`; nada é ativado sozinho). O ícone é um placeholder trocável
+**Status**, **Iniciar com o Mac** e **Sair**. Se o Jarvis já estiver rodando ao abrir, ele
+**não sobe outro** — só abre o Dashboard e avisa "Jarvis já está em execução". Ao
+**Sair/Parar**, encerra **somente** os processos que o próprio manager iniciou (prova de
+posse da Sprint 9.5 — nunca mata processo externo). **Iniciar com o Mac** liga/desliga um
+LaunchAgent (`~/Library/LaunchAgents/com.jarvislocal.app.plist`) com **efeito imediato**
+(via `launchctl`); o item mostra um ✓ quando ativo. O ícone é um placeholder trocável
 (`app/resources/`; ou aponte `JARVIS_APP_ICON`).
 
 Modo desenvolvimento / scripts (o **RuntimeManager headless permanece idêntico**):
@@ -206,11 +213,26 @@ python3 start_jarvis.py                                         # janela Tkinter
 > `JARVIS_AUTO_OPEN_BROWSER` (reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
 > `OLLAMA_*`, `JARVIS_RUNTIME_URL`).
 
-**Limitações (9.6):** o `.app` só é **construído/rodado no macOS** (rumps/pyobjc/py2app
+**Troubleshooting.** Se ao iniciar aparecer "Falha ao iniciar", o traceback completo do
+subprocesso fica em `~/Library/Application Support/Jarvis/app_logs/servico_runtime.log`
+(e `servico_dashboard.log`); o log geral do app é `jarvis_app.log` na mesma pasta. Porta
+8765/3000 ocupada por outro processo → o app avisa (não mata processo externo). Para
+resetar os dados locais, feche o app e apague `~/Library/Application Support/Jarvis`.
+
+**QA do Jarvis.app instalado (Sprint 9.7).** Roteiro manual no Mac depois de
+`app/build.py install`: abrir por **/Applications no Finder** (sem Terminal) → ícone "J"
+no menu bar → **Runtime online** e **Dashboard online** (127.0.0.1:3000) → **Status** = 🟢
+online → **Abrir Dashboard** abre o navegador → **Parar** libera 8765/3000 → **Reiniciar**
+volta a Online → **Sair** encerra só os processos próprios → **abrir de novo** funciona →
+**persistência** (uma conversa criada continua lá após reabrir) → **Iniciar com o Mac**:
+ativar (✓), reiniciar/relogar o Mac e conferir que o app sobe sozinho; desativar remove o
+início automático.
+
+**Limitações (9.7):** o `.app` só é **construído/rodado no macOS** (rumps/pyobjc/py2app
 não existem em Linux) — por isso os testes cobrem a *camada* do app (lógica, menu,
-LaunchAgent, logs) com um RuntimeManager fake, e o build + QA visual do menu bar são
-**manuais no Mac**. O ícone é provisório. O app pressupõe o projeto disponível para o
-RuntimeManager subir `-m core.runtime` (o launcher ajusta o diretório de trabalho).
+LaunchAgent, build, validação do bundle, logs) com fakes, e o build + QA visual do menu
+bar são **manuais no Mac**. O ícone é provisório. Fora do escopo desta sprint: DMG, auto
+-update, assinatura Developer ID, notarização e App Store.
 
 Alternativa manual (dois serviços; o Runtime precisa estar rodando):
 

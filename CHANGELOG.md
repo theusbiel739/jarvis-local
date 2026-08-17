@@ -2,6 +2,154 @@
 
 Registro das mudanças relevantes do Core. Datas no formato AAAA-MM-DD.
 
+## Sprint 1 (hardening 9.7) — Correção do helper Python empacotado (`Contents/MacOS/python`)
+
+Status: **implementada em 2026-08-15, aguardando REBUILD + QA no Mac**. Sem commit/push/
+tag. Baseline 9.6.6 preservada — RuntimeManager, Runtime, Dashboard, Python 3.9, launcher
+fino e o padrão de serviço `[sys.executable, "-m", "core.<serviço>"]` intactos.
+
+Causa raiz (confirmada no bundle real): o py2app copia o interpretador para
+`Contents/MacOS/python` com o `LC_LOAD_DYLIB` relativo `@executable_path/../../../../Python3`
+(correto na origem, mas resolve para FORA do bundle na nova posição). Resultado real:
+`MacOS/python --version` falha com `dyld: Library not loaded: @executable_path/../../../../Python3`
+e o helper nem inicia. O `otool -L` do bundle real mostrava o caminho quebrado nas DUAS
+fatias (fat).
+
+Correção — relink DETERMINÍSTICO no build (`app/build.py::corrigir_helper_python`), rodando
+APÓS o py2app e ANTES do validate, tanto no fluxo `build` quanto no `all`:
+localiza `Contents/MacOS/python`; exige o dep quebrado presente (senão **não aplica patch
+cego** → `RelinkErro`); troca SÓ esse load command para
+`@executable_path/../Frameworks/Python3.framework/Versions/3.9/Python3`; re-assina ad hoc
+(`codesign --force --sign -`, pois `install_name_tool -change` invalida a assinatura);
+prova FUNCIONAL (`MacOS/python --version` → Python 3.9) antes de liberar; relê o Mach-O para
+confirmar o load path aplicado. Idempotente (`ja_corrigido`). macOS-only (usa
+install_name_tool/codesign); no VM Linux a etapa não roda.
+
+Validação — nova checagem `python_link` em `app/validar_bundle.py`: um bundle cujo helper
+ainda contém o load path quebrado (ou não aponta ao Python3.framework interno) é
+**REPROVADO** antes do QA. Lê os load commands direto do Mach-O (`dylibs_de`, sem otool),
+então roda também no VM Linux; só avalia quando o helper é um Mach-O parseável (mesma
+filosofia do `import_chain`, que pula o que não pode executar no host).
+
+### Testes
+
+- +16 testes (sem mocks que escondam a classe real do problema): `TestSprint1HelperRelink`
+  (relink troca o load path nos bytes reais do Mach-O; idempotente não toca em helper já
+  correto; estado inesperado → sem patch cego; helper/framework ausentes → erro; falha de
+  install_name_tool/codesign/`--version`/versão incompatível → `RelinkErro`; integração no
+  `rodar_relink` do build) e `TestSprint1PythonLink` (load path quebrado → reprova; correto
+  → aprova; framework ausente → reprova; só `Current` não conta; helper ausente → pulado).
+- Prova no bundle REAL (device): `validar(dist/Jarvis.app)` passou a REPROVAR com
+  `python_link ✗` (antes passava e o crash chegava ao Mac). `import_chain` pulado no VM Linux.
+- Suíte completa: **709 testes verdes** (nuvem e device). Sem commit, push ou tag.
+
+## Sprint 9.7 — Acabamento operacional do Jarvis.app (instalação, login item, build)
+
+Status: **implementada em 2026-08-07, aguardando QA manual no Mac**. Finaliza o Jarvis.app
+como app local nativo, SEM refatorar a baseline 9.6.6 (validada no Mac) e SEM tocar em
+RuntimeManager, Runtime, Dashboard, portas, spawn `-m`/PYTHONPATH ou shutdown. Fora do
+escopo (mantido): voz, wake word, novas features de IA, DMG, auto-update, assinatura
+Developer ID, notarização e App Store.
+
+### 1. Instalação em /Applications
+
+`python3 app/build.py install` copia `dist/Jarvis.app` → `/Applications` via `ditto`
+(reproduzível, preserva metadados). Os **dados do usuário continuam FORA do bundle** em
+`~/Library/Application Support/Jarvis` (já desde a 9.6.6) — copiar o `.app` não perde nada.
+
+### 2. "Iniciar com o Mac" (menu, efeito imediato)
+
+Novo item de menu **"Iniciar com o Mac"** com **checkmark** que reflete o estado real. Usa
+LaunchAgent (`~/Library/LaunchAgents/com.jarvislocal.app.plist`) e, na 9.7,
+`app/launch_agent.py` também **carrega/descarrega no `launchd`** (`launchctl bootstrap`/
+`bootout`, com fallback `load`/`unload`) — habilitar/desabilitar tem **efeito imediato**.
+`AppController.login_ativo()`/`alternar_login()` (LaunchAgent injetável); o plist aponta
+para o `.app` instalado (`program_args_login`/`caminho_app_bundle`). As 5 ações do menu
+seguem intactas; o toggle é um item de estado separado.
+
+### 3. Build reproduzível
+
+`app/build.py` — um ponto de entrada: `all` (test → clean → build → validate),
+`test`/`clean`/`build`/`validate`/`install`. `app/validar_bundle.py` valida os essenciais
+do `.app` (Contents/MacOS/python; Info.plist+LSUIElement; pacote `core`; `_sqlite3*.so`;
+`libsqlite3*.dylib`) — olhando inclusive dentro do `site-packages.zip`.
+
+### 4. QA e 5. Documentação
+
+Checklist de QA do app instalado + instalação/execução/troubleshooting no README (logs em
+`~/Library/Application Support/Jarvis/app_logs/`) e no core/README.
+
+### Testes
+
+- +23 testes: `TestSprint97LoginItem` (ativar escreve plist e faz `launchctl bootstrap`;
+  desativar faz `bootout` e remove; idempotente; fallback `load`; `login_ativo`/
+  `alternar_login`; evento logado; robusto a exceção; ITENS_MENU segue com 5 ações;
+  `program_args_login` bundle vs fallback); `TestSprint97Bundle` (validação: completo OK;
+  falta python/LSUIElement/core/_sqlite3/libsqlite3; app inexistente; acha módulos dentro
+  de zip; relatório); `TestSprint97Build` (comando de testes/build/install; `limpar` só
+  remove existentes; validate falha sem dist; ação desconhecida). Compatibilidade headless
+  preservada (os 18 do RuntimeManager 9.5 seguem verdes). Sem commit, push ou tag.
+
+### Correções encontradas no QA real no Mac (2026-08-07/08)
+
+1. **Teste `base_dados` falhava no Mac (não o código):** `assertNotIn("/Users/theus", base)`
+   confundia o HOME resolvido em runtime (`expanduser("~")`, correto) com um caminho
+   hardcodado — passava no cloud (`~`=`/root`). Ajuste só no teste
+   (`test_base_dados_home_relativo_nao_hardcoded`: igual a `join(expanduser("~"),…)` +
+   prova dinâmica trocando `HOME` + override). Silenciado o stdout de 2 testes negativos.
+2. **`python3 app/build.py all` quebrava no `validate` (`ModuleNotFoundError: app`):** rodar
+   como SCRIPT põe `.../app` em `sys.path[0]`, não a raiz. `build.py` passou a inserir a
+   raiz no `sys.path` (como `jarvis_app.py`). Novo teste executa o entrypoint via
+   SUBPROCESS (script real), não só importado.
+3. **`validate` reprovava `libsqlite3` num bundle correto:** investigação com os load
+   commands do Mach-O do `_sqlite3.so` real (equivalente a `otool -L`) provou que ele linka
+   `/usr/lib/libsqlite3.dylib` — a **SQLite do sistema** (dyld shared cache; NÃO copiada
+   para o bundle pelo py2app). Exigir a dylib embutida era premissa ERRADA. Corrigido o
+   **validator** (não o bundle): a checagem virou `sqlite3_link` = o `_sqlite3.so` linka
+   uma libsqlite3 do sistema (`/usr/lib`/`/System`) **ou** uma embutida. Novo `dylibs_de()`
+   lê os LC_*_DYLIB (fat/thin) sem depender de `otool`. Regressão baseada no contrato
+   descoberto (sistema OK sem dylib embutida; embutida também vale; sem link reprova). O
+   bundle py2app real passou a validar **BUNDLE OK**.
+4. **Crash ao abrir o `.app` — `ModuleNotFoundError: No module named 'dataclasses'`
+   (Python 3.9):** inspeção do `python39.zip` real provou que `dataclasses` (e `json`) não
+   foram congelados, mas `typing`/`enum`/`functools`/… sim. Causa: o py2app COPIA `core`
+   via `packages=` mas NÃO scaneia os imports dos módulos copiados para puxar deps stdlib;
+   `dataclasses` é importado só por `core/contract.py` (via jarvis_core/specialists em
+   runtime), fora da cadeia estática do entrypoint → não entrou no grafo → não foi
+   congelado. **Correção no empacotamento** (`app/setup_app.py`, sem tocar no bundle/
+   RuntimeManager): novo `STDLIB_PROJETO` com o conjunto EXATO de stdlib que `core/`+`app/`
+   importam (auditado por AST) somado aos `includes` — não a stdlib inteira; terceiros
+   (PIL/pypdf/setuptools) ficam de fora. **Validação reforçada:** `validar_bundle` ganhou
+   uma checagem FUNCIONAL `import_chain` que roda o PYTHON DO BUNDLE para importar a cadeia
+   real (`core.contract`, `core.jarvis_core`, `app.menubar`, …); um bundle
+   estruturalmente OK que não inicia é REPROVADO. No macOS a checagem roda; noutra
+   arquitetura (VM Linux) o binário do bundle não executa e ela é PULADA (sem falso
+   negativo). +7 testes (`TestSprint97ImportChain`): includes cobre a stdlib do projeto;
+   `smoke_importa` real/bogus/não-executável; import chain OK aprova; import chain FALHA
+   reprova (reproduz a classe do crash); pulado sem python; desligável.
+
+Suíte: **693** verdes (era 659).
+
+*Nota (não tratado — só registrado):* durante a assinatura ad-hoc do py2app aparecem
+avisos `resource fork, Finder information, or similar detritus not allowed`. São
+**warnings** (o build seguiu até `Done!` e o `.app` roda); não causaram falha, então não
+entram neste hotfix. Se um dia bloquearem a assinatura, o tratamento é limpar xattrs com
+`xattr -cr dist/Jarvis.app` antes de assinar.
+
+### QA manual no Mac (obrigatória)
+
+```bash
+python3 -m pip install rumps py2app        # no venv do app
+python3 app/build.py all                   # testes + build + validação
+python3 app/build.py install               # → /Applications
+open /Applications/Jarvis.app
+```
+
+Roteiro: abrir por /Applications no Finder (sem Terminal) → Runtime/Dashboard online →
+Status 🟢 → Abrir Dashboard → Parar (libera 8765/3000) → Reiniciar → Sair → reabrir →
+persistência → "Iniciar com o Mac" (ativar, relogar/reiniciar e conferir início
+automático; desativar remove).
+
 ## Sprint 9.6.6 — Hotfix: re-exec do bundle usava `--jarvis-service` num Python real
 
 Status: **implementada em 2026-08-07, aguardando rebuild + homologação no Mac**. O

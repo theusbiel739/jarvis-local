@@ -153,38 +153,43 @@ RuntimeManager headless — **nenhuma lógica de orquestração é movida ou dup
 duplo-clique: se o Jarvis já está ativo, **não** sobe outro (só abre o Dashboard e avisa
 "Jarvis já está em execução"); senão, inicia, espera o health e o Dashboard abre.
 
-- **Menu bar:** Abrir Dashboard · Reiniciar Jarvis · Parar Jarvis · Status · Sair.
+- **Menu bar (9.7):** Abrir Dashboard · Reiniciar Jarvis · Parar Jarvis · Status ·
+  **Iniciar com o Mac** (toggle com ✓) · Sair.
 - **Shutdown seguro:** Sair/Parar chamam `RuntimeManager.encerrar()` — a mesma prova de
   posse da 9.5 (só encerra o que o manager subiu; nunca processo externo).
-- **Logs:** `data/app_logs/jarvis_app.log` (abertura, fechamento, tempo de startup,
-  falha, crash) — `app/logs.py`.
-- **LaunchAgent (opcional):** `app/launch_agent.py` só *cria*/*remove* o plist em
-  `~/Library/LaunchAgents/com.jarvislocal.app.plist` (não ativa nada sozinho).
-- **Ícone provisório trocável:** `app/resources/jarvis.svg`/`.png`/`.icns`
-  (`app/resources/gerar_icone.py`); ou aponte a env `JARVIS_APP_ICON`.
+- **Subprocessos (9.6.6):** `[sys.executable, "-m", "core.runtime"/"core.dashboard"]` com o
+  Python real do bundle + `PYTHONPATH` (`preparar_pythonpath`); saída capturada por
+  `DiagnosticoSpawn` (9.6.5).
+- **Dados FORA do bundle (9.6.6):** `~/Library/Application Support/Jarvis` — SQLite
+  (`JARVIS_DB_PATH`), PID/lock (`dir_estado`) e `app_logs/` (`jarvis_app.log` +
+  `servico_<runtime|dashboard>.log`). Override por `JARVIS_APP_DATA_DIR`.
+- **Iniciar com o Mac (9.7):** `app/launch_agent.py` grava/remove o plist em
+  `~/Library/LaunchAgents/com.jarvislocal.app.plist` **e** carrega/descarrega no `launchd`
+  (`launchctl bootstrap`/`bootout`, com fallback `load`/`unload`) — efeito imediato. O
+  menu reflete o estado real (`instalado()`).
+- **Ícone provisório trocável:** `app/resources/jarvis.svg`/`.png`/`.icns`; ou
+  `JARVIS_APP_ICON`.
 
-Construir e rodar (só no macOS):
+Build reproduzível (9.7) — um comando faz testes → limpa → build → valida:
 
 ```bash
 python3 -m pip install rumps py2app
-python3 app/resources/gerar_icone.py     # (opcional) regenera o ícone
-python3 app/setup_app.py py2app          # gera dist/Jarvis.app
-open dist/Jarvis.app
+python3 app/build.py all                 # test + clean + build + validate
+python3 app/build.py install             # dist/Jarvis.app → /Applications (ditto)
+# avulso: python3 app/build.py test|clean|build|validate|install
 # dev, sem empacotar:  python3 -m app.jarvis_app   (requer rumps)
 ```
 
-Se ainda não houver `.icns`, gere um a partir de um PNG 1024×1024 no Mac sem Pillow:
+`app/validar_bundle.py` confere os essenciais do `.app` (Contents/MacOS/python,
+Info.plist+LSUIElement, `core`, `_sqlite3*.so`, `libsqlite3*.dylib`) — inclusive dentro do
+`site-packages.zip`. Se faltar o `.icns`, gere de um PNG 1024×1024 no Mac:
+`sips -z 512 512 app/resources/jarvis.png --out Jarvis.iconset/icon_512x512.png &&
+iconutil -c icns Jarvis.iconset -o app/resources/jarvis.icns`.
 
-```bash
-mkdir Jarvis.iconset && sips -z 512 512 app/resources/jarvis.png \
-  --out Jarvis.iconset/icon_512x512.png && iconutil -c icns Jarvis.iconset \
-  -o app/resources/jarvis.icns
-```
-
-**Limitação:** `rumps`/`pyobjc`/`py2app` são macOS-only — o `.app` é
-construído/rodado **no Mac**. Os testes cobrem a *camada* do app (lógica, menu,
-LaunchAgent, logs) com um RuntimeManager fake; o build e o QA visual do menu bar são
-**manuais no macOS**. O Core continua stdlib-only (a dependência vive só em `app/`).
+**Limitação:** `rumps`/`pyobjc`/`py2app` são macOS-only — o `.app` é construído/rodado
+**no Mac**. Os testes cobrem a *camada* do app (lógica, menu, LaunchAgent+launchctl, build,
+validação do bundle, logs) com fakes; o build e o QA visual são **manuais no macOS**. O
+Core continua stdlib-only (a dependência vive só em `app/`).
 
 ## Rodar os testes
 

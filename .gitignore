@@ -88,3 +88,6 @@ data/runtime_manager/
 *.pid
 *.lock
 .venv-app/
+# Ambiente de build py2app/PyObjC (Sprint 1) — recriável via scripts/bootstrap-build39.sh
+.venv-build39/
+.eggs/

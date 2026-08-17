@@ -1,0 +1,32 @@
+# Dependências de BUILD do Jarvis.app (py2app + PyObjC) — Python 3.9 (.venv-build39).
+#
+# Recriar o ambiente de build (num Mac compatível, na raiz do repo):
+#     bash scripts/bootstrap-build39.sh
+# Depois, rode o pipeline com o Python DESSE venv (não o global):
+#     .venv-build39/bin/python app/build.py all
+#
+# NÃO é a stack de RUNTIME do app (essa é requirements.txt, instalada junto pelo bootstrap).
+# NÃO usar com a .venv-app (Python 3.12) — esta baseline é Python 3.9 (9.6.6).
+#
+# Conjunto FIXADO. Se alguma versão não instalar no 3.9.6, ver a "Regra para
+# incompatibilidades" da Sprint: registrar o erro real, investigar metadata/wheel, e só
+# trocar com evidência concreta.
+#
+# PyObjC 11.1 (NÃO 12.x): o QA real provou que `pyobjc-core==12.0` NÃO tem wheel cp39 →
+# o pip compilava do sdist e o clang (recente) abortava. Evidência oficial: o PyObjC 12.0
+# DROPOU o Python 3.9 (changelog: "Drop support for Python 3.9"); o índice mostra que 12.x
+# não publica wheel cp39. A ÚLTIMA linha que suporta 3.9 é a 11.x, e existem wheels
+# universal2 prontas p/ cp39:
+#   pyobjc_core-11.1-cp39-cp39-macosx_10_9_universal2.whl
+#   pyobjc_framework_cocoa-11.1-cp39-cp39-macosx_10_9_universal2.whl
+# → sem compilação local, preserva Python 3.9.6, e satisfaz rumps 0.4.0 (Cocoa não-pinado).
+setuptools==58.0.4
+wheel==0.37.0
+altgraph==0.17.5
+macholib==1.16.4
+modulegraph==0.19.7
+packaging==26.3
+py2app==0.28.9
+pyobjc-core==11.1
+pyobjc-framework-Cocoa==11.1
+rumps==0.4.0

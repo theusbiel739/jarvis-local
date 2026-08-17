@@ -39,6 +39,9 @@ STATUS = "Status"
 SAIR = "Sair"
 ITENS_MENU = (ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, SAIR)
 
+# Item de estado (checkmark) — separado das 5 AÇÕES acima (9.7).
+INICIAR_COM_MAC = "Iniciar com o Mac"
+
 MSG_JA_RODANDO = "Jarvis já está em execução"
 
 
@@ -49,7 +52,7 @@ class AppController:
     `status_texto`)."""
 
     def __init__(self, manager: RuntimeManager = None, logger: AppLogger = None,
-                 agora=None, diagnostico=None) -> None:
+                 agora=None, diagnostico=None, login_agent=None) -> None:
         self.manager = manager if manager is not None else RuntimeManager()
         self.logger = logger if logger is not None else AppLogger()
         self._agora = agora or time.monotonic
@@ -57,6 +60,8 @@ class AppController:
         # argv/exit code/tail-de-log de cada subprocesso — anexado ao log em caso de
         # falha, para diagnosticar por que Runtime/Dashboard morreu (9.6.5).
         self.diagnostico = diagnostico
+        # LaunchAgent para "Iniciar com o Mac" (9.7); injetável nos testes, lazy por padrão.
+        self._login_agent = login_agent
 
     def _logar_falha(self, motivo: str, crash: bool = False, **extra) -> None:
         """Registra a falha CURTA e, se houver diagnóstico do subprocesso, anexa o
@@ -126,6 +131,36 @@ class AppController:
         rel = self.manager.encerrar()           # shutdown seguro antes de sair
         self.logger.fechamento()
         return {"acao": "saiu", "relatorio": rel}
+
+    # -- "Iniciar com o Mac" (9.7) ---------------------------------------
+    def _agente_login(self):
+        if self._login_agent is None:
+            from app.launch_agent import LaunchAgent
+            self._login_agent = LaunchAgent()
+        return self._login_agent
+
+    def login_ativo(self) -> bool:
+        """Estado REAL (o que o menu reflete): o LaunchAgent está instalado?"""
+        try:
+            return self._agente_login().instalado()
+        except Exception:   # noqa: BLE001 — nunca derruba o menu
+            return False
+
+    def alternar_login(self, program_args=None) -> bool:
+        """Alterna "Iniciar com o Mac" (com efeito imediato via launchctl) e devolve o
+        NOVO estado (True = ativo). Registra no log do app."""
+        ag = self._agente_login()
+        if ag.instalado():
+            ag.desativar()
+            novo = False
+        else:
+            ag.ativar(program_args=program_args)
+            novo = True
+        try:
+            self.logger.registrar("login_item", ativo=novo)
+        except Exception:   # noqa: BLE001 — log é best-effort
+            pass
+        return novo
 
     # -- reconciliação de estado (9.6.3) ---------------------------------
     @staticmethod
@@ -203,6 +238,24 @@ def base_dados_app(env: dict = None) -> str:
     if override:
         return override
     return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Jarvis")
+
+
+def caminho_app_bundle(executavel: str = None) -> str:
+    """Caminho do `.app` a partir do executável do bundle
+    (`.../Jarvis.app/Contents/MacOS/python`). Devolve '' se não parecer um bundle `.app`."""
+    p = executavel or sys.executable
+    for _ in range(3):        # MacOS -> Contents -> Jarvis.app
+        p = os.path.dirname(p)
+    return p if p.endswith(".app") else ""
+
+
+def program_args_login(executavel: str = None) -> list:
+    """Args do LaunchAgent para reabrir ESTE app no login. Usa o caminho absoluto do
+    `.app` quando empacotado; senão abre por nome (assume instalado em /Applications)."""
+    app = caminho_app_bundle(executavel)
+    if app:
+        return ["/usr/bin/open", app]
+    return ["/usr/bin/open", "-a", "Jarvis"]
 
 
 def preparar_pythonpath(env: dict = None, caminhos: list = None) -> str:

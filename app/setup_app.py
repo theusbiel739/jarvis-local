@@ -39,6 +39,21 @@ STDLIB_INCLUDES = [
     "urllib", "urllib.request", "urllib.parse", "urllib.error",
 ]
 
+# 9.7 — stdlib de NÍVEL SUPERIOR usada pelo projeto que o py2app pode NÃO congelar no
+# `python39.zip`: os módulos de `core/` são copiados via `packages=["core"]` mas o
+# modulegraph NÃO scaneia seus imports para puxar deps da stdlib. Quando um módulo é
+# importado só por um `core/*` copiado (ex.: `dataclasses` só em `core/contract.py`,
+# importado em runtime por jarvis_core/specialists) e não pela cadeia estática do
+# entrypoint, ele fica de FORA — e o app quebra com ModuleNotFoundError ao abrir
+# (`No module named 'dataclasses'`, 9.7). Declaramos explicitamente o conjunto EXATO que
+# `core/`+`app/` importam (auditado por AST) — não a stdlib inteira.
+STDLIB_PROJETO = [
+    "collections", "contextlib", "dataclasses", "datetime", "hashlib", "json",
+    "pathlib", "re", "shutil", "signal", "socket", "struct", "subprocess",
+    "threading", "time", "types", "typing", "unicodedata", "uuid", "webbrowser",
+    "zipfile", "xml",
+]
+
 # Extensão NATIVA da stdlib (C). `sqlite3` é importado de forma LAZY (dentro de
 # `RuntimeManager.verificar_dependencias`), então o modulegraph do py2app não o vê e não
 # empacota — e `sqlite3` depende de `_sqlite3` (C: `sqlite3 → dbapi2 → from _sqlite3
@@ -48,15 +63,22 @@ STDLIB_INCLUDES = [
 # usa. Sem isso, o app falha com "Dependência obrigatória ausente: sqlite3." (9.6.4).
 NATIVOS_INCLUDES = ["_sqlite3"]
 
-# O menu bar (rumps) puxa o PyObjC (Foundation/AppKit/objc) pela análise do py2app.
-INCLUDES = ["rumps"] + STDLIB_INCLUDES + NATIVOS_INCLUDES
-PACKAGES = ["core", "app", "sqlite3"]   # Core, launcher e o pacote Python do sqlite3
+# dedup preservando ordem.
+INCLUDES = list(dict.fromkeys(
+    STDLIB_INCLUDES + STDLIB_PROJETO + NATIVOS_INCLUDES))
+# `rumps` (menu bar) é um PACOTE de TERCEIROS. Sprint 1: com `includes=["rumps"]` o
+# modulegraph do py2app NÃO o copiou para o bundle (nem `rumps` nem o PyObjC que ele puxa —
+# o app instalado quebrava com `ModuleNotFoundError: No module named 'rumps'` no launcher).
+# Vai para `packages` (cópia da árvore inteira, igual a core/app/sqlite3 — o mecanismo que
+# comprovadamente empacota). Ao escanear `rumps`, o py2app puxa o PyObjC (Foundation/AppKit/
+# objc) pelas suas recipes. Sem trocar de biblioteca nem redesenhar a menubar.
+PACKAGES = ["core", "app", "sqlite3", "rumps"]
 
 PLIST = {
     "CFBundleName": "Jarvis",
     "CFBundleDisplayName": "Jarvis Local",
     "CFBundleIdentifier": "com.jarvislocal.app",
-    "CFBundleShortVersionString": "9.6.4",
+    "CFBundleShortVersionString": "9.7.0",
     "LSUIElement": True,        # menu bar app: sem ícone no Dock
     "NSHighResolutionCapable": True,
 }

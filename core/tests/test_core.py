@@ -7044,7 +7044,10 @@ class TestSprint961Build(unittest.TestCase):
 
     def test_build_inclui_core_app_e_rumps(self):
         import app.setup_app as s
-        self.assertIn("rumps", s.INCLUDES)            # menu bar → puxa o PyObjC
+        # Sprint 1: `rumps` (pacote de terceiros) saiu de INCLUDES (que o modulegraph NÃO
+        # copiava) e foi para PACKAGES — cópia da árvore inteira, como core/app; puxa o PyObjC.
+        self.assertIn("rumps", s.PACKAGES)
+        self.assertNotIn("rumps", s.INCLUDES)
         self.assertIn("core", s.PACKAGES)
         self.assertIn("app", s.PACKAGES)
 
@@ -7154,12 +7157,27 @@ class TestSprint962Bundle(unittest.TestCase):
         m2 = RuntimeManager(ps_args=lambda pid: "/x/python --outra")
         self.assertFalse(m2._pertence_ao_jarvis(1234, _MARK_RUNTIME))      # sem marcador → não mata
 
-    # dados graváveis do app: sem caminho pessoal hardcodado; override por env
-    def test_base_dados_sem_caminho_pessoal(self):
+    # dados graváveis do app: derivados do HOME em runtime (NÃO um caminho pessoal fixo
+    # no código) + override por env. NB: `expanduser("~")` legitimamente contém o HOME do
+    # usuário no Mac real — o contrato é "não hardcodado", não "não contém o HOME".
+    def test_base_dados_home_relativo_nao_hardcoded(self):
         from app.launcher import base_dados_app
-        base = base_dados_app(env={})
-        self.assertNotIn("/Users/theus", base)
-        self.assertTrue(base.endswith(_os96.path.join("Application Support", "Jarvis")))
+        # é exatamente ~/Library/Application Support/Jarvis, computado do HOME atual
+        esperado = _os96.path.join(_os96.path.expanduser("~"),
+                                   "Library", "Application Support", "Jarvis")
+        self.assertEqual(base_dados_app(env={}), esperado)
+        # prova de que é DINÂMICO (não hardcoded): trocar o HOME muda o caminho
+        orig = _os96.environ.get("HOME")
+        try:
+            fake = _os96.path.join(tempfile.gettempdir(), "home_fake_jarvis")
+            _os96.environ["HOME"] = fake
+            self.assertTrue(base_dados_app(env={}).startswith(fake))
+        finally:
+            if orig is None:
+                _os96.environ.pop("HOME", None)
+            else:
+                _os96.environ["HOME"] = orig
+        # override explícito continua tendo prioridade
         self.assertEqual(base_dados_app(env={"JARVIS_APP_DATA_DIR": "/tmp/jx"}), "/tmp/jx")
 
     def test_esta_empacotado_reflete_sys_frozen(self):
@@ -7450,3 +7468,1263 @@ class TestSprint965Diagnostico(unittest.TestCase):
         r = c.abrir()
         self.assertEqual(r["acao"], "erro")
         self.assertTrue(any(e[0] == "falha" for e in c.logger.eventos))
+
+
+# ===========================================================================
+# Sprint 9.7 — Acabamento operacional: instalação, "Iniciar com o Mac", build
+# reproduzível e validação do bundle. Testes de regressão do comportamento NOVO
+# (a renderização do menu/rumps e o build py2app em si são QA manual no Mac).
+# ===========================================================================
+class _RunnerFake:
+    """Executor de comando fake (no lugar do launchctl real). Registra as chamadas."""
+    def __init__(self, rc=0):
+        self.chamadas = []
+        self._rc = rc
+    def __call__(self, cmd):
+        self.chamadas.append(list(cmd))
+        rc = self._rc(cmd) if callable(self._rc) else self._rc
+        return (rc, "", "")
+    def linhas(self):
+        return [" ".join(c) for c in self.chamadas]
+
+
+class TestSprint97LoginItem(unittest.TestCase):
+    def _agente(self, d, rc=0):
+        from app.launch_agent import LaunchAgent
+        run = _RunnerFake(rc)
+        return LaunchAgent(label="com.teste.jarvis", plist_dir=d, runner=run, uid=501), run
+
+    def test_ativar_escreve_plist_e_carrega_no_launchd(self):
+        with tempfile.TemporaryDirectory() as d:
+            ag, run = self._agente(d)
+            ag.ativar(program_args=["/usr/bin/open", "/Applications/Jarvis.app"])
+            self.assertTrue(ag.instalado())                       # plist escrito
+            self.assertTrue(any("bootstrap gui/501" in ln for ln in run.linhas()))  # carregado
+            with open(ag.caminho(), encoding="utf-8") as f:
+                self.assertIn("/Applications/Jarvis.app", f.read())
+
+    def test_desativar_descarrega_e_remove(self):
+        with tempfile.TemporaryDirectory() as d:
+            ag, run = self._agente(d)
+            ag.ativar()
+            run.chamadas.clear()
+            self.assertTrue(ag.desativar())
+            self.assertFalse(ag.instalado())                      # plist removido
+            self.assertTrue(any("bootout gui/501" in ln for ln in run.linhas()))
+
+    def test_desativar_idempotente_sem_plist(self):
+        with tempfile.TemporaryDirectory() as d:
+            ag, run = self._agente(d)
+            self.assertFalse(ag.desativar())                      # não havia nada
+            self.assertEqual(run.chamadas, [])                    # nem toca no launchd
+
+    def test_carregar_faz_fallback_para_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            # bootstrap falha (rc=1) → deve cair para `load -w`
+            ag, run = self._agente(d, rc=lambda cmd: 1 if "bootstrap" in cmd else 0)
+            ag.ativar()
+            self.assertTrue(any("bootstrap" in ln for ln in run.linhas()))
+            self.assertTrue(any(ln.startswith("launchctl load -w") for ln in run.linhas()))
+
+    def test_appcontroller_login_ativo_e_alternar(self):
+        from app.launcher import AppController
+        from app.logs import AppLogger
+        with tempfile.TemporaryDirectory() as d:
+            ag, _run = self._agente(d)
+            c = AppController(manager=None, logger=AppLogger(dir_logs=d), login_agent=ag)
+            self.assertFalse(c.login_ativo())
+            self.assertTrue(c.alternar_login(program_args=["/usr/bin/open", "/A/Jarvis.app"]))
+            self.assertTrue(c.login_ativo())
+            self.assertFalse(c.alternar_login())                  # alterna de volta
+            self.assertFalse(c.login_ativo())
+
+    def test_alternar_login_registra_evento(self):
+        from app.launcher import AppController
+        from app.logs import AppLogger
+        with tempfile.TemporaryDirectory() as d:
+            ag, _run = self._agente(d)
+            log = AppLogger(dir_logs=d)
+            c = AppController(manager=None, logger=log, login_agent=ag)
+            c.alternar_login()
+            eventos = [e for e in log.eventos() if e["evento"] == "login_item"]
+            self.assertTrue(eventos and eventos[-1]["ativo"] is True)
+
+    def test_login_ativo_robusto_a_excecao(self):
+        from app.launcher import AppController
+        class _AgQuebra:
+            def instalado(self): raise RuntimeError("x")
+        c = AppController(manager=None, logger=_LogFakeApp(), login_agent=_AgQuebra())
+        self.assertFalse(c.login_ativo())                         # não derruba o menu
+
+    def test_itens_menu_sao_5_acoes_toggle_e_separado(self):
+        from app.launcher import ITENS_MENU, INICIAR_COM_MAC
+        self.assertEqual(len(ITENS_MENU), 5)
+        self.assertNotIn(INICIAR_COM_MAC, ITENS_MENU)             # o toggle é item de estado
+
+    def test_program_args_login_bundle_e_fallback(self):
+        from app.launcher import program_args_login, caminho_app_bundle
+        exe = "/Applications/Jarvis.app/Contents/MacOS/python"
+        self.assertEqual(caminho_app_bundle(exe), "/Applications/Jarvis.app")
+        self.assertEqual(program_args_login(exe), ["/usr/bin/open", "/Applications/Jarvis.app"])
+        self.assertEqual(program_args_login("/usr/bin/python3"),
+                         ["/usr/bin/open", "-a", "Jarvis"])       # fora do bundle → por nome
+
+
+def _macho_dylibs(deps):
+    """Constrói um Mach-O 64-bit thin mínimo com LC_LOAD_DYLIB para cada dep — para
+    testar `validar_bundle` sem precisar de um `.so` real (parseável por `dylibs_de`)."""
+    import struct as _st
+    def _cmd(name):
+        raw = name.encode() + b"\x00"
+        cmdsize = (24 + len(raw) + 7) & ~7
+        pad = cmdsize - 24 - len(raw)
+        return _st.pack("<IIIIII", 0xc, cmdsize, 24, 2, 0, 0) + raw + b"\x00" * pad
+    cmds = b"".join(_cmd(d) for d in deps)
+    hdr = _st.pack("<IIIIIIII", 0xfeedfacf, 0x0100000c, 0, 0x8, len(deps), len(cmds), 0, 0)
+    return hdr + cmds
+
+
+# `_sqlite3.so` padrão: Mach-O que linka a SQLite do SISTEMA (como o py2app gera no Mac —
+# contrato descoberto na 9.7 via load commands do Mach-O).
+_SO_SQLITE_SISTEMA = _macho_dylibs(["/usr/lib/libsqlite3.dylib", "/usr/lib/libSystem.B.dylib"])
+
+
+def _montar_app_falso(base, faltar=(), so_bytes=None, com_dylib=False):
+    """Cria uma árvore .app falsa (para validar_bundle). `faltar` remove peças; `so_bytes`
+    define o conteúdo do `_sqlite3.so` (padrão: Mach-O linkando a libsqlite3 do sistema);
+    `com_dylib` embute uma `libsqlite3.dylib` no bundle (o caso NÃO-padrão do macOS)."""
+    app = _os96.path.join(base, "Jarvis.app")
+    C = _os96.path.join(app, "Contents")
+    for sub in ("MacOS", "Resources/lib/python3.12/core",
+                "Resources/lib/python3.12/lib-dynload", "Frameworks"):
+        _os96.makedirs(_os96.path.join(C, sub), exist_ok=True)
+    if "python" not in faltar:
+        open(_os96.path.join(C, "MacOS", "python"), "w").close()
+    if "info" not in faltar:
+        with open(_os96.path.join(C, "Info.plist"), "w") as f:
+            f.write("<key>LSUIElement</key><true/>" if "lsui" not in faltar else "<dict/>")
+    if "core" not in faltar:
+        open(_os96.path.join(C, "Resources/lib/python3.12/core/runtime_manager.py"), "w").close()
+    if "sqlite" not in faltar:
+        conteudo = so_bytes if so_bytes is not None else _SO_SQLITE_SISTEMA
+        with open(_os96.path.join(C, "Resources/lib/python3.12/lib-dynload/"
+                                  "_sqlite3.cpython-312-darwin.so"), "wb") as f:
+            f.write(conteudo)
+    if com_dylib:
+        open(_os96.path.join(C, "Frameworks", "libsqlite3.0.dylib"), "w").close()
+    return app
+
+
+class TestSprint97Bundle(unittest.TestCase):
+    def test_bundle_completo_ok(self):
+        # bundle real do macOS: _sqlite3 linka a SQLite do sistema, SEM dylib embutida
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            res = validar(_montar_app_falso(d))
+            self.assertTrue(res["ok"], res["problemas"])
+            self.assertTrue(all(res["checagens"].values()))
+
+    def test_falta_macos_python(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            res = validar(_montar_app_falso(d, faltar=("python",)))
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["checagens"]["macos_python"])
+
+    def test_falta_lsuielement(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            res = validar(_montar_app_falso(d, faltar=("lsui",)))
+            self.assertFalse(res["checagens"]["lsuielement"])
+
+    def test_falta_core(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            res = validar(_montar_app_falso(d, faltar=("core",)))
+            self.assertFalse(res["checagens"]["core"])
+
+    def test_falta_sqlite_nativo(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            res = validar(_montar_app_falso(d, faltar=("sqlite",)))
+            self.assertFalse(res["checagens"]["_sqlite3"])
+            self.assertFalse(res["checagens"]["sqlite3_link"])   # sem .so, não há link
+
+    # --- contrato descoberto (9.7): SQLite do sistema é válida; dylib embutida NÃO é obrigatória
+    def test_contrato_sqlite_do_sistema_sem_dylib_embutida(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_app_falso(d)                          # sistema, sem dylib embutida
+            # garante que NÃO há libsqlite3.dylib no bundle (como no bundle py2app real)
+            fw = _os96.path.join(app, "Contents", "Frameworks")
+            self.assertFalse(any(n.startswith("libsqlite3") for n in _os96.listdir(fw)))
+            res = validar(app)
+            self.assertTrue(res["ok"], res["problemas"])
+            self.assertTrue(res["checagens"]["sqlite3_link"])   # resolvida via /usr/lib
+
+    def test_sqlite_embutida_tambem_vale(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            # _sqlite3 que NÃO linka o sistema, mas há dylib embutida → ainda válido
+            app = _montar_app_falso(d, so_bytes=_macho_dylibs(["/usr/lib/libSystem.B.dylib"]),
+                                    com_dylib=True)
+            res = validar(app)
+            self.assertTrue(res["checagens"]["sqlite3_link"])
+
+    def test_sqlite_nao_resolvivel_reprova(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            # _sqlite3 sem libsqlite3 (nem sistema) e SEM dylib embutida → reprova
+            app = _montar_app_falso(d, so_bytes=_macho_dylibs(["/usr/lib/libSystem.B.dylib"]))
+            res = validar(app)
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["checagens"]["sqlite3_link"])
+
+    def test_dylibs_de_le_load_commands(self):
+        # o parser Mach-O (equivalente a otool -L) extrai os deps dos load commands
+        from app.validar_bundle import dylibs_de
+        with tempfile.TemporaryDirectory() as d:
+            p = _os96.path.join(d, "_sqlite3.so")
+            with open(p, "wb") as f:
+                f.write(_macho_dylibs(["/usr/lib/libsqlite3.dylib", "/usr/lib/libSystem.B.dylib"]))
+            self.assertEqual(dylibs_de(p),
+                             ["/usr/lib/libsqlite3.dylib", "/usr/lib/libSystem.B.dylib"])
+            self.assertEqual(dylibs_de(_os96.path.join(d, "naoexiste")), [])   # robusto
+
+    def test_app_inexistente(self):
+        from app.validar_bundle import validar
+        res = validar("/caminho/que/nao/existe/Jarvis.app")
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["checagens"]["app_existe"])
+
+    def test_core_em_zip_e_valido_sqlite_e_arquivo_real(self):
+        # py2app zipa o PYTHON puro (core) em site-packages.zip; a extensão _sqlite3.so é
+        # SEMPRE um arquivo real (dlopen não carrega de dentro de zip).
+        import zipfile as _zf
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_app_falso(d, faltar=("core",))       # core sai do disco; _sqlite3 real
+            C = _os96.path.join(app, "Contents", "Resources", "lib", "python3.12")
+            with _zf.ZipFile(_os96.path.join(C, "site-packages.zip"), "w") as z:
+                z.writestr("core/runtime_manager.py", "# x")
+            res = validar(app)
+            self.assertTrue(res["checagens"]["core"])           # achado no zip
+            self.assertTrue(res["checagens"]["_sqlite3"])       # arquivo real
+            self.assertTrue(res["ok"])
+
+    def test_formatar_relatorio(self):
+        from app.validar_bundle import validar, formatar
+        with tempfile.TemporaryDirectory() as d:
+            texto = formatar(validar(_montar_app_falso(d)))
+            self.assertIn("BUNDLE OK", texto)
+            self.assertIn("✓ core", texto)
+
+
+class TestSprint97Build(unittest.TestCase):
+    def test_comando_testes_inclui_classes_do_app(self):
+        from app.build import comando_testes
+        cmd = " ".join(comando_testes())
+        self.assertIn("unittest", cmd)
+        for c in ("TestSprint97LoginItem", "TestSprint96App", "TestSprint964Sqlite"):
+            self.assertIn(c, cmd)
+
+    def test_comando_build_e_install(self):
+        from app.build import comando_build, comando_install
+        cb = comando_build()
+        self.assertTrue(cb[1].endswith("setup_app.py") and cb[-1] == "py2app")
+        ci = comando_install("/Applications")
+        self.assertEqual(ci[0], "/usr/bin/ditto")
+        self.assertTrue(ci[-1].endswith("/Applications/Jarvis.app"))
+
+    def test_limpar_remove_apenas_existentes(self):
+        from app.build import limpar
+        with tempfile.TemporaryDirectory() as d:
+            alvo = _os96.path.join(d, "build")
+            _os96.makedirs(alvo)
+            open(_os96.path.join(alvo, "x"), "w").close()
+            rem = limpar([alvo, _os96.path.join(d, "naoexiste")])
+            self.assertEqual(rem, [alvo])
+            self.assertFalse(_os96.path.exists(alvo))
+
+    def test_validate_falha_sem_dist(self):
+        from app.build import rodar_validate
+        with tempfile.TemporaryDirectory() as d, _ctx96.redirect_stdout(_io96.StringIO()):
+            self.assertEqual(rodar_validate(_os96.path.join(d, "Jarvis.app")), 1)
+
+    def test_main_acao_desconhecida(self):
+        from app.build import main
+        with _ctx96.redirect_stdout(_io96.StringIO()):
+            self.assertEqual(main(["build.py", "xpto"]), 2)
+
+    def test_entrypoint_executa_como_script(self):
+        # Regressão 9.7: `python3 app/build.py <ação>` roda como SCRIPT → sys.path[0] é
+        # `.../app`, não a raiz; então `from app.validar_bundle` PRECISA da raiz no path.
+        # Este teste executa o entrypoint DE VERDADE (subprocess, não importado) — senão o
+        # bug passa despercebido (testes verdes, mas `build.py all` quebra no Mac).
+        # Usa `validate` (barato, sem recursão; NÃO `test`/`all`).
+        import subprocess
+        import sys as _s
+        from app.build import _RAIZ
+        p = subprocess.run([_s.executable, _os96.path.join("app", "build.py"), "validate"],
+                           cwd=_RAIZ, capture_output=True, text=True, timeout=90)
+        self.assertNotIn("ModuleNotFoundError", p.stderr)   # o import do pacote `app` funciona
+        self.assertNotIn("Traceback", p.stderr)             # não abortou
+        self.assertIn("BUNDLE", p.stdout)                   # validar_bundle rodou (relatório)
+        self.assertIn(p.returncode, (0, 1))                 # validate concluiu (0 ok / 1 problemas)
+
+
+# ===========================================================================
+# Sprint 9.7 — Hotfix: stdlib ausente no bundle (crash `No module named
+# 'dataclasses'`). py2app copia `core` via packages= mas não scaneia seus imports p/
+# puxar deps stdlib; módulos usados só por core/*.py copiados ficam de fora do
+# python39.zip. Fix: incluir a stdlib do projeto + validação FUNCIONAL (import chain).
+# ===========================================================================
+def _montar_bundle_exec(base, contract_import="import json"):
+    """Bundle falso cujo `MacOS/python` é um interpretador REAL (symlink p/ sys.executable)
+    e um `core.contract` fake — para exercer o smoke de import chain de verdade."""
+    import sys as _s
+    C = _os96.path.join(base, "Jarvis.app", "Contents")
+    for sub in ("MacOS", "Resources/lib/python3.12/core",
+                "Resources/lib/python3.12/lib-dynload"):
+        _os96.makedirs(_os96.path.join(C, sub), exist_ok=True)
+    _os96.symlink(_s.executable, _os96.path.join(C, "MacOS", "python"))
+    with open(_os96.path.join(C, "Info.plist"), "w") as f:
+        f.write("<key>LSUIElement</key><true/>")
+    L = _os96.path.join(C, "Resources", "lib", "python3.12")
+    open(_os96.path.join(L, "core", "__init__.py"), "w").close()
+    open(_os96.path.join(L, "core", "runtime_manager.py"), "w").close()
+    with open(_os96.path.join(L, "core", "contract.py"), "w") as f:
+        f.write(contract_import + "\n")
+    with open(_os96.path.join(L, "lib-dynload",
+                              "_sqlite3.cpython-312-darwin.so"), "wb") as f:
+        f.write(_macho_dylibs(["/usr/lib/libsqlite3.dylib"]))
+    return _os96.path.join(base, "Jarvis.app")
+
+
+class TestSprint97ImportChain(unittest.TestCase):
+    # o setup_app inclui a stdlib que o projeto usa (senão py2app não congela no zip)
+    def test_includes_cobre_stdlib_do_projeto(self):
+        import app.setup_app as s
+        for m in ("dataclasses", "json", "typing", "datetime", "zipfile", "struct",
+                  "collections", "hashlib", "uuid"):
+            self.assertIn(m, s.INCLUDES, f"{m} deveria estar nos includes do py2app")
+        # terceiros / build-only NÃO entram
+        for m in ("PIL", "pypdf", "setuptools"):
+            self.assertNotIn(m, s.INCLUDES)
+
+    def test_smoke_importa_real_bogus_e_nao_executavel(self):
+        import sys as _s
+        from app.validar_bundle import smoke_importa
+        ok, _o = smoke_importa(_s.executable, None, ["json", "os"])
+        self.assertIs(ok, True)
+        ok, out = smoke_importa(_s.executable, None, ["modulo_zzz_inexistente_9_7"])
+        self.assertIs(ok, False)
+        self.assertIn("ModuleNotFoundError", out)
+        with tempfile.TemporaryDirectory() as d:
+            fake = _os96.path.join(d, "python")
+            with open(fake, "w") as f:
+                f.write("nao sou um binario")
+            _os96.chmod(fake, 0o755)
+            ok, _o = smoke_importa(fake, None, ["json"])
+            self.assertIsNone(ok)                 # não executável → pulado (None)
+
+    def test_import_chain_ok_aprova(self):
+        # "bundle VÁLIDO" no contrato completo (Sprint 1): além do import chain iniciar, o
+        # helper precisa apontar ao Python3.framework interno (python_link). O fixture antigo
+        # symlinkava MacOS/python p/ o sys.executable: no VM Linux (ELF) dylibs_de=[] e o
+        # python_link era pulado, mas no Mac o symlink resolve p/ um Python REAL cujos deps
+        # (@executable_path/../Python3) NÃO apontam ao framework interno → python_link
+        # reprovava (correto!) e este caso "válido" falhava. Corrigimos o FIXTURE p/ modelar
+        # o helper já relinkado (Mach-O sintético com o load path interno) + o framework alvo;
+        # o import chain segue executando um interpretador REAL (via python_exe) contra o core
+        # do bundle. Não enfraquece python_link — só representa o novo estado válido.
+        import sys as _s
+        from app.validar_bundle import validar
+        from app.build import load_path_correto
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_exec(d, "import json")   # core.contract importa OK
+            C = _os96.path.join(app, "Contents")
+            vdir = _os96.path.join(C, "Frameworks", "Python3.framework", "Versions", "3.9")
+            _os96.makedirs(vdir, exist_ok=True)
+            open(_os96.path.join(vdir, "Python3"), "w").close()          # alvo interno real
+            helper = _os96.path.join(C, "MacOS", "python")
+            _os96.remove(helper)                                         # troca o symlink...
+            with open(helper, "wb") as f:                                # ...por Mach-O relinkado
+                f.write(_macho_dylibs([load_path_correto("3.9"),
+                                       "/usr/lib/libSystem.B.dylib"]))
+            # helper agora é Mach-O sintético (não executa) → import chain roda no interpretador
+            # REAL do host, contra o PYTHONPATH do bundle (equivalente ao symlink anterior).
+            res = validar(app, modulos_smoke=["core.contract"], python_exe=_s.executable)
+            self.assertIs(res["checagens"]["python_link"], True)
+            self.assertIs(res["checagens"]["import_chain"], True)
+            self.assertTrue(res["ok"], res["problemas"])
+
+    def test_import_chain_falha_reprova(self):
+        # reproduz a CLASSE do crash 9.7 (dataclasses ausente): estrutura OK, mas o import
+        # chain não inicia → o validator REPROVA (não aprova um bundle que não abre).
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_exec(d, "import modulo_ausente_como_dataclasses")
+            res = validar(app, modulos_smoke=["core.contract"])
+            self.assertIs(res["checagens"]["import_chain"], False)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("import chain" in p for p in res["problemas"]))
+
+    def test_smoke_pulado_quando_python_ausente(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_exec(d)
+            _os96.remove(_os96.path.join(app, "Contents", "MacOS", "python"))
+            res = validar(app)
+            self.assertNotIn("import_chain", res["checagens"])   # sem python → pulado
+
+    def test_smoke_desligavel(self):
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_exec(d, "import modulo_ausente")
+            res = validar(app, smoke=False)                      # smoke off → não roda
+            self.assertNotIn("import_chain", res["checagens"])
+
+    def test_raiz_import_bundle_acha_lib_com_core(self):
+        from app.validar_bundle import _raiz_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_exec(d)
+            raiz = _raiz_import_bundle(_os96.path.join(app, "Contents"))
+            self.assertTrue(raiz.endswith("python3.12"))
+            self.assertTrue(_os96.path.isdir(_os96.path.join(raiz, "core")))
+
+
+# ===========================================================================
+# Sprint 1 (hardening 9.7) — helper `Contents/MacOS/python` com LC_LOAD_DYLIB
+# `@executable_path/../../../../Python3` (correto na origem, mas resolve p/ FORA do
+# bundle na nova posição → `dyld: Library not loaded ... Python3`; o helper nem inicia).
+# Fix: relink DETERMINÍSTICO no build (após py2app, antes do validate) p/ o
+# Python3.framework interno + checagem `python_link` no validator.
+# ---------------------------------------------------------------------------
+# Bundle falso com helper Mach-O REAL (parseável por dylibs_de) e o Python3.framework
+# embutido — para exercer o relink/validação sem mocks que escondam a classe do problema.
+def _montar_bundle_python_link(base, helper_deps, versoes=("3.9",), com_helper=True):
+    app = _os96.path.join(base, "Jarvis.app")
+    C = _os96.path.join(app, "Contents")
+    libpy = _os96.path.join(C, "Resources", "lib", "python3.9")
+    for sub in ("MacOS", _os96.path.join(libpy, "core"),
+                _os96.path.join(libpy, "lib-dynload"), "Frameworks"):
+        _os96.makedirs(sub if _os96.path.isabs(sub) else _os96.path.join(C, sub),
+                       exist_ok=True)
+    if com_helper:
+        with open(_os96.path.join(C, "MacOS", "python"), "wb") as f:
+            f.write(_macho_dylibs(list(helper_deps)))
+    with open(_os96.path.join(C, "Info.plist"), "w") as f:
+        f.write("<key>LSUIElement</key><true/>")
+    open(_os96.path.join(libpy, "core", "runtime_manager.py"), "w").close()
+    with open(_os96.path.join(libpy, "lib-dynload",
+                              "_sqlite3.cpython-39-darwin.so"), "wb") as f:
+        f.write(_SO_SQLITE_SISTEMA)
+    for ver in versoes:
+        vdir = _os96.path.join(C, "Frameworks", "Python3.framework", "Versions", ver)
+        _os96.makedirs(vdir, exist_ok=True)
+        open(_os96.path.join(vdir, "Python3"), "w").close()
+    return app
+
+
+def _fake_installnametool_runner(helper_path, py_version="Python 3.9.7"):
+    """Runner injetável que EMULA install_name_tool/-change reescrevendo o Mach-O DE
+    VERDADE (o `dylibs_de` relê os bytes), codesign e `--version`. NÃO é mock cego: a troca
+    do load command acontece nos bytes reais, então a detecção pós-relink é genuína — se o
+    relink não trocasse o load path, `corrigir_helper_python` reprovaria aqui."""
+    from app.validar_bundle import dylibs_de
+
+    def run(cmd):
+        if cmd[:2] == ["install_name_tool", "-change"]:
+            antigo, novo, alvo = cmd[2], cmd[3], cmd[4]
+            deps = dylibs_de(alvo)
+            if antigo not in deps:
+                return (1, "", f"no LC_LOAD_DYLIB {antigo}")
+            novos = [novo if dep == antigo else dep for dep in deps]
+            with open(alvo, "wb") as f:
+                f.write(_macho_dylibs(novos))
+            return (0, "", "")
+        if cmd[0] == "codesign":
+            return (0, "", "")
+        if len(cmd) == 2 and cmd[1] == "--version":
+            return (0, py_version, "")
+        return (127, "", "cmd desconhecido")
+    return run
+
+
+class TestSprint1HelperRelink(unittest.TestCase):
+    def _bundle(self, d, helper_deps, versoes=("3.9",), com_helper=True):
+        return _montar_bundle_python_link(d, helper_deps, versoes=versoes,
+                                          com_helper=com_helper)
+
+    def test_relink_corrige_load_path_de_verdade(self):
+        # load path antigo → o relink troca o LC_LOAD_DYLIB nos bytes reais do Mach-O
+        from app.build import corrigir_helper_python, LOAD_PATH_ANTIGO, load_path_correto
+        from app.validar_bundle import dylibs_de
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO, "/usr/lib/libSystem.B.dylib"])
+            helper = _os96.path.join(app, "Contents", "MacOS", "python")
+            r = corrigir_helper_python(app, runner=_fake_installnametool_runner(helper))
+            self.assertEqual(r["acao"], "corrigido")
+            self.assertEqual(r["versao"], "3.9")
+            self.assertEqual(r["load_path"], load_path_correto("3.9"))
+            deps = dylibs_de(helper)                       # relido do arquivo, não do retorno
+            self.assertNotIn(LOAD_PATH_ANTIGO, deps)
+            self.assertIn(load_path_correto("3.9"), deps)
+
+    def test_idempotente_ja_corrigido_nao_toca_no_helper(self):
+        # load path interno já correto → não roda ferramenta nenhuma (idempotente)
+        from app.build import corrigir_helper_python, load_path_correto
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [load_path_correto("3.9"), "/usr/lib/libSystem.B.dylib"])
+
+            def _boom(cmd):
+                raise AssertionError("não deveria mexer num helper já corrigido: " + repr(cmd))
+            r = corrigir_helper_python(app, runner=_boom)
+            self.assertEqual(r["acao"], "ja_corrigido")
+            self.assertEqual(r["versao"], "3.9")
+
+    def test_estado_inesperado_nao_faz_patch_cego(self):
+        # sem o load path antigo NEM o correto → RelinkErro explícito, sem chamar ferramentas
+        from app.build import corrigir_helper_python, RelinkErro
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, ["/usr/lib/libFoo.dylib"])
+            chamado = {"n": 0}
+
+            def _conta(cmd):
+                chamado["n"] += 1
+                return (0, "", "")
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=_conta)
+            self.assertEqual(chamado["n"], 0)             # nunca tentou install_name_tool
+
+    def test_helper_ausente_erro(self):
+        from app.build import corrigir_helper_python, RelinkErro
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, ["x"], com_helper=False)
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=lambda cmd: (0, "", ""))
+
+    def test_framework_alvo_ausente_erro(self):
+        # helper com load path antigo, mas SEM Python3.framework no bundle → sem alvo → erro
+        from app.build import corrigir_helper_python, RelinkErro, LOAD_PATH_ANTIGO
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO], versoes=())
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=lambda cmd: (0, "", ""))
+
+    def test_install_name_tool_falha_propaga(self):
+        from app.build import corrigir_helper_python, RelinkErro, LOAD_PATH_ANTIGO
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO])
+
+            def _falha(cmd):
+                if cmd[0] == "install_name_tool":
+                    return (1, "", "permission denied")
+                return (0, "", "")
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=_falha)
+
+    def test_codesign_falha_propaga(self):
+        from app.build import corrigir_helper_python, RelinkErro, LOAD_PATH_ANTIGO
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO])
+            helper = _os96.path.join(app, "Contents", "MacOS", "python")
+            base = _fake_installnametool_runner(helper)
+
+            def _cs_falha(cmd):
+                if cmd[0] == "codesign":
+                    return (1, "", "resource fork, Finder information...")
+                return base(cmd)
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=_cs_falha)
+
+    def test_helper_nao_inicia_apos_relink_erro(self):
+        # install_name_tool/codesign OK, mas `--version` falha (rc!=0) → não libera
+        from app.build import corrigir_helper_python, RelinkErro, LOAD_PATH_ANTIGO
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO])
+            helper = _os96.path.join(app, "Contents", "MacOS", "python")
+            base = _fake_installnametool_runner(helper)
+
+            def _ver_falha(cmd):
+                if len(cmd) == 2 and cmd[1] == "--version":
+                    return (1, "", "dyld: Library not loaded")
+                return base(cmd)
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=_ver_falha)
+
+    def test_versao_incompativel_erro(self):
+        # relink aplicado, mas --version reporta 3.12 → RelinkErro (baseline é 3.9)
+        from app.build import corrigir_helper_python, RelinkErro, LOAD_PATH_ANTIGO
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [LOAD_PATH_ANTIGO])
+            helper = _os96.path.join(app, "Contents", "MacOS", "python")
+            runner = _fake_installnametool_runner(helper, py_version="Python 3.12.1")
+            with self.assertRaises(RelinkErro):
+                corrigir_helper_python(app, runner=runner)
+
+    def test_integracao_no_fluxo_de_build(self):
+        # a etapa vive no build: rodar_build chama rodar_relink → corrigir_helper_python.
+        # Aqui exercemos rodar_relink com o runner injetado via monkeypatch do _run_capturado
+        # (rodar_relink não expõe runner), provando a integração da etapa no pipeline.
+        from app import build as B
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, [B.LOAD_PATH_ANTIGO, "/usr/lib/libSystem.B.dylib"])
+            helper = _os96.path.join(app, "Contents", "MacOS", "python")
+            orig = B._run_capturado
+            B._run_capturado = _fake_installnametool_runner(helper)
+            try:
+                with _ctx96.redirect_stdout(_io96.StringIO()) as buf:
+                    rc = B.rodar_relink(app)
+            finally:
+                B._run_capturado = orig
+            self.assertEqual(rc, 0)
+            self.assertIn("corrigido", buf.getvalue())
+
+    def test_rodar_relink_reporta_erro_sem_excecao(self):
+        # estado inesperado → rodar_relink devolve 1 e imprime erro acionável (não estoura)
+        from app import build as B
+        with tempfile.TemporaryDirectory() as d:
+            app = self._bundle(d, ["/usr/lib/libFoo.dylib"])
+            with _ctx96.redirect_stdout(_io96.StringIO()) as buf:
+                rc = B.rodar_relink(app)
+            self.assertEqual(rc, 1)
+            self.assertIn("ERRO no relink", buf.getvalue())
+
+
+class TestSprint1PythonLink(unittest.TestCase):
+    def test_load_path_quebrado_reprova(self):
+        from app.validar_bundle import validar, LOAD_PATH_PYTHON3_QUEBRADO
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_python_link(
+                d, [LOAD_PATH_PYTHON3_QUEBRADO, "/usr/lib/libSystem.B.dylib"])
+            res = validar(app)
+            self.assertIs(res["checagens"]["python_link"], False)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("INVÁLIDO" in p for p in res["problemas"]))
+
+    def test_load_path_interno_correto_aprova(self):
+        from app.validar_bundle import validar
+        from app.build import load_path_correto
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_python_link(
+                d, [load_path_correto("3.9"), "/usr/lib/libSystem.B.dylib"])
+            res = validar(app)
+            self.assertIs(res["checagens"]["python_link"], True)
+            self.assertTrue(res["ok"], res["problemas"])
+
+    def test_framework_alvo_ausente_reprova(self):
+        # helper aponta ao caminho "correto", mas o Python3 não existe no bundle → reprova
+        from app.validar_bundle import validar
+        from app.build import load_path_correto
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_python_link(
+                d, [load_path_correto("3.9")], versoes=())
+            res = validar(app)
+            self.assertIs(res["checagens"]["python_link"], False)
+
+    def test_apenas_current_nao_conta_como_alvo(self):
+        # só existe Versions/Current (ignorado) → não há alvo interno legítimo → reprova
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_python_link(
+                d, ["@executable_path/../Frameworks/Python3.framework/"
+                    "Versions/Current/Python3"], versoes=("Current",))
+            res = validar(app)
+            self.assertIs(res["checagens"]["python_link"], False)
+
+    def test_helper_ausente_pula_check(self):
+        from app.validar_bundle import validar
+        from app.build import load_path_correto
+        with tempfile.TemporaryDirectory() as d:
+            app = _montar_bundle_python_link(
+                d, [load_path_correto("3.9")], com_helper=False)
+            res = validar(app)
+            self.assertNotIn("python_link", res["checagens"])
+
+
+# ===========================================================================
+# Sprint 1 (hardening 9.7) — fidelidade do import_chain. O py2app DIVIDE o runtime entre
+# `Resources/lib/pythonXY.zip` (stdlib congelada: encodings/os), `Resources/lib/pythonX.Y/`
+# (core/app + config) e `.../lib-dynload` (extensões C). O produto propaga o sys.path
+# COMPLETO aos subprocessos via `preparar_pythonpath`; o smoke tem de fornecer as MESMAS
+# raízes, senão o python do bundle nem importa `encodings` (bloqueio real do QA no Mac).
+# Prova cross-platform: um módulo que vive SÓ no zip / SÓ no lib-dynload é importável pelo
+# python do HOST via PYTHONPATH (zipimport), reproduzindo o mecanismo sem depender de macOS.
+# ---------------------------------------------------------------------------
+def _montar_lib_split(base, com_zip=True, com_dynload=True, contract="import json"):
+    """Layout py2app-like com a stdlib DIVIDIDA: marcador SÓ no `python39.zip`, `core` no
+    dir `python3.9/`, marcador SÓ no `lib-dynload`. Devolve (contents, pydir)."""
+    import zipfile as _zf
+    C = _os96.path.join(base, "Jarvis.app", "Contents")
+    lib = _os96.path.join(C, "Resources", "lib")
+    py = _os96.path.join(lib, "python3.9")
+    _os96.makedirs(_os96.path.join(py, "core"), exist_ok=True)
+    open(_os96.path.join(py, "core", "__init__.py"), "w").close()
+    with open(_os96.path.join(py, "core", "contract.py"), "w") as f:
+        f.write(contract + "\n")
+    if com_dynload:
+        dyn = _os96.path.join(py, "lib-dynload")
+        _os96.makedirs(dyn, exist_ok=True)
+        with open(_os96.path.join(dyn, "marcador_dynload.py"), "w") as f:
+            f.write("VALOR = 'dynload'\n")
+    if com_zip:
+        with _zf.ZipFile(_os96.path.join(lib, "python39.zip"), "w") as z:
+            z.writestr("marcador_zip.py", "VALOR = 'zip'\n")   # como `encodings`: só no zip
+    return C, py
+
+
+class TestSprint1ImportRoots(unittest.TestCase):
+    def test_raizes_ordem_e_conteudo(self):
+        # ordem DETERMINÍSTICA: zip → dir da versão → lib-dynload; só o que existe
+        from app.validar_bundle import raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, _py = _montar_lib_split(d)
+            lib = _os96.path.join(C, "Resources", "lib")
+            self.assertEqual(raizes_import_bundle(C), [
+                _os96.path.join(lib, "python39.zip"),
+                _os96.path.join(lib, "python3.9"),
+                _os96.path.join(lib, "python3.9", "lib-dynload"),
+            ])
+
+    def test_smoke_recebe_as_tres_raizes(self):
+        # o produto fornece zip+dir+lib-dynload → módulos que vivem SÓ no zip e SÓ no
+        # lib-dynload são importáveis (mecanismo real do bundle, via host python)
+        import sys as _s
+        from app.validar_bundle import smoke_importa, raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, py = _montar_lib_split(d)
+            ok, out = smoke_importa(_s.executable, raizes_import_bundle(C),
+                                    ["core.contract", "marcador_zip", "marcador_dynload"],
+                                    cwd=py)
+            self.assertIs(ok, True, out)
+
+    def test_encodings_like_falha_sem_o_zip_e_passa_com_as_raizes(self):
+        # reproduz a CLASSE do bloqueio real (encodings só no zip): PYTHONPATH sem o zip
+        # falha; com as raízes corretas, passa. Sem PYTHONHOME, sem mexer em prefix.
+        import sys as _s
+        from app.validar_bundle import smoke_importa, raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, py = _montar_lib_split(d)
+            ok_antes, _o = smoke_importa(_s.executable, [py], ["marcador_zip"], cwd=py)
+            self.assertIs(ok_antes, False)                         # fidelidade quebrada (só o dir)
+            ok_dep, out = smoke_importa(_s.executable, raizes_import_bundle(C),
+                                        ["marcador_zip"], cwd=py)
+            self.assertIs(ok_dep, True, out)                        # ambiente real → passa
+
+    def test_ausencia_do_zip_nao_mascara(self):
+        import sys as _s
+        from app.validar_bundle import smoke_importa, raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, py = _montar_lib_split(d, com_zip=False)
+            roots = raizes_import_bundle(C)
+            self.assertFalse(any(r.endswith(".zip") for r in roots))     # zip fora das raízes
+            ok, out = smoke_importa(_s.executable, roots,
+                                    ["core.contract", "marcador_zip"], cwd=py)
+            self.assertIs(ok, False)                                     # não mascara
+            self.assertIn("marcador_zip", out)
+
+    def test_ausencia_do_lib_dynload_nao_mascara(self):
+        import sys as _s
+        from app.validar_bundle import smoke_importa, raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, py = _montar_lib_split(d, com_dynload=False)
+            roots = raizes_import_bundle(C)
+            self.assertFalse(any(r.endswith("lib-dynload") for r in roots))
+            ok, out = smoke_importa(_s.executable, roots,
+                                    ["core.contract", "marcador_dynload"], cwd=py)
+            self.assertIs(ok, False)
+            self.assertIn("marcador_dynload", out)
+
+    def test_import_chain_reprova_modulo_ausente(self):
+        # import_chain continua REPROVANDO quando um módulo real da cadeia falta (classe do
+        # crash de dataclasses) — a correção de fidelidade não enfraquece a checagem
+        import sys as _s
+        from app.validar_bundle import smoke_importa, raizes_import_bundle
+        with tempfile.TemporaryDirectory() as d:
+            C, py = _montar_lib_split(d, contract="import modulo_ausente_como_dataclasses")
+            ok, out = smoke_importa(_s.executable, raizes_import_bundle(C),
+                                    ["core.contract"], cwd=py)
+            self.assertIs(ok, False)
+            self.assertIn("modulo_ausente_como_dataclasses", out)
+
+
+# ===========================================================================
+# Sprint 1 (hardening 9.7) — falso positivo do import_chain: `rumps` é import PREGUIÇOSO
+# dentro de `menubar.main()`, então `import app.menubar` não o exercia e o smoke aprovava um
+# bundle SEM rumps (app instalado quebrava com ModuleNotFoundError no launcher). Além disso,
+# o python do bundle, rodado pelado, cai por fallback no prefix do framework do host → com
+# `site` ligado importaria `rumps` do site-packages do HOST (contaminação). Fix: (a) `rumps`
+# entra em MODULOS_SMOKE; (b) o smoke roda ISOLADO (`-S`, PYTHONPATH exato, sem herdar env).
+# ---------------------------------------------------------------------------
+class TestSprint1SmokeIsolamento(unittest.TestCase):
+    def test_modulos_smoke_inclui_rumps(self):
+        # a dependência GUI real (rumps) passa a ser exercida pelo smoke (era cega ao lazy import)
+        import app.validar_bundle as V
+        self.assertIn("rumps", V.MODULOS_SMOKE)
+
+    def test_smoke_roda_isolado_do_host(self):
+        # CONTRATO de isolamento (sem executar binário): `-S` (sem site-packages do host) e
+        # PYTHONPATH = EXATAMENTE as raízes do bundle (não herda o ambiente); PYTHONHOME some.
+        import app.validar_bundle as V
+        cap = {}
+
+        class _P:
+            returncode, stdout, stderr = 0, "", ""
+
+        def _fake(cmd, **kw):
+            cap["cmd"] = cmd
+            cap["env"] = kw["env"]
+            return _P()
+        # ambiente do host "contaminado" — o smoke NÃO pode propagá-lo
+        with mock.patch.dict(_os96.environ, {"PYTHONPATH": "/host/site-packages",
+                                             "PYTHONHOME": "/host/home"}):
+            with mock.patch.object(V.subprocess, "run", _fake):
+                V.smoke_importa("/bundle/py", ["/b/zip", "/b/dir", "/b/dyn"], ["rumps"])
+        self.assertIn("-S", cap["cmd"])                                  # sem site do host
+        self.assertEqual(cap["env"].get("PYTHONPATH"),
+                         _os96.pathsep.join(["/b/zip", "/b/dir", "/b/dyn"]))  # exato, não herda
+        self.assertNotIn("PYTHONHOME", cap["env"])                       # PYTHONHOME do host removido
+
+    def test_dep_so_no_host_nao_mascara_ausencia_no_bundle(self):
+        # dep disponível SÓ no host (via PYTHONPATH do ambiente) NÃO importa no smoke →
+        # o validator REPROVA quando a dependência não está no bundle (o falso positivo do QA)
+        import sys as _s
+        from app.validar_bundle import smoke_importa
+        with tempfile.TemporaryDirectory() as d:
+            hostdir = _os96.path.join(d, "host_site_packages")
+            bundledir = _os96.path.join(d, "bundle_root")
+            _os96.makedirs(hostdir)
+            _os96.makedirs(bundledir)
+            with open(_os96.path.join(hostdir, "dep_gui_falsa.py"), "w") as f:
+                f.write("VALOR = 'host'\n")               # existe SÓ no host, não no bundle root
+            with mock.patch.dict(_os96.environ, {"PYTHONPATH": hostdir}):
+                ok, out = smoke_importa(_s.executable, [bundledir], ["dep_gui_falsa"],
+                                        cwd=bundledir)
+            self.assertIs(ok, False)                       # não herdou o PYTHONPATH do host
+            self.assertIn("dep_gui_falsa", out)
+
+    def test_dep_presente_no_bundle_importa(self):
+        # contraprova: a MESMA dep, agora DENTRO das raízes do bundle, importa (não enfraquece)
+        import sys as _s
+        from app.validar_bundle import smoke_importa
+        with tempfile.TemporaryDirectory() as d:
+            bundledir = _os96.path.join(d, "bundle_root")
+            _os96.makedirs(bundledir)
+            with open(_os96.path.join(bundledir, "dep_gui_falsa.py"), "w") as f:
+                f.write("VALOR = 'bundle'\n")
+            ok, out = smoke_importa(_s.executable, [bundledir], ["dep_gui_falsa"], cwd=bundledir)
+            self.assertIs(ok, True, out)
+
+
+# ===========================================================================
+# Sprint 1 (hardening 9.7) — PREFLIGHT do ambiente de build (py2app/PyObjC/rumps, Python 3.9).
+# O py2app agora empacota `rumps`, mas o Python de build precisa TER py2app+PyObjC+rumps.
+# O preflight reprova cedo (antes do clean) um ambiente incompleto, sem destruir o bundle.
+# Testes com injeção (importar/versao/pip_check/py_info) — determinístico e cross-platform
+# (o host de teste é Linux, sem PyObjC; nunca importamos pyobjc de verdade aqui).
+# ---------------------------------------------------------------------------
+class TestSprint1Preflight(unittest.TestCase):
+    def _amb(self, **kw):
+        from app.build import verificar_ambiente_build, DEPS_BUILD
+        base = dict(
+            py_info=(3, 9, 6),
+            importar=lambda m: None,                      # todos os módulos importam
+            versao=lambda d: DEPS_BUILD[d],               # versões exatas esperadas
+            pip_check=lambda: (0, "", ""),                # pip check limpo
+        )
+        base.update(kw)
+        return verificar_ambiente_build(**base)
+
+    def test_ambiente_completo_aprova(self):
+        res = self._amb()
+        self.assertTrue(res["ok"], res["problemas"])
+        self.assertEqual(res["info"]["pyobjc-core"], "11.1")   # linha 3.9 com wheel cp39
+
+    def test_python_nao_39_reprova(self):
+        res = self._amb(py_info=(3, 12, 0))               # .venv-app (3.12) não serve
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("3.9" in p and "venv-build39" in p for p in res["problemas"]))
+
+    def test_modulo_pyobjc_ausente_reprova(self):
+        def _imp(m):
+            if m in ("objc", "AppKit"):
+                raise ImportError("No module named " + m)
+        res = self._amb(importar=_imp)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("módulos de build ausentes" in p and "objc" in p
+                            for p in res["problemas"]))
+
+    def test_rumps_ausente_reprova(self):
+        from app.build import DEPS_BUILD
+        res = self._amb(versao=lambda d: None if d == "rumps" else DEPS_BUILD[d])
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("rumps não instalado" in p for p in res["problemas"]))
+
+    def test_versao_divergente_reprova(self):
+        from app.build import DEPS_BUILD
+        res = self._amb(versao=lambda d: "12.0" if d == "pyobjc-core" else DEPS_BUILD[d])
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("pyobjc-core" in p and "≠ esperado 11.1" in p
+                            for p in res["problemas"]))
+
+    def test_pip_check_falho_reprova(self):
+        res = self._amb(pip_check=lambda: (1, "rumps 0.4.0 has requirement X", ""))
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("pip check falhou" in p for p in res["problemas"]))
+
+    def test_preflight_roda_antes_do_clean_e_protege_bundle(self):
+        # regressão do bloqueio real: com ambiente inválido, o `all` PARA no preflight e NÃO
+        # chama o clean (não apaga o bundle anterior por causa de ambiente incompleto).
+        from app import build as B
+        chamou = {"clean": False, "build": False}
+        orig = (B.rodar_preflight, B.rodar_clean, B.rodar_build)
+        B.rodar_preflight = lambda: 1
+        B.rodar_clean = lambda: chamou.__setitem__("clean", True) or 0
+        B.rodar_build = lambda: chamou.__setitem__("build", True) or 0
+        try:
+            with _ctx96.redirect_stdout(_io96.StringIO()) as buf:
+                rc = B.rodar_all()
+        finally:
+            B.rodar_preflight, B.rodar_clean, B.rodar_build = orig
+        self.assertEqual(rc, 1)
+        self.assertFalse(chamou["clean"])                 # bundle preservado (não apagou)
+        self.assertFalse(chamou["build"])                 # não chegou ao py2app
+        self.assertIn("[build] parou em", buf.getvalue())
+
+    def test_acao_preflight_registrada_e_contrato(self):
+        from app import build as B
+        self.assertIn("preflight", B._ACOES)
+        self.assertEqual(B.DEPS_BUILD["pyobjc-framework-Cocoa"], "11.1")
+        for m in ("py2app", "rumps", "objc", "AppKit", "Foundation", "PyObjCTools"):
+            self.assertIn(m, B.MODULOS_PREFLIGHT)
+
+    def test_rodar_preflight_reporta_e_retorna_codigo(self):
+        # rodar_preflight imprime o diagnóstico e devolve 0/1 conforme o ambiente
+        from app import build as B
+        orig = B.verificar_ambiente_build
+        B.verificar_ambiente_build = lambda: {"ok": False,
+            "problemas": ["Python de build precisa ser 3.9"],
+            "info": {"python": "3.12.0", "executable": "/x", "pip_check": "OK"}}
+        try:
+            with _ctx96.redirect_stdout(_io96.StringIO()) as buf:
+                rc = B.rodar_preflight()
+        finally:
+            B.verificar_ambiente_build = orig
+        self.assertEqual(rc, 1)
+        self.assertIn("INVÁLIDO", buf.getvalue())
+
+
+# ===========================================================================
+# Sprint 2 — instalação local repetível/diagnosticável. `install` endurecido (valida a
+# origem, recusa app aberto, cópia fresca sem órfãos, verifica antes de trocar, backup .bak),
+# smoke do app instalado, diagnóstico SEM PII e pipeline `ship`. NUNCA toca Application
+# Support. Testes cross-platform (copiar injetado com copytree; sem ditto/macOS).
+# ---------------------------------------------------------------------------
+def _copiar_tree(src, dst):
+    import shutil as _sh
+    _sh.copytree(src, dst)
+    return (0, "", "")
+
+
+def _bundle_instalavel(base, marca="v1", orfao=None):
+    """Bundle .app válido p/ `validar` (python_link/import_chain pulados no host) + o
+    executável principal `Contents/MacOS/Jarvis` e uma marca de versão."""
+    app = _montar_app_falso(base)
+    C = _os96.path.join(app, "Contents")
+    open(_os96.path.join(C, "MacOS", "Jarvis"), "w").close()
+    with open(_os96.path.join(C, "Resources", "marca.txt"), "w") as f:
+        f.write(marca)
+    if orfao:
+        with open(_os96.path.join(C, "Resources", orfao), "w") as f:
+            f.write("orfao")
+    return app
+
+
+def _marca(destino):
+    with open(_os96.path.join(destino, "Contents", "Resources", "marca.txt")) as f:
+        return f.read()
+
+
+def _md5file(p):
+    import hashlib
+    with open(p, "rb") as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
+class TestSprint2Instalador(unittest.TestCase):
+    def test_instala_bundle_valido(self):
+        from app.instalador import instalar
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            src = _bundle_instalavel(_os96.path.join(d, "src"))
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            r = instalar(src, apps, copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            self.assertEqual(r["acao"], "instalado")
+            self.assertTrue(_os96.path.isdir(_os96.path.join(apps, "Jarvis.app")))
+            self.assertEqual(_marca(_os96.path.join(apps, "Jarvis.app")), "v1")
+            self.assertIsNone(r["backup"])
+
+    def test_recusa_bundle_invalido(self):
+        # não instala bundle quebrado por cima do funcional
+        from app.instalador import instalar, InstalacaoErro
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            src = _montar_app_falso(_os96.path.join(d, "src"), faltar=("core",))  # inválido
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            with self.assertRaises(InstalacaoErro):
+                instalar(src, apps, copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            self.assertFalse(_os96.path.isdir(_os96.path.join(apps, "Jarvis.app")))
+
+    def test_reinstala_sem_orfaos_e_com_backup(self):
+        from app.instalador import instalar
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            src1 = _bundle_instalavel(_os96.path.join(d, "s1"), marca="v1", orfao="orfao.txt")
+            instalar(src1, apps, copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            src2 = _bundle_instalavel(_os96.path.join(d, "s2"), marca="v2")   # sem orfao
+            r = instalar(src2, apps, copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            dest = _os96.path.join(apps, "Jarvis.app")
+            self.assertEqual(r["acao"], "reinstalado")
+            self.assertEqual(_marca(dest), "v2")
+            self.assertFalse(_os96.path.exists(                      # órfão da v1 NÃO sobra
+                _os96.path.join(dest, "Contents", "Resources", "orfao.txt")))
+            self.assertTrue(_os96.path.isdir(dest + ".bak"))         # backup p/ rollback manual
+            self.assertEqual(_marca(dest + ".bak"), "v1")
+
+    def test_recusa_app_aberto_preserva_instalado(self):
+        from app.instalador import instalar, InstalacaoErro
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            instalar(_bundle_instalavel(_os96.path.join(d, "s1"), "v1"), apps,
+                     copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            dest = _os96.path.join(apps, "Jarvis.app")
+            exec_alvo = _os96.path.join(dest, "Contents", "MacOS", "Jarvis")
+            with self.assertRaises(InstalacaoErro):
+                instalar(_bundle_instalavel(_os96.path.join(d, "s2"), "v2"), apps,
+                         copiar=_copiar_tree, validar_fn=validar,
+                         ps=lambda: f"/usr/bin/foo\n{exec_alvo}\n")   # app "aberto"
+            self.assertEqual(_marca(dest), "v1")                      # instalado intocado
+
+    def test_falha_de_copia_preserva_instalado(self):
+        from app.instalador import instalar, InstalacaoErro
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            instalar(_bundle_instalavel(_os96.path.join(d, "s1"), "v1"), apps,
+                     copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            dest = _os96.path.join(apps, "Jarvis.app")
+            with self.assertRaises(InstalacaoErro):
+                instalar(_bundle_instalavel(_os96.path.join(d, "s2"), "v2"), apps,
+                         copiar=lambda s, dd: (1, "", "disco cheio"), validar_fn=validar,
+                         checar_aberto=False)
+            self.assertEqual(_marca(dest), "v1")                     # nada foi trocado
+            self.assertFalse(_os96.path.exists(dest + ".new"))
+
+    def test_copia_invalida_nao_troca(self):
+        # copiar "funciona", mas a cópia recém-instalada não valida → troca abortada
+        from app.instalador import instalar, InstalacaoErro
+        with tempfile.TemporaryDirectory() as d:
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            estado = {"n": 0}
+
+            def _validar_2fases(_p):
+                estado["n"] += 1
+                return {"ok": estado["n"] == 1, "problemas": ["cópia corrompida"]}
+            with self.assertRaises(InstalacaoErro):
+                instalar(_bundle_instalavel(_os96.path.join(d, "s1"), "v1"), apps,
+                         copiar=_copiar_tree, validar_fn=_validar_2fases, checar_aberto=False)
+            self.assertFalse(_os96.path.isdir(_os96.path.join(apps, "Jarvis.app")))
+            self.assertFalse(_os96.path.exists(_os96.path.join(apps, "Jarvis.app.new")))
+
+    def test_nao_toca_dados_externos(self):
+        # o install nunca escreve/apaga em Application Support (dados externos ao bundle)
+        from app.instalador import instalar
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            appsupport = _os96.path.join(d, "AppSupport"); _os96.makedirs(appsupport)
+            db = _os96.path.join(appsupport, "jarvis_operational.db")
+            with open(db, "wb") as f:
+                f.write(b"DADOS DO USUARIO")
+            antes = _md5file(db)
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            instalar(_bundle_instalavel(_os96.path.join(d, "s1")), apps,
+                     copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            self.assertEqual(_md5file(db), antes)
+
+
+class TestSprint2Smoke(unittest.TestCase):
+    def test_smoke_aprova_instalado(self):
+        from app.instalador import smoke_instalado
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _bundle_instalavel(d)
+            res = smoke_instalado(app, validar_fn=validar)
+            self.assertTrue(res["ok"], res["problemas"])
+            self.assertTrue(res["checagens"]["executavel_principal"])
+
+    def test_smoke_reprova_sem_executavel_principal(self):
+        from app.instalador import smoke_instalado
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _bundle_instalavel(d)
+            _os96.remove(_os96.path.join(app, "Contents", "MacOS", "Jarvis"))
+            res = smoke_instalado(app, validar_fn=validar)
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["checagens"]["executavel_principal"])
+
+    def test_smoke_reprova_app_ausente(self):
+        from app.instalador import smoke_instalado
+        with tempfile.TemporaryDirectory() as d:
+            res = smoke_instalado(_os96.path.join(d, "NaoExiste.app"),
+                                  validar_fn=lambda p: {"ok": True, "problemas": []})
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["checagens"]["app_instalado"])
+
+    def test_smoke_versao_macos_opcional(self):
+        from app.instalador import smoke_instalado
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            app = _bundle_instalavel(d)
+            ok39 = smoke_instalado(app, validar_fn=validar, versao_exec=lambda p: "Python 3.9.6")
+            self.assertTrue(ok39["checagens"]["python39"])
+            bad = smoke_instalado(app, validar_fn=validar, versao_exec=lambda p: "Python 3.12.1")
+            self.assertFalse(bad["ok"])
+            self.assertFalse(bad["checagens"]["python39"])
+
+
+class TestSprint2Reinstalacao(unittest.TestCase):
+    def test_reinstalacao_preserva_dados_e_substitui_bundle(self):
+        # critério de aceite 2: reinstalar preserva banco/logs/estado externos ao bundle,
+        # e o bundle antigo é substituído (duas instalações consecutivas funcionais).
+        from app.instalador import instalar
+        from app.validar_bundle import validar
+        with tempfile.TemporaryDirectory() as d:
+            # estado externo (Application Support) com dados sintéticos controlados
+            base = _os96.path.join(d, "AppSupport"); _os96.makedirs(_os96.path.join(base, "app_logs"))
+            _os96.makedirs(_os96.path.join(base, "runtime_manager"))
+            arquivos = {
+                _os96.path.join(base, "jarvis_operational.db"): b"BANCO",
+                _os96.path.join(base, "app_logs", "jarvis_app.log"): b'{"evento":"abertura"}\n',
+                _os96.path.join(base, "runtime_manager", "manager.json"): b'{"servicos":{}}',
+            }
+            for p, c in arquivos.items():
+                with open(p, "wb") as f:
+                    f.write(c)
+            hashes = {p: _md5file(p) for p in arquivos}
+            apps = _os96.path.join(d, "apps"); _os96.makedirs(apps)
+            # ciclo 1
+            r1 = instalar(_bundle_instalavel(_os96.path.join(d, "b1"), "v1"), apps,
+                          copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            # ciclo 2 (rebuild/reinstall)
+            r2 = instalar(_bundle_instalavel(_os96.path.join(d, "b2"), "v2"), apps,
+                          copiar=_copiar_tree, validar_fn=validar, checar_aberto=False)
+            dest = _os96.path.join(apps, "Jarvis.app")
+            self.assertEqual(r1["acao"], "instalado")
+            self.assertEqual(r2["acao"], "reinstalado")
+            self.assertEqual(_marca(dest), "v2")                     # bundle substituído
+            for p, h in hashes.items():                              # dados intactos
+                self.assertEqual(_md5file(p), h, p)
+
+
+class TestSprint2Diagnostico(unittest.TestCase):
+    def test_redige_home_users_e_home(self):
+        from app.diagnostico import redigir_pii
+        self.assertEqual(redigir_pii("/Users/fulano/Library/x"), "/Users/<user>/Library/x")
+        self.assertEqual(redigir_pii("/home/ciclano/app"), "/home/<user>/app")
+        self.assertEqual(redigir_pii("sem home aqui"), "sem home aqui")   # inalterado
+
+    def test_montar_redige_recursivo_sem_pii(self):
+        import json
+        from app.diagnostico import montar_diagnostico
+        diag = montar_diagnostico(
+            ambiente={"executable": "/Users/fulano/.venv-build39/bin/python"},
+            eventos=[{"evento": "crash", "erro": "traceback em /Users/fulano/app/x.py"}])
+        blob = json.dumps(diag)
+        self.assertNotIn("/Users/fulano", blob)
+        self.assertIn("/Users/<user>", blob)
+
+    def test_exporta_arquivo_json_valido(self):
+        import json
+        from app.diagnostico import exportar_diagnostico
+        with tempfile.TemporaryDirectory() as d:
+            alvo = _os96.path.join(d, "sub", "diag.json")
+            caminho = exportar_diagnostico(alvo, ambiente={"python": "3.9.6"},
+                                           validate={"import_chain": True})
+            self.assertTrue(_os96.path.exists(caminho))
+            with open(caminho) as f:
+                obj = json.load(f)
+            self.assertEqual(obj["schema"], "jarvis-diagnostico-1")
+            self.assertEqual(obj["ambiente"]["python"], "3.9.6")
+
+    def test_nao_inclui_chaves_de_conteudo_do_usuario(self):
+        from app.diagnostico import montar_diagnostico
+        diag = montar_diagnostico(ambiente={}, validate={}, eventos=[])
+        self.assertEqual(set(diag), {"schema", "ambiente", "validate", "eventos"})
+
+
+class TestSprint2Pipeline(unittest.TestCase):
+    def test_ship_ordem_e_para_no_erro(self):
+        from app import build as B
+        chamadas = []
+        nomes = ["rodar_preflight", "rodar_testes", "rodar_clean", "rodar_build",
+                 "rodar_validate", "rodar_install", "rodar_smoke"]
+        orig = {n: getattr(B, n) for n in nomes}
+
+        def _mk(nome, rc=0):
+            def _f(*a, **k):
+                chamadas.append(nome)
+                return rc
+            return _f
+        try:
+            for n in nomes:
+                setattr(B, n, _mk(n))
+            setattr(B, "rodar_build", _mk("rodar_build", rc=1))   # falha no build
+            with _ctx96.redirect_stdout(_io96.StringIO()):
+                rc = B.rodar_ship()
+        finally:
+            for n, fn in orig.items():
+                setattr(B, n, fn)
+        self.assertEqual(rc, 1)
+        self.assertEqual(chamadas, ["rodar_preflight", "rodar_testes", "rodar_clean",
+                                    "rodar_build"])                # parou no build
+        self.assertNotIn("rodar_install", chamadas)               # não instalou com build ruim
+        self.assertNotIn("rodar_smoke", chamadas)
+
+    def test_ship_ordem_completa_quando_tudo_ok(self):
+        from app import build as B
+        chamadas = []
+        nomes = ["rodar_preflight", "rodar_testes", "rodar_clean", "rodar_build",
+                 "rodar_validate", "rodar_install", "rodar_smoke"]
+        orig = {n: getattr(B, n) for n in nomes}
+        try:
+            for n in nomes:
+                setattr(B, n, (lambda nm: (lambda *a, **k: chamadas.append(nm) or 0))(n))
+            with _ctx96.redirect_stdout(_io96.StringIO()):
+                rc = B.rodar_ship()
+        finally:
+            for n, fn in orig.items():
+                setattr(B, n, fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(chamadas, nomes)                          # ordem exata do pipeline
+
+    def test_acoes_registradas(self):
+        from app import build as B
+        for a in ("ship", "smoke", "diag", "install"):
+            self.assertIn(a, B._ACOES)
+
+    def test_rodar_install_trata_erro_acionavel(self):
+        from app import build as B
+        import app.instalador as I
+        orig = I.instalar
+        I.instalar = lambda *a, **k: (_ for _ in ()).throw(I.InstalacaoErro("bundle inválido"))
+        try:
+            with _ctx96.redirect_stdout(_io96.StringIO()) as buf:
+                rc = B.rodar_install()
+        finally:
+            I.instalar = orig
+        self.assertEqual(rc, 1)
+        self.assertIn("ERRO", buf.getvalue())

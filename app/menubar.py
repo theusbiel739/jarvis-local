@@ -15,9 +15,9 @@ cwd pode ser `/`; (c) manda os logs do app para lá. FORA do bundle, tudo é id�
 import os
 
 from app.launcher import (AppController, ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, SAIR,
-                          construir_runtime_manager, esta_empacotado, base_dados_app,
-                          preparar_sys_path, preparar_pythonpath, _raiz_projeto,
-                          DiagnosticoSpawn)
+                          INICIAR_COM_MAC, construir_runtime_manager, esta_empacotado,
+                          base_dados_app, preparar_sys_path, preparar_pythonpath,
+                          program_args_login, _raiz_projeto, DiagnosticoSpawn)
 from app.icon import caminho_icone
 from app.logs import AppLogger
 
@@ -66,10 +66,19 @@ def main() -> int:   # pragma: no cover (GUI real — requer rumps/pyobjc no mac
     logger = AppLogger(dir_logs=cfg["dir_logs"]) if cfg["dir_logs"] else AppLogger()
     controller = AppController(manager=manager, logger=logger, diagnostico=diag.diagnostico)
 
+    def _toggle_login(sender):
+        # alterna com efeito imediato (launchctl) e reflete o estado real no checkmark
+        novo = controller.alternar_login(program_args=program_args_login())
+        sender.state = 1 if novo else 0
+        rumps.notification("Jarvis", "",
+                           "Iniciar com o Mac: " + ("ativado" if novo else "desativado"))
+
     class JarvisStatusApp(rumps.App):
         def __init__(self):
             super().__init__("Jarvis", icon=caminho_icone(), quit_button=None)
-            self.menu = [ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, SAIR]
+            item_login = rumps.MenuItem(INICIAR_COM_MAC, callback=_toggle_login)
+            item_login.state = 1 if controller.login_ativo() else 0   # reflete o estado real
+            self.menu = [ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, item_login, SAIR]
 
         @rumps.clicked(ABRIR_DASHBOARD)
         def _abrir(self, _):
