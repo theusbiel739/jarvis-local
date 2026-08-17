@@ -9025,3 +9025,461 @@ class TestSprint3AuditoriaFluxo(unittest.TestCase):
         self.assertEqual(fake.chamado, 0)                  # execução externa não conectada
         dec2 = [e.decision for e in core.auditoria.por_correlation(p.solicitacao.id)]
         self.assertEqual(dec2, ["pendente_aprovacao", "aprovado"])
+
+
+# ===========================================================================
+# Sprint 4 — Memória confiável e segundo cérebro (base). Fila de PROPOSTAS de memória com
+# proveniência completa, confronto read-first com a MKB (conflito sinalizado, nunca
+# resolvido), expiração não-destrutiva, busca mínima e controles da Sprint 3 (risco/policy/
+# aprovação/auditoria fail-closed). Inferência NUNCA vira fato oficial; a MKB não é tocada.
+# ---------------------------------------------------------------------------
+class _FakeMKB:
+    """MKB-like SÓ com `buscar` (read-only) — sem qualquer método de escrita. Registra as
+    buscas para provar que nenhuma escrita na MKB acontece."""
+    def __init__(self, trechos=None):
+        from core.mkb_access import Trecho
+        self._trechos = [Trecho(a, "k", tx) for (a, tx) in (trechos or [])]
+        self.buscas = []
+
+    def buscar(self, termo, max_resultados=5):
+        from core.mkb_access import ResultadoBuscaMKB
+        self.buscas.append(termo)
+        return ResultadoBuscaMKB("sucesso", termo, list(self._trechos),
+                                 [] if self._trechos else ["nenhum_resultado"])
+
+
+class _FakeProposalStore:
+    """Store em memória com o contrato de propostas (proposta_inserir/obter/atualizar/listar)."""
+    def __init__(self):
+        self._p = {}
+        self._seq = 0
+
+    def proposta_inserir(self, id, correlation_id=None, source=None, kind=None, content=None,
+                         mkb_ref=None, conflito=None, confidence=None, status=None,
+                         substitui=None, created_at=None, expires_at=None):
+        self._seq += 1
+        row = {"id": id, "correlation_id": correlation_id, "source": source, "kind": kind,
+               "content": content, "mkb_ref": mkb_ref, "conflito": conflito,
+               "confidence": confidence, "status": status, "substitui": substitui,
+               "created_at": created_at or f"2024-01-01T00:00:{self._seq:02d}+00:00",
+               "expires_at": expires_at, "atualizado_em": "2024-01-01T00:00:00+00:00"}
+        self._p[id] = dict(row)
+        return dict(row)
+
+    def proposta_obter(self, id):
+        return dict(self._p[id]) if id in self._p else None
+
+    def proposta_atualizar(self, id, status=None, content=None, conflito=None):
+        if id not in self._p:
+            return None
+        r = self._p[id]
+        if status is not None:
+            r["status"] = status
+        if content is not None:
+            r["content"] = content
+        if conflito is not None:
+            r["conflito"] = conflito
+        return dict(r)
+
+    def propostas_listar(self, status=None, source=None, texto=None, desde=None, ate=None,
+                         limite=200):
+        out = [dict(r) for r in self._p.values()]
+        if status is not None:
+            out = [r for r in out if r["status"] == status]
+        if source is not None:
+            out = [r for r in out if r["source"] == source]
+        if texto:
+            out = [r for r in out if texto.lower() in (r["content"] or "").lower()]
+        if desde is not None:
+            out = [r for r in out if (r["created_at"] or "") >= desde]
+        if ate is not None:
+            out = [r for r in out if (r["created_at"] or "") <= ate]
+        out.sort(key=lambda r: r["created_at"], reverse=True)
+        return out[:limite]
+
+
+def _fila(mkb=None, agora_iso=None):
+    from core.memory_proposals import ProposalQueue
+    from core.audit import AuditTrail
+    return ProposalQueue(_FakeProposalStore(), mkb=mkb,
+                         auditoria=AuditTrail(relogio=lambda: 1.0), agora_iso=agora_iso)
+
+
+class TestSprint4Persistencia(unittest.TestCase):
+    def _store(self):
+        from core.persistence import PersistenceStore
+        d = tempfile.mkdtemp()
+        return PersistenceStore(_os96.path.join(d, "m.db")).inicializar()
+
+    def test_schema_v5(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 5)
+        self.assertEqual(self._store().health()["schema_versao"], 5)
+
+    def test_inserir_obter_atualizar_listar(self):
+        st = self._store()
+        st.proposta_inserir(id="mem-1", correlation_id="req-1", source="chat",
+                            kind="fato_proposto", content="stack principal python",
+                            mkb_ref={"arquivo": "a.md"}, conflito="novo", confidence="media",
+                            status="pendente")
+        p = st.proposta_obter("mem-1")
+        self.assertEqual(p["status"], "pendente")
+        self.assertEqual(p["mkb_ref"]["arquivo"], "a.md")       # JSON round-trip
+        st.proposta_atualizar("mem-1", status="aceita")
+        self.assertEqual(st.proposta_obter("mem-1")["status"], "aceita")
+        self.assertEqual(len(st.propostas_listar(status="aceita")), 1)
+        self.assertEqual(len(st.propostas_listar(texto="python")), 1)
+
+    def test_migracao_aditiva_preserva_tabelas_existentes(self):
+        st = self._store()
+        st.inicializar()                                        # idempotente (v5)
+        st.perfil_definir(idioma="pt")                          # user_profile intacto
+        self.assertEqual(st.perfil_obter().get("idioma"), "pt")
+
+
+class TestSprint4Proveniencia(unittest.TestCase):
+    def test_proposta_tem_proveniencia_completa(self):
+        q = _fila()
+        p = q.criar("meu objetivo é backend", source="chat", confidence="alta",
+                    correlation_id="req-9")
+        for campo in ("source", "created_at", "status", "confidence", "correlation_id"):
+            self.assertIn(campo, p)
+        self.assertEqual(p["source"], "chat")
+        self.assertEqual(p["status"], "pendente")
+        self.assertEqual(p["confidence"], "alta")
+        self.assertEqual(p["correlation_id"], "req-9")
+
+    def test_confidence_invalida_vira_media(self):
+        q = _fila()
+        p = q.criar("algo", source="chat", confidence="altíssima")
+        self.assertEqual(p["confidence"], "media")
+
+
+class TestSprint4Conflito(unittest.TestCase):
+    def test_novo_quando_mkb_nao_afirma(self):
+        from core.memory_proposals import NOVO
+        q = _fila(mkb=_FakeMKB(trechos=[]))                     # MKB sem resultado
+        p = q.criar("preferencia por dark mode", source="chat")
+        self.assertEqual(p["conflito"], NOVO)
+
+    def test_redundante_quando_igual_ao_oficial(self):
+        from core.memory_proposals import REDUNDANTE
+        mkb = _FakeMKB(trechos=[("perfil.md", "stack principal python e sql")])
+        q = _fila(mkb=mkb)
+        p = q.criar("stack principal python", source="chat")    # contido no oficial
+        self.assertEqual(p["conflito"], REDUNDANTE)
+        self.assertTrue(mkb.buscas)                             # consultou a MKB (read-first)
+
+    def test_conflito_quando_difere_do_oficial(self):
+        from core.memory_proposals import CONFLITO
+        mkb = _FakeMKB(trechos=[("perfil.md", "stack principal java")])
+        q = _fila(mkb=mkb)
+        p = q.criar("stack principal python", source="chat")
+        self.assertEqual(p["conflito"], CONFLITO)               # sinalizado, não resolvido
+        self.assertIsNotNone(p["mkb_ref"])
+
+
+class TestSprint4Estados(unittest.TestCase):
+    def test_criar_fica_pendente(self):
+        from core.memory_proposals import PENDENTE
+        p = _fila().criar("x", source="chat")
+        self.assertEqual(p["status"], PENDENTE)
+
+    def test_aceitar_sem_aprovacao_e_bloqueado(self):
+        from core.memory_proposals import MemoriaBloqueada
+        q = _fila()
+        p = q.criar("x", source="chat")
+        with self.assertRaises(MemoriaBloqueada):
+            q.aceitar(p["id"], aprovado=False)                 # médio → exige aprovação
+        self.assertEqual(q.store.proposta_obter(p["id"])["status"], "pendente")  # inalterado
+
+    def test_aceitar_com_aprovacao_persiste_local(self):
+        from core.memory_proposals import ACEITA
+        q = _fila()
+        p = q.criar("x", source="chat")
+        r = q.aceitar(p["id"], aprovado=True)
+        self.assertEqual(r["status"], ACEITA)
+
+    def test_proposta_decidida_nao_e_reutilizavel(self):
+        from core.memory_proposals import MemoriaBloqueada
+        q = _fila()
+        p = q.criar("x", source="chat")
+        q.aceitar(p["id"], aprovado=True)
+        with self.assertRaises(MemoriaBloqueada):
+            q.rejeitar(p["id"], aprovado=True)                 # já decidida
+
+    def test_rejeitar_e_esquecer(self):
+        from core.memory_proposals import REJEITADA, ESQUECIDA
+        q = _fila()
+        a = q.criar("a", source="chat")
+        b = q.criar("b", source="chat")
+        self.assertEqual(q.rejeitar(a["id"], aprovado=True)["status"], REJEITADA)
+        self.assertEqual(q.esquecer(b["id"], aprovado=True)["status"], ESQUECIDA)
+
+    def test_corrigir_cria_versao_vinculada_e_preserva_historico(self):
+        from core.memory_proposals import CORRIGIDA, PENDENTE
+        q = _fila()
+        p = q.criar("stack é java", source="chat")
+        nova = q.corrigir(p["id"], "stack é python", aprovado=True)
+        self.assertEqual(q.store.proposta_obter(p["id"])["status"], CORRIGIDA)  # original preservada
+        self.assertEqual(nova["status"], PENDENTE)
+        self.assertEqual(nova["substitui"], p["id"])           # encadeada ao original
+        self.assertEqual(nova["content"], "stack é python")
+
+    def test_corrigir_sem_aprovacao_nao_cria_versao(self):
+        from core.memory_proposals import MemoriaBloqueada
+        q = _fila()
+        p = q.criar("x", source="chat")
+        with self.assertRaises(MemoriaBloqueada):
+            q.corrigir(p["id"], "y", aprovado=False)
+        # original intacta e nenhuma nova versão
+        self.assertEqual(q.store.proposta_obter(p["id"])["status"], "pendente")
+        self.assertEqual(len(q.listar()), 1)
+
+
+class TestSprint4Expiracao(unittest.TestCase):
+    def test_vencida_vira_superseded_sem_apagar(self):
+        from core.memory_proposals import SUPERSEDED
+        q = _fila(agora_iso=lambda: "2025-01-01T00:00:00+00:00")
+        p = q.criar("x", source="chat", expires_at="2020-01-01T00:00:00+00:00")
+        efet = q.listar()[0]
+        self.assertEqual(efet["status_efetivo"], SUPERSEDED)   # obsoleta
+        self.assertEqual(efet["status"], "pendente")           # histórico preservado
+
+    def test_futura_continua_pendente(self):
+        q = _fila(agora_iso=lambda: "2025-01-01T00:00:00+00:00")
+        q.criar("x", source="chat", expires_at="2099-01-01T00:00:00+00:00")
+        self.assertEqual(q.listar()[0]["status_efetivo"], "pendente")
+
+
+class TestSprint4Busca(unittest.TestCase):
+    def test_busca_por_texto_source_status_confianca(self):
+        q = _fila()
+        q.criar("aprender rust", source="chat", confidence="alta")
+        q.criar("aprender go", source="import", confidence="baixa")
+        self.assertEqual(len(q.buscar(texto="rust")), 1)
+        self.assertEqual(len(q.buscar(source="import")), 1)
+        self.assertEqual(len(q.buscar(status="pendente")), 2)
+        self.assertEqual(len(q.buscar(min_confianca="media")), 1)   # só a de confiança alta
+
+
+class TestSprint4NaoInvencao(unittest.TestCase):
+    def test_aceitar_nao_escreve_na_mkb(self):
+        # a MKB (fonte oficial) é só leitura: o fake não tem método de escrita, e aceitar
+        # persiste LOCAL. Prova que inferência aprovada não vira fato oficial automaticamente.
+        mkb = _FakeMKB(trechos=[("perfil.md", "stack principal java")])
+        q = _fila(mkb=mkb)
+        p = q.criar("stack principal python", source="chat")   # conflita com a MKB
+        q.aceitar(p["id"], aprovado=True)                      # aceita LOCAL (não resolve MKB)
+        self.assertFalse(hasattr(mkb, "escrever"))
+        # a MKB só foi LIDA; nunca escrita
+        self.assertTrue(all(isinstance(b, str) for b in mkb.buscas))
+        # a proposta aceita continua marcada como conflito (não silenciou o confronto)
+        self.assertEqual(q.store.proposta_obter(p["id"])["conflito"], "conflito")
+
+    def test_conflito_nunca_e_resolvido_silenciosamente(self):
+        from core.memory_proposals import CONFLITO
+        mkb = _FakeMKB(trechos=[("perfil.md", "objetivo é frontend")])
+        q = _fila(mkb=mkb)
+        p = q.criar("objetivo é backend", source="chat")
+        self.assertEqual(p["conflito"], CONFLITO)              # exposto ao usuário, não decidido
+
+
+class TestSprint4Auditoria(unittest.TestCase):
+    def test_criar_audita_baixo_permitido(self):
+        q = _fila()
+        p = q.criar("x", source="chat", correlation_id="req-7")
+        ev = q.auditoria.por_correlation("req-7")[-1]
+        self.assertEqual(ev.capability, "memory")
+        self.assertEqual(ev.decision, "permitido")
+        self.assertEqual(ev.risk, "baixo")
+
+    def test_aceitar_audita_aprovado_medio(self):
+        q = _fila()
+        p = q.criar("x", source="chat", correlation_id="req-8")
+        q.aceitar(p["id"], aprovado=True, correlation_id="req-8")
+        decis = [(e.decision, e.risk) for e in q.auditoria.por_correlation("req-8")]
+        self.assertIn(("aprovado", "medio"), decis)
+
+    def test_fail_closed_sem_auditoria_nao_libera(self):
+        # se a auditoria falha ao registrar, a ação de médio risco NÃO efetiva (fail-closed)
+        from core.memory_proposals import ProposalQueue, MemoriaBloqueada
+        store = _FakeProposalStore()
+        p = ProposalQueue(store).criar("x", source="chat")     # cria com auditoria ok
+        class _AuditQuebrada:
+            def registrar(self, **kw):
+                raise RuntimeError("trilha indisponível")
+        q = ProposalQueue(store, auditoria=_AuditQuebrada())
+        with self.assertRaises(MemoriaBloqueada):
+            q.aceitar(p["id"], aprovado=True)
+        self.assertEqual(store.proposta_obter(p["id"])["status"], "pendente")  # nada mudou
+
+
+# ---------------------------------------------------------------------------
+# Sprint 4 — Gap 2: migração REAL v4→v5 (aditiva) preservando as Sprints anteriores.
+class TestSprint4Migracao(unittest.TestCase):
+    def test_migracao_v4_para_v5_preserva_dados_e_idempotente(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            db = _os96.path.join(d, "v4.db")
+            st = PersistenceStore(db).inicializar()          # cria v5
+            st.criar_conversa("conv-1", titulo="t", origem="dashboard")
+            st.perfil_definir(idioma="pt", ultimo_tema="grafos")
+            st.projeto_upsert("Jarvis", status="ativo")
+            st.preferencia_definir("markdown", "sim")
+            # rebaixa para um banco "v4": sem memory_proposals, versao=4
+            conn = sqlite3.connect(db)
+            conn.execute("DROP TABLE memory_proposals")
+            conn.execute("DROP INDEX IF EXISTS ix_proposals_status")
+            conn.execute("UPDATE schema_info SET versao=4")
+            conn.commit()
+            tabs_v4 = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
+            # (1)(2)(3) abrir com o store atual migra
+            st2 = PersistenceStore(db).inicializar()
+            self.assertEqual(SCHEMA_VERSION, 5)
+            self.assertEqual(st2.health()["schema_versao"], 5)
+            st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
+            # (4) dados antigos preservados
+            self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
+            self.assertEqual(st2.perfil_obter().get("ultimo_tema"), "grafos")
+            self.assertTrue(st2.buscar_conversa("conv-1"))
+            self.assertEqual(st2.preferencia_obter("markdown"), "sim")
+            # (5) idempotente
+            st2.inicializar()
+            self.assertEqual(st2.health()["schema_versao"], 5)
+            # (6) nenhuma MKB no SQLite
+            conn = sqlite3.connect(db)
+            tabs = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertFalse(any("mkb" in t.lower() for t in tabs))
+
+
+# ---------------------------------------------------------------------------
+# Sprint 4 — Gap 1: superfície operacional real (Memory API no runtime) + enforcement.
+class TestSprint4RuntimeMemoryAPI(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor
+        from core.persistence import PersistenceStore
+        from core.memory_engine import MemoryEngine
+        from core.audit import AuditTrail
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os96.path.join(self._tmp.name, "mem.db")
+        self.store = PersistenceStore(db).inicializar()
+        # MKB read-only injetada (fake) → conflito determinístico; sem método de escrita.
+        self.mkb = _FakeMKB(trechos=[("perfil.md", "stack principal java")])
+        self.audit = AuditTrail(relogio=lambda: 1.0)
+        self.fila = MemoryEngine(self.store).proposals(mkb=self.mkb, auditoria=self.audit)
+        self.srv = criar_servidor("127.0.0.1", 0, store=self.store, memory=self.fila)
+        self.host, self.port = self.srv.server_address
+        self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.th.start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _call(self, method, path, obj=None):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=10)
+        body = _json533.dumps(obj) if obj is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        c.request(method, path, body=body, headers=headers)
+        r = c.getresponse()
+        raw = r.read().decode("utf-8")
+        c.close()
+        try:
+            return r.status, _json533.loads(raw)
+        except ValueError:
+            return r.status, raw
+
+    def _criar(self, content="stack principal python", **kw):
+        payload = {"content": content, "source": "chat"}
+        payload.update(kw)
+        return self._call("POST", "/memory/proposals", payload)
+
+    def test_listar_vazio(self):
+        code, body = self._call("GET", "/memory/proposals")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["proposals"], [])
+
+    def test_criar_expoe_origem_confianca_conflito(self):
+        code, p = self._criar(confidence="alta", correlation_id="req-1")
+        self.assertEqual(code, 201)
+        # visualização de origem e confiança (campos explícitos na resposta):
+        for campo in ("id", "source", "created_at", "status", "confidence",
+                      "expires_at", "status_efetivo", "conflito", "mkb_ref"):
+            self.assertIn(campo, p)
+        self.assertEqual(p["source"], "chat")
+        self.assertEqual(p["confidence"], "alta")
+        self.assertEqual(p["conflito"], "conflito")          # confronto com a MKB visível
+        self.assertIsNotNone(p["mkb_ref"])                   # referência MKB presente
+
+    def test_get_um_e_404(self):
+        _c, p = self._criar()
+        code, body = self._call("GET", "/memory/proposals/" + p["id"])
+        self.assertEqual(code, 200)
+        self.assertEqual(body["id"], p["id"])
+        code2, _b = self._call("GET", "/memory/proposals/mem-inexistente")
+        self.assertEqual(code2, 404)
+
+    def test_aceitar_sem_aprovacao_nao_muda_sqlite(self):
+        _c, p = self._criar()
+        code, body = self._call("POST", f"/memory/proposals/{p['id']}/accept",
+                                {"aprovado": False})
+        self.assertEqual(code, 403)                          # fail-closed
+        self.assertEqual(body["erro"], "memoria_bloqueada")
+        self.assertEqual(self.store.proposta_obter(p["id"])["status"], "pendente")  # SQLite intacto
+
+    def test_aceitar_aprovado_muda_local_somente_e_so_aquela(self):
+        _c, a = self._criar("proposta A")
+        _c2, b = self._criar("proposta B")
+        code, r = self._call("POST", f"/memory/proposals/{a['id']}/accept",
+                             {"aprovado": True, "correlation_id": "req-2"})
+        self.assertEqual(code, 200)
+        self.assertEqual(r["status"], "aceita")
+        self.assertEqual(self.store.proposta_obter(a["id"])["status"], "aceita")  # local
+        self.assertEqual(self.store.proposta_obter(b["id"])["status"], "pendente")  # só A
+        # auditoria com o correlation_id da operação
+        decis = [(e.decision, e.risk) for e in self.audit.por_correlation("req-2")]
+        self.assertIn(("aprovado", "medio"), decis)
+
+    def test_rejeitar_corrigir_esquecer_enforcement(self):
+        # sem aprovação → 403 e sem mutação; com aprovação → efetiva
+        _c, a = self._criar("A")
+        self.assertEqual(self._call("POST", f"/memory/proposals/{a['id']}/reject",
+                                    {"aprovado": False})[0], 403)
+        self.assertEqual(self._call("POST", f"/memory/proposals/{a['id']}/reject",
+                                    {"aprovado": True})[1]["status"], "rejeitada")
+        _c2, b = self._criar("stack é java")
+        self.assertEqual(self._call("POST", f"/memory/proposals/{b['id']}/correct",
+                                    {"content": "stack é python", "aprovado": False})[0], 403)
+        self.assertEqual(self.store.proposta_obter(b["id"])["status"], "pendente")  # sem versão nova
+        code, nova = self._call("POST", f"/memory/proposals/{b['id']}/correct",
+                                {"content": "stack é python", "aprovado": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(nova["substitui"], b["id"])
+        self.assertEqual(self.store.proposta_obter(b["id"])["status"], "corrigida")
+        _c3, cc = self._criar("C")
+        self.assertEqual(self._call("POST", f"/memory/proposals/{cc['id']}/forget",
+                                    {"aprovado": False})[0], 403)
+        self.assertEqual(self._call("POST", f"/memory/proposals/{cc['id']}/forget",
+                                    {"aprovado": True})[1]["status"], "esquecida")
+
+    def test_expiracao_visivel(self):
+        _c, p = self._criar(expires_at="2000-01-01T00:00:00+00:00")
+        code, body = self._call("GET", "/memory/proposals/" + p["id"])
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status_efetivo"], "superseded")   # vencida visível
+        self.assertEqual(body["status"], "pendente")             # histórico preservado
+
+    def test_mkb_permanece_sem_escrita(self):
+        _c, p = self._criar()
+        self._call("POST", f"/memory/proposals/{p['id']}/accept", {"aprovado": True})
+        self.assertFalse(hasattr(self.mkb, "escrever"))          # sem caminho de escrita
+        self.assertTrue(all(isinstance(b, str) for b in self.mkb.buscas))  # só leituras

@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 4   # v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 5   # v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -143,6 +143,27 @@ _SCHEMA = (
         valor          TEXT,
         atualizado_em  TEXT
     )""",
+    # Sprint 4 — fila de PROPOSTAS de memória (aditivo; nenhuma tabela existente muda).
+    # Proveniência COMPLETA: source/created_at/status/confidence/expires_at + correlation_id.
+    # `mkb_ref` (JSON) referencia o fato oficial consultado; `conflito` sinaliza o confronto
+    # com a MKB; `substitui` encadeia a versão corrigida ao original (histórico preservado).
+    # NUNCA guarda fato oficial: a MKB permanece a fonte de verdade externa e read-only.
+    """CREATE TABLE IF NOT EXISTS memory_proposals (
+        id             TEXT PRIMARY KEY,
+        correlation_id TEXT,
+        source         TEXT,
+        kind           TEXT,
+        content        TEXT,
+        mkb_ref        TEXT,
+        conflito       TEXT,
+        confidence     TEXT,
+        status         TEXT,
+        substitui      TEXT,
+        created_at     TEXT,
+        expires_at     TEXT,
+        atualizado_em  TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_proposals_status ON memory_proposals(status, created_at)",
 )
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
 _PROFILE_ID = "local"   # perfil único do usuário local
@@ -607,6 +628,65 @@ class PersistenceStore:
         return {r["chave"]: r["valor"] for r in rows}
 
     # -- helpers de acesso ------------------------------------------------
+    # -- propostas de memória (Sprint 4) ---------------------------------
+    def proposta_inserir(self, id, correlation_id=None, source=None, kind=None,
+                         content=None, mkb_ref=None, conflito=None, confidence=None,
+                         status=None, substitui=None, created_at=None,
+                         expires_at=None) -> dict:
+        agora = _agora()
+        def op(c):
+            c.execute(
+                """INSERT INTO memory_proposals
+                     (id, correlation_id, source, kind, content, mkb_ref, conflito,
+                      confidence, status, substitui, created_at, expires_at, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (id, correlation_id, source, kind, content, _dumps(mkb_ref) if mkb_ref else None,
+                 conflito, confidence, status, substitui, created_at or agora, expires_at, agora))
+            return self._buscar_proposta(c, id)
+        return self._transacao(op)
+
+    def proposta_obter(self, id) -> dict:
+        row = self._consultar_um("SELECT * FROM memory_proposals WHERE id = ?", (id,))
+        return _linha_proposta(row) if row else None
+
+    def proposta_atualizar(self, id, status=None, content=None, conflito=None) -> dict:
+        def op(c):
+            atual = self._buscar_proposta(c, id)
+            if atual is None:
+                return None
+            novo_status = status if status is not None else atual["status"]
+            novo_content = content if content is not None else atual["content"]
+            novo_conflito = conflito if conflito is not None else atual["conflito"]
+            c.execute(
+                "UPDATE memory_proposals SET status=?, content=?, conflito=?, atualizado_em=? "
+                "WHERE id=?", (novo_status, novo_content, novo_conflito, _agora(), id))
+            return self._buscar_proposta(c, id)
+        return self._transacao(op)
+
+    def propostas_listar(self, status=None, source=None, texto=None,
+                         desde=None, ate=None, limite: int = 200) -> list:
+        clausulas, params = [], []
+        if status is not None:
+            clausulas.append("status = ?"); params.append(status)
+        if source is not None:
+            clausulas.append("source = ?"); params.append(source)
+        if texto:
+            clausulas.append("LOWER(content) LIKE ?"); params.append(f"%{texto.lower()}%")
+        if desde is not None:
+            clausulas.append("created_at >= ?"); params.append(desde)
+        if ate is not None:
+            clausulas.append("created_at <= ?"); params.append(ate)
+        onde = (" WHERE " + " AND ".join(clausulas)) if clausulas else ""
+        rows = self._consultar(
+            "SELECT * FROM memory_proposals" + onde +
+            " ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, int(limite)))
+        return [_linha_proposta(r) for r in rows]
+
+    @staticmethod
+    def _buscar_proposta(conn, id):
+        row = conn.execute("SELECT * FROM memory_proposals WHERE id = ?", (id,)).fetchone()
+        return _linha_proposta(row) if row else None
+
     def _transacao(self, op):
         try:
             conn = self._conectar()
@@ -653,6 +733,12 @@ def _linha_execucao(row) -> dict:
     d["metadados"] = _json_ou(d.pop("metadados_json", None)) or {}
     d["solicitacao"] = _json_ou(d.pop("solicitacao_json", None))
     d["resposta"] = _json_ou(d.pop("resposta_json", None))
+    return d
+
+
+def _linha_proposta(row) -> dict:
+    d = dict(row)
+    d["mkb_ref"] = _json_ou(d.get("mkb_ref"))
     return d
 
 

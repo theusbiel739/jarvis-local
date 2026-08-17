@@ -88,7 +88,9 @@ class JarvisCore:
         self.history = history or OperationalHistory()
         # Trilha de auditoria transversal (Sprint 3): ator/intenção/capability/risco/decisão/
         # resultado por correlation_id (=Solicitacao.id). NÃO substitui o history.
-        self.auditoria = auditoria or AuditTrail()
+        # `is not None` (não `or`): AuditTrail tem __len__, logo uma trilha VAZIA injetada é
+        # falsy e `or` a descartaria — honramos a instância injetada.
+        self.auditoria = auditoria if auditoria is not None else AuditTrail()
         self.actor = actor
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).

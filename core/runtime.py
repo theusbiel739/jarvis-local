@@ -425,6 +425,23 @@ class _Handler(BaseHTTPRequestHandler):
             elif caminho == "/memory" and store is not None:
                 cid = _query_param(self.path, "conversation_id")
                 self._responder(200, MemoryEngine(store).snapshot(cid))
+            # Sprint 4 — Memory API: propostas (origem/confiança/conflito/expiração visíveis).
+            elif caminho == "/memory/proposals" and store is not None:
+                fila = getattr(self.server, "jarvis_memory", None)
+                filtros = {k: _query_param(self.path, k)
+                           for k in ("status", "source", "texto", "min_confianca")
+                           if _query_param(self.path, k) is not None}
+                min_conf = filtros.pop("min_confianca", None)
+                props = fila.buscar(min_confianca=min_conf, **filtros) if fila else []
+                self._responder(200, {"proposals": props})
+            elif caminho.startswith("/memory/proposals/") and store is not None:
+                fila = getattr(self.server, "jarvis_memory", None)
+                pid = caminho[len("/memory/proposals/"):]
+                achado = fila.obter(pid) if fila else None
+                if achado is not None:
+                    self._responder(200, achado)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "proposta_nao_encontrada"})
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -437,6 +454,9 @@ class _Handler(BaseHTTPRequestHandler):
             caminho = self.path.split("?", 1)[0]
             if caminho == "/conversations":
                 self._criar_conversa()
+                return
+            if caminho == "/memory/proposals" or caminho.startswith("/memory/proposals/"):
+                self._memoria_post(caminho)
                 return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
@@ -459,6 +479,64 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
                 novo_id(), "erro_interno", "Falha interna no runtime."))
+
+    def _memoria_post(self, caminho: str):
+        """POST da Memory API (Sprint 4): criar/aceitar/rejeitar/corrigir/esquecer proposta.
+        Mutações são risco MÉDIO → exigem `aprovado: true`; sem aprovação a fila levanta
+        MemoriaBloqueada e NADA muda no SQLite (respondemos 403, fail-closed). A MKB é
+        sempre read-only."""
+        from .memory_proposals import MemoriaBloqueada
+        fila = getattr(self.server, "jarvis_memory", None)
+        if fila is None:
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        dados = parse_body(self.rfile.read(length)) if 0 < length <= MAX_BODY_BYTES else {}
+        if not isinstance(dados, dict):
+            dados = {}
+        try:
+            if caminho == "/memory/proposals":     # criar/propor (risco baixo)
+                content = dados.get("content")
+                if not content:
+                    self._responder(400, {"status": "erro", "erro": "content_obrigatorio"})
+                    return
+                prop = fila.criar(content, source=dados.get("source") or "api",
+                                  kind=dados.get("kind") or "fato_proposto",
+                                  confidence=dados.get("confidence") or "media",
+                                  expires_at=dados.get("expires_at"),
+                                  correlation_id=dados.get("correlation_id"))
+                self._responder(201, prop)
+                return
+            # /memory/proposals/{id}/{acao}
+            resto = caminho[len("/memory/proposals/"):]
+            pid, _, acao = resto.partition("/")
+            aprovado = bool(dados.get("aprovado"))
+            cid = dados.get("correlation_id")
+            if acao == "accept":
+                r = fila.aceitar(pid, aprovado=aprovado, correlation_id=cid)
+            elif acao == "reject":
+                r = fila.rejeitar(pid, aprovado=aprovado, correlation_id=cid)
+            elif acao == "forget":
+                r = fila.esquecer(pid, aprovado=aprovado, correlation_id=cid)
+            elif acao == "correct":
+                r = fila.corrigir(pid, dados.get("content") or "", aprovado=aprovado,
+                                  correlation_id=cid)
+            else:
+                self._responder(404, {"status": "erro", "erro": "acao_desconhecida"})
+                return
+            self._responder(200, r)
+        except MemoriaBloqueada as e:
+            # fail-closed (sem aprovação/auditoria ou estado inválido): NADA foi alterado.
+            self._responder(403, {"status": "erro", "erro": "memoria_bloqueada",
+                                  "detalhe": str(e)})
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
 
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""
@@ -485,7 +563,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
-                   db_path: str = None) -> ThreadingHTTPServer:
+                   db_path: str = None, memory=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
 
     Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
@@ -495,6 +573,16 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
+    # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB
+    # é read-only (MKBAccess) só para DETECTAR conflito; nunca é escrita. `memory` injetável
+    # nos testes. Uma AuditTrail no servidor acumula a auditoria das operações de memória.
+    if memory is not None:
+        servidor.jarvis_memory = memory
+    else:
+        from .audit import AuditTrail
+        from .mkb_access import MKBAccess
+        servidor.jarvis_memory = MemoryEngine(servidor.jarvis_store).proposals(
+            mkb=MKBAccess(), auditoria=AuditTrail())
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
     # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros

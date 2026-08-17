@@ -219,6 +219,13 @@ class MemoryEngine:
         except PersistenceError:
             pass
 
+    # -- propostas de memória (Sprint 4) ---------------------------------
+    def proposals(self, mkb=None, auditoria=None, actor: str = "usuario_local"):
+        """Expõe a fila de PROPOSTAS de memória (Sprint 4) pelo mesmo ponto único de acesso.
+        Não cria orquestrador paralelo — reusa o `store` e os controles da Sprint 3."""
+        from .memory_proposals import ProposalQueue
+        return ProposalQueue(self.store, mkb=mkb, auditoria=auditoria, actor=actor)
+
     # -- visão agregada (GET /memory) ------------------------------------
     def snapshot(self, conversation_id: str = None) -> dict:
         """Agrega as 5 memórias num único retorno (preparação para futuras Sprints)."""

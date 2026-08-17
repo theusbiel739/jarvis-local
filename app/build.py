@@ -52,6 +52,10 @@ CLASSES_TESTE = (
     "TestSprint3Secrets", "TestSprint3Audit", "TestSprint3Policy",
     "TestSprint3Health", "TestSprint3CoreIntegracao",
     "TestSprint3PainelSaude", "TestSprint3AuditoriaFluxo",
+    "TestSprint4Persistencia", "TestSprint4Proveniencia", "TestSprint4Conflito",
+    "TestSprint4Estados", "TestSprint4Expiracao", "TestSprint4Busca",
+    "TestSprint4NaoInvencao", "TestSprint4Auditoria",
+    "TestSprint4Migracao", "TestSprint4RuntimeMemoryAPI",
 )
 
 
