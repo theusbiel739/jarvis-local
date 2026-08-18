@@ -9958,3 +9958,205 @@ class TestSprint5FilaProgresso(unittest.TestCase):
             self.assertEqual(eng.cancelar(r["id"])["status"], READY)   # terminal → noop
             self.assertEqual(eng.fonte(r["id"])["chunks"], antes)      # derivados intactos
             self.assertTrue(eng.buscar("python"))                      # busca segue funcionando
+
+
+# ===========================================================================
+# Sprint 6.1 — Knowledge graph: contrato + ontologia mínima (SEM persistência).
+# Garante evidência≠inferência≠aprovada≠oficial; proveniência, confiança, validade,
+# expiração não destrutiva; ids determinísticos; serialização; extrator só propõe.
+# ===========================================================================
+class TestSprint61Ontologia(unittest.TestCase):
+    def test_versao_e_conjuntos_minimos(self):
+        import core.graph_contract as G
+        self.assertEqual(G.ONTOLOGY_VERSION, "0.1")
+        # ontologia PEQUENA: relações só do que casos reais exigem
+        self.assertEqual(G.RELATION_TYPES, ("uses", "evidences"))
+        for t in ("person", "project", "skill", "study", "goal", "source", "decision"):
+            self.assertIn(t, G.ENTITY_TYPES)
+        self.assertEqual(set(G.ORIGINS), {"observed", "inferred", "approved", "official"})
+
+    def test_ontology_version_carimbada(self):
+        from core.graph_contract import Entity, Relation, Evidence, EV_SOURCE, OBSERVED
+        e = Entity("project", "TechBridge")
+        self.assertEqual(e.ontology_version, "0.1")
+        ev = Evidence(kind=EV_SOURCE, source_id="src-1")
+        r = Relation(e.id, "uses", "ent-x", OBSERVED, evidence=[ev])
+        self.assertEqual(r.ontology_version, "0.1")
+
+
+class TestSprint61Entity(unittest.TestCase):
+    def test_entidade_valida(self):
+        from core.graph_contract import Entity
+        e = Entity("skill", "React")
+        self.assertEqual(e.type, "skill")
+        self.assertTrue(e.id.startswith("ent-"))
+
+    def test_tipo_de_entidade_invalido(self):
+        from core.graph_contract import Entity, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Entity("robot", "HAL")
+
+    def test_nome_obrigatorio(self):
+        from core.graph_contract import Entity, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Entity("person", "   ")
+
+    def test_id_deterministico_para_dedup_rebuild(self):
+        from core.graph_contract import Entity
+        a = Entity("project", "TechBridge Journey")
+        b = Entity("project", "  techbridge   journey ")   # normaliza → mesmo id
+        self.assertEqual(a.id, b.id)
+        self.assertNotEqual(a.id, Entity("skill", "TechBridge Journey").id)  # tipo separa
+
+
+class TestSprint61Relation(unittest.TestCase):
+    def _ev(self):
+        from core.graph_contract import Evidence, EV_SOURCE
+        return Evidence(kind=EV_SOURCE, source_id="src-abc", chunk_id="chk-1",
+                        locator={"page": 1})
+
+    def test_relacao_valida(self):
+        from core.graph_contract import Relation, OBSERVED
+        r = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()])
+        self.assertTrue(r.id.startswith("rel-"))
+        self.assertEqual(r.status, "proposed")
+
+    def test_relation_type_invalido(self):
+        from core.graph_contract import Relation, INFERRED, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "loves", "ent-b", INFERRED)
+
+    def test_observed_sem_evidencia_reprova(self):
+        from core.graph_contract import Relation, OBSERVED, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "uses", "ent-b", OBSERVED)          # evidência obrigatória
+
+    def test_confidence_fora_do_intervalo_reprova(self):
+        from core.graph_contract import Relation, OBSERVED, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()],
+                     confidence="altissima")
+
+    def test_validade_temporal_incoerente_reprova(self):
+        from core.graph_contract import Relation, OBSERVED, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()],
+                     valid_from="2026-05-01", valid_until="2026-01-01")
+
+    def test_expiracao_nao_destrutiva(self):     # obsoleta expira sem apagar histórico
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, SUPERSEDED
+        r = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()],
+                     status=ACTIVE, valid_until="2020-01-01T00:00:00+00:00")
+        self.assertEqual(r.status, ACTIVE)                        # registro preservado
+        self.assertEqual(r.status_efetivo(), SUPERSEDED)         # derivado, não destrutivo
+
+    def test_id_determinístico_observed_reproduz_em_rebuild(self):
+        from core.graph_contract import Relation, OBSERVED
+        a = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()])
+        b = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()])
+        self.assertEqual(a.id, b.id)                              # rebuild = mesmo id (dedup)
+
+    def test_serializacao_roundtrip(self):
+        from core.graph_contract import Relation, OBSERVED
+        r = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[self._ev()],
+                     confidence="alta", correlation_id="cid-1")
+        self.assertEqual(Relation.from_dict(r.to_dict()).to_dict(), r.to_dict())
+
+
+class TestSprint61EvidenceInferenciaOficial(unittest.TestCase):
+    """O ponto central: impossível confundir observed / inferred / approved / official."""
+
+    def _ev(self):
+        from core.graph_contract import Evidence, EV_SOURCE
+        return Evidence(kind=EV_SOURCE, source_id="src-9b90127f73b6")
+
+    def test_evidencia_sem_ponteiro_concreto_reprova(self):
+        from core.graph_contract import Evidence, EV_SOURCE, EV_MKB, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Evidence(kind=EV_SOURCE)                              # source sem source_id
+        with self.assertRaises(GraphContractError):
+            Evidence(kind=EV_MKB)                                 # mkb sem mkb_ref
+
+    def test_inferida_nao_e_fato_oficial(self):
+        from core.graph_contract import Relation, INFERRED, ACTIVE, GraphContractError
+        # inferência nunca fica ativa sozinha (não vira fato sem gate)
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "evidences", "ent-b", INFERRED, evidence=[self._ev()],
+                     status=ACTIVE)
+
+    def test_proposta_nao_e_aprovada_sem_gate(self):
+        from core.graph_contract import (Relation, INFERRED, aprovar_relacao,
+                                          APPROVED, ACTIVE, GraphContractError)
+        prop = Relation("ent-a", "evidences", "ent-b", INFERRED, evidence=[self._ev()])
+        self.assertEqual(prop.status, "proposed")
+        with self.assertRaises(GraphContractError):              # fail-closed
+            aprovar_relacao(prop, aprovado=False)
+        aprovada = aprovar_relacao(prop, aprovado=True)          # gate: aprovação + auditoria
+        self.assertEqual(aprovada.origin, APPROVED)
+        self.assertEqual(aprovada.status, ACTIVE)
+        self.assertEqual(prop.status, "proposed")               # original preservada (histórico)
+
+    def test_official_exige_referencia_mkb_explicita(self):
+        from core.graph_contract import (Relation, OFFICIAL, GraphContractError,
+                                          relacao_oficial_da_mkb)
+        # não dá para cunhar official sem ancoragem MKB
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "uses", "ent-b", OFFICIAL, evidence=[self._ev()])
+        with self.assertRaises(GraphContractError):
+            relacao_oficial_da_mkb("ent-a", "uses", "ent-b", mkb_ref="  ")
+        off = relacao_oficial_da_mkb("ent-a", "uses", "ent-b",
+                                     mkb_ref="02_MKB/skills.md#react")
+        self.assertEqual(off.origin, OFFICIAL)
+        self.assertTrue(off.evidence[0].aponta_para_mkb())
+
+    def test_grafo_nunca_promove_para_official(self):
+        # aprovar NUNCA produz official; e não há função de promoção p/ official
+        from core.graph_contract import (Relation, INFERRED, APPROVED, OFFICIAL,
+                                          aprovar_relacao, GraphContractError)
+        aprovada = aprovar_relacao(
+            Relation("ent-a", "uses", "ent-b", INFERRED, evidence=[self._ev()]),
+            aprovado=True)
+        self.assertNotEqual(aprovada.origin, OFFICIAL)
+        self.assertEqual(aprovada.origin, APPROVED)
+        # tentar "aprovar" uma official é inválido (ela não passa pelo gate local)
+        from core.graph_contract import relacao_oficial_da_mkb
+        off = relacao_oficial_da_mkb("ent-a", "uses", "ent-b", mkb_ref="02_MKB/x.md")
+        with self.assertRaises(GraphContractError):
+            aprovar_relacao(off, aprovado=True)
+
+    def test_aresta_ativa_exige_evidencia_ou_aprovacao(self):
+        # critério final: toda aresta persistida/ativa tem evidência OU aprovação
+        from core.graph_contract import Relation, INFERRED, APPROVED, ACTIVE, GraphContractError
+        with self.assertRaises(GraphContractError):
+            Relation("ent-a", "uses", "ent-b", INFERRED, status=ACTIVE)   # sem evidência nem approved
+        ok = Relation("ent-a", "uses", "ent-b", APPROVED, status=ACTIVE)  # approved dispensa evidência
+        self.assertEqual(ok.status, ACTIVE)
+
+
+class TestSprint61Extrator(unittest.TestCase):
+    def test_extrator_apenas_propoe(self):
+        from core.graph_contract import (Entity, Evidence, EV_SOURCE, StubRelationExtractor,
+                                          INFERRED, PROPOSED)
+        p = Entity("project", "TechBridge"); s = Entity("skill", "Web Development")
+        ev = Evidence(kind=EV_SOURCE, source_id="src-1")
+        props = StubRelationExtractor().propor(p, s, "evidences", ev)
+        self.assertEqual(len(props), 1)
+        self.assertEqual(props[0].origin, INFERRED)
+        self.assertEqual(props[0].status, PROPOSED)
+
+    def test_sanitizar_rejeita_approved_ou_official(self):
+        from core.graph_contract import (Relation, INFERRED, APPROVED, ACTIVE,
+                                          sanitizar_propostas, GraphContractError)
+        forjada = Relation("ent-a", "uses", "ent-b", APPROVED, status=ACTIVE)
+        with self.assertRaises(GraphContractError):
+            sanitizar_propostas([forjada])                       # extrator não cunha autoridade
+
+    def test_compatibilidade_com_proveniencia_da_sprint5(self):
+        # a evidência de fonte carrega source_id/chunk/locator (IDs/proveniência existentes)
+        from core.graph_contract import Evidence, EV_SOURCE
+        ev = Evidence(kind=EV_SOURCE, source_id="src-9b90127f73b6", chunk_id="chk-1",
+                      locator={"page": 1})
+        d = ev.to_dict()
+        self.assertEqual(d["source_id"], "src-9b90127f73b6")
+        self.assertEqual(d["locator"], {"page": 1})
+        self.assertEqual(Evidence.from_dict(d).id, ev.id)        # id estável no round-trip

@@ -60,6 +60,8 @@ CLASSES_TESTE = (
     "TestSprint5BuscaCitacao", "TestSprint5Malformado", "TestSprint5Exclusao",
     "TestSprint5OcrTranscricao", "TestSprint5ACL", "TestSprint5Cancelamento",
     "TestSprint5Auditoria", "TestSprint5Video", "TestSprint5FilaProgresso",
+    "TestSprint61Ontologia", "TestSprint61Entity", "TestSprint61Relation",
+    "TestSprint61EvidenceInferenciaOficial", "TestSprint61Extrator",
 )
 
 
