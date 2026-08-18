@@ -464,6 +464,28 @@ class _Handler(BaseHTTPRequestHandler):
                     self._responder(200, fonte)
                 else:
                     self._responder(404, {"status": "erro", "erro": "fonte_nao_encontrada"})
+            # Sprint 6.3 — Knowledge Graph: navegação READ-ONLY + explicação de caminho.
+            elif caminho == "/graph/neighbors" and store is not None:
+                self._graph_neighbors()
+            elif caminho == "/graph/path" and store is not None:
+                self._graph_path()
+            elif caminho.startswith("/graph/entities/") and store is not None:
+                gs = getattr(self.server, "jarvis_graph", None)
+                ent = gs.get_entity(caminho[len("/graph/entities/"):]) if gs else None
+                if ent is not None:
+                    self._responder(200, ent.to_dict())
+                else:
+                    self._responder(404, {"status": "erro", "erro": "entidade_nao_encontrada"})
+            elif caminho.startswith("/graph/relations/") and store is not None:
+                gs = getattr(self.server, "jarvis_graph", None)
+                rid = caminho[len("/graph/relations/"):]
+                rel = gs.get_relation(rid) if gs else None
+                if rel is not None:
+                    d = rel.to_dict()
+                    d["status_efetivo"] = rel.status_efetivo()   # proveniência: distingue as 4 origens
+                    self._responder(200, d)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "relacao_nao_encontrada"})
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -606,6 +628,70 @@ class _Handler(BaseHTTPRequestHandler):
         except PersistenceError:
             self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
 
+    # -- Sprint 6.3: Knowledge Graph (GET/read-only) ---------------------
+    @staticmethod
+    def _rel_dict(rel) -> dict:
+        d = rel.to_dict()
+        d["status_efetivo"] = rel.status_efetivo()   # distingue observed/inferred/approved/official
+        return d
+
+    def _graph_neighbors(self):
+        """GET /graph/neighbors?entity=&relation_type=&direction=out|in|both (read-only)."""
+        gs = getattr(self.server, "jarvis_graph", None)
+        entity = _query_param(self.path, "entity")
+        rtype = _query_param(self.path, "relation_type")
+        direcao = _query_param(self.path, "direction") or "both"
+        if gs is None:
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+            return
+        if not entity:
+            self._responder(400, {"status": "erro", "erro": "entity_obrigatorio"})
+            return
+        if direcao not in ("out", "in", "both"):
+            self._responder(400, {"status": "erro", "erro": "direction_invalida"})
+            return
+        if gs.get_entity(entity) is None:
+            self._responder(404, {"status": "erro", "erro": "entidade_nao_encontrada"})
+            return
+        rels, vizinhos, vistos = [], [], set()
+        if direcao in ("out", "both"):
+            for r in gs.outgoing(entity, relation_type=rtype):
+                rels.append(self._rel_dict(r))
+                if r.dst not in vistos:
+                    vistos.add(r.dst)
+        if direcao in ("in", "both"):
+            for r in gs.incoming(entity, relation_type=rtype):
+                rels.append(self._rel_dict(r))
+                if r.src not in vistos:
+                    vistos.add(r.src)
+        for vid in vistos:
+            e = gs.get_entity(vid)
+            if e is not None:
+                vizinhos.append(e.to_dict())
+        self._responder(200, {"entity": entity, "direction": direcao,
+                              "relations": rels, "neighbors": vizinhos})
+
+    def _graph_path(self):
+        """GET /graph/path?from=&to=&max_hops= — explicação de caminho ATIVO (read-only)."""
+        from .graph_query import GraphNavigator, GraphQueryError
+        gs = getattr(self.server, "jarvis_graph", None)
+        origem = _query_param(self.path, "from")
+        destino = _query_param(self.path, "to")
+        max_hops = _query_param(self.path, "max_hops")
+        if gs is None:
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+            return
+        if not origem or not destino:
+            self._responder(400, {"status": "erro", "erro": "from_e_to_obrigatorios"})
+            return
+        try:
+            resultado = GraphNavigator(gs).path(origem, destino, max_hops=max_hops)
+        except GraphQueryError as e:
+            self._responder(400, {"status": "erro", "erro": "parametro_invalido",
+                                  "detalhe": str(e)})
+            return
+        self._responder(200, resultado)
+
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""
         store = getattr(self.server, "jarvis_store", None)
@@ -631,7 +717,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
-                   db_path: str = None, memory=None, ingestion=None) -> ThreadingHTTPServer:
+                   db_path: str = None, memory=None, ingestion=None,
+                   graph=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
 
     Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
@@ -661,6 +748,14 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         _up = os.environ.get("JARVIS_UPLOADS_DIR")
         servidor.jarvis_ingestion = IngestionEngine(
             servidor.jarvis_store, uploads_dir=_up, auditoria=_AT())
+    # Sprint 6.3 — Knowledge Graph READ-ONLY: consulta/vizinhança/explicação de caminho.
+    # `graph` injetável nos testes. Nenhuma mutação exposta (sem upsert/approve/supersede) →
+    # não há Approval Gate/Audit aqui. GraphStore reusa a mesma persistência (schema v7).
+    if graph is not None:
+        servidor.jarvis_graph = graph
+    else:
+        from .graph_store import GraphStore
+        servidor.jarvis_graph = GraphStore(servidor.jarvis_store)
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
     # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros

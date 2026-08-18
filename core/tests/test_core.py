@@ -10445,3 +10445,181 @@ class TestSprint62Isolamento(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
             self.assertFalse(any("mkb" in t.lower() for t in tabs))
+
+
+# ===========================================================================
+# Sprint 6.3 — Knowledge Graph: navegação READ-ONLY + explicação de caminho.
+# Sem mutação (sem upsert/approve/supersede/delete via HTTP) → sem gate/audit nesta etapa.
+# path() percorre só relações status_efetivo=='active'; BFS determinístico e limitado.
+# ===========================================================================
+def _g63(base):
+    from core.persistence import PersistenceStore
+    from core.graph_store import GraphStore
+    from core.graph_query import GraphNavigator
+    st = PersistenceStore(_os96.path.join(base, "g.db")).inicializar()
+    gs = GraphStore(st)
+    return st, gs, GraphNavigator(gs)
+
+
+def _g63_ent(gs, tipo, nome):
+    from core.graph_contract import Entity
+    return gs.upsert_entity(Entity(tipo, nome, created_at="2026-01-01T00:00:00+00:00"))
+
+
+def _g63_rel(gs, a, t, b, origin=None, status=None, ev_src="src-1", **kw):
+    from core.graph_contract import Relation, Evidence, EV_SOURCE, OBSERVED, ACTIVE
+    ev = Evidence(kind=EV_SOURCE, source_id=ev_src, locator={"page": 1})
+    return gs.upsert_relation(Relation(a.id, t, b.id, origin or OBSERVED,
+                                       evidence=[ev], status=status or ACTIVE, **kw))
+
+
+class TestSprint63GraphNavigator(unittest.TestCase):
+    def _cadeia(self, gs):
+        A = _g63_ent(gs, "project", "A"); B = _g63_ent(gs, "skill", "B")
+        C = _g63_ent(gs, "skill", "C"); D = _g63_ent(gs, "goal", "D")
+        _g63_rel(gs, A, "uses", B); _g63_rel(gs, B, "evidences", C, ev_src="s2")
+        _g63_rel(gs, C, "uses", D, ev_src="s3")
+        return A, B, C, D
+
+    def test_caminho_direto_e_multi_salto_com_proveniencia(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A, B, C, D = self._cadeia(gs)
+            r = nav.path(A.id, D.id)
+            self.assertTrue(r["found"]); self.assertEqual(r["hops"], 3)
+            salto = r["path"][0]
+            for k in ("src_entity", "relation_id", "relation_type", "direction", "dst_entity",
+                      "origin", "status", "status_efetivo", "confidence", "evidence"):
+                self.assertIn(k, salto)
+            self.assertEqual(salto["origin"], "observed")
+            self.assertEqual(salto["status_efetivo"], "active")
+            self.assertEqual(salto["evidence"][0]["source_id"], "src-1")
+
+    def test_sem_caminho_retorna_found_false(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A = _g63_ent(gs, "project", "A"); Z = _g63_ent(gs, "person", "Z")
+            r = nav.path(A.id, Z.id)
+            self.assertFalse(r["found"]); self.assertEqual(r["path"], [])
+
+    def test_proposed_inferida_nao_entra_no_caminho(self):
+        from core.graph_contract import INFERRED, PROPOSED
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A = _g63_ent(gs, "project", "A"); C = _g63_ent(gs, "skill", "C")
+            _g63_rel(gs, A, "evidences", C, origin=INFERRED, status=PROPOSED)  # não-aprovada
+            self.assertFalse(nav.path(A.id, C.id)["found"])   # não navegável no caminho
+            # mas continua acessível por consulta direta (outgoing mostra a proposed)
+            self.assertEqual(len(gs.outgoing(A.id)), 1)
+
+    def test_superseded_nao_entra_no_caminho(self):
+        from core.graph_contract import OBSERVED, ACTIVE
+        from core.graph_contract import Relation, Evidence, EV_SOURCE
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A = _g63_ent(gs, "project", "A"); B = _g63_ent(gs, "skill", "B")
+            r1 = _g63_rel(gs, A, "uses", B)
+            nova = Relation(A.id, "uses", B.id, OBSERVED,
+                            evidence=[Evidence(kind=EV_SOURCE, source_id="s-novo")],
+                            status=ACTIVE)
+            gs.supersede(r1.id, nova)     # r1 vira superseded; nova fica active
+            r = nav.path(A.id, B.id)
+            self.assertTrue(r["found"])
+            self.assertNotEqual(r["path"][0]["relation_id"], r1.id)   # não usa a superseded
+
+    def test_max_hops_limita_e_invalido_erro_estruturado(self):
+        from core.graph_query import GraphQueryError, MAX_HOPS_MAX
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A, B, C, D = self._cadeia(gs)
+            self.assertFalse(nav.path(A.id, D.id, max_hops=2)["found"])   # 3 saltos > 2
+            self.assertTrue(nav.path(A.id, D.id, max_hops=3)["found"])
+            for bad in (0, MAX_HOPS_MAX + 1, "x"):
+                with self.assertRaises(GraphQueryError):
+                    nav.path(A.id, D.id, max_hops=bad)
+
+    def test_deterministico_e_ciclo_sem_loop(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs, nav = _g63(d)
+            A, B, C, D = self._cadeia(gs)
+            _g63_rel(gs, B, "uses", A, ev_src="cyc")   # ciclo A<->B
+            r1 = nav.path(A.id, D.id); r2 = nav.path(A.id, D.id)
+            self.assertTrue(r1["found"])
+            self.assertEqual([h["relation_id"] for h in r1["path"]],
+                             [h["relation_id"] for h in r2["path"]])   # reprodutível
+            self.assertTrue(r1.get("minimal"))
+            self.assertNotIn("único", r1["nota"])                      # não afirma unicidade
+
+
+class TestSprint63GraphHTTP(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor
+        from core.graph_store import GraphStore
+        self.tmp = tempfile.mkdtemp()
+        db = _os96.path.join(self.tmp, "g.db")
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=db)
+        gs = GraphStore(self.srv.jarvis_store)
+        self.srv.jarvis_graph = gs
+        self.A = _g63_ent(gs, "project", "A"); self.B = _g63_ent(gs, "skill", "B")
+        self.C = _g63_ent(gs, "skill", "C")
+        self.r1 = _g63_rel(gs, self.A, "uses", self.B)
+        _g63_rel(gs, self.B, "evidences", self.C, ev_src="s2")
+        from core.graph_contract import INFERRED, PROPOSED
+        _g63_rel(gs, self.A, "evidences", self.C, origin=INFERRED, status=PROPOSED, ev_src="s3")
+        self.host, self.port = self.srv.server_address
+        self.th = _threading.Thread(target=self.srv.serve_forever, daemon=True); self.th.start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", path); r = c.getresponse()
+        body = _json533.loads(r.read() or b"{}"); c.close()
+        return r.status, body
+
+    def test_entities_200_e_404(self):
+        st, b = self._get(f"/graph/entities/{self.A.id}")
+        self.assertEqual(st, 200); self.assertEqual(b["type"], "project")
+        self.assertEqual(self._get("/graph/entities/ent-zzz")[0], 404)
+
+    def test_relations_200_com_status_efetivo_e_404(self):
+        st, b = self._get(f"/graph/relations/{self.r1.id}")
+        self.assertEqual(st, 200)
+        self.assertEqual(b["origin"], "observed")
+        self.assertIn("status_efetivo", b)                 # proveniência distingue origens
+        self.assertEqual(b["evidence"][0]["source_id"], "src-1")
+        self.assertEqual(self._get("/graph/relations/rel-zzz")[0], 404)
+
+    def test_neighbors_direcoes_e_validacoes(self):
+        st, b = self._get(f"/graph/neighbors?entity={self.A.id}&direction=out")
+        self.assertEqual(st, 200)
+        # A tem 2 saídas (uses observed + evidences inferred): consulta direta mostra ambas
+        origens = sorted(r["origin"] for r in b["relations"])
+        self.assertEqual(origens, ["inferred", "observed"])
+        st_in, b_in = self._get(f"/graph/neighbors?entity={self.C.id}&direction=in")
+        self.assertEqual({r["relation_type"] for r in b_in["relations"]}, {"evidences"})
+        self.assertEqual(self._get(f"/graph/neighbors?entity={self.A.id}&direction=x")[0], 400)
+        self.assertEqual(self._get("/graph/neighbors?direction=out")[0], 400)   # sem entity
+        self.assertEqual(self._get("/graph/neighbors?entity=ent-zzz")[0], 404)
+
+    def test_neighbors_filtro_relation_type(self):
+        st, b = self._get(f"/graph/neighbors?entity={self.A.id}&relation_type=uses&direction=out")
+        self.assertEqual([r["relation_type"] for r in b["relations"]], ["uses"])
+
+    def test_path_200_400_e_vazio(self):
+        st, b = self._get(f"/graph/path?from={self.A.id}&to={self.C.id}")
+        self.assertEqual(st, 200); self.assertTrue(b["found"]); self.assertEqual(b["hops"], 2)
+        self.assertEqual([h["relation_type"] for h in b["path"]], ["uses", "evidences"])
+        self.assertEqual(self._get(f"/graph/path?from={self.A.id}")[0], 400)   # falta 'to'
+        self.assertEqual(self._get(f"/graph/path?from={self.A.id}&to={self.C.id}&max_hops=99")[0], 400)
+        st2, b2 = self._get(f"/graph/path?from={self.C.id}&to={self.A.id}&max_hops=1")
+        self.assertEqual(st2, 200); self.assertFalse(b2["found"])   # sem caminho ativo em 1 salto
+
+    def test_readonly_nao_muta_o_grafo(self):
+        antes = len(self.srv.jarvis_graph.outgoing(self.A.id))
+        for _ in range(3):
+            self._get(f"/graph/path?from={self.A.id}&to={self.C.id}")
+            self._get(f"/graph/neighbors?entity={self.A.id}&direction=both")
+        self.assertEqual(len(self.srv.jarvis_graph.outgoing(self.A.id)), antes)   # nada mudou

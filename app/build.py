@@ -65,6 +65,7 @@ CLASSES_TESTE = (
     "TestSprint62Schema", "TestSprint62EntityStore", "TestSprint62RelationStore",
     "TestSprint62Consulta", "TestSprint62UpsertConflito", "TestSprint62Supersede",
     "TestSprint62Isolamento",
+    "TestSprint63GraphNavigator", "TestSprint63GraphHTTP",
 )
 
 
