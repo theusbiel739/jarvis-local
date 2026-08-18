@@ -11165,3 +11165,254 @@ class TestSprint65Invariantes(unittest.TestCase):
             rb.executar(dry_run=False)
             origens = {gs.get_relation(r["id"]).origin for r in st.graph_relacoes()}
             self.assertEqual(origens, {"observed"})              # rebuild só cria observed proposed
+
+
+# ===========================================================================
+# Sprint 6.6 — Busca híbrida texto + grafo (camada de composição read-only).
+# FTS(S5) + grafo(S6) → merge → ranking determinístico → proveniência. Nunca muta, nunca
+# promove; proposed fora do factual por default; relevância separada de autoridade.
+# ===========================================================================
+def _hs66(base, skills=None, projects=None):
+    from core.persistence import PersistenceStore
+    from core.graph_store import GraphStore
+    from core.graph_extractor import Lexicon
+    from core.hybrid_search import HybridSearch
+    st = PersistenceStore(_os96.path.join(base, "g.db")).inicializar()
+    gs = GraphStore(st)
+    lex = Lexicon(skills=skills or {"React": ["react"]},
+                  projects=projects or {"TechBridge": ["techbridge"]})
+    return st, gs, lex, HybridSearch(st, gs, lexicon=lex)
+
+
+def _fc66(st, sid, texto, nome=None):
+    st.fonte_inserir(id=sid, hash="h-" + sid, display_name=nome or (sid + ".pdf"),
+                     media_type="pdf", status="ready")
+    st.chunk_inserir(id="c-" + sid, source_id=sid, ord=1, locator={"page": 1},
+                     texto=texto, hash_chunk="hc")
+    return sid
+
+
+def _persistir66(st, gs, lex, sid):
+    from core.graph_ingest import propor_do_source
+    propor_do_source(st, sid, lexicon=lex, graph_store=gs, persistir=True)
+
+
+class TestSprint66TextoGrafo(unittest.TestCase):
+    def test_texto_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "documento sobre React aqui")   # não persiste grafo
+            r = hs.buscar("React")
+            fontes = [it for it in r["results"] if it["entity"]["type"] == "source"]
+            self.assertTrue(fontes)
+            self.assertEqual(fontes[0]["match"], "text")
+            self.assertTrue(fontes[0]["text_evidence"][0]["source_id"] == "src-1")
+
+    def test_source_textual_sem_entity_no_grafo_sintetica(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "React no texto", nome="cv.pdf")   # grafo NÃO construído
+            r = hs.buscar("React")
+            src = [it for it in r["results"] if it["entity"]["type"] == "source"][0]
+            self.assertTrue(src["entity"].get("sintetica"))       # item sintético, não persistido
+            self.assertEqual(len(st.graph_relacoes()), 0)         # nada gravado
+
+    def test_graph_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "texto neutro sem tecnologias")
+            _persistir66(st, gs, lex, "src-1")                    # cria entidade skill React? não (texto neutro)
+            # cria a entidade React diretamente para haver graph-only
+            from core.graph_contract import Entity
+            gs.upsert_entity(Entity("skill", "React"))
+            r = hs.buscar("React")                                # casa léxico → entidade do grafo
+            skills = [it for it in r["results"] if it["entity"]["type"] == "skill"]
+            self.assertTrue(skills)
+            self.assertEqual(skills[0]["match"], "graph")
+
+    def test_texto_e_grafo_no_mesmo_resultado_preserva_ambos(self):
+        from core.graph_contract import aprovar_relacao
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "TechBridge usa React")
+            _persistir66(st, gs, lex, "src-1")
+            # aprova a evidences (source--evidences-->React) p/ virar active
+            ev = [gs.get_relation(x["id"]) for x in st.graph_relacoes()
+                  if gs.get_relation(x["id"]).relation_type == "evidences"][0]
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(ev.id), aprovado=True))
+            r = hs.buscar("React")
+            src = [it for it in r["results"] if it["entity"]["type"] == "source"][0]
+            self.assertEqual(src["match"], "both")                # fonte casou texto E foi alcançada no grafo
+            self.assertTrue(src["text_evidence"])                 # ambos os caminhos preservados
+            self.assertTrue(src["graph_evidence"])
+
+    def test_nenhum_resultado_e_query_vazia(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "nada relevante")
+            self.assertEqual(hs.buscar("Zzz")["results"], [])
+            self.assertEqual(hs.buscar("")["results"], [])
+            self.assertEqual(hs.buscar("   ")["results"], [])
+
+    def test_fts_fallback_like(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "React no documento")
+            st.fts_ok = False                                     # força fallback LIKE
+            r = hs.buscar("react")
+            self.assertTrue([it for it in r["results"] if it["entity"]["type"] == "source"])
+
+
+class TestSprint66Politica(unittest.TestCase):
+    def _grafo(self, d):
+        st, gs, lex, hs = _hs66(d)
+        _fc66(st, "src-1", "TechBridge usa React")
+        _persistir66(st, gs, lex, "src-1")                        # uses/evidences proposed
+        return st, gs, lex, hs
+
+    def test_proposed_excluido_por_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = self._grafo(d)
+            r = hs.buscar("React")                                # default include_proposed=False
+            hops = [h for it in r["results"] for h in it["graph_evidence"]]
+            self.assertTrue(all(h["status_efetivo"] == "active" for h in hops))   # nenhum proposed
+
+    def test_proposed_incluido_sinalizado(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = self._grafo(d)
+            r = hs.buscar("React", include_proposed=True)
+            hops = [h for it in r["results"] for h in it["graph_evidence"]]
+            props = [h for h in hops if h["status_efetivo"] == "proposed"]
+            self.assertTrue(props)                                # aparecem…
+            for h in props:
+                self.assertEqual(h["status"], "proposed")         # …explicitamente sinalizados
+                self.assertIn(h["origin"], ("observed", "inferred"))   # origem preservada, nunca approved/official
+
+    def test_approved_e_official_preservados_e_distinguiveis(self):
+        from core.graph_contract import (aprovar_relacao, relacao_oficial_da_mkb,
+                                          novo_entity_id, APPROVED, OFFICIAL)
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = self._grafo(d)
+            uses = [gs.get_relation(x["id"]) for x in st.graph_relacoes()
+                    if gs.get_relation(x["id"]).relation_type == "uses"][0]
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(uses.id), aprovado=True))
+            off = relacao_oficial_da_mkb(novo_entity_id("project", "TechBridge"),
+                                         "uses", novo_entity_id("skill", "React"),
+                                         mkb_ref="02_MKB/x.md")
+            gs.upsert_relation(off)
+            r = hs.buscar("React")
+            origens = {h["origin"] for it in r["results"] for h in it["graph_evidence"]}
+            self.assertIn(APPROVED, origens)
+            self.assertIn(OFFICIAL, origens)                      # ambos visíveis e distinguíveis
+
+    def test_official_nao_infla_relevancia(self):
+        # autoridade (official) NÃO deve ser tratada como relevância maior por si só
+        from core.graph_contract import relacao_oficial_da_mkb, novo_entity_id
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = self._grafo(d)
+            proj = novo_entity_id("project", "TechBridge"); skl = novo_entity_id("skill", "React")
+            gs.upsert_relation(relacao_oficial_da_mkb(proj, "uses", skl, mkb_ref="02_MKB/x.md"))
+            r = hs.buscar("React")
+            tech = [it for it in r["results"] if it["entity"]["name"] == "TechBridge"][0]
+            self.assertEqual(tech["authority"], "official")       # autoridade exposta…
+            # …mas a fonte (match textual direto) tem relevância maior que o projeto só-grafo
+            src = [it for it in r["results"] if it["entity"]["type"] == "source"][0]
+            self.assertGreater(src["relevance"], tech["relevance"])
+
+
+class TestSprint66RankingLimites(unittest.TestCase):
+    def test_ranking_e_desempate_deterministico(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "TechBridge usa React")
+            _persistir66(st, gs, lex, "src-1")
+            a = [it["entity"]["id"] for it in hs.buscar("React", include_proposed=True)["results"]]
+            b = [it["entity"]["id"] for it in hs.buscar("React", include_proposed=True)["results"]]
+            self.assertEqual(a, b)                                # mesma query → mesma ordem
+            # ordenado por (-relevância, tipo, id): relevância não-crescente
+            rels = [it["relevance"] for it in hs.buscar("React", include_proposed=True)["results"]]
+            self.assertEqual(rels, sorted(rels, reverse=True))
+
+    def test_depth_1_e_2_com_teto(self):
+        from core.hybrid_search import PROFUNDIDADE_MAX
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "TechBridge usa React")
+            _persistir66(st, gs, lex, "src-1")
+            self.assertEqual(hs.buscar("React", depth=1)["depth"], 1)
+            self.assertEqual(hs.buscar("React", depth=2)["depth"], 2)
+            self.assertEqual(hs.buscar("React", depth=99)["depth"], PROFUNDIDADE_MAX)   # teto
+
+    def test_cap_de_vizinhos(self):
+        import core.hybrid_search as H
+        from core.graph_contract import Entity, Relation, Evidence, EV_SOURCE, OBSERVED, ACTIVE
+        orig = H.LIMITE_VIZINHOS
+        H.LIMITE_VIZINHOS = 1
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                st, gs, lex, hs = _hs66(d)
+                hub = gs.upsert_entity(Entity("skill", "React"))
+                for i in range(3):
+                    e = gs.upsert_entity(Entity("project", f"P{i}"))
+                    gs.upsert_relation(Relation(e.id, "uses", hub.id, OBSERVED,
+                                                evidence=[Evidence(kind=EV_SOURCE, source_id=f"s{i}")],
+                                                status=ACTIVE))
+                r = hs.buscar("React", depth=1)                   # explora só 1 vizinho do hub
+                projetos = [it for it in r["results"] if it["entity"]["type"] == "project"]
+                self.assertLessEqual(len(projetos), 1)
+        finally:
+            H.LIMITE_VIZINHOS = orig
+
+    def test_ciclo_termina_e_sem_mutacao(self):
+        from core.graph_contract import Entity, Relation, Evidence, EV_SOURCE, OBSERVED, ACTIVE
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            a = gs.upsert_entity(Entity("skill", "React")); b = gs.upsert_entity(Entity("project", "TechBridge"))
+            ev = lambda s: [Evidence(kind=EV_SOURCE, source_id=s)]
+            gs.upsert_relation(Relation(a.id, "uses", b.id, OBSERVED, evidence=ev("s1"), status=ACTIVE))
+            gs.upsert_relation(Relation(b.id, "uses", a.id, OBSERVED, evidence=ev("s2"), status=ACTIVE))
+            n = len(st.graph_relacoes())
+            r = hs.buscar("React", depth=2)                       # ciclo A<->B: termina
+            self.assertTrue(r["results"])
+            self.assertEqual(len(st.graph_relacoes()), n)         # nenhuma mutação
+
+    def test_sem_mutacao_e_mkb_intocada_schema_7(self):
+        import sqlite3
+        from core.persistence import SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "TechBridge usa React")
+            _persistir66(st, gs, lex, "src-1")
+            n = len(st.graph_relacoes())
+            for _ in range(4):
+                hs.buscar("React", include_proposed=True, depth=2)
+            self.assertEqual(len(st.graph_relacoes()), n)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            conn = sqlite3.connect(st.caminho)
+            tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertFalse(any("mkb" in t.lower() for t in tabs))
+
+
+class TestSprint66Proveniencia(unittest.TestCase):
+    def test_proveniencia_texto_e_grafo_completa(self):
+        from core.graph_contract import aprovar_relacao
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, lex, hs = _hs66(d)
+            _fc66(st, "src-1", "TechBridge usa React")
+            _persistir66(st, gs, lex, "src-1")
+            uses = [gs.get_relation(x["id"]) for x in st.graph_relacoes()
+                    if gs.get_relation(x["id"]).relation_type == "uses"][0]
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(uses.id), aprovado=True))
+            r = hs.buscar("React")
+            src = [it for it in r["results"] if it["entity"]["type"] == "source"][0]
+            te = src["text_evidence"][0]
+            for k in ("source_id", "chunk_ord", "locator", "trecho"):
+                self.assertIn(k, te)                              # proveniência textual
+            tech = [it for it in r["results"] if it["entity"]["name"] == "TechBridge"][0]
+            hop = tech["graph_evidence"][0]
+            for k in ("from_entity", "relation_id", "relation_type", "direction", "origin",
+                      "status", "status_efetivo", "confidence", "evidence"):
+                self.assertIn(k, hop)                             # proveniência do grafo
+            # texto da evidência NÃO é duplicado no hop do grafo (só ponteiros)
+            self.assertNotIn("trecho", hop["evidence"][0])

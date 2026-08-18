@@ -69,6 +69,8 @@ CLASSES_TESTE = (
     "TestSprint64Extractor", "TestSprint64Orchestrator",
     "TestSprint65Marker", "TestSprint65IngestMarker", "TestSprint65RebuildBasico",
     "TestSprint65Protecao", "TestSprint65StaleGate", "TestSprint65Invariantes",
+    "TestSprint66TextoGrafo", "TestSprint66Politica", "TestSprint66RankingLimites",
+    "TestSprint66Proveniencia",
 )
 
 
