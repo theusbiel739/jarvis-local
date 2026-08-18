@@ -9126,11 +9126,12 @@ class TestSprint4Persistencia(unittest.TestCase):
         return PersistenceStore(_os96.path.join(d, "m.db")).inicializar()
 
     def test_schema_v5(self):
-        # Sprint 5 fez bump aditivo v5→v6 (tabelas de ingestão). O canário reflete
-        # o schema atual; as tabelas/dados da Sprint 4 continuam preservados abaixo.
+        # Bumps aditivos: v5→v6 (ingestão, Sprint 5) e v6→v7 (knowledge graph, Sprint 6.2).
+        # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
+        # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 6)
-        self.assertEqual(self._store().health()["schema_versao"], 6)
+        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(self._store().health()["schema_versao"], 7)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9356,8 +9357,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 6)
-            self.assertEqual(st2.health()["schema_versao"], 6)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(st2.health()["schema_versao"], 7)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9366,7 +9367,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 6)
+            self.assertEqual(st2.health()["schema_versao"], 7)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -9593,13 +9594,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 6)
-            self.assertEqual(st2.health()["schema_versao"], 6)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(st2.health()["schema_versao"], 7)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 6)
+            self.assertEqual(st2.health()["schema_versao"], 7)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10160,3 +10161,287 @@ class TestSprint61Extrator(unittest.TestCase):
         self.assertEqual(d["source_id"], "src-9b90127f73b6")
         self.assertEqual(d["locator"], {"page": 1})
         self.assertEqual(Evidence.from_dict(d).id, ev.id)        # id estável no round-trip
+
+
+# ===========================================================================
+# Sprint 6.2 — Knowledge Graph: persistência (schema v7) + GraphStore.
+# Persiste os contratos da 6.1 sem duplicar modelo; migração aditiva; upsert conservador;
+# supersede atômico; consultas; isolamento total das Sprints 4/5/MKB.
+# ===========================================================================
+def _gs62(base):
+    from core.persistence import PersistenceStore
+    from core.graph_store import GraphStore
+    st = PersistenceStore(_os96.path.join(base, "g.db")).inicializar()
+    return st, GraphStore(st)
+
+
+def _ent62(gs, tipo, nome, created="2026-01-01T00:00:00+00:00"):
+    from core.graph_contract import Entity
+    return gs.upsert_entity(Entity(tipo, nome, created_at=created))
+
+
+def _ev62(**kw):
+    from core.graph_contract import Evidence, EV_SOURCE
+    kw.setdefault("kind", EV_SOURCE)
+    kw.setdefault("source_id", "src-9b90127f73b6")
+    return Evidence(**kw)
+
+
+class TestSprint62Schema(unittest.TestCase):
+    def test_schema_v7_tabelas_criadas(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            db = _os96.path.join(d, "s.db")
+            st = PersistenceStore(db).inicializar()
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(st.health()["schema_versao"], 7)
+            conn = sqlite3.connect(db)
+            tabs = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            for t in ("graph_entity", "graph_relation", "graph_evidence"):
+                self.assertIn(t, tabs)
+
+    def test_migracao_v6_para_v7_preserva_dados_e_s5(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            db = _os96.path.join(d, "v6.db")
+            st = PersistenceStore(db).inicializar()                 # v7
+            st.perfil_definir(idioma="pt")
+            st.proposta_inserir(id="m1", source="chat", content="x", status="pendente")
+            st.fonte_inserir(id="src-1", hash="h", media_type="pdf", status="ready")
+            st.chunk_inserir(id="chk-1", source_id="src-1", ord=1, locator={"page": 1},
+                             texto="jarvisqa", hash_chunk="hc")
+            # rebaixa para "v6": sem tabelas do grafo, versao=6
+            conn = sqlite3.connect(db)
+            for t in ("graph_evidence", "graph_relation", "graph_entity"):
+                conn.execute(f"DROP TABLE IF EXISTS {t}")
+            conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
+            st2 = PersistenceStore(db).inicializar()
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
+            self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
+            self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
+            self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
+            st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
+            st2.inicializar()                                              # idempotente
+            self.assertEqual(st2.health()["schema_versao"], 7)
+
+
+class TestSprint62EntityStore(unittest.TestCase):
+    def test_entity_roundtrip_e_created_at_writeonce(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            e = _ent62(gs, "project", "TechBridge Journey", created="2026-01-01T00:00:00+00:00")
+            got = gs.get_entity(e.id)
+            self.assertEqual(got.type, "project")
+            self.assertEqual(got.created_at, "2026-01-01T00:00:00+00:00")
+            # upsert idempotente NÃO altera created_at do contrato original
+            _ent62(gs, "project", "TechBridge Journey", created="2099-12-31T00:00:00+00:00")
+            self.assertEqual(gs.get_entity(e.id).created_at, "2026-01-01T00:00:00+00:00")
+
+    def test_id_deterministico_nao_duplica(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs = _gs62(d)
+            a = _ent62(gs, "skill", "React")
+            b = _ent62(gs, "skill", "  react ")           # normaliza → mesmo id
+            self.assertEqual(a.id, b.id)
+            n = st._consultar_um("SELECT COUNT(*) c FROM graph_entity", ())["c"]
+            self.assertEqual(n, 1)
+
+
+class TestSprint62RelationStore(unittest.TestCase):
+    def test_relation_evidence_roundtrip_proveniencia(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, EV_SOURCE
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            ev = _ev62(kind=EV_SOURCE, source_id="src-9b90127f73b6", chunk_id="chk-1",
+                       locator={"page": 1})
+            rel = Relation(p.id, "uses", r.id, OBSERVED, evidence=[ev], confidence="alta",
+                           status=ACTIVE, created_at="2026-01-02T00:00:00+00:00")
+            gs.upsert_relation(rel)
+            got = gs.get_relation(rel.id)                  # reload
+            self.assertEqual(got.origin, OBSERVED)
+            self.assertEqual(got.created_at, "2026-01-02T00:00:00+00:00")
+            self.assertEqual(got.evidence[0].source_id, "src-9b90127f73b6")
+            self.assertEqual(got.evidence[0].chunk_id, "chk-1")
+            self.assertEqual(got.evidence[0].locator, {"page": 1})   # locator preservado
+
+    def test_official_mantem_mkb_ref_e_inferred_persiste_inferred(self):
+        from core.graph_contract import (Relation, INFERRED, PROPOSED, OFFICIAL,
+                                          relacao_oficial_da_mkb)
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            inf = Relation(p.id, "evidences", r.id, INFERRED, evidence=[_ev62()])
+            gs.upsert_relation(inf)
+            self.assertEqual(gs.get_relation(inf.id).origin, INFERRED)   # continua inferred
+            self.assertEqual(gs.get_relation(inf.id).status, PROPOSED)
+            off = relacao_oficial_da_mkb(p.id, "uses", r.id, mkb_ref="02_MKB/skills.md#react")
+            gs.upsert_relation(off)
+            g = gs.get_relation(off.id)
+            self.assertEqual(g.origin, OFFICIAL)
+            self.assertTrue(g.evidence[0].aponta_para_mkb())
+            self.assertEqual(g.evidence[0].mkb_ref, "02_MKB/skills.md#react")
+
+
+class TestSprint62Consulta(unittest.TestCase):
+    def _grafo(self, gs):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE
+        p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+        s = _ent62(gs, "skill", "Web Dev")
+        gs.upsert_relation(Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()],
+                                    status=ACTIVE))
+        gs.upsert_relation(Relation(p.id, "evidences", s.id, OBSERVED,
+                                    evidence=[_ev62(source_id="src-2")], status=ACTIVE))
+        return p, r, s
+
+    def test_outgoing_incoming_neighbors_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p, r, s = self._grafo(gs)
+            self.assertEqual({x.dst for x in gs.outgoing(p.id)}, {r.id, s.id})
+            self.assertEqual([x.src for x in gs.incoming(r.id)], [p.id])
+            self.assertEqual({e.id for e in gs.neighbors(p.id)}, {r.id, s.id})
+            self.assertEqual({e.id for e in gs.neighbors(r.id)}, {p.id})
+            self.assertEqual([e.kind for e in gs.evidence_of(gs.outgoing(p.id)[0].id)], ["source"])
+
+    def test_filtro_por_relation_type_e_origin(self):
+        from core.graph_contract import OBSERVED
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p, r, s = self._grafo(gs)
+            self.assertEqual([x.dst for x in gs.outgoing(p.id, relation_type="uses")], [r.id])
+            self.assertEqual({x.dst for x in gs.outgoing(p.id, origin=OBSERVED)}, {r.id, s.id})
+            self.assertEqual(gs.outgoing(p.id, origin="official"), [])
+
+
+class TestSprint62UpsertConflito(unittest.TestCase):
+    def test_idempotente_nao_duplica(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            rel = Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()], status=ACTIVE)
+            gs.upsert_relation(rel); gs.upsert_relation(rel); gs.upsert_relation(rel)
+            self.assertEqual(len(gs.outgoing(p.id)), 1)
+
+    def test_persistir_nao_aprova_e_transicao_de_aprovacao(self):
+        from core.graph_contract import (Relation, INFERRED, APPROVED, PROPOSED, ACTIVE,
+                                          aprovar_relacao)
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            prop = Relation(p.id, "evidences", r.id, INFERRED, evidence=[_ev62()])
+            gs.upsert_relation(prop)
+            self.assertEqual(gs.get_relation(prop.id).status, PROPOSED)   # persistir ≠ aprovar
+            aprovada = aprovar_relacao(prop, aprovado=True)               # gate (contrato 6.1)
+            gs.upsert_relation(aprovada)
+            g = gs.get_relation(prop.id)
+            self.assertEqual((g.origin, g.status), (APPROVED, ACTIVE))    # transição aceita
+            self.assertIsNot(g.origin, INFERRED)
+
+    def test_mudanca_incompativel_fail_closed(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, INFERRED
+        from core.graph_store import GraphStoreConflito
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            ev = _ev62()
+            gs.upsert_relation(Relation(p.id, "uses", r.id, OBSERVED, evidence=[ev],
+                                        confidence="alta", status=ACTIVE))
+            # mesma tripla+origin+evidência (mesmo id) mas confidence diferente → conflito
+            conflito = Relation(p.id, "uses", r.id, OBSERVED, evidence=[ev],
+                                confidence="baixa", status=ACTIVE)
+            with self.assertRaises(GraphStoreConflito):
+                gs.upsert_relation(conflito)
+
+    def test_upsert_nunca_promove_para_official(self):
+        from core.graph_contract import Relation, OBSERVED, OFFICIAL, ACTIVE, EV_MKB, Evidence
+        from core.graph_store import GraphStoreConflito
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            base = Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()], status=ACTIVE)
+            gs.upsert_relation(base)
+            # forja uma 'official' com o MESMO id da observed → deve ser barrado
+            forjada = Relation.from_dict({**base.to_dict(), "origin": OFFICIAL,
+                                          "evidence": [Evidence(kind=EV_MKB,
+                                                                mkb_ref="02_MKB/x.md").to_dict()]})
+            forjada.id = base.id          # força colisão de id p/ tentar promover
+            with self.assertRaises(GraphStoreConflito):
+                gs.upsert_relation(forjada)
+
+    def test_entidade_inexistente_bloqueia(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE
+        from core.graph_store import GraphStoreConflito
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB")
+            rel = Relation(p.id, "uses", "ent-inexistente", OBSERVED, evidence=[_ev62()],
+                           status=ACTIVE)
+            with self.assertRaises(GraphStoreConflito):
+                gs.upsert_relation(rel)
+
+
+class TestSprint62Supersede(unittest.TestCase):
+    def test_supersede_atomico_e_supersedes_preservado(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, SUPERSEDED
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            antiga = Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()], status=ACTIVE,
+                              created_at="2026-01-01T00:00:00+00:00")
+            gs.upsert_relation(antiga)
+            nova = Relation(p.id, "uses", r.id, OBSERVED,
+                            evidence=[_ev62(source_id="src-novo")], status=ACTIVE,
+                            created_at="2026-03-01T00:00:00+00:00")
+            gs.supersede(antiga.id, nova)
+            self.assertEqual(gs.get_relation(antiga.id).status, SUPERSEDED)   # antiga marcada
+            self.assertEqual(gs.get_relation(nova.id).supersedes, antiga.id)  # vínculo preservado
+
+    def test_validade_status_efetivo_apos_reload(self):
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, SUPERSEDED
+        with tempfile.TemporaryDirectory() as d:
+            _st, gs = _gs62(d)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            rel = Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()], status=ACTIVE,
+                           valid_until="2020-01-01T00:00:00+00:00")
+            gs.upsert_relation(rel)
+            got = gs.get_relation(rel.id)                        # reload do banco
+            self.assertEqual(got.status, ACTIVE)                 # registro preservado
+            self.assertEqual(got.status_efetivo(), SUPERSEDED)   # expiração derivada, não destrutiva
+
+
+class TestSprint62Isolamento(unittest.TestCase):
+    def test_grafo_nao_afeta_ingestao_memoria_auditoria_mkb(self):
+        import sqlite3
+        from core.graph_contract import Relation, OBSERVED, ACTIVE, SUPERSEDED
+        with tempfile.TemporaryDirectory() as d:
+            st, gs = _gs62(d)
+            # dados pré-existentes das Sprints 4/5
+            st.fonte_inserir(id="src-1", hash="h", media_type="pdf", status="ready")
+            st.chunk_inserir(id="chk-1", source_id="src-1", ord=1, locator={"page": 1},
+                             texto="jarvisqa", hash_chunk="hc")
+            st.proposta_inserir(id="m1", source="chat", content="x", status="aceita")
+            # operações de grafo (upsert + supersede)
+            p = _ent62(gs, "project", "TB"); r = _ent62(gs, "skill", "React")
+            a = Relation(p.id, "uses", r.id, OBSERVED, evidence=[_ev62()], status=ACTIVE)
+            gs.upsert_relation(a)
+            gs.supersede(a.id, Relation(p.id, "uses", r.id, OBSERVED,
+                                        evidence=[_ev62(source_id="src-2")], status=ACTIVE))
+            # ingestão/memória intactas e ainda pesquisáveis
+            self.assertTrue(st.fonte_obter("src-1"))
+            self.assertEqual(len(st.chunks_de("src-1")), 1)
+            self.assertTrue(st.buscar_conteudo("jarvisqa"))
+            self.assertEqual(st.proposta_obter("m1")["status"], "aceita")
+            # nenhuma tabela MKB entrou no SQLite
+            conn = sqlite3.connect(st.caminho)
+            tabs = {t[0] for t in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertFalse(any("mkb" in t.lower() for t in tabs))

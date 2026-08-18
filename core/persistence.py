@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 6   # v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 7   # v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -201,6 +201,60 @@ _SCHEMA = (
         created_at  TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS ix_chunk_source ON source_chunk(source_id, ord)",
+    # Sprint 6.2 — KNOWLEDGE GRAPH (aditivo v6→v7). Persiste os contratos da Sprint 6.1
+    # (Entity/Relation/Evidence) SEM duplicar modelo: o GraphStore traduz os dataclasses.
+    # `created_at` vem do contrato (proveniência/rebuild determinístico) e é write-once;
+    # `atualizado_em` é interno (_agora). O grafo COMPLEMENTA a MKB — nunca escreve em 02_MKB.
+    """CREATE TABLE IF NOT EXISTS graph_entity (
+        id               TEXT PRIMARY KEY,
+        type             TEXT NOT NULL,
+        name             TEXT NOT NULL,
+        ref              TEXT,
+        ontology_version TEXT,
+        created_at       TEXT,
+        atualizado_em    TEXT
+    )""",
+    # src/dst têm FK RESTRICT p/ graph_entity (integridade do grafo). origin/status/confidence
+    # refletem o contrato 6.1; validade temporal + supersedes + correlation_id preservados.
+    """CREATE TABLE IF NOT EXISTS graph_relation (
+        id               TEXT PRIMARY KEY,
+        src              TEXT NOT NULL REFERENCES graph_entity(id) ON DELETE RESTRICT,
+        relation_type    TEXT NOT NULL,
+        dst              TEXT NOT NULL REFERENCES graph_entity(id) ON DELETE RESTRICT,
+        origin           TEXT NOT NULL,
+        status           TEXT NOT NULL,
+        confidence       TEXT NOT NULL,
+        valid_from       TEXT,
+        valid_until      TEXT,
+        supersedes       TEXT,
+        correlation_id   TEXT,
+        ontology_version TEXT,
+        created_at       TEXT,
+        atualizado_em    TEXT
+    )""",
+    # Evidência 1..N por relação. relation_id tem FK CASCADE (acompanha a relação se houver
+    # hard delete futuro). source_id/chunk_id/mkb_ref/proposal_id/decision_id/edge_id são
+    # referências LÓGICAS de propósito: a evidência histórica do grafo precisa sobreviver ao
+    # tombstone da fonte + hard delete de chunks da Sprint 5 (NÃO criar FK física para elas).
+    # locator = JSON (proveniência exata). PK (relation_id, id): mesma evidência pode sustentar
+    # relações diferentes; regravar a mesma na mesma relação é idempotente.
+    """CREATE TABLE IF NOT EXISTS graph_evidence (
+        id            TEXT NOT NULL,
+        relation_id   TEXT NOT NULL REFERENCES graph_relation(id) ON DELETE CASCADE,
+        kind          TEXT NOT NULL,
+        mkb_ref       TEXT,
+        proposal_id   TEXT,
+        source_id     TEXT,
+        chunk_id      TEXT,
+        locator       TEXT,
+        decision_id   TEXT,
+        edge_id       TEXT,
+        created_at    TEXT,
+        PRIMARY KEY (relation_id, id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_graph_rel_src ON graph_relation(src)",
+    "CREATE INDEX IF NOT EXISTS ix_graph_rel_dst ON graph_relation(dst)",
+    "CREATE INDEX IF NOT EXISTS ix_graph_ev_relation ON graph_evidence(relation_id)",
 )
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
 _PROFILE_ID = "local"   # perfil único do usuário local
@@ -866,6 +920,134 @@ class PersistenceStore:
         row = conn.execute("SELECT * FROM ingested_source WHERE id = ?", (id,)).fetchone()
         return dict(row) if row else None
 
+    # -- Sprint 6.2: Knowledge Graph (persistência de baixo nível) --------
+    # Opera em PRIMITIVOS/dicts; o GraphStore (core/graph_store.py) traduz os dataclasses da
+    # 6.1 — sem duplicar modelo. `created_at` de entidade/relação é WRITE-ONCE (vem do
+    # contrato, p/ proveniência e rebuild determinístico); só `atualizado_em` usa _agora().
+    def graph_entity_upsert(self, id, type, name, ref=None, ontology_version=None,
+                            created_at=None) -> dict:
+        def op(c):
+            c.execute(
+                """INSERT INTO graph_entity
+                     (id, type, name, ref, ontology_version, created_at, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     name=excluded.name,
+                     ref=COALESCE(excluded.ref, graph_entity.ref),
+                     ontology_version=excluded.ontology_version,
+                     atualizado_em=excluded.atualizado_em""",
+                (id, type, name, ref, ontology_version, created_at, _agora()))
+            return self._graph_entity_row(c, id)          # created_at NUNCA no DO UPDATE → write-once
+        return self._transacao(op)
+
+    def graph_entity_obter(self, id) -> dict:
+        row = self._consultar_um("SELECT * FROM graph_entity WHERE id = ?", (id,))
+        return dict(row) if row else None
+
+    def graph_relation_obter(self, id) -> dict:
+        row = self._consultar_um("SELECT * FROM graph_relation WHERE id = ?", (id,))
+        return dict(row) if row else None
+
+    def graph_evidencias_de(self, relation_id) -> list:
+        rows = self._consultar(
+            "SELECT * FROM graph_evidence WHERE relation_id = ? ORDER BY id", (relation_id,))
+        return [_linha_evidencia(r) for r in rows]
+
+    def graph_relacoes(self, src=None, dst=None, relation_type=None, limite: int = 1000) -> list:
+        cl, params = [], []
+        if src is not None:
+            cl.append("src = ?"); params.append(src)
+        if dst is not None:
+            cl.append("dst = ?"); params.append(dst)
+        if relation_type is not None:
+            cl.append("relation_type = ?"); params.append(relation_type)
+        onde = (" WHERE " + " AND ".join(cl)) if cl else ""
+        rows = self._consultar(
+            "SELECT * FROM graph_relation" + onde +
+            " ORDER BY created_at, rowid LIMIT ?", (*params, int(limite)))
+        return [dict(r) for r in rows]
+
+    def graph_relation_inserir(self, rel: dict, evidencias=()) -> dict:
+        """INSERT de relação NOVA + evidências (atômico). Falha se o id já existe (PK) ou se
+        src/dst não existem (FK RESTRICT) — o GraphStore trata."""
+        def op(c):
+            self._graph_insert_relation_row(c, rel)
+            for ev in evidencias:
+                self._graph_insert_evidence_row(c, rel["id"], ev)
+            return self._graph_relation_row(c, rel["id"])
+        return self._transacao(op)
+
+    def graph_relation_aplicar(self, id, sets: dict, evidencias_novas=()) -> dict:
+        """Atualiza campos PERMITIDOS de relação existente (NUNCA created_at) + adiciona
+        evidências (INSERT OR IGNORE, aditivo). Atômico. None se a relação não existe."""
+        permit = ("origin", "status", "confidence", "valid_from", "valid_until",
+                  "supersedes", "correlation_id", "ontology_version")
+        campos = {k: v for k, v in (sets or {}).items() if k in permit}
+        def op(c):
+            if self._graph_relation_row(c, id) is None:
+                return None
+            if campos:
+                cols = ", ".join(f"{k}=?" for k in campos)
+                c.execute(f"UPDATE graph_relation SET {cols}, atualizado_em=? WHERE id=?",
+                          (*campos.values(), _agora(), id))
+            for ev in evidencias_novas:
+                self._graph_insert_evidence_row(c, id, ev)
+            return self._graph_relation_row(c, id)
+        return self._transacao(op)
+
+    def graph_supersede(self, old_id, novo: dict, evidencias=()) -> dict:
+        """ATÔMICO (transação única): valida a antiga; insere a nova (supersedes=old_id) +
+        evidências; marca a antiga 'superseded'. Qualquer falha → rollback integral: nunca
+        existe estado onde a antiga virou superseded sem a nova gravada."""
+        def op(c):
+            if self._graph_relation_row(c, old_id) is None:
+                raise PersistenceError(f"relação a superseder inexistente: {old_id}")
+            novo2 = dict(novo); novo2["supersedes"] = old_id
+            self._graph_insert_relation_row(c, novo2)          # falha se id novo já existe
+            for ev in evidencias:
+                self._graph_insert_evidence_row(c, novo2["id"], ev)
+            c.execute("UPDATE graph_relation SET status='superseded', atualizado_em=? WHERE id=?",
+                      (_agora(), old_id))
+            return {"antiga": self._graph_relation_row(c, old_id),
+                    "nova": self._graph_relation_row(c, novo2["id"])}
+        return self._transacao(op)
+
+    @staticmethod
+    def _graph_entity_row(conn, id):
+        row = conn.execute("SELECT * FROM graph_entity WHERE id = ?", (id,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _graph_relation_row(conn, id):
+        row = conn.execute("SELECT * FROM graph_relation WHERE id = ?", (id,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _graph_insert_relation_row(conn, rel: dict):
+        conn.execute(
+            """INSERT INTO graph_relation
+                 (id, src, relation_type, dst, origin, status, confidence, valid_from,
+                  valid_until, supersedes, correlation_id, ontology_version, created_at,
+                  atualizado_em)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (rel["id"], rel["src"], rel["relation_type"], rel["dst"], rel["origin"],
+             rel["status"], rel["confidence"], rel.get("valid_from"), rel.get("valid_until"),
+             rel.get("supersedes"), rel.get("correlation_id"), rel.get("ontology_version"),
+             rel.get("created_at"), _agora()))          # created_at verbatim (contrato)
+
+    @staticmethod
+    def _graph_insert_evidence_row(conn, relation_id, ev: dict):
+        loc = ev.get("locator")
+        conn.execute(
+            """INSERT OR IGNORE INTO graph_evidence
+                 (id, relation_id, kind, mkb_ref, proposal_id, source_id, chunk_id, locator,
+                  decision_id, edge_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ev["id"], relation_id, ev["kind"], ev.get("mkb_ref"), ev.get("proposal_id"),
+             ev.get("source_id"), ev.get("chunk_id"),
+             _dumps(loc) if loc is not None else None,
+             ev.get("decision_id"), ev.get("edge_id"), ev.get("created_at") or _agora()))
+
     def _transacao(self, op):
         try:
             conn = self._conectar()
@@ -922,6 +1104,12 @@ def _linha_proposta(row) -> dict:
 
 
 def _linha_chunk(row) -> dict:
+    d = dict(row)
+    d["locator"] = _json_ou(d.get("locator"))
+    return d
+
+
+def _linha_evidencia(row) -> dict:
     d = dict(row)
     d["locator"] = _json_ou(d.get("locator"))
     return d

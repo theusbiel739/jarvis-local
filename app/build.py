@@ -62,6 +62,9 @@ CLASSES_TESTE = (
     "TestSprint5Auditoria", "TestSprint5Video", "TestSprint5FilaProgresso",
     "TestSprint61Ontologia", "TestSprint61Entity", "TestSprint61Relation",
     "TestSprint61EvidenceInferenciaOficial", "TestSprint61Extrator",
+    "TestSprint62Schema", "TestSprint62EntityStore", "TestSprint62RelationStore",
+    "TestSprint62Consulta", "TestSprint62UpsertConflito", "TestSprint62Supersede",
+    "TestSprint62Isolamento",
 )
 
 
