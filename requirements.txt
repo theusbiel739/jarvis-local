@@ -1,6 +1,15 @@
 # Dependências do Jarvis Local (core/).
 # Instalar com:  pip install -r requirements.txt
 #
-# Único requisito externo do projeto: leitura de PDF.
-# (DOCX/TXT/MD e a busca web usam apenas a biblioteca padrão do Python.)
+# Leitura de documentos:
+#   - pypdf     → PDF (precisa funcionar no app instalado; empacotado via setup_app)
+#   - openpyxl  → XLSX/planilhas (read-only) — Sprint 5; puxa `et_xmlfile` (dependência)
+# DOCX/TXT/MD/CSV usam apenas a biblioteca padrão do Python.
+#
+# FONTE ÚNICA das deps de runtime (o bootstrap-build39 instala ESTE arquivo no
+# .venv-build39; o preflight de `app/build.py` reprova ANTES do clean/build se algum destes
+# não importar — foi o gap real da Sprint 5: `openpyxl` ausente descoberto dentro do py2app).
+# `openpyxl==3.1.5` é a versão comprovada no bundle Python 3.9.6; `et_xmlfile` vem como sua
+# dependência (versão compatível resolvida pelo pip) — não pinada aqui p/ não duplicar.
 pypdf>=3.17
+openpyxl==3.1.5

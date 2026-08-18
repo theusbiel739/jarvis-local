@@ -56,6 +56,10 @@ CLASSES_TESTE = (
     "TestSprint4Estados", "TestSprint4Expiracao", "TestSprint4Busca",
     "TestSprint4NaoInvencao", "TestSprint4Auditoria",
     "TestSprint4Migracao", "TestSprint4RuntimeMemoryAPI",
+    "TestSprint5Migracao", "TestSprint5Formatos", "TestSprint5Dedup",
+    "TestSprint5BuscaCitacao", "TestSprint5Malformado", "TestSprint5Exclusao",
+    "TestSprint5OcrTranscricao", "TestSprint5ACL", "TestSprint5Cancelamento",
+    "TestSprint5Auditoria", "TestSprint5Video", "TestSprint5FilaProgresso",
 )
 
 
@@ -91,6 +95,11 @@ DEPS_BUILD = {
 }
 # Módulos que o build/GUI PRECISA importar (rumps puxa o PyObjC; py2app faz o bundle).
 MODULOS_PREFLIGHT = ["py2app", "rumps", "objc", "AppKit", "Foundation", "PyObjCTools"]
+# Deps de RUNTIME de TERCEIROS empacotadas no .app (setup_app PACKAGES) e OBRIGATÓRIAS na
+# Sprint 5. Se não importarem no venv de build, o py2app falharia DENTRO do bundle
+# (`No module named 'openpyxl'` — gap real da Sprint 5). O preflight reprova ANTES do
+# clean/build. Versões vêm de requirements.txt (fonte única); aqui só checamos importabilidade.
+MODULOS_RUNTIME_BUNDLE = ["pypdf", "openpyxl", "et_xmlfile"]
 
 
 def _versao_dist(nome: str):
@@ -131,6 +140,22 @@ def verificar_ambiente_build(py_info=None, importar=None, versao=None, pip_check
     if faltando:
         problemas.append("módulos de build ausentes: " + ", ".join(faltando) +
                          ". Rode: bash scripts/bootstrap-build39.sh")
+
+    # Deps de runtime empacotadas no .app (Sprint 5): reprova cedo se faltarem no venv de
+    # build — senão o py2app quebra dentro do bundle (`No module named 'openpyxl'`).
+    faltando_rt = []
+    for m in MODULOS_RUNTIME_BUNDLE:
+        try:
+            importar(m)
+        except Exception as e:   # noqa: BLE001
+            faltando_rt.append(f"{m} ({type(e).__name__})")
+    info["runtime_bundle_ok"] = not faltando_rt
+    if faltando_rt:
+        problemas.append(
+            "deps de runtime da Sprint 5 ausentes no venv de build (seriam empacotadas no "
+            ".app): " + ", ".join(faltando_rt) +
+            ". Rode: .venv-build39/bin/python -m pip install -r requirements.txt "
+            "(ou bash scripts/bootstrap-build39.sh)")
 
     for dist, esperado in DEPS_BUILD.items():
         v = versao(dist)

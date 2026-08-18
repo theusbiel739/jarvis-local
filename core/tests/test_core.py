@@ -8376,6 +8376,18 @@ class TestSprint1Preflight(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertTrue(any("pip check falhou" in p for p in res["problemas"]))
 
+    def test_dep_runtime_bundle_ausente_reprova(self):
+        # gap real da Sprint 5: openpyxl faltando no venv de build só estourava DENTRO do
+        # py2app. Agora o preflight reprova ANTES do clean/build.
+        def _imp(m):
+            if m == "openpyxl":
+                raise ImportError("No module named openpyxl")
+        res = self._amb(importar=_imp)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("deps de runtime da Sprint 5 ausentes" in p and "openpyxl" in p
+                            for p in res["problemas"]))
+        self.assertFalse(res["info"]["runtime_bundle_ok"])
+
     def test_preflight_roda_antes_do_clean_e_protege_bundle(self):
         # regressão do bloqueio real: com ambiente inválido, o `all` PARA no preflight e NÃO
         # chama o clean (não apaga o bundle anterior por causa de ambiente incompleto).
@@ -8401,6 +8413,8 @@ class TestSprint1Preflight(unittest.TestCase):
         self.assertEqual(B.DEPS_BUILD["pyobjc-framework-Cocoa"], "11.1")
         for m in ("py2app", "rumps", "objc", "AppKit", "Foundation", "PyObjCTools"):
             self.assertIn(m, B.MODULOS_PREFLIGHT)
+        for m in ("pypdf", "openpyxl", "et_xmlfile"):          # deps runtime obrigatórias (Sprint 5)
+            self.assertIn(m, B.MODULOS_RUNTIME_BUNDLE)
 
     def test_rodar_preflight_reporta_e_retorna_codigo(self):
         # rodar_preflight imprime o diagnóstico e devolve 0/1 conforme o ambiente
@@ -9112,9 +9126,11 @@ class TestSprint4Persistencia(unittest.TestCase):
         return PersistenceStore(_os96.path.join(d, "m.db")).inicializar()
 
     def test_schema_v5(self):
+        # Sprint 5 fez bump aditivo v5→v6 (tabelas de ingestão). O canário reflete
+        # o schema atual; as tabelas/dados da Sprint 4 continuam preservados abaixo.
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 5)
-        self.assertEqual(self._store().health()["schema_versao"], 5)
+        self.assertEqual(SCHEMA_VERSION, 6)
+        self.assertEqual(self._store().health()["schema_versao"], 6)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9340,8 +9356,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 5)
-            self.assertEqual(st2.health()["schema_versao"], 5)
+            self.assertEqual(SCHEMA_VERSION, 6)
+            self.assertEqual(st2.health()["schema_versao"], 6)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9350,7 +9366,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 5)
+            self.assertEqual(st2.health()["schema_versao"], 6)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -9483,3 +9499,462 @@ class TestSprint4RuntimeMemoryAPI(unittest.TestCase):
         self._call("POST", f"/memory/proposals/{p['id']}/accept", {"aprovado": True})
         self.assertFalse(hasattr(self.mkb, "escrever"))          # sem caminho de escrita
         self.assertTrue(all(isinstance(b, str) for b in self.mkb.buscas))  # só leituras
+
+
+# ===========================================================================
+# Sprint 5 — Ingestão multimodal (evidência rastreável e reversível). Catálogo v6 aditivo,
+# hash/dedup, adapters por formato (falha isolada), chunking+locator (proveniência), índice
+# FTS5/LIKE com citação, quarentena, exclusão (tombstone+hard delete derivados), OCR/
+# transcrição opcionais (enabled/disabled/unavailable), controles da Sprint 3. Fixtures
+# sintéticos, SEM PII. Evidência NUNCA vira fato oficial; MKB read-only.
+# ---------------------------------------------------------------------------
+import io as _io5
+import zipfile as _zip5
+
+
+def _mk_pdf(caminho, texto):
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"]
+    stream = b"BT /F1 18 Tf 20 120 Td (" + texto.encode("latin-1") + b") Tj ET"
+    objs.append(b"<</Length " + str(len(stream)).encode() + b">>stream\n" + stream + b"\nendstream")
+    objs.append(b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    out = _io5.BytesIO(); out.write(b"%PDF-1.4\n"); offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(out.tell()); out.write(f"{i} 0 obj\n".encode() + o + b"\nendobj\n")
+    xref = out.tell()
+    out.write(b"xref\n0 " + str(len(objs) + 1).encode() + b"\n0000000000 65535 f \n")
+    for off in offs:
+        out.write(f"{off:010d} 00000 n \n".encode())
+    out.write(b"trailer<</Size " + str(len(objs) + 1).encode() + b"/Root 1 0 R>>\nstartxref\n"
+              + str(xref).encode() + b"\n%%EOF")
+    open(caminho, "wb").write(out.getvalue())
+    return caminho
+
+
+def _mk_docx(caminho, paragrafos):
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    ps = "".join(f'<w:p><w:r><w:t>{p}</w:t></w:r></w:p>' for p in paragrafos)
+    with _zip5.ZipFile(caminho, "w") as z:
+        z.writestr("word/document.xml",
+                   f'<?xml version="1.0"?><w:document xmlns:w="{W}"><w:body>{ps}</w:body></w:document>')
+    return caminho
+
+
+def _mk_xlsx(caminho, linhas, aba="Plan1"):
+    import openpyxl
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = aba
+    for ln in linhas:
+        ws.append(ln)
+    wb.save(caminho)
+    return caminho
+
+
+def _mk_video(caminho):
+    # placeholder SINTÉTICO de vídeo (não é um arquivo reproduzível): só um box `ftyp`
+    # mínimo com bytes fixos — sem PII, sem backend. Serve p/ provar catalogação.
+    dados = (b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+             b"\x00\x00\x00\x08free" + b"\x00" * 16)
+    with open(caminho, "wb") as f:
+        f.write(dados)
+    return caminho
+
+
+def _eng5(base, **kw):
+    from core.persistence import PersistenceStore
+    from core.ingestion import IngestionEngine
+    from core.audit import AuditTrail
+    up = _os96.path.join(base, "uploads"); _os96.makedirs(up, exist_ok=True)
+    st = PersistenceStore(_os96.path.join(base, "ing.db")).inicializar()
+    kw.setdefault("uploads_dir", up)
+    kw.setdefault("auditoria", AuditTrail(relogio=lambda: 1.0))
+    return st, up, IngestionEngine(st, **kw)
+
+
+def _w5(up, nome, conteudo, binario=False):
+    p = _os96.path.join(up, nome)
+    with open(p, "wb" if binario else "w", **({} if binario else {"encoding": "utf-8"})) as f:
+        f.write(conteudo)
+    return p
+
+
+class TestSprint5Migracao(unittest.TestCase):
+    def test_v5_para_v6_aditivo_preserva(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            db = _os96.path.join(d, "v5.db")
+            st = PersistenceStore(db).inicializar()
+            st.perfil_definir(idioma="pt")
+            st.proposta_inserir(id="mem-1", source="chat", content="x", status="pendente")
+            # rebaixa para "v5" (sem tabelas Sprint 5, versao=5)
+            conn = sqlite3.connect(db)
+            conn.execute("DROP TABLE ingested_source"); conn.execute("DROP TABLE source_chunk")
+            conn.execute("DROP TABLE IF EXISTS source_fts")
+            conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
+            st2 = PersistenceStore(db).inicializar()
+            self.assertEqual(SCHEMA_VERSION, 6)
+            self.assertEqual(st2.health()["schema_versao"], 6)
+            st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
+            self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
+            self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
+            st2.inicializar()                                                           # idempotente
+            self.assertEqual(st2.health()["schema_versao"], 6)
+
+
+class TestSprint5Formatos(unittest.TestCase):
+    def test_txt_md_csv_chunks_com_locator(self):
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "python é bom\n\nrust também\n"))
+            self.assertEqual(r["status"], READY)
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 2)
+            rc = eng.ingerir(_w5(up, "t.csv", "n,ling\nmat,python\n"))
+            self.assertEqual(eng.fonte(rc["id"])["chunks"], 2)
+
+    def test_docx(self):
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_mk_docx(_os96.path.join(up, "x.docx"), ["um", "dois python"]))
+            self.assertEqual(r["status"], READY)
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 2)
+
+    def test_pdf(self):
+        try:
+            import pypdf  # noqa: F401
+        except ImportError:
+            self.skipTest("pypdf ausente")
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_mk_pdf(_os96.path.join(up, "t.pdf"), "python pdf"))
+            self.assertEqual(r["status"], READY)
+            cites = eng.buscar("python")
+            self.assertTrue(cites and cites[0]["locator"] == {"page": 1})
+
+    def test_xlsx(self):
+        try:
+            import openpyxl  # noqa: F401
+        except ImportError:
+            self.skipTest("openpyxl ausente")
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_mk_xlsx(_os96.path.join(up, "t.xlsx"), [["n", "l"], ["mat", "python"]]))
+            self.assertEqual(r["status"], READY)
+            cites = eng.buscar("python")
+            self.assertTrue(cites and cites[0]["locator"].get("sheet") == "Plan1")
+
+
+class TestSprint5Dedup(unittest.TestCase):
+    def test_reingestao_identica_nao_duplica(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            p = _w5(up, "a.txt", "conteudo identico")
+            a = eng.ingerir(p, correlation_id="cid-original")
+            b = eng.ingerir(p, correlation_id="cid-novo")   # mesmos bytes → mesma fonte
+            self.assertEqual(a["id"], b["id"])
+            self.assertEqual(len(eng.catalogo()), 1)
+            # SEMÂNTICA DE CONTRATO (comprovada no .app): o retorno deduplicado preserva o
+            # correlation_id da ingestão ORIGINAL — não adota o da reingestão. Não é bug.
+            self.assertEqual(b["correlation_id"], "cid-original")
+
+    def test_arquivo_modificado_e_nova_fonte(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            a = eng.ingerir(_w5(up, "a.txt", "versao 1"))
+            b = eng.ingerir(_w5(up, "a.txt", "versao 2 diferente"))   # mesmo path, bytes novos
+            self.assertNotEqual(a["id"], b["id"])
+            self.assertEqual(len(eng.catalogo()), 2)
+
+
+class TestSprint5BuscaCitacao(unittest.TestCase):
+    def test_resposta_aponta_arquivo_e_localizacao(self):    # critério 1
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            eng.ingerir(_w5(up, "notas.txt", "linha um\n\nprocure aqui python\n\nfim"))
+            res = eng.buscar("python")
+            self.assertTrue(res)
+            self.assertEqual(res[0]["display_name"], "notas.txt")
+            self.assertIn("line_start", res[0]["locator"])       # localização exata
+
+
+class TestSprint5Malformado(unittest.TestCase):
+    def test_docx_corrompido_quarentena_servico_vivo(self):    # critério 4
+        from core.ingestion import QUARANTINED, READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            ruim = eng.ingerir(_w5(up, "bad.docx", "nao e um zip", binario=False))
+            self.assertEqual(ruim["status"], QUARANTINED)
+            ok = eng.ingerir(_w5(up, "ok.txt", "segue funcionando"))   # serviço não caiu
+            self.assertEqual(ok["status"], READY)
+
+    def test_formato_nao_suportado_falha_isolada(self):
+        from core.ingestion import FAILED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "x.bin", "bytes", binario=False))
+            self.assertEqual(r["status"], FAILED)
+            self.assertEqual(r["error"], "tipo_nao_suportado")
+
+    def test_vazio_fica_ready_sem_chunks(self):
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "vazio.txt", ""))
+            self.assertEqual(r["status"], READY)
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 0)
+
+
+class TestSprint5Exclusao(unittest.TestCase):
+    def test_excluir_sem_aprovacao_bloqueia(self):
+        from core.ingestion import IngestaoErro
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "python aqui"))
+            with self.assertRaises(IngestaoErro):
+                eng.excluir(r["id"], aprovado=False)               # médio → exige aprovação
+            self.assertEqual(_st.fonte_obter(r["id"])["status"], "ready")
+
+    def test_excluir_aprovado_tombstone_e_remove_derivados(self):   # critério 3
+        from core.ingestion import DELETED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "achar python"))
+            self.assertTrue(eng.buscar("python"))
+            eng.excluir(r["id"], aprovado=True)
+            self.assertEqual(_st.fonte_obter(r["id"])["status"], DELETED)   # tombstone (histórico)
+            self.assertEqual(_st.chunks_de(r["id"]), [])                    # derivados removidos
+            self.assertEqual(eng.buscar("python"), [])                      # índice removido
+
+    def test_exclusao_nao_toca_mkb_memoria_nem_auditoria(self):
+        from core.memory_engine import MemoryEngine
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            # memória aprovada independente + evento de auditoria preexistentes
+            fila = MemoryEngine(_st).proposals()
+            prop = fila.criar("fato pessoal", source="chat")
+            fila.aceitar(prop["id"], aprovado=True)
+            r = eng.ingerir(_w5(up, "a.txt", "algo"))
+            n_audit = len(eng.auditoria)
+            eng.excluir(r["id"], aprovado=True)
+            self.assertEqual(_st.proposta_obter(prop["id"])["status"], "aceita")  # memória intacta
+            self.assertGreater(len(eng.auditoria), n_audit)                        # auditoria só cresce
+
+    def test_exclusao_isolada_preserva_outras_fontes(self):
+        # espelha o QA no .app: excluir a fonte de texto (jarvisqa) NÃO afeta a XLSX
+        # (jarvisxlsx), que continua pesquisável; nenhuma outra fonte é removida.
+        from core.ingestion import DELETED, READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            texto = eng.ingerir(_w5(up, "qa.txt", "jarvisqa relatorio sprint cinco"))
+            try:
+                planilha = eng.ingerir(_mk_xlsx(_os96.path.join(up, "qa.xlsx"),
+                                                [["jarvisxlsx", "relatorio sprint cinco"]],
+                                                aba="PlanilhaQA"))
+            except ImportError:
+                self.skipTest("openpyxl indisponível")
+            self.assertEqual(planilha["status"], READY)
+            self.assertTrue(eng.buscar("jarvisqa"))
+            self.assertTrue(eng.buscar("jarvisxlsx"))
+            # exclui SÓ a fonte de texto (com aprovação)
+            eng.excluir(texto["id"], aprovado=True)
+            self.assertEqual(_st.fonte_obter(texto["id"])["status"], DELETED)   # tombstone
+            self.assertEqual(_st.chunks_de(texto["id"]), [])                    # derivados somem
+            self.assertEqual(eng.buscar("jarvisqa"), [])                        # não retorna mais
+            # a XLSX permanece intacta e pesquisável; nenhuma outra fonte foi removida
+            self.assertEqual(_st.fonte_obter(planilha["id"])["status"], READY)
+            biz = eng.buscar("jarvisxlsx")
+            self.assertTrue(biz)
+            self.assertEqual(biz[0]["display_name"], "qa.xlsx")
+            self.assertEqual(biz[0]["locator"], {"sheet": "PlanilhaQA", "row": 1})
+            ativos = [f for f in eng.catalogo() if f["status"] != DELETED]
+            self.assertEqual([f["id"] for f in ativos], [planilha["id"]])
+
+
+class TestSprint5OcrTranscricao(unittest.TestCase):
+    def test_imagem_ocr_unavailable_disabled_enabled(self):     # critério 5
+        from core.ingestion import READY, OCR_UNAVAILABLE, OCR_DISABLED, OCR_ENABLED
+        with tempfile.TemporaryDirectory() as d:
+            # unavailable (sem backend)
+            _st, up, eng = _eng5(d, ocr=None)
+            r = eng.ingerir(_w5(up, "img.png", "bytes", binario=False))
+            self.assertEqual(r["status"], READY)
+            self.assertEqual(r["ocr"], OCR_UNAVAILABLE)
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 0)
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d, ocr=False)                   # disabled
+            self.assertEqual(eng.ingerir(_w5(up, "i.png", "b"))["ocr"], OCR_DISABLED)
+        with tempfile.TemporaryDirectory() as d:                 # enabled (backend injetado)
+            _st, up, eng = _eng5(d, ocr=lambda p: "texto ocr python")
+            r = eng.ingerir(_w5(up, "i.png", "b"))
+            self.assertEqual(r["ocr"], OCR_ENABLED)
+            self.assertTrue(eng.buscar("python"))
+
+    def test_audio_transcricao_opcional(self):
+        from core.ingestion import READY, OCR_UNAVAILABLE
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d, transcricao=None)
+            r = eng.ingerir(_w5(up, "a.wav", "bytes", binario=False))
+            self.assertEqual(r["status"], READY)
+            self.assertEqual(r["ocr"], OCR_UNAVAILABLE)   # sem backend
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d, transcricao=lambda p: "fala transcrita python")
+            r = eng.ingerir(_w5(up, "a.wav", "b"))
+            self.assertTrue(eng.buscar("python"))
+
+
+class TestSprint5ACL(unittest.TestCase):
+    def test_arquivo_fora_dos_autorizados_bloqueia(self):
+        from core.ingestion import IngestaoErro
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)                    # autorizado = uploads_dir
+            fora = _os96.path.join(d, "fora.txt")      # fora do uploads_dir
+            open(fora, "w").write("segredo")
+            with self.assertRaises(IngestaoErro):
+                eng.ingerir(fora)
+
+    def test_symlink_para_fora_bloqueia(self):
+        from core.ingestion import IngestaoErro
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            alvo = _os96.path.join(d, "segredo.txt"); open(alvo, "w").write("x")
+            link = _os96.path.join(up, "link.txt")
+            try:
+                _os96.symlink(alvo, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink indisponível")
+            with self.assertRaises(IngestaoErro):      # realpath resolve p/ fora → bloqueia
+                eng.ingerir(link)
+
+
+class TestSprint5Cancelamento(unittest.TestCase):
+    def test_cancelar_fonte_terminal_e_noop(self):
+        from core.ingestion import CANCELLED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "x"))     # já ready (terminal)
+            self.assertEqual(eng.cancelar(r["id"])["status"], "ready")  # nada a cancelar
+            # marca pendente manual para exercitar o cancel real
+            _st.fonte_inserir(id="src-p", hash="hp", media_type="txt", status="pending")
+            self.assertEqual(eng.cancelar("src-p")["status"], CANCELLED)
+
+
+class TestSprint5Auditoria(unittest.TestCase):
+    def test_eventos_com_capability_e_sem_conteudo_bruto(self):
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "conteudo secreto do usuario python"),
+                            correlation_id="ing-1")
+            eventos = eng.auditoria.por_correlation("ing-1")
+            self.assertTrue(eventos)
+            self.assertTrue(all(e.capability == "ingestion" for e in eventos))
+            # nenhum evento carrega o conteúdo bruto do documento
+            blob = _json533.dumps([e.to_dict() for e in eventos])
+            self.assertNotIn("conteudo secreto", blob)
+
+
+class TestSprint5Video(unittest.TestCase):
+    """Gap 1 — vídeo: suporte arquitetural mínimo + limite futuro explícito."""
+
+    def test_video_catalogavel_unavailable_sem_derrubar(self):
+        from core.ingestion import READY, OCR_UNAVAILABLE
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d, transcricao=None)      # sem backend de transcrição
+            r = eng.ingerir(_mk_video(_os96.path.join(up, "clip.mp4")))
+            self.assertEqual(r["status"], READY)           # catalogado (evidência)
+            self.assertEqual(r["media_type"], "video")
+            self.assertEqual(r["ocr"], OCR_UNAVAILABLE)    # processamento indisponível
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 0)
+            # serviço segue vivo: outra ingestão logo após funciona normalmente
+            r2 = eng.ingerir(_w5(up, "ok.txt", "python\n"))
+            self.assertEqual(r2["status"], READY)
+
+    def test_video_transcricao_desligada_nao_impede_demais(self):
+        from core.ingestion import READY, OCR_DISABLED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d, transcricao=False)     # explicitamente desligado
+            rv = eng.ingerir(_mk_video(_os96.path.join(up, "v.mov")))
+            self.assertEqual(rv["ocr"], OCR_DISABLED)
+            # demais formatos ingerem normalmente no mesmo engine
+            rt = eng.ingerir(_w5(up, "n.csv", "a,b\n1,2\n"))
+            self.assertEqual(rt["status"], READY)
+            self.assertGreaterEqual(eng.fonte(rt["id"])["chunks"], 1)
+
+    def test_limite_futuro_trilha_audio_e_frames_preservado(self):
+        # o limite adiado é EXPLÍCITO e verificável (não só um comentário)
+        from core.ingestion import VIDEO_ESCOPO_FUTURO
+        self.assertIn("trilha_de_audio", VIDEO_ESCOPO_FUTURO)
+        self.assertIn("frames_selecionados", VIDEO_ESCOPO_FUTURO)
+
+    def test_video_seam_delega_sem_backend(self):
+        # o seam dedicado existe e, sem backend, devolve estado terminal indisponível
+        from core.ingestion import _extrair_video, OCR_UNAVAILABLE
+        with tempfile.TemporaryDirectory() as d:
+            p = _mk_video(_os96.path.join(d, "s.mkv"))
+            ext = _extrair_video(p, None)                  # None = unavailable
+            self.assertEqual(ext.ocr, OCR_UNAVAILABLE)
+            self.assertEqual(ext.chunks, [])
+
+
+class TestSprint5FilaProgresso(unittest.TestCase):
+    """Gap 2 — status/progresso observável e cancelamento consistente (sem redesenhar)."""
+
+    def test_status_observavel_por_catalogo(self):
+        from core.ingestion import READY, PROCESSING, CANCELLED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "python\n"))          # → ready
+            self.assertEqual(r["status"], READY)
+            # status é um campo de 1a classe, filtrável pelo catálogo (fila observável)
+            _st.fonte_inserir(id="src-proc", hash="hp", media_type="txt", status=PROCESSING)
+            _st.fonte_inserir(id="src-canc", hash="hc", media_type="txt", status=CANCELLED)
+            self.assertEqual({f["id"] for f in eng.catalogo(status=PROCESSING)}, {"src-proc"})
+            self.assertEqual({f["id"] for f in eng.catalogo(status=CANCELLED)}, {"src-canc"})
+            self.assertIn(r["id"], {f["id"] for f in eng.catalogo(status=READY)})
+
+    def test_progresso_via_marcos_de_auditoria(self):
+        # progresso observável: requested → started → completed (em ordem), capability=ingestion
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            eng.ingerir(_w5(up, "a.txt", "linha\n"), correlation_id="ing-prog")
+            intents = [e.intent for e in eng.auditoria.por_correlation("ing-prog")]
+            self.assertIn("ingestion_requested", intents)
+            self.assertIn("ingestion_started", intents)
+            self.assertIn("ingestion_completed", intents)
+            self.assertLess(intents.index("ingestion_started"),
+                            intents.index("ingestion_completed"))
+
+    def test_cancelar_em_voo_nao_deixa_chunks_nem_fts(self):
+        # cancelamento chegando DURANTE o processing (fila real é assíncrona): o seam
+        # entre _extrair e _finalizar aborta ANTES de gravar qualquer chunk/índice.
+        from core.ingestion import CANCELLED
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            _orig = eng._extrair
+
+            def _cancela_durante(path, media):
+                ext = _orig(path, media)
+                for f in _st.fontes_listar(status="processing"):
+                    eng._cancelados.add(f["id"])           # cancel chega no meio do PROCESSING
+                return ext
+            eng._extrair = _cancela_durante
+            r = eng.ingerir(_w5(up, "big.txt", "um\n\ndois\n\ntres\n"))
+            self.assertEqual(r["status"], CANCELLED)
+            self.assertEqual(eng.fonte(r["id"])["chunks"], 0)      # nada gravado
+            self.assertEqual(_st.chunks_de(r["id"]), [])           # sem chunks órfãos
+            self.assertFalse(eng.buscar("dois"))                   # FTS não indexou nada
+
+    def test_cancelar_apos_ready_nao_corrompe_derivados(self):
+        # cancelar uma fonte JÁ terminal (ready) é no-op: não remove chunks/índice já válidos
+        from core.ingestion import READY
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "a.txt", "python é bom\n"))
+            self.assertEqual(r["status"], READY)
+            antes = eng.fonte(r["id"])["chunks"]
+            self.assertEqual(eng.cancelar(r["id"])["status"], READY)   # terminal → noop
+            self.assertEqual(eng.fonte(r["id"])["chunks"], antes)      # derivados intactos
+            self.assertTrue(eng.buscar("python"))                      # busca segue funcionando

@@ -442,6 +442,28 @@ class _Handler(BaseHTTPRequestHandler):
                     self._responder(200, achado)
                 else:
                     self._responder(404, {"status": "erro", "erro": "proposta_nao_encontrada"})
+            # Sprint 5 — Ingestão: catálogo, fonte, busca com citação.
+            elif caminho == "/ingest/sources" and store is not None:
+                eng = getattr(self.server, "jarvis_ingestion", None)
+                st = _query_param(self.path, "status")
+                mt = _query_param(self.path, "media_type")
+                self._responder(200, {"sources": eng.catalogo(status=st, media_type=mt)
+                                      if eng else []})
+            elif caminho == "/ingest/search" and store is not None:
+                eng = getattr(self.server, "jarvis_ingestion", None)
+                q = _query_param(self.path, "q")
+                mt = _query_param(self.path, "media_type")
+                src = _query_param(self.path, "source")
+                self._responder(200, {"results": eng.buscar(q, media_type=mt, source_id=src)
+                                      if (eng and q) else []})
+            elif caminho.startswith("/ingest/sources/") and store is not None:
+                eng = getattr(self.server, "jarvis_ingestion", None)
+                sid = caminho[len("/ingest/sources/"):]
+                fonte = eng.fonte(sid) if eng else None
+                if fonte is not None:
+                    self._responder(200, fonte)
+                else:
+                    self._responder(404, {"status": "erro", "erro": "fonte_nao_encontrada"})
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -457,6 +479,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if caminho == "/memory/proposals" or caminho.startswith("/memory/proposals/"):
                 self._memoria_post(caminho)
+                return
+            if caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/"):
+                self._ingest_post(caminho)
                 return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
@@ -538,6 +563,49 @@ class _Handler(BaseHTTPRequestHandler):
         except PersistenceError:
             self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
 
+    def _ingest_post(self, caminho: str):
+        """POST da Ingestão (Sprint 5): adicionar fonte / cancelar / excluir. Excluir é risco
+        MÉDIO → exige `aprovado: true` (fail-closed). Erros de parser são isolados na fonte
+        (nunca derrubam o runtime)."""
+        from .ingestion import IngestaoErro
+        eng = getattr(self.server, "jarvis_ingestion", None)
+        if eng is None:
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        dados = parse_body(self.rfile.read(length)) if 0 < length <= MAX_BODY_BYTES else {}
+        if not isinstance(dados, dict):
+            dados = {}
+        try:
+            if caminho == "/ingest/sources":            # adicionar/ingerir (risco baixo)
+                path = dados.get("path")
+                if not path:
+                    self._responder(400, {"status": "erro", "erro": "path_obrigatorio"})
+                    return
+                fonte = eng.ingerir(path, correlation_id=dados.get("correlation_id"))
+                self._responder(201, fonte)
+                return
+            resto = caminho[len("/ingest/sources/"):]
+            sid, _, acao = resto.partition("/")
+            if acao == "cancel":
+                self._responder(200, eng.cancelar(sid))
+            elif acao == "delete":
+                self._responder(200, eng.excluir(sid, aprovado=bool(dados.get("aprovado")),
+                                                 correlation_id=dados.get("correlation_id")))
+            else:
+                self._responder(404, {"status": "erro", "erro": "acao_desconhecida"})
+        except IngestaoErro as e:
+            self._responder(403, {"status": "erro", "erro": "ingestao_bloqueada",
+                                  "detalhe": str(e)})
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""
         store = getattr(self.server, "jarvis_store", None)
@@ -563,7 +631,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
-                   db_path: str = None, memory=None) -> ThreadingHTTPServer:
+                   db_path: str = None, memory=None, ingestion=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
 
     Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
@@ -583,6 +651,16 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         from .mkb_access import MKBAccess
         servidor.jarvis_memory = MemoryEngine(servidor.jarvis_store).proposals(
             mkb=MKBAccess(), auditoria=AuditTrail())
+    # Sprint 5 — motor de ingestão (evidência, nunca fato). Bytes no uploads_dir; catálogo no
+    # SQLite. `ingestion` injetável nos testes. Sem OCR/transcrição por padrão (unavailable).
+    if ingestion is not None:
+        servidor.jarvis_ingestion = ingestion
+    else:
+        from .audit import AuditTrail as _AT
+        from .ingestion import IngestionEngine
+        _up = os.environ.get("JARVIS_UPLOADS_DIR")
+        servidor.jarvis_ingestion = IngestionEngine(
+            servidor.jarvis_store, uploads_dir=_up, auditoria=_AT())
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
     # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros

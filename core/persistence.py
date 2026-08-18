@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 5   # v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 6   # v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -164,6 +164,43 @@ _SCHEMA = (
         atualizado_em  TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS ix_proposals_status ON memory_proposals(status, created_at)",
+    # Sprint 5 — INGESTÃO multimodal (aditivo). Catálogo de FONTES (evidência, não fato) e
+    # seus CHUNKS com localização (proveniência). Os BYTES ficam no uploads_dir (fora do
+    # SQLite); aqui vive o estado operacional/verdade da ingestão. `hash` = sha256 do
+    # conteúdo (dedup). Excluir uma fonte = tombstone (status='deleted') + hard delete dos
+    # chunks/índice; MKB, memória aprovada e auditoria NUNCA são tocadas.
+    """CREATE TABLE IF NOT EXISTS ingested_source (
+        id             TEXT PRIMARY KEY,
+        hash           TEXT,
+        display_name   TEXT,
+        path           TEXT,
+        media_type     TEXT,
+        size           INTEGER,
+        status         TEXT,
+        parser         TEXT,
+        parser_version TEXT,
+        ocr            TEXT,
+        correlation_id TEXT,
+        acl            TEXT,
+        error          TEXT,
+        created_at     TEXT,
+        ingested_at    TEXT,
+        atualizado_em  TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_source_hash ON ingested_source(hash, status)",
+    "CREATE INDEX IF NOT EXISTS ix_source_status ON ingested_source(status, created_at)",
+    # Um chunk pertence a uma fonte; `locator` (JSON) preserva a localização exata
+    # (página/parágrafo/linha/sheet+row/timecode) para citação.
+    """CREATE TABLE IF NOT EXISTS source_chunk (
+        id          TEXT PRIMARY KEY,
+        source_id   TEXT NOT NULL,
+        ord         INTEGER,
+        locator     TEXT,
+        texto       TEXT,
+        hash_chunk  TEXT,
+        created_at  TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_chunk_source ON source_chunk(source_id, ord)",
 )
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
 _PROFILE_ID = "local"   # perfil único do usuário local
@@ -213,6 +250,7 @@ class PersistenceStore:
         self.caminho = caminho or caminho_padrao()
         self._timeout = timeout
         self._fechado = False
+        self.fts_ok = False   # FTS5 disponível? (definido no inicializar; senão busca por LIKE)
 
     # -- infraestrutura ---------------------------------------------------
     def _conectar(self) -> sqlite3.Connection:
@@ -250,6 +288,17 @@ class PersistenceStore:
                         _migrar_messages(conn)
                     conn.execute("PRAGMA foreign_keys = ON")
                     conn.execute("UPDATE schema_info SET versao = ?", (SCHEMA_VERSION,))
+                # Sprint 5 — índice FTS5 do conteúdo ingerido. É OPCIONAL: se a build do
+                # SQLite não tiver FTS5, degradamos para busca LIKE (o app NUNCA deixa de
+                # iniciar por isso). Feito FORA da transação de schema para isolar a falha.
+                try:
+                    with conn:
+                        conn.execute(
+                            "CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5("
+                            "texto, chunk_id UNINDEXED, source_id UNINDEXED)")
+                    self.fts_ok = True
+                except sqlite3.Error:
+                    self.fts_ok = False
             finally:
                 conn.close()
         except sqlite3.Error as e:
@@ -687,6 +736,136 @@ class PersistenceStore:
         row = conn.execute("SELECT * FROM memory_proposals WHERE id = ?", (id,)).fetchone()
         return _linha_proposta(row) if row else None
 
+    # -- ingestão: fontes e chunks (Sprint 5) ----------------------------
+    def fonte_inserir(self, id, hash=None, display_name=None, path=None, media_type=None,
+                      size=None, status=None, parser=None, parser_version=None, ocr=None,
+                      correlation_id=None, acl=None, error=None, ingested_at=None) -> dict:
+        agora = _agora()
+        def op(c):
+            c.execute(
+                """INSERT INTO ingested_source
+                     (id, hash, display_name, path, media_type, size, status, parser,
+                      parser_version, ocr, correlation_id, acl, error, created_at,
+                      ingested_at, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (id, hash, display_name, path, media_type, size, status, parser,
+                 parser_version, ocr, correlation_id, acl, error, agora, ingested_at, agora))
+            return self._buscar_fonte(c, id)
+        return self._transacao(op)
+
+    def fonte_obter(self, id) -> dict:
+        row = self._consultar_um("SELECT * FROM ingested_source WHERE id = ?", (id,))
+        return dict(row) if row else None
+
+    def fonte_por_hash(self, hash) -> dict:
+        """Fonte ATIVA (não tombstone) com este hash — base da deduplicação por conteúdo."""
+        row = self._consultar_um(
+            "SELECT * FROM ingested_source WHERE hash = ? AND status != 'deleted' "
+            "ORDER BY created_at LIMIT 1", (hash,))
+        return dict(row) if row else None
+
+    def fonte_atualizar(self, id, **campos) -> dict:
+        permit = ("status", "error", "parser", "parser_version", "ocr", "ingested_at",
+                  "media_type", "size")
+        sets = {k: v for k, v in campos.items() if k in permit}
+        def op(c):
+            if self._buscar_fonte(c, id) is None:
+                return None
+            if sets:
+                cols = ", ".join(f"{k}=?" for k in sets)
+                c.execute(f"UPDATE ingested_source SET {cols}, atualizado_em=? WHERE id=?",
+                          (*sets.values(), _agora(), id))
+            return self._buscar_fonte(c, id)
+        return self._transacao(op)
+
+    def fontes_listar(self, status=None, media_type=None, limite: int = 500) -> list:
+        cl, params = [], []
+        if status is not None:
+            cl.append("status = ?"); params.append(status)
+        if media_type is not None:
+            cl.append("media_type = ?"); params.append(media_type)
+        onde = (" WHERE " + " AND ".join(cl)) if cl else ""
+        rows = self._consultar(
+            "SELECT * FROM ingested_source" + onde +
+            " ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, int(limite)))
+        return [dict(r) for r in rows]
+
+    def chunk_inserir(self, id, source_id, ord=0, locator=None, texto=None,
+                      hash_chunk=None) -> dict:
+        def op(c):
+            c.execute(
+                """INSERT INTO source_chunk (id, source_id, ord, locator, texto, hash_chunk,
+                       created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (id, source_id, ord, _dumps(locator) if locator is not None else None,
+                 texto, hash_chunk, _agora()))
+            if self.fts_ok:
+                c.execute("INSERT INTO source_fts (texto, chunk_id, source_id) VALUES (?, ?, ?)",
+                          (texto or "", id, source_id))
+            return id
+        return self._transacao(op)
+
+    def chunks_de(self, source_id) -> list:
+        rows = self._consultar(
+            "SELECT * FROM source_chunk WHERE source_id = ? ORDER BY ord", (source_id,))
+        return [_linha_chunk(r) for r in rows]
+
+    def buscar_conteudo(self, q, media_type=None, source_id=None, limite: int = 20) -> list:
+        """Busca no conteúdo ingerido com CITAÇÃO (source + locator). Usa FTS5 se disponível;
+        senão, LIKE. Devolve [{source_id, display_name, media_type, ord, locator, trecho}]."""
+        if not q or not str(q).strip():
+            return []
+        if self.fts_ok:
+            base = ("SELECT f.chunk_id AS cid, f.source_id AS sid FROM source_fts f "
+                    "WHERE source_fts MATCH ?")
+            params = [str(q)]
+            rows = self._consultar(base + " LIMIT ?", (*params, int(limite) * 4))
+            cids = [(r["cid"], r["sid"]) for r in rows]
+            chunks = []
+            for cid, sid in cids:
+                cr = self._consultar_um("SELECT * FROM source_chunk WHERE id = ?", (cid,))
+                if cr:
+                    chunks.append(_linha_chunk(cr))
+        else:
+            like = f"%{str(q).lower()}%"
+            rows = self._consultar(
+                "SELECT * FROM source_chunk WHERE LOWER(texto) LIKE ? ORDER BY ord LIMIT ?",
+                (like, int(limite) * 4))
+            chunks = [_linha_chunk(r) for r in rows]
+        # anexa a fonte p/ citação; aplica filtros; ignora fontes tombstone
+        saida = []
+        for ch in chunks:
+            fonte = self.fonte_obter(ch["source_id"])
+            if not fonte or fonte.get("status") == "deleted":
+                continue
+            if media_type and fonte.get("media_type") != media_type:
+                continue
+            if source_id and fonte.get("id") != source_id:
+                continue
+            saida.append({
+                "source_id": fonte["id"], "display_name": fonte.get("display_name"),
+                "media_type": fonte.get("media_type"), "ord": ch.get("ord"),
+                "locator": ch.get("locator"), "trecho": (ch.get("texto") or "")[:240]})
+            if len(saida) >= int(limite):
+                break
+        return saida
+
+    def apagar_derivados(self, source_id) -> int:
+        """Hard delete dos derivados (chunks + índice) de uma fonte. NÃO toca a fonte
+        (tombstone à parte), MKB, memória aprovada nem auditoria."""
+        def op(c):
+            n = c.execute("SELECT COUNT(*) FROM source_chunk WHERE source_id = ?",
+                          (source_id,)).fetchone()[0]
+            c.execute("DELETE FROM source_chunk WHERE source_id = ?", (source_id,))
+            if self.fts_ok:
+                c.execute("DELETE FROM source_fts WHERE source_id = ?", (source_id,))
+            return n
+        return self._transacao(op)
+
+    @staticmethod
+    def _buscar_fonte(conn, id):
+        row = conn.execute("SELECT * FROM ingested_source WHERE id = ?", (id,)).fetchone()
+        return dict(row) if row else None
+
     def _transacao(self, op):
         try:
             conn = self._conectar()
@@ -739,6 +918,12 @@ def _linha_execucao(row) -> dict:
 def _linha_proposta(row) -> dict:
     d = dict(row)
     d["mkb_ref"] = _json_ou(d.get("mkb_ref"))
+    return d
+
+
+def _linha_chunk(row) -> dict:
+    d = dict(row)
+    d["locator"] = _json_ou(d.get("locator"))
     return d
 
 

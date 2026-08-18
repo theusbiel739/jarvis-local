@@ -26,7 +26,10 @@ import zipfile
 # (bloqueio real do QA no Mac, Sprint 1). Exercendo `rumps` diretamente + isolando o smoke
 # do host (ver smoke_importa), um bundle a que falte rumps é REPROVADO.
 MODULOS_SMOKE = ["sqlite3", "core.contract", "core.jarvis_core", "core.specialists",
-                 "app.launcher", "app.menubar", "rumps"]
+                 "app.launcher", "app.menubar", "rumps",
+                 # Sprint 5 — leitores de documento empacotados: se não estiverem no bundle,
+                 # o import_chain do validate REPROVA (PDF/XLSX precisam funcionar no app).
+                 "pypdf", "openpyxl"]
 
 # Load path que o py2app grava no helper e que resolve para FORA do bundle (Sprint 1).
 LOAD_PATH_PYTHON3_QUEBRADO = "@executable_path/../../../../Python3"

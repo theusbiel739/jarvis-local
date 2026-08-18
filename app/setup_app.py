@@ -72,7 +72,11 @@ INCLUDES = list(dict.fromkeys(
 # Vai para `packages` (cópia da árvore inteira, igual a core/app/sqlite3 — o mecanismo que
 # comprovadamente empacota). Ao escanear `rumps`, o py2app puxa o PyObjC (Foundation/AppKit/
 # objc) pelas suas recipes. Sem trocar de biblioteca nem redesenhar a menubar.
-PACKAGES = ["core", "app", "sqlite3", "rumps"]
+# Sprint 5 — leitores de documento de TERCEIROS empacotados via `packages` (cópia da árvore,
+# mecanismo comprovado): `pypdf` (PDF; precisa funcionar no app instalado, não só no build) e
+# `openpyxl` + `et_xmlfile` (XLSX, read-only). Puros-Python, compatíveis com 3.9. `pypdf` usa
+# `cryptography` só para PDFs AES (opcional): sem ela, cai em fallback — não empacotamos crypto.
+PACKAGES = ["core", "app", "sqlite3", "rumps", "pypdf", "openpyxl", "et_xmlfile"]
 
 PLIST = {
     "CFBundleName": "Jarvis",
