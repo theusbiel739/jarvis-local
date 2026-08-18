@@ -10623,3 +10623,219 @@ class TestSprint63GraphHTTP(unittest.TestCase):
             self._get(f"/graph/path?from={self.A.id}&to={self.C.id}")
             self._get(f"/graph/neighbors?entity={self.A.id}&direction=both")
         self.assertEqual(len(self.srv.jarvis_graph.outgoing(self.A.id)), antes)   # nada mudou
+
+
+# ===========================================================================
+# Sprint 6.4 — Extração determinística: source/chunk → evidence → proposed relations.
+# Extrator PURO (léxico injetável), nunca approved/official; co-ocorrência não vira relação;
+# orquestrador persiste opt-in só como proposed e nunca rebaixa approved/official.
+# ===========================================================================
+def _lex64(**kw):
+    from core.graph_extractor import Lexicon
+    kw.setdefault("skills", {"React": ["react", "react.js", "reactjs"],
+                             "Node.js": ["node", "node.js", "nodejs"]})
+    kw.setdefault("projects", {"TechBridge Journey": ["techbridge", "techbridge journey"]})
+    return Lexicon(**kw)
+
+
+def _store64(base):
+    from core.persistence import PersistenceStore
+    return PersistenceStore(_os96.path.join(base, "g.db")).inicializar()
+
+
+def _fonte64(store, texto, sid="src-1", nome="portfolio.pdf", cid="chk-1", loc=None):
+    store.fonte_inserir(id=sid, hash="h-" + sid, display_name=nome, media_type="pdf",
+                        status="ready")
+    store.chunk_inserir(id=cid, source_id=sid, ord=1, locator=loc or {"page": 1},
+                        texto=texto, hash_chunk="hc")
+    return sid
+
+
+class TestSprint64Extractor(unittest.TestCase):
+    def _ext(self):
+        from core.graph_extractor import SourceRelationExtractor
+        return SourceRelationExtractor(_lex64())
+
+    def _ch(self, cid, texto, loc=None):
+        return {"id": cid, "texto": texto, "locator": loc or {"page": 1}}
+
+    def test_evidences_observed_presenca_literal(self):
+        from core.graph_contract import OBSERVED, PROPOSED
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "meu portfolio usa React.js")])
+        ev = [r for r in p.relations if r.relation_type == "evidences"]
+        self.assertTrue(ev)
+        self.assertEqual(ev[0].origin, OBSERVED); self.assertEqual(ev[0].status, PROPOSED)
+        self.assertEqual(ev[0].evidence[0].source_id, "src-1")
+        self.assertEqual(ev[0].evidence[0].chunk_id, "chk-1")
+        self.assertEqual(ev[0].evidence[0].locator, {"page": 1})   # source/chunk/locator preservados
+
+    def test_uses_observed_padrao_explicito(self):
+        from core.graph_contract import OBSERVED
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "TechBridge Journey usa React no front")])
+        uses = [r for r in p.relations if r.relation_type == "uses"]
+        self.assertEqual(len(uses), 1)
+        self.assertEqual(uses[0].origin, OBSERVED)
+
+    def test_coocorrencia_sem_padrao_nao_gera_uses(self):
+        # projeto e skill no mesmo chunk, SEM verbo relacional → nenhuma relação 'uses'
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "TechBridge Journey e React no mesmo texto")])
+        self.assertEqual([r for r in p.relations if r.relation_type == "uses"], [])
+
+    def test_conteudo_insuficiente_zero_proposta(self):
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "texto sem tecnologias conhecidas")])
+        self.assertEqual(p.relations, [])
+
+    def test_input_igual_ids_iguais(self):
+        a = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "usa React")])
+        b = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "usa React")])
+        self.assertEqual([r.id for r in a.relations], [r.id for r in b.relations])
+        self.assertEqual(sorted(e.id for e in a.entities), sorted(e.id for e in b.entities))
+
+    def test_normalizacao_conservadora_e_aliases(self):
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "REACT, react e React.js")])
+        skills = {e.id for e in p.entities if e.type == "skill"}
+        self.assertEqual(len(skills), 1)   # variações → um único canônico
+
+    def test_ambiguidade_nao_funde(self):
+        from core.graph_extractor import SourceRelationExtractor, Lexicon
+        lex = Lexicon(skills={"React": ["x"], "Relay": ["x"]})   # alias 'x' ambíguo
+        p = SourceRelationExtractor(lex).propor({"id": "src-1", "display_name": "d"},
+                                                [self._ch("chk-1", "tem x aqui")])
+        self.assertEqual(p.relations, [])   # ambíguo → não resolve, não funde
+
+    def test_source_entity_por_source_id_nao_funde_homonimos(self):
+        from core.graph_extractor import source_entity_id
+        self.assertNotEqual(source_entity_id("src-1"), source_entity_id("src-2"))
+        self.assertEqual(source_entity_id("src-1"), source_entity_id("src-1"))   # determinístico
+
+    def test_extrator_nunca_approved_nem_official(self):
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "TechBridge Journey usa React e Node.js")])
+        origens = {r.origin for r in p.relations}
+        self.assertTrue(origens)
+        self.assertNotIn("approved", origens)
+        self.assertNotIn("official", origens)
+        self.assertEqual(origens, {"observed"})
+
+    def test_inferred_suportado_pelo_contrato_mas_nao_produzido(self):
+        # o contrato 6.1 ainda aceita inferred; as regras determinísticas atuais não o geram
+        from core.graph_contract import Relation, Evidence, EV_SOURCE, INFERRED, PROPOSED
+        r = Relation("ent-a", "uses", "ent-b", INFERRED,
+                     evidence=[Evidence(kind=EV_SOURCE, source_id="src-x")])
+        self.assertEqual(r.origin, INFERRED)               # contrato preserva inferred
+        p = self._ext().propor({"id": "src-1", "display_name": "cv.pdf"},
+                               [self._ch("chk-1", "TechBridge Journey usa React")])
+        self.assertNotIn(INFERRED, {rel.origin for rel in p.relations})   # extrator não produz
+
+
+class TestSprint64Orchestrator(unittest.TestCase):
+    def test_persistir_false_nao_toca_grafo(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d)
+            _fonte64(store, "TechBridge Journey usa React")
+            res = propor_do_source(store, "src-1", lexicon=_lex64())   # default persistir=False
+            self.assertTrue(res.relations)
+            self.assertEqual(res.persistidas, 0)
+            gs = GraphStore(store)
+            for e in res.entities:
+                self.assertIsNone(gs.get_entity(e.id))   # nada persistido
+
+    def test_persistir_true_grava_como_proposed(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.graph_contract import PROPOSED, OBSERVED
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            res = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            self.assertGreater(res.persistidas, 0)
+            proj = [e.id for e in res.entities if e.type == "project"][0]
+            uses = [r for r in gs.outgoing(proj) if r.relation_type == "uses"][0]
+            self.assertEqual(uses.status, PROPOSED)   # persistir ≠ aprovar
+            self.assertEqual(uses.origin, OBSERVED)
+
+    def test_reexecucao_idempotente_nao_duplica(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            r1 = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            r2 = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            proj = [e.id for e in r1.entities if e.type == "project"][0]
+            self.assertEqual(len([r for r in gs.outgoing(proj) if r.relation_type == "uses"]), 1)
+            self.assertEqual(r2.puladas + r2.persistidas, len(r2.relations))
+
+    def test_approved_existente_nao_e_rebaixado(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.graph_contract import aprovar_relacao, APPROVED
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            r1 = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            proj = [e.id for e in r1.entities if e.type == "project"][0]
+            uses = [r for r in gs.outgoing(proj) if r.relation_type == "uses"][0]
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(uses.id), aprovado=True))
+            # reextrair+persistir: a observed proposed colide com a approved → SKIP (não rebaixa)
+            r3 = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            self.assertGreaterEqual(r3.puladas, 1)
+            self.assertEqual(gs.get_relation(uses.id).origin, APPROVED)   # segue approved
+
+    def test_official_existente_nao_e_rebaixado(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.graph_contract import relacao_oficial_da_mkb, OFFICIAL, Entity
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            # cria entidades + uma relação OFFICIAL (porta MKB) antes da extração
+            r1 = propor_do_source(store, "src-1", lexicon=_lex64())
+            for e in r1.entities:
+                gs.upsert_entity(e)
+            proj = [e.id for e in r1.entities if e.type == "project"][0]
+            skill = [e.id for e in r1.entities if e.type == "skill"][0]
+            off = relacao_oficial_da_mkb(proj, "uses", skill, mkb_ref="02_MKB/skills.md#react")
+            gs.upsert_relation(off)
+            propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            self.assertEqual(gs.get_relation(off.id).origin, OFFICIAL)   # official intacta
+
+    def test_resolver_trecho_sob_demanda_e_tombstone(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.graph_extractor import resolver_trecho
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            r1 = propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            proj = [e.id for e in r1.entities if e.type == "project"][0]
+            uses = [r for r in gs.outgoing(proj) if r.relation_type == "uses"][0]
+            self.assertIn("React", resolver_trecho(store, uses.evidence[0]))   # sob demanda
+            store.apagar_derivados("src-1")   # tombstone dos derivados S5
+            self.assertIsNone(resolver_trecho(store, uses.evidence[0]))        # indisponível
+            self.assertEqual(len(gs.evidence_of(uses.id)), 1)   # evidência histórica sobrevive
+
+    def test_mkb_intocada_e_schema_7(self):
+        import sqlite3
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.persistence import SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            store = _store64(d); gs = GraphStore(store)
+            _fonte64(store, "TechBridge Journey usa React")
+            propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(store.health()["schema_versao"], 7)
+            conn = sqlite3.connect(store.caminho)
+            tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertFalse(any("mkb" in t.lower() for t in tabs))   # MKB fora do SQLite

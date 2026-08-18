@@ -66,6 +66,7 @@ CLASSES_TESTE = (
     "TestSprint62Consulta", "TestSprint62UpsertConflito", "TestSprint62Supersede",
     "TestSprint62Isolamento",
     "TestSprint63GraphNavigator", "TestSprint63GraphHTTP",
+    "TestSprint64Extractor", "TestSprint64Orchestrator",
 )
 
 
