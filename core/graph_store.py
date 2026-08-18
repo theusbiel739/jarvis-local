@@ -117,6 +117,23 @@ class GraphStore:
                                    [ev.to_dict() for ev in novo.evidence])
         return self.get_relation(novo.id)
 
+    def remover_relacao_derivada(self, rel_id) -> bool:
+        """Remove uma relação SOMENTE se ela for comprovadamente derivada-owned pelo pipeline
+        (Sprint 6.5). Valida o ownership INTEGRAL antes de chamar o DELETE cru; recusa
+        (GraphStoreConflito) approved/official/superseded/rejected, proposed sem namespace
+        `derived:`, marcador malformado, ou sem evidência de fonte. `graph_evidence` some por
+        CASCADE; `source_chunk` permanece independente. Devolve False se a relação não existe."""
+        from .graph_extractor import e_derivada_owned
+        rel = self.get_relation(rel_id)
+        if rel is None:
+            return False
+        if not e_derivada_owned(rel):
+            raise GraphStoreConflito(
+                f"recusa remover {rel_id}: não é derivada-owned "
+                f"(origin={rel.origin}, status={rel.status}) — protegida")
+        self.store.graph_relation_apagar(rel_id)
+        return True
+
     # -- consultas --------------------------------------------------------
     def _filtrar(self, rows, status=None, origin=None):
         out = []

@@ -67,6 +67,8 @@ CLASSES_TESTE = (
     "TestSprint62Isolamento",
     "TestSprint63GraphNavigator", "TestSprint63GraphHTTP",
     "TestSprint64Extractor", "TestSprint64Orchestrator",
+    "TestSprint65Marker", "TestSprint65IngestMarker", "TestSprint65RebuildBasico",
+    "TestSprint65Protecao", "TestSprint65StaleGate", "TestSprint65Invariantes",
 )
 
 

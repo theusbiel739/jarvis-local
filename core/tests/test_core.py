@@ -10839,3 +10839,329 @@ class TestSprint64Orchestrator(unittest.TestCase):
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
             self.assertFalse(any("mkb" in t.lower() for t in tabs))   # MKB fora do SQLite
+
+
+# ===========================================================================
+# Sprint 6.5 — Rebuild determinístico do conhecimento DERIVADO.
+# Marcador namespaced em correlation_id (derived:<ver>:<source_id>); só owned é removível;
+# approved/official/superseded/rejected/legado nunca tocados; remoção sob gate+auditoria.
+# ===========================================================================
+def _lex65():
+    from core.graph_extractor import Lexicon
+    return Lexicon(skills={"React": ["react"], "Node.js": ["node", "nodejs"]},
+                   projects={"TechBridge": ["techbridge"]})
+
+
+def _rb65(base, lexicon=None):
+    from core.persistence import PersistenceStore
+    from core.graph_store import GraphStore
+    from core.graph_rebuild import GraphRebuilder
+    from core.audit import AuditTrail
+    st = PersistenceStore(_os96.path.join(base, "g.db")).inicializar()
+    gs = GraphStore(st)
+    rb = GraphRebuilder(st, gs, lexicon=lexicon or _lex65(),
+                        auditoria=AuditTrail(relogio=lambda: 1.0))
+    return st, gs, rb
+
+
+def _fonte65(store, sid, texto, status="ready"):
+    store.fonte_inserir(id=sid, hash="h-" + sid, display_name=sid + ".pdf", media_type="pdf",
+                        status=status)
+    store.chunk_inserir(id="c-" + sid, source_id=sid, ord=1, locator={"page": 1},
+                        texto=texto, hash_chunk="hc")
+    return sid
+
+
+class TestSprint65Marker(unittest.TestCase):
+    def test_marcador_namespaced_e_parse(self):
+        from core.graph_extractor import marcador_derivado, parse_marcador, EXTRACTOR_VERSION
+        m = marcador_derivado("src-1")
+        self.assertEqual(m, f"derived:{EXTRACTOR_VERSION}:src-1")
+        self.assertEqual(parse_marcador(m), (EXTRACTOR_VERSION, "src-1"))
+
+    def test_marcador_malformado_nunca_concede_ownership(self):
+        from core.graph_extractor import parse_marcador
+        for ruim in (None, "", "derived:", "derived:0.1:", "derived::src", "req-abc", "x:y:z",
+                     123):
+            self.assertIsNone(parse_marcador(ruim))
+
+    def test_e_derivada_owned_estrito(self):
+        from core.graph_extractor import e_derivada_owned, marcador_derivado
+        from core.graph_contract import (Relation, Evidence, EV_SOURCE, OBSERVED, INFERRED,
+                                          APPROVED, ACTIVE, PROPOSED)
+        ev = Evidence(kind=EV_SOURCE, source_id="src-1")
+        owned = Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[ev], status=PROPOSED,
+                         correlation_id=marcador_derivado("src-1"))
+        self.assertTrue(e_derivada_owned(owned))
+        # sem marcador → não owned
+        self.assertFalse(e_derivada_owned(
+            Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[ev], status=PROPOSED)))
+        # approved → não owned
+        self.assertFalse(e_derivada_owned(
+            Relation("ent-a", "uses", "ent-b", APPROVED, evidence=[ev], status=ACTIVE,
+                     correlation_id=marcador_derivado("src-1"))))
+        # marcador com source_id que não casa a evidência → não owned
+        self.assertFalse(e_derivada_owned(
+            Relation("ent-a", "uses", "ent-b", OBSERVED, evidence=[ev], status=PROPOSED,
+                     correlation_id=marcador_derivado("src-OUTRO"))))
+
+
+class TestSprint65IngestMarker(unittest.TestCase):
+    def test_graph_ingest_estampa_marker(self):
+        from core.graph_ingest import propor_do_source
+        from core.graph_store import GraphStore
+        from core.graph_extractor import e_derivada_owned
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, _rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            propor_do_source(st, "src-1", lexicon=_lex65(), graph_store=gs, persistir=True)
+            rels = [gs.get_relation(r["id"]) for r in st.graph_relacoes()]
+            self.assertTrue(rels)
+            for rel in rels:
+                self.assertTrue(rel.correlation_id.startswith("derived:"))
+                self.assertTrue(e_derivada_owned(rel))   # nasce owned
+
+
+class TestSprint65RebuildBasico(unittest.TestCase):
+    def test_dry_run_nao_muta(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            plan = rb.planejar()
+            self.assertTrue(plan.dry_run)
+            self.assertEqual(len(st.graph_relacoes()), 0)         # nada gravado
+            self.assertGreater(plan.proposals_generated, 0)
+            self.assertEqual(plan.extractor_version, "0.1")
+            self.assertTrue(plan.lexicon_fingerprint)
+
+    def test_insere_faltantes_e_idempotente(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            r1 = rb.executar(dry_run=False)
+            self.assertGreater(r1.inserted, 0)
+            n = len(st.graph_relacoes())
+            r2 = rb.executar(dry_run=False)                       # 2º rebuild = no-op
+            self.assertEqual(r2.inserted, 0)
+            self.assertEqual(r2.removed, 0)
+            self.assertGreater(r2.unchanged, 0)
+            self.assertEqual(len(st.graph_relacoes()), n)         # sem duplicatas
+
+    def test_ids_deterministicos_repetem(self):
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            st1, gs1, rb1 = _rb65(d1); _fonte65(st1, "src-1", "TechBridge usa React"); rb1.executar(dry_run=False)
+            st2, gs2, rb2 = _rb65(d2); _fonte65(st2, "src-1", "TechBridge usa React"); rb2.executar(dry_run=False)
+            ids1 = sorted(r["id"] for r in st1.graph_relacoes())
+            ids2 = sorted(r["id"] for r in st2.graph_relacoes())
+            self.assertEqual(ids1, ids2)
+
+    def test_fonte_modificada_novo_source_id_novo_derivado(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            rb.executar(dry_run=False)
+            _fonte65(st, "src-2", "TechBridge usa Node")          # conteúdo alterado → novo source_id
+            r = rb.executar(dry_run=False)
+            self.assertGreater(r.inserted, 0)                     # novo conjunto derivado de src-2
+            markers = {gs.get_relation(x["id"]).correlation_id for x in st.graph_relacoes()}
+            self.assertIn("derived:0.1:src-1", markers)
+            self.assertIn("derived:0.1:src-2", markers)           # ambos ready → ambos preservados
+
+
+class TestSprint65Protecao(unittest.TestCase):
+    def _uses(self, st, gs):
+        return [gs.get_relation(r["id"]) for r in st.graph_relacoes()
+                if gs.get_relation(r["id"]).relation_type == "uses"][0]
+
+    def test_approved_nunca_rebaixada(self):
+        from core.graph_contract import aprovar_relacao, APPROVED
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            rb.executar(dry_run=False)
+            u = self._uses(st, gs)
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(u.id), aprovado=True))
+            r = rb.executar(dry_run=False, remover_stale=True, aprovado=True)
+            self.assertGreaterEqual(r.preserved_approved, 1)
+            self.assertEqual(gs.get_relation(u.id).origin, APPROVED)   # segue approved
+
+    def test_official_nunca_tocada(self):
+        from core.graph_contract import relacao_oficial_da_mkb, OFFICIAL
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            rb.executar(dry_run=False)
+            u = self._uses(st, gs)
+            off = relacao_oficial_da_mkb(u.src, "uses", u.dst, mkb_ref="02_MKB/x.md#react")
+            gs.upsert_relation(off)
+            rb.executar(dry_run=False, remover_stale=True, aprovado=True)
+            self.assertEqual(gs.get_relation(off.id).origin, OFFICIAL)   # intacta
+
+    def test_superseded_nao_ressuscitada(self):
+        from core.graph_contract import Relation, Evidence, EV_SOURCE, OBSERVED, ACTIVE, SUPERSEDED
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            rb.executar(dry_run=False)
+            u = self._uses(st, gs)
+            nova = Relation(u.src, "uses", u.dst, OBSERVED,
+                            evidence=[Evidence(kind=EV_SOURCE, source_id="src-outro")], status=ACTIVE)
+            gs.supersede(u.id, nova)                              # u vira superseded
+            r = rb.executar(dry_run=False)
+            self.assertGreaterEqual(r.preserved_superseded, 1)
+            self.assertEqual(gs.get_relation(u.id).status, SUPERSEDED)   # não voltou a proposed
+
+    def test_fonte_tombstoned_nao_reextraida_ready_sim(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-A", "TechBridge usa React")
+            rb.executar(dry_run=False)
+            n = len(st.graph_relacoes())
+            st.fonte_atualizar("src-A", status="deleted")        # tombstone
+            plan = rb.planejar()
+            self.assertEqual(plan.sources_scanned, 0)            # nada ready
+            self.assertGreaterEqual(plan.sources_skipped_nao_ready, 1)
+            self.assertEqual(len(plan.stale_derived), n)         # derivadas viram stale
+
+    def test_legado_sem_marker_preservado(self):
+        # relação observed+proposed+source SEM marcador (estilo 6.4 pré-6.5) nunca é removida
+        from core.graph_extractor import SourceRelationExtractor
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-Z", "usa Node")
+            props = SourceRelationExtractor(_lex65()).propor(st.fonte_obter("src-Z"),
+                                                             st.chunks_de("src-Z"))
+            for e in props.entities:
+                gs.upsert_entity(e)
+            for rel in props.relations:
+                gs.upsert_relation(rel)                          # cid=None → legado
+            st.fonte_atualizar("src-Z", status="deleted")        # some do alvo
+            n = len(st.graph_relacoes())
+            r = rb.executar(dry_run=False, remover_stale=True, aprovado=True)
+            self.assertEqual(r.removed, 0)                       # nada removido
+            self.assertGreaterEqual(len(r.stale_candidates), 1)  # aparece como candidato (só reporta)
+            self.assertEqual(len(st.graph_relacoes()), n)        # preservado
+
+
+class TestSprint65StaleGate(unittest.TestCase):
+    def _prep_stale(self, d):
+        st, gs, rb = _rb65(d)
+        _fonte65(st, "src-A", "TechBridge usa React")
+        rb.executar(dry_run=False)
+        st.fonte_atualizar("src-A", status="deleted")            # derivadas viram stale
+        return st, gs, rb
+
+    def test_sem_marker_remocao_recusada_pelo_store(self):
+        from core.graph_store import GraphStoreConflito
+        from core.graph_extractor import SourceRelationExtractor
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-Z", "usa Node")
+            props = SourceRelationExtractor(_lex65()).propor(st.fonte_obter("src-Z"),
+                                                             st.chunks_de("src-Z"))
+            for e in props.entities:
+                gs.upsert_entity(e)
+            gs.upsert_relation(props.relations[0])               # sem marker
+            with self.assertRaises(GraphStoreConflito):
+                gs.remover_relacao_derivada(st.graph_relacoes()[0]["id"])
+
+    def test_remocao_sem_aprovacao_bloqueada_banco_intacto(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = self._prep_stale(d)
+            n = len(st.graph_relacoes())
+            r = rb.executar(dry_run=False, remover_stale=True, aprovado=False)
+            self.assertTrue(r.limpeza_bloqueada)
+            self.assertEqual(r.removed, 0)
+            self.assertEqual(len(st.graph_relacoes()), n)        # banco intacto
+
+    def test_remocao_auditoria_indisponivel_fail_closed(self):
+        from core.graph_rebuild import GraphRebuilder
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = self._prep_stale(d)
+            n = len(st.graph_relacoes())
+            class AuditRuim:
+                def registrar(self, **k):
+                    raise RuntimeError("audit down")
+            rb_bad = GraphRebuilder(st, gs, lexicon=_lex65(), auditoria=AuditRuim())
+            r = rb_bad.executar(dry_run=False, remover_stale=True, aprovado=True)
+            self.assertTrue(r.limpeza_bloqueada)
+            self.assertFalse(r.auditoria_ok)
+            self.assertEqual(r.removed, 0)
+            self.assertEqual(len(st.graph_relacoes()), n)        # fail-closed
+
+    def test_remocao_aprovada_remove_so_owned(self):
+        from core.graph_contract import relacao_oficial_da_mkb
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = self._prep_stale(d)
+            # adiciona uma official entre as MESMAS entidades — não pode ser removida
+            u = [gs.get_relation(r["id"]) for r in st.graph_relacoes()
+                 if gs.get_relation(r["id"]).relation_type == "uses"][0]
+            off = relacao_oficial_da_mkb(u.src, "uses", u.dst, mkb_ref="02_MKB/x.md")
+            gs.upsert_relation(off)
+            r = rb.executar(dry_run=False, remover_stale=True, aprovado=True)
+            self.assertGreaterEqual(r.removed, 1)
+            self.assertIsNotNone(gs.get_relation(off.id))        # official sobreviveu
+
+    def test_aprovacao_limpeza_nao_altera_origin_status(self):
+        from core.graph_contract import aprovar_relacao, APPROVED, ACTIVE
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-A", "TechBridge usa React")
+            _fonte65(st, "src-B", "usa Node")
+            rb.executar(dry_run=False)
+            # aprova uma; tombstona src-B p/ gerar stale de src-B
+            u = [gs.get_relation(r["id"]) for r in st.graph_relacoes()
+                 if gs.get_relation(r["id"]).relation_type == "uses"][0]
+            gs.upsert_relation(aprovar_relacao(gs.get_relation(u.id), aprovado=True))
+            st.fonte_atualizar("src-B", status="deleted")
+            rb.executar(dry_run=False, remover_stale=True, aprovado=True)
+            # a aprovação foi da LIMPEZA — a approved segue approved/active, nada virou proposed
+            self.assertEqual(gs.get_relation(u.id).origin, APPROVED)
+            self.assertEqual(gs.get_relation(u.id).status, ACTIVE)
+
+    def test_falha_por_source_isolada(self):
+        from core.graph_rebuild import GraphRebuilder
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-ok", "TechBridge usa React")
+            _fonte65(st, "src-bad", "usa Node")
+            # extrator que quebra só na src-bad
+            from core.graph_extractor import SourceRelationExtractor
+            orig = SourceRelationExtractor.propor
+            def _propor(self, source, chunks):
+                if source.get("id") == "src-bad":
+                    raise RuntimeError("boom")
+                return orig(self, source, chunks)
+            SourceRelationExtractor.propor = _propor
+            try:
+                r = rb.executar(dry_run=False)
+            finally:
+                SourceRelationExtractor.propor = orig
+            self.assertEqual(len(r.errors), 1)                   # só a bad falhou
+            self.assertGreater(r.inserted, 0)                    # a ok foi processada
+
+
+class TestSprint65Invariantes(unittest.TestCase):
+    def test_mkb_intacta_schema_7_e_result_versionado(self):
+        import sqlite3
+        from core.persistence import SCHEMA_VERSION
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React")
+            r = rb.executar(dry_run=False)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(st.health()["schema_versao"], 7)
+            self.assertEqual(r.extractor_version, "0.1")
+            self.assertTrue(r.lexicon_fingerprint)
+            conn = sqlite3.connect(st.caminho)
+            tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertFalse(any("mkb" in t.lower() for t in tabs))
+
+    def test_rebuild_nunca_gera_approved_ou_official(self):
+        with tempfile.TemporaryDirectory() as d:
+            st, gs, rb = _rb65(d)
+            _fonte65(st, "src-1", "TechBridge usa React e Node")
+            rb.executar(dry_run=False)
+            origens = {gs.get_relation(r["id"]).origin for r in st.graph_relacoes()}
+            self.assertEqual(origens, {"observed"})              # rebuild só cria observed proposed

@@ -30,11 +30,56 @@ USES_VERBOS_PADRAO = ("usa", "usam", "usando", "uses", "use", "using", "utiliza"
                       "built with", "made with", "stack")
 _JANELA_USES = 60          # distância máx. (chars) entre projeto→verbo→skill no padrão explícito
 
+# Versão do extrator determinístico (regras + ontology_version). Muda quando uma REGRA muda,
+# tornando o resultado do rebuild rastreável. Constante de módulo (não persistida como coluna).
+EXTRACTOR_VERSION = "0.1"
+
+# Namespace RESERVADO em `correlation_id` que marca uma relação como DERIVADA do pipeline
+# determinístico oficial: "derived:<extractor_version>:<source_id>". É o único sinal que
+# concede ownership de rebuild. `correlation_id` continua sendo metadado de proveniência do
+# pipeline; se um dia precisarmos de correlation_id de request + ownership persistente ao mesmo
+# tempo, isso motiva reavaliar o schema — não concatenar mais conceitos aqui.
+DERIVED_NS = "derived"
+
 
 def source_entity_id(source_id: str) -> str:
     """Id determinístico da entidade `source` chaveado por source_id (NÃO por display_name):
     arquivos homônimos nunca são fundidos."""
     return "ent-" + _hash12("source", source_id or "")
+
+
+def marcador_derivado(source_id: str) -> str:
+    """`correlation_id` reservado que identifica a relação como derivada desta fonte/versão."""
+    return f"{DERIVED_NS}:{EXTRACTOR_VERSION}:{source_id}"
+
+
+def parse_marcador(correlation_id):
+    """(extractor_version, source_id) se `correlation_id` for um marcador `derived:` BEM-FORMADO;
+    senão None. Marcador malformado (partes vazias/faltando) NUNCA concede ownership."""
+    if not correlation_id or not isinstance(correlation_id, str):
+        return None
+    partes = correlation_id.split(":", 2)
+    if len(partes) != 3:
+        return None
+    ns, versao, source_id = partes
+    if ns != DERIVED_NS or not versao.strip() or not source_id.strip():
+        return None
+    return (versao, source_id)
+
+
+def e_derivada_owned(rel) -> bool:
+    """True só se a relação for de propriedade do rebuild (removível): observed + proposed +
+    marcador `derived:` bem-formado + evidência kind=source cujo source_id casa com o marcador.
+    Qualquer outra coisa (approved/official/superseded/rejected/sem marcador/marcador malformado/
+    sem evidência de fonte) → False (protegida)."""
+    if getattr(rel, "origin", None) != OBSERVED or getattr(rel, "status", None) != PROPOSED:
+        return False
+    m = parse_marcador(getattr(rel, "correlation_id", None))
+    if m is None:
+        return False
+    _versao, src = m
+    return any(getattr(e, "kind", None) == EV_SOURCE and getattr(e, "source_id", None) == src
+               for e in (rel.evidence or []))
 
 
 class Lexicon:
@@ -82,6 +127,15 @@ class Lexicon:
 
     def projects_aliases(self):
         return self._aliases_ordenados(self._proj_alias)
+
+    def fingerprint(self) -> str:
+        """Hash estável do léxico (canônicos+aliases+verbos) — determinismo observável no
+        RebuildResult. Mesmo léxico → mesmo fingerprint."""
+        import hashlib
+        payload = repr((sorted((c, sorted(a)) for c, a in self.skills.items()),
+                        sorted((c, sorted(a)) for c, a in self.projects.items()),
+                        tuple(sorted(self.uses_verbos))))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _regex_token(alias_norm: str):

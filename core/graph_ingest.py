@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .graph_extractor import SourceRelationExtractor, Lexicon
+from .graph_extractor import SourceRelationExtractor, Lexicon, marcador_derivado
 from .graph_store import GraphStore, GraphStoreConflito
 
 
@@ -41,9 +41,11 @@ def propor_do_source(store, source_id, lexicon: Lexicon = None, graph_store: Gra
                               relations=props.relations)
     if persistir:
         gs = graph_store or GraphStore(store)
+        marca = marcador_derivado(source_id)          # nasce identificável como derivada (6.5)
         for e in props.entities:
             gs.upsert_entity(e)                       # entidades primeiro (FK RESTRICT)
         for r in props.relations:
+            r.correlation_id = marca                  # não muda id (cid fora do hash); marca ownership
             try:
                 gs.upsert_relation(r)                 # mantém 'proposed' (persistir ≠ aprovar)
                 res.persistidas += 1

@@ -1012,6 +1012,18 @@ class PersistenceStore:
                     "nova": self._graph_relation_row(c, novo2["id"])}
         return self._transacao(op)
 
+    def graph_relation_apagar(self, id) -> int:
+        """Primitivo de baixo nível (Sprint 6.5): apaga UMA relação e, por CASCADE
+        (graph_evidence.relation_id ON DELETE CASCADE), suas evidências. NÃO toca graph_entity
+        nem source_chunk. A GUARDA de ownership é responsabilidade do GraphStore — este método
+        é cru. Devolve quantas relações foram removidas (0 se inexistente)."""
+        def op(c):
+            n = c.execute("SELECT COUNT(*) FROM graph_relation WHERE id = ?",
+                          (id,)).fetchone()[0]
+            c.execute("DELETE FROM graph_relation WHERE id = ?", (id,))
+            return n
+        return self._transacao(op)
+
     @staticmethod
     def _graph_entity_row(conn, id):
         row = conn.execute("SELECT * FROM graph_entity WHERE id = ?", (id,)).fetchone()
