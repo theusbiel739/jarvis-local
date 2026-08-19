@@ -46,6 +46,17 @@ from .host import (
     MOTIVO_NAO_CONCEDIDA,
     MOTIVO_INDISPONIVEL,
 )
+from .registry import (
+    SkillRegistry,
+    REGISTRY_VERSION,
+    caminho_registry_padrao,
+    SkillRegistryError,
+    SkillNaoInstalada,
+    RegistryCorrompido,
+    RegistryVersaoIncompativel,
+    RollbackIndisponivel,
+    SkillJaInstalada,
+)
 
 __all__ = [
     "SKILL_API_VERSION",
@@ -84,4 +95,14 @@ __all__ = [
     "MOTIVO_DESCONHECIDA",
     "MOTIVO_NAO_CONCEDIDA",
     "MOTIVO_INDISPONIVEL",
+    # registry (Incremento 3)
+    "SkillRegistry",
+    "REGISTRY_VERSION",
+    "caminho_registry_padrao",
+    "SkillRegistryError",
+    "SkillNaoInstalada",
+    "RegistryCorrompido",
+    "RegistryVersaoIncompativel",
+    "RollbackIndisponivel",
+    "SkillJaInstalada",
 ]

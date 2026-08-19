@@ -12050,3 +12050,282 @@ class TestSprint7Host(unittest.TestCase):
         })
         ctx = self.host.context_for_manifest(man, granted=["graph.read", "memory.read"])
         self.assertEqual(ctx.effective, ("graph.read",))   # granted extra não vaza
+
+
+class TestSprint7Registry(unittest.TestCase):
+    """Sprint 7 — Incremento 3: SkillRegistry persistente (JSON atômico) + lifecycle.
+    Sempre usa diretório TEMPORÁRIO — nunca toca o Application Support real."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        import os
+        self.path = os.path.join(self.tmp, "skills_registry.json")
+
+    def _reg(self):
+        from core.skills.registry import SkillRegistry
+        return SkillRegistry(caminho=self.path)
+
+    def _man(self, name="graph_neighbors", version="1.0.0", caps=("graph.read",),
+             api="1", desc="vizinhos"):
+        return {"name": name, "version": version, "api_version": api,
+                "description": desc, "entrypoint": "skills.pacote:run",
+                "capabilities": list(caps)}
+
+    def _files(self):
+        import os
+        return sorted(os.listdir(self.tmp))
+
+    # -- REGISTRY --------------------------------------------------------
+    def test_arquivo_inexistente_registry_vazio(self):
+        r = self._reg()
+        self.assertEqual(r.listar(), [])
+        import os
+        self.assertFalse(os.path.exists(self.path))   # ler não cria arquivo
+
+    def test_round_trip_json(self):
+        self._reg().install(self._man(), granted_capabilities=["graph.read"])
+        nova = self._reg()                              # nova instância lê do disco
+        e = nova.obter("graph_neighbors")
+        self.assertEqual(e["active_version"], "1.0.0")
+        self.assertEqual(e["granted_capabilities"], ["graph.read"])
+        self.assertTrue(e["installed"])
+
+    def test_ordem_deterministica(self):
+        r = self._reg()
+        r.install(self._man(name="zeta", caps=("graph.read",)))
+        r.install(self._man(name="alpha", caps=("graph.read",)))
+        with open(self.path, encoding="utf-8") as f:
+            txt = f.read()
+        # sort_keys=True → chaves de skills em ordem alfabética estável
+        self.assertLess(txt.index('"alpha"'), txt.index('"zeta"'))
+        # reserializar idêntico (determinístico)
+        import json
+        d = json.loads(txt)
+        self.assertEqual(json.dumps(d, sort_keys=True), json.dumps(json.loads(txt), sort_keys=True))
+
+    def test_json_invalido_fail_closed(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{ isto não é json válido ]")
+        from core.skills.registry import RegistryCorrompido
+        with self.assertRaises(RegistryCorrompido):
+            self._reg().listar()
+        # não sobrescreveu o arquivo corrompido
+        with open(self.path, encoding="utf-8") as f:
+            self.assertIn("não é json", f.read())
+
+    def test_registry_version_incompativel_fail_closed(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write('{"registry_version": 999, "skills": {}}')
+        from core.skills.registry import RegistryVersaoIncompativel
+        with self.assertRaises(RegistryVersaoIncompativel):
+            self._reg().listar()
+
+    def test_escrita_atomica_nao_deixa_parcial(self):
+        from unittest import mock
+        r = self._reg()
+        r.install(self._man(name="alpha"))               # estado bom inicial
+        with mock.patch("core.skills.registry.os.replace", side_effect=OSError("boom")):
+            from core.skills.registry import SkillRegistryError
+            with self.assertRaises(SkillRegistryError):
+                r.install(self._man(name="beta"))
+        # arquivo anterior íntegro (só alpha) e sem .tmp órfão
+        self.assertEqual(self._reg().listar(), ["alpha"])
+        self.assertFalse(any(n.endswith(".tmp") for n in self._files()))
+
+    # -- INSTALL ---------------------------------------------------------
+    def test_install_valido(self):
+        e = self._reg().install(self._man(), granted_capabilities=["graph.read"])
+        self.assertTrue(e["installed"])
+        self.assertFalse(e["enabled"])
+        self.assertEqual(e["active_version"], "1.0.0")
+
+    def test_instalar_nao_ativa(self):
+        self._reg().install(self._man())
+        self.assertFalse(self._reg().obter("graph_neighbors")["enabled"])
+
+    def test_mesma_versao_idempotente_ou_erro(self):
+        r = self._reg()
+        r.install(self._man(), granted_capabilities=["graph.read"])
+        # idêntico → idempotente
+        e = r.install(self._man(), granted_capabilities=["graph.read"])
+        self.assertEqual(e["active_version"], "1.0.0")
+        # mesmo nome/versão, conteúdo divergente → erro estruturado
+        from core.skills.registry import SkillJaInstalada
+        with self.assertRaises(SkillJaInstalada):
+            r.install(self._man(desc="OUTRA DESCRICAO"), granted_capabilities=["graph.read"])
+
+    def test_granted_fora_do_declared_nao_entra_no_effective(self):
+        r = self._reg()
+        r.install(self._man(caps=("graph.read",)),
+                  granted_capabilities=["graph.read", "search.hybrid"])   # search não declarada
+        perm = r.permissoes("graph_neighbors")
+        self.assertEqual(perm["granted"], ("graph.read",))
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    def test_capability_desconhecida_nao_concedida(self):
+        r = self._reg()
+        r.install(self._man(caps=("graph.read",)),
+                  granted_capabilities=["graph.read", "graph.write"])     # write fora da allowlist
+        self.assertEqual(r.obter("graph_neighbors")["granted_capabilities"], ["graph.read"])
+
+    def test_permissoes_visiveis_antes_do_enable(self):
+        r = self._reg()
+        r.install(self._man(caps=("graph.read",)), granted_capabilities=["graph.read"])
+        perm = r.permissoes("graph_neighbors")
+        self.assertFalse(perm["enabled"])                 # ainda não habilitada
+        self.assertEqual(perm["declared"], ("graph.read",))
+        self.assertEqual(perm["granted"], ("graph.read",))
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    # -- ENABLE / DISABLE ------------------------------------------------
+    def test_enable_skill_instalada(self):
+        r = self._reg()
+        r.install(self._man())
+        r.enable("graph_neighbors")
+        self.assertTrue(self._reg().obter("graph_neighbors")["enabled"])
+
+    def test_enable_inexistente_erro(self):
+        from core.skills.registry import SkillNaoInstalada
+        with self.assertRaises(SkillNaoInstalada):
+            self._reg().enable("fantasma")
+
+    def test_disable_funciona(self):
+        r = self._reg()
+        r.install(self._man()); r.enable("graph_neighbors")
+        r.disable("graph_neighbors")
+        self.assertFalse(self._reg().obter("graph_neighbors")["enabled"])
+
+    def test_disable_idempotente(self):
+        r = self._reg()
+        r.install(self._man())
+        r.disable("graph_neighbors"); r.disable("graph_neighbors")   # sem erro
+        self.assertFalse(self._reg().obter("graph_neighbors")["enabled"])
+
+    def test_disable_mantem_versao_e_historico(self):
+        r = self._reg()
+        r.install(self._man(), granted_capabilities=["graph.read"])
+        r.enable("graph_neighbors"); r.disable("graph_neighbors")
+        e = self._reg().obter("graph_neighbors")
+        self.assertIn("1.0.0", e["versions"])
+        self.assertEqual(e["granted_capabilities"], ["graph.read"])
+
+    def test_disable_restaura_conjunto_ativo_anterior(self):
+        r = self._reg()
+        r.install(self._man(), granted_capabilities=["graph.read"])
+        antes = r.permissoes("graph_neighbors")["effective"]
+        r.enable("graph_neighbors"); r.disable("graph_neighbors")
+        depois = r.permissoes("graph_neighbors")
+        self.assertFalse(depois["enabled"])
+        self.assertEqual(depois["effective"], antes)   # conjunto lógico inalterado
+
+    # -- UPDATE ----------------------------------------------------------
+    def test_update_valido(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0"), granted_capabilities=["graph.read"])
+        e = r.update("graph_neighbors", self._man(version="1.1.0"))
+        self.assertEqual(e["active_version"], "1.1.0")
+        self.assertIn("1.0.0", e["versions"])
+        self.assertIn("1.1.0", e["versions"])
+
+    def test_update_name_diferente_rejeitado(self):
+        r = self._reg()
+        r.install(self._man())
+        from core.skills.registry import SkillRegistryError
+        with self.assertRaises(SkillRegistryError):
+            r.update("graph_neighbors", self._man(name="outra_skill", version="1.1.0"))
+
+    def test_update_preserva_versao_anterior(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0"))
+        e = r.update("graph_neighbors", self._man(version="2.0.0"))
+        self.assertEqual(e["previous_version"], "1.0.0")
+
+    def test_update_mantem_enabled_coerente(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0")); r.enable("graph_neighbors")
+        e = r.update("graph_neighbors", self._man(version="1.1.0"))
+        self.assertTrue(e["enabled"])   # update não desabilita nem habilita
+
+    def test_update_capability_nova_nao_concedida(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0", caps=("graph.read",)),
+                  granted_capabilities=["graph.read"])
+        r.update("graph_neighbors",
+                 self._man(version="1.1.0", caps=("graph.read", "search.hybrid")))
+        perm = self._reg().permissoes("graph_neighbors")
+        self.assertEqual(perm["declared"], ("graph.read", "search.hybrid"))
+        self.assertEqual(perm["granted"], ("graph.read",))       # nova NÃO auto-concedida
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    # -- ROLLBACK --------------------------------------------------------
+    def test_rollback_restaura_versao_anterior(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0"))
+        r.update("graph_neighbors", self._man(version="2.0.0"))
+        e = r.rollback("graph_neighbors")
+        self.assertEqual(e["active_version"], "1.0.0")
+
+    def test_rollback_sem_historico_erro(self):
+        r = self._reg()
+        r.install(self._man())
+        from core.skills.registry import RollbackIndisponivel
+        with self.assertRaises(RollbackIndisponivel):
+            r.rollback("graph_neighbors")
+
+    def test_rollback_nao_aumenta_capabilities(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0", caps=("graph.read",)),
+                  granted_capabilities=["graph.read"])
+        r.update("graph_neighbors",
+                 self._man(version="1.1.0", caps=("graph.read", "search.hybrid")))
+        r.rollback("graph_neighbors")
+        perm = self._reg().permissoes("graph_neighbors")
+        # após rollback, granted não cresce; permanece dentro do declared restaurado
+        self.assertEqual(perm["granted"], ("graph.read",))
+        self.assertTrue(set(perm["granted"]).issubset({"graph.read"}))
+
+    def test_estado_persiste_apos_nova_instancia(self):
+        r = self._reg()
+        r.install(self._man(version="1.0.0"))
+        r.update("graph_neighbors", self._man(version="2.0.0"))
+        self._reg().rollback("graph_neighbors")           # via instância intermediária
+        e = self._reg().obter("graph_neighbors")          # NOVA instância vê o estado
+        self.assertEqual(e["active_version"], "1.0.0")
+        self.assertIsNone(e["previous_version"])
+
+    # -- PUREZA / SEGURANÇA ----------------------------------------------
+    def test_registry_nao_importa_nem_executa_entrypoint(self):
+        import sys
+        r = self._reg()
+        man = self._man()
+        man["entrypoint"] = "modulo_fantasma_zzz.pkg:run"    # módulo inexistente
+        r.install(man); r.enable("graph_neighbors")
+        # nunca importou o entrypoint (não estouraria ImportError e não está em sys.modules)
+        self.assertNotIn("modulo_fantasma_zzz", sys.modules)
+
+    def test_registry_nao_toca_sqlite_nem_cria_db(self):
+        r = self._reg()
+        r.install(self._man()); r.enable("graph_neighbors")
+        r.update("graph_neighbors", self._man(version="1.1.0")); r.rollback("graph_neighbors")
+        # o diretório temporário contém APENAS o JSON do registry — sem .db/SQLite/MKB
+        arquivos = self._files()
+        self.assertEqual(arquivos, ["skills_registry.json"])
+        self.assertFalse(any(n.endswith(".db") for n in arquivos))
+
+    def test_schema_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
+        from core.skills.registry import _CAPS
+        from core.skills.manifest import SKILL_CAPABILITIES
+        self.assertEqual(_CAPS, frozenset(SKILL_CAPABILITIES))
+
+    def test_env_override_isola_caminho(self):
+        import os
+        from core.skills.registry import caminho_registry_padrao
+        alvo = os.path.join(self.tmp, "custom_reg.json")
+        self.assertEqual(caminho_registry_padrao(env={"JARVIS_SKILLS_REGISTRY": alvo}), alvo)
+        d = os.path.join(self.tmp, "appdata")
+        self.assertEqual(caminho_registry_padrao(env={"JARVIS_APP_DATA_DIR": d}),
+                         os.path.join(d, "skills_registry.json"))
