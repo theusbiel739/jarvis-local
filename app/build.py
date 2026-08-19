@@ -71,6 +71,7 @@ CLASSES_TESTE = (
     "TestSprint65Protecao", "TestSprint65StaleGate", "TestSprint65Invariantes",
     "TestSprint66TextoGrafo", "TestSprint66Politica", "TestSprint66RankingLimites",
     "TestSprint66Proveniencia",
+    "TestSprint6VizGrafo",
 )
 
 

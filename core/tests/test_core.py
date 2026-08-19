@@ -11416,3 +11416,115 @@ class TestSprint66Proveniencia(unittest.TestCase):
                 self.assertIn(k, hop)                             # proveniência do grafo
             # texto da evidência NÃO é duplicado no hop do grafo (só ponteiros)
             self.assertNotIn("trecho", hop["evidence"][0])
+
+
+# ===========================================================================
+# Sprint 6 — entregável "visualização de conexões": aba Grafo READ-ONLY no dashboard.
+# Só representa contratos já homologados (/graph/*). Nunca escreve, nunca promove.
+# ===========================================================================
+class TestSprint6VizGrafo(unittest.TestCase):
+    def setUp(self):
+        from core.runtime import criar_servidor as rt_srv
+        from core.dashboard import criar_servidor as db_srv
+        from core.graph_store import GraphStore
+        from core.graph_ingest import propor_do_source
+        from core.graph_extractor import Lexicon, source_entity_id
+        self._tmp = tempfile.TemporaryDirectory()
+        db = _os96.path.join(self._tmp.name, "g.db")
+        self.rt = rt_srv("127.0.0.1", 0, db_path=db)
+        _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        st = self.rt.jarvis_store
+        gs = GraphStore(st)
+        st.fonte_inserir(id="src-1", hash="h", display_name="cv.pdf", media_type="pdf", status="ready")
+        st.chunk_inserir(id="chk-1", source_id="src-1", ord=1, locator={"page": 1},
+                         texto="TechBridge usa React", hash_chunk="hc")
+        propor_do_source(st, "src-1",
+                         lexicon=Lexicon(skills={"React": ["react"]},
+                                         projects={"TechBridge": ["techbridge"]}),
+                         graph_store=gs, persistir=True)
+        self.src_ent = source_entity_id("src-1")
+        rt_url = f"http://127.0.0.1:{self.rt.server_address[1]}"
+        self.dash = db_srv("127.0.0.1", 0, runtime_url=rt_url)
+        _threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.host, self.port = self.dash.server_address
+
+    def tearDown(self):
+        self.dash.shutdown(); self.dash.server_close()
+        self.rt.shutdown(); self.rt.server_close(); self.rt.jarvis_store.fechar()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        c = _http_client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", path); r = c.getresponse()
+        raw = r.read().decode("utf-8"); c.close()
+        return r.status, raw
+
+    def test_dashboard_carrega_com_secao_grafo_readonly(self):
+        code, html = self._get("/")
+        self.assertEqual(code, 200)
+        for marca in ('data-view="grafo"', 'view-grafo', 'carregarGrafo', 'status_efetivo',
+                      'origin', 'confidence', 'Proveniência', '(somente leitura)'):
+            self.assertIn(marca, html)
+        # a seção do grafo não tem botão de mutação/aprovação/criação
+        secao = html.split('id="view-grafo"')[1].split('<footer')[0]
+        for proibido in ('Aprovar', 'Recusar', 'Editar', 'Criar', 'Excluir'):
+            self.assertNotIn(proibido, secao)
+
+    def test_proxy_graph_neighbors_entities_relations(self):
+        st, body = self._get(f"/graph/neighbors?entity={self.src_ent}&direction=both")
+        self.assertEqual(st, 200)
+        data = _json533.loads(body)
+        self.assertTrue(data["relations"])
+        rel = data["relations"][0]
+        for k in ("origin", "status", "status_efetivo", "confidence", "evidence", "relation_type"):
+            self.assertIn(k, rel)                     # proveniência/origem preservadas
+        st2, b2 = self._get(f"/graph/entities/{self.src_ent}")
+        self.assertEqual(st2, 200)
+        self.assertEqual(_json533.loads(b2)["type"], "source")
+        rid = data["relations"][0]["id"]
+        st3, b3 = self._get(f"/graph/relations/{rid}")
+        self.assertEqual(st3, 200)
+        self.assertIn("status_efetivo", _json533.loads(b3))
+
+    def test_proxy_404_entidade_inexistente(self):
+        st, _ = self._get("/graph/entities/ent-zzz")
+        self.assertEqual(st, 404)                     # UI mostra mensagem acionável
+
+    def test_proposed_distinguivel_no_proxy(self):
+        st, body = self._get(f"/graph/neighbors?entity={self.src_ent}&direction=both")
+        hops = _json533.loads(body)["relations"]
+        # a evidences (source->React) é proposed → visível e distinguível
+        self.assertTrue(any(h["status_efetivo"] == "proposed" for h in hops))
+        self.assertTrue(all("origin" in h for h in hops))   # origin nunca escondido
+
+    def test_estado_vazio_sem_conexoes_nao_quebra(self):
+        # entidade existente sem relações → relations vazio, 200 (sem crash)
+        from core.graph_store import GraphStore
+        from core.graph_contract import Entity
+        gs = GraphStore(self.rt.jarvis_store)
+        solo = gs.upsert_entity(Entity("skill", "Solitaria"))
+        st, body = self._get(f"/graph/neighbors?entity={solo.id}&direction=both")
+        self.assertEqual(st, 200)
+        self.assertEqual(_json533.loads(body)["relations"], [])
+
+    def test_post_graph_nao_roteado_e_sem_mutacao(self):
+        import http.client as _hc
+        n_antes = len(self.rt.jarvis_store.graph_relacoes())
+        # POST em /graph NÃO é roteado pelo dashboard (read-only). Sem corpo → sem reset.
+        c = _hc.HTTPConnection(self.host, self.port, timeout=10)
+        c.request("POST", "/graph/neighbors", headers={"Content-Length": "0"})
+        code = c.getresponse().status; c.close()
+        self.assertEqual(code, 404)
+        # várias leituras não mutam o grafo
+        for _ in range(3):
+            self._get(f"/graph/neighbors?entity={self.src_ent}&direction=both")
+        self.assertEqual(len(self.rt.jarvis_store.graph_relacoes()), n_antes)
+
+    def test_schema_7_e_mkb_intocada(self):
+        import sqlite3
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+        conn = sqlite3.connect(self.rt.jarvis_store.caminho)
+        tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        conn.close()
+        self.assertFalse(any("mkb" in t.lower() for t in tabs))

@@ -190,6 +190,7 @@ INDEX_HTML = """<!DOCTYPE html>
       <div id="main-abas">
         <button class="maba ativa" data-view="conversa">💬 Conversa</button>
         <button class="maba" data-view="candidatura">📋 Candidatura</button>
+        <button class="maba" data-view="grafo">🕸 Grafo</button>
       </div>
       <div id="view-conversa" class="view ativa">
         <div id="conversa" aria-live="polite"></div>
@@ -216,6 +217,19 @@ INDEX_HTML = """<!DOCTYPE html>
           <div id="candidatura-gerada" class="oculto"></div>
           <button id="btn-enviar-cand" class="botao perigo oculto">Enviar candidatura (requer aprovação)</button>
         </div>
+      </div>
+      <div id="view-grafo" class="view">
+        <div class="painel">
+          <h2>Grafo de conhecimento <span class="arq">(somente leitura)</span></h2>
+          <div class="upload-linha">
+            <input id="grafo-id" type="text" placeholder="ID da entidade (ex.: ent-…)"
+                   style="flex:1;min-width:220px">
+            <button id="grafo-carregar" class="botao secundario">Carregar vizinhos</button>
+          </div>
+          <div id="grafo-aviso" class="arq"></div>
+        </div>
+        <div id="grafo-canvas" class="painel" style="min-height:320px"></div>
+        <div id="grafo-detalhe" class="painel oculto"></div>
       </div>
       <footer>
         <textarea id="entrada" placeholder="Escreva sua mensagem…  (Enter envia, Shift+Enter quebra linha)" autofocus></textarea>
@@ -980,6 +994,105 @@ async function iniciarChat() {
   if (estado.aba === "conversas") carregarConversas();
 }
 
+// ---- Grafo (Sprint 6): visualização READ-ONLY de conexões -------------
+// Representa visualmente contratos já homologados (/graph/*). Nunca escreve, nunca
+// promove, nunca esconde origin. Layout determinístico (vizinhos ordenados por id).
+let grafoRels = [], grafoNodes = {};
+function grafoAviso(t){ document.getElementById("grafo-aviso").textContent = t || ""; }
+function grafoDetalheLimpar(){ const d=document.getElementById("grafo-detalhe"); d.classList.add("oculto"); d.innerHTML=""; }
+async function carregarGrafo(id){
+  id = (id||"").trim();
+  grafoDetalheLimpar();
+  if(!id){ grafoAviso("Informe o ID de uma entidade (ex.: ent-…)."); return; }
+  grafoAviso("carregando…");
+  const canvas = document.getElementById("grafo-canvas");
+  let center, data;
+  try {
+    const rc = await fetch("/graph/entities/" + encodeURIComponent(id));
+    if(rc.status === 404){ grafoAviso("Entidade não encontrada."); canvas.innerHTML=""; return; }
+    if(!rc.ok){ grafoAviso("Erro ao consultar a entidade (Runtime offline?)."); return; }
+    center = await rc.json();
+    const rn = await fetch("/graph/neighbors?entity=" + encodeURIComponent(id) + "&direction=both");
+    if(!rn.ok){ grafoAviso("Erro ao consultar vizinhos (Runtime offline?)."); return; }
+    data = await rn.json();
+  } catch(e){ grafoAviso("Falha de conexão com o Runtime. Verifique se está online."); return; }
+  grafoAviso("");
+  document.getElementById("grafo-id").value = id;
+  renderGrafo(center, data);
+}
+function renderGrafo(center, data){
+  const canvas = document.getElementById("grafo-canvas");
+  grafoRels = (data.relations||[]).slice().sort((a,b)=> a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  grafoNodes = {};
+  grafoNodes[center.id] = center;
+  (data.neighbors||[]).forEach(n => { grafoNodes[n.id] = n; });
+  if(grafoRels.length === 0){
+    canvas.innerHTML = "<div class='hint'>Sem conexões para <b>"+esc(center.name||center.id)+"</b>.</div>";
+    return;
+  }
+  // posições: centro fixo; vizinhos únicos em círculo, ordem determinística por id
+  const cx=210, cy=175, R=120;
+  const vizinhos = [...new Set(grafoRels.map(r => r.src===center.id ? r.dst : r.src))].sort();
+  const pos = {}; pos[center.id] = [cx, cy];
+  vizinhos.forEach((vid,i) => {
+    const ang = -Math.PI/2 + (i * 2*Math.PI / vizinhos.length);
+    pos[vid] = [cx + R*Math.cos(ang), cy + R*Math.sin(ang)];
+  });
+  let svg = "<svg width='100%' viewBox='0 0 420 350' style='max-height:340px'>";
+  grafoRels.forEach((r,idx) => {
+    const outro = (r.src===center.id) ? r.dst : r.src;
+    const [x1,y1]=pos[center.id], [x2,y2]=pos[outro]||[cx,cy];
+    const ativo = (r.status_efetivo === "active");
+    const cor = ativo ? "#3a7bd5" : "#8a6d3b";
+    const traco = ativo ? "" : "stroke-dasharray='5 4'";
+    svg += "<line data-rel='"+idx+"' x1='"+x1+"' y1='"+y1+"' x2='"+x2+"' y2='"+y2+"' stroke='"+cor+"' stroke-width='2' "+traco+" style='cursor:pointer'/>";
+    const mx=(x1+x2)/2, my=(y1+y2)/2 - (idx%2? 8:-8);
+    svg += "<text data-rel='"+idx+"' x='"+mx+"' y='"+my+"' fill='#c9c9c9' font-size='10' text-anchor='middle' style='cursor:pointer'>"+esc(r.relation_type)+(ativo?"":" (proposta)")+"</text>";
+  });
+  Object.keys(pos).forEach(nid => {
+    const [x,y]=pos[nid]; const n=grafoNodes[nid]||{id:nid}; const centro=(nid===center.id);
+    svg += "<circle data-node='"+esc(nid)+"' cx='"+x+"' cy='"+y+"' r='"+(centro?9:7)+"' fill='"+(centro?"#1f6feb":"#2a2f37")+"' stroke='#5a6472' style='cursor:pointer'/>";
+    svg += "<text data-node='"+esc(nid)+"' x='"+x+"' y='"+(y-12)+"' fill='#e6e6e6' font-size='11' text-anchor='middle' style='cursor:pointer'>"+esc((n.name||nid).slice(0,22))+"</text>";
+    svg += "<text x='"+x+"' y='"+(y+18)+"' fill='#8a9099' font-size='9' text-anchor='middle'>"+esc(n.type||"")+"</text>";
+  });
+  svg += "</svg>";
+  svg += "<div class='hint'>Clique num nó para navegar; numa conexão para ver detalhes. Linha tracejada = proposta (não é fato).</div>";
+  canvas.innerHTML = svg;
+  canvas.querySelectorAll("[data-node]").forEach(el => el.onclick = () => carregarGrafo(el.getAttribute("data-node")));
+  canvas.querySelectorAll("[data-rel]").forEach(el => el.onclick = () => mostrarDetalheRel(parseInt(el.getAttribute("data-rel"),10)));
+}
+function mostrarDetalheRel(idx){
+  const r = grafoRels[idx]; if(!r) return;
+  const d = document.getElementById("grafo-detalhe");
+  const sname = (grafoNodes[r.src]||{}).name || r.src;
+  const dname = (grafoNodes[r.dst]||{}).name || r.dst;
+  const proposta = (r.status_efetivo === "proposed");
+  let h = "<h2>Conexão</h2>";
+  if(proposta) h += "<div class='arq'>⚠ PROPOSTA — conhecimento ainda não aprovado (não é fato).</div>";
+  h += "<div class='hint'>"+esc(sname)+" — <b>"+esc(r.relation_type)+"</b> → "+esc(dname)+"</div>";
+  h += "<ul>";
+  h += "<li>origin: <b>"+esc(r.origin)+"</b></li>";
+  h += "<li>status: "+esc(r.status)+" · status_efetivo: <b>"+esc(r.status_efetivo)+"</b></li>";
+  h += "<li>confidence: "+esc(r.confidence)+"</li>";
+  h += "</ul>";
+  h += "<div class='hint'>Proveniência / evidência:</div><ul>";
+  (r.evidence||[]).forEach(ev => {
+    const partes = [];
+    if(ev.kind) partes.push("kind="+esc(ev.kind));
+    if(ev.source_id) partes.push("source="+esc(ev.source_id));
+    if(ev.chunk_id) partes.push("chunk="+esc(ev.chunk_id));
+    if(ev.locator) partes.push("locator="+esc(JSON.stringify(ev.locator)));
+    if(ev.mkb_ref) partes.push("mkb_ref="+esc(ev.mkb_ref));
+    h += "<li>"+partes.join(" · ")+"</li>";
+  });
+  if(!(r.evidence||[]).length) h += "<li class='hint'>(sem evidência registrada)</li>";
+  h += "</ul>";
+  d.innerHTML = h; d.classList.remove("oculto");
+}
+document.getElementById("grafo-carregar").onclick = () => carregarGrafo(document.getElementById("grafo-id").value);
+document.getElementById("grafo-id").addEventListener("keydown", e => { if(e.key==="Enter") carregarGrafo(e.target.value); });
+document.getElementById("grafo-canvas").innerHTML = "<div class='hint'>Informe o ID de uma entidade e clique em “Carregar vizinhos”.</div>";
+
 checarStatus();
 iniciarChat();
 </script>
@@ -1043,6 +1156,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(code, dados)
         elif caminho == "/memory":
             code, dados = self._proxy_get(self.path)  # visão agregada (9.4): query preservada
+            self._responder(code, dados)
+        elif caminho.startswith("/graph/"):
+            # Sprint 6 — visualização de conexões: PROXY read-only dos endpoints /graph/* do
+            # runtime (entities/relations/neighbors/path). Query preservada. Nenhuma mutação.
+            code, dados = self._proxy_get(self.path)
             self._responder(code, dados)
         else:
             self._responder(404, {"erro": "nao_encontrado"})
