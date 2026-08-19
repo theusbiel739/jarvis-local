@@ -1,0 +1,10 @@
+{
+  "name": "graph_neighbors",
+  "version": "1.0.0",
+  "api_version": "1",
+  "description": "Lista a vizinhanca (out/in) de uma entidade do Knowledge Graph, somente leitura.",
+  "entrypoint": "core.skills.refs.graph_neighbors.main:GraphNeighborsSkill",
+  "capabilities": ["graph.read"],
+  "dependencies": [],
+  "hooks": []
+}

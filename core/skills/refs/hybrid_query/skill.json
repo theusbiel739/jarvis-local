@@ -1,0 +1,10 @@
+{
+  "name": "hybrid_query",
+  "version": "1.0.0",
+  "api_version": "1",
+  "description": "Busca hibrida texto+grafo somente leitura, preservando proveniencia e ranking.",
+  "entrypoint": "core.skills.refs.hybrid_query.main:HybridQuerySkill",
+  "capabilities": ["search.hybrid"],
+  "dependencies": [],
+  "hooks": []
+}

@@ -73,7 +73,7 @@ CLASSES_TESTE = (
     "TestSprint66Proveniencia",
     "TestSprint6VizGrafo",
     "TestSprint7Manifesto", "TestSprint7Host", "TestSprint7Registry",
-    "TestSprint7Manager",
+    "TestSprint7Manager", "TestSprint7Refs",
 )
 
 

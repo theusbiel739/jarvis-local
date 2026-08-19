@@ -12725,3 +12725,329 @@ class TestSprint7Manager(unittest.TestCase):
         self._instalar("alpha", caps=("graph.read",), granted=["graph.read", "graph.write"])
         perm = self._mgr().permissoes("alpha")
         self.assertEqual(perm["granted"], ("graph.read",))   # write nunca concedida
+
+
+class TestSprint7Refs(unittest.TestCase):
+    """Sprint 7 — Incremento 5: duas skills de referência bundled + prova ponta a ponta.
+    Backends sintéticos (SQLite tmp, grafo/fonte sintéticos); registry em tmpdir."""
+
+    def setUp(self):
+        import os
+        from core.persistence import PersistenceStore
+        from core.graph_store import GraphStore
+        from core.graph_contract import Entity, Relation, Evidence, EV_SOURCE, OBSERVED
+        from core.graph_extractor import Lexicon
+        from core.hybrid_search import HybridSearch
+        self.tmp = tempfile.mkdtemp()
+        self.st = PersistenceStore(os.path.join(self.tmp, "g.db")).inicializar()
+        self.gs = GraphStore(self.st)
+        a = self.gs.upsert_entity(Entity("skill", "React"))
+        b = self.gs.upsert_entity(Entity("skill", "Node"))
+        c = self.gs.upsert_entity(Entity("skill", "Vite"))
+        self.solo = self.gs.upsert_entity(Entity("skill", "Solitaria")).id
+        self.gs.upsert_relation(Relation(a.id, "uses", b.id, OBSERVED,
+                                evidence=[Evidence(kind=EV_SOURCE, source_id="src-1")]))
+        self.gs.upsert_relation(Relation(a.id, "uses", c.id, OBSERVED,
+                                evidence=[Evidence(kind=EV_SOURCE, source_id="src-2")]))
+        self.ent_a, self.ent_b = a.id, b.id
+        self.st.fonte_inserir(id="src-1", hash="h1", display_name="cv.pdf",
+                              media_type="pdf", status="ready")
+        self.st.chunk_inserir(id="c1", source_id="src-1", ord=1, locator={"page": 1},
+                              texto="documento sobre React aqui", hash_chunk="hc")
+        self.hs = HybridSearch(self.st, self.gs, lexicon=Lexicon(skills={"React": ["react"]}))
+        self.regpath = os.path.join(self.tmp, "reg.json")
+
+    def tearDown(self):
+        try:
+            self.st.fechar()
+        except Exception:
+            pass
+
+    def _reg(self):
+        from core.skills.registry import SkillRegistry
+        return SkillRegistry(caminho=self.regpath)
+
+    def _mgr(self, roots=None):
+        from core.skills.manager import SkillManager
+        return SkillManager(self._reg(), roots=roots, graph_store=self.gs,
+                            hybrid_search=self.hs, store=self.st, mkb_access=None)
+
+    def _manifest(self, name):
+        for x in self._mgr().descobrir():
+            if x.get("name") == name:
+                return x["manifest"]
+        raise AssertionError("ref não descoberta: " + name)
+
+    def _instalar(self, name, granted=(), enable=True):
+        r = self._reg()
+        r.install(self._manifest(name), granted_capabilities=list(granted))
+        if enable:
+            r.enable(name)
+        return r
+
+    def _snap(self):
+        return len(self.st.graph_relacoes(limite=10 ** 9))
+
+    # -- BUNDLED DISCOVERY ----------------------------------------------
+    def test_refs_package_importavel(self):
+        import importlib
+        importlib.import_module("core.skills.refs")
+        importlib.import_module("core.skills.refs.graph_neighbors.main")
+        importlib.import_module("core.skills.refs.hybrid_query.main")
+
+    def test_ambas_descobertas(self):
+        nomes = sorted(x["name"] for x in self._mgr().descobrir() if x["erro"] is None)
+        self.assertIn("graph_neighbors", nomes)
+        self.assertIn("hybrid_query", nomes)
+
+    def test_discovery_ordem_deterministica(self):
+        res = [x for x in self._mgr().descobrir() if x["erro"] is None]
+        slugs = [x["slug"] for x in res]
+        self.assertEqual(slugs, sorted(slugs))
+
+    def test_discovery_nao_instala_habilita_executa(self):
+        antes = self._snap()
+        self._mgr().descobrir()
+        self.assertEqual(self._reg().listar(), [])   # nada instalado/habilitado
+        self.assertEqual(self._snap(), antes)        # nada executado/mutado
+
+    # -- MANIFESTOS ------------------------------------------------------
+    def test_manifestos_validos_e_compativeis(self):
+        from core.skills.manifest import validar_manifesto, SKILL_API_VERSION
+        for nome in ("graph_neighbors", "hybrid_query"):
+            m = self._manifest(nome)
+            ok, erros = validar_manifesto(m)
+            self.assertTrue(ok, (nome, erros))
+            self.assertEqual(m["api_version"], SKILL_API_VERSION)
+
+    def test_capabilities_exatas_sem_extra(self):
+        self.assertEqual(self._manifest("graph_neighbors")["capabilities"], ["graph.read"])
+        self.assertEqual(self._manifest("hybrid_query")["capabilities"], ["search.hybrid"])
+
+    def test_entrypoints_resolvem_para_skill(self):
+        from core.skills.sdk import Skill
+        mgr = self._mgr()
+        for nome in ("graph_neighbors", "hybrid_query"):
+            classe = mgr._carregar_classe(self._manifest(nome)["entrypoint"])
+            self.assertTrue(issubclass(classe, Skill))
+
+    # -- GRAPH_NEIGHBORS -------------------------------------------------
+    def test_gn_install_nao_habilita(self):
+        self._instalar("graph_neighbors", granted=["graph.read"], enable=False)
+        self.assertFalse(self._reg().obter("graph_neighbors")["enabled"])
+
+    def test_gn_permissoes_visiveis_antes_enable(self):
+        self._instalar("graph_neighbors", granted=["graph.read"], enable=False)
+        perm = self._reg().permissoes("graph_neighbors")
+        self.assertFalse(perm["enabled"])
+        self.assertEqual(perm["declared"], ("graph.read",))
+        self.assertEqual(perm["granted"], ("graph.read",))
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    def test_gn_sem_granted_nao_acessa_graph(self):
+        from core.skills.host import ERRO_CAPABILITY
+        self._instalar("graph_neighbors", granted=[])   # enabled, sem grant
+        res = self._mgr().executar("graph_neighbors", {"entity_id": self.ent_a})
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_CAPABILITY)
+
+    def test_gn_granted_enable_executa_e_retorna_vizinhos(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        res = self._mgr().executar("graph_neighbors", {"entity_id": self.ent_a,
+                                                       "direction": "both"})
+        self.assertTrue(res.ok, res.error_detail)
+        self.assertEqual(res.output["status"], "ok")
+        self.assertGreaterEqual(res.output["count"], 1)
+        self.assertTrue(all(r["relation_type"] == "uses" for r in res.output["relations"]))
+        # proveniência preservada
+        self.assertIn("origin", res.output["relations"][0])
+        self.assertIn("status_efetivo", res.output["relations"][0])
+
+    def test_gn_entidade_sem_vizinhos_vazio(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        res = self._mgr().executar("graph_neighbors", {"entity_id": self.solo})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.output["relations"], [])
+        self.assertEqual(res.output["count"], 0)
+
+    def test_gn_entidade_inexistente_estruturado(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        res = self._mgr().executar("graph_neighbors", {"entity_id": "nao-existe-zzz"})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.output["status"], "nao_encontrada")
+
+    def test_gn_direction_invalida_erro(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        res = self._mgr().executar("graph_neighbors", {"entity_id": self.ent_a,
+                                                       "direction": "diagonal"})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.output["status"], "erro")
+        self.assertEqual(res.output["erro"], "direction_invalida")
+
+    def test_gn_ordem_deterministica(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        res = self._mgr().executar("graph_neighbors", {"entity_id": self.ent_a,
+                                                       "direction": "both"})
+        chaves = [(r["direction"], r["relation_id"]) for r in res.output["relations"]]
+        self.assertEqual(chaves, sorted(chaves))
+
+    def test_gn_nao_muta_grafo(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        antes = self._snap()
+        self._mgr().executar("graph_neighbors", {"entity_id": self.ent_a})
+        self.assertEqual(self._snap(), antes)
+
+    def test_gn_confinada_nao_alcanca_outras_caps(self):
+        from core.skills.host import CapabilityNegada
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        ctx = self._mgr()._contexto("graph_neighbors")
+        self.assertEqual(ctx.effective, ("graph.read",))
+        for cap in ("search.hybrid", "memory.read", "source.read"):
+            with self.assertRaises(CapabilityNegada):
+                ctx.require(cap)
+
+    # -- HYBRID_QUERY ----------------------------------------------------
+    def test_hq_install_nao_habilita(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"], enable=False)
+        self.assertFalse(self._reg().obter("hybrid_query")["enabled"])
+
+    def test_hq_permissoes_visiveis(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"], enable=False)
+        perm = self._reg().permissoes("hybrid_query")
+        self.assertEqual(perm["declared"], ("search.hybrid",))
+        self.assertEqual(perm["effective"], ("search.hybrid",))
+
+    def test_hq_sem_granted_nao_acessa_hybrid(self):
+        from core.skills.host import ERRO_CAPABILITY
+        self._instalar("hybrid_query", granted=[])
+        res = self._mgr().executar("hybrid_query", {"q": "React"})
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_CAPABILITY)
+
+    def test_hq_granted_enable_executa_resultado(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        res = self._mgr().executar("hybrid_query", {"q": "React"})
+        self.assertTrue(res.ok, res.error_detail)
+        self.assertEqual(res.output["status"], "ok")
+        self.assertGreaterEqual(res.output["count"], 1)
+
+    def test_hq_query_vazia_estruturado(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        res = self._mgr().executar("hybrid_query", {"q": "   "})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.output["status"], "vazio")
+        self.assertEqual(res.output["results"], [])
+
+    def test_hq_proposed_e_proveniencia_preservados(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        res = self._mgr().executar("hybrid_query", {"q": "React"})
+        # proposed não é promovido (default include_proposed=False preservado)
+        self.assertFalse(res.output["include_proposed"])
+        item = res.output["results"][0]
+        self.assertIn("relevance", item)
+        self.assertIn("authority", item)
+        self.assertTrue(item["text_evidence"][0]["source_id"] == "src-1")
+
+    def test_hq_ordem_preservada_deterministica(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        r1 = self._mgr().executar("hybrid_query", {"q": "React"}).output["results"]
+        r2 = self._mgr().executar("hybrid_query", {"q": "React"}).output["results"]
+        self.assertEqual([i["entity"]["id"] for i in r1], [i["entity"]["id"] for i in r2])
+
+    def test_hq_nao_muta_sqlite(self):
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        antes = self._snap()
+        self._mgr().executar("hybrid_query", {"q": "React"})
+        self.assertEqual(self._snap(), antes)
+
+    def test_hq_confinada_nao_alcanca_outras_caps(self):
+        from core.skills.host import CapabilityNegada
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        ctx = self._mgr()._contexto("hybrid_query")
+        self.assertEqual(ctx.effective, ("search.hybrid",))
+        for cap in ("graph.read", "memory.read", "source.read"):
+            with self.assertRaises(CapabilityNegada):
+                ctx.require(cap)
+
+    # -- LIFECYCLE INTEROP ----------------------------------------------
+    def test_disable_gn_bloqueia_reenable_restaura(self):
+        from core.skills.manager import COD_NAO_HABILITADA
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        mgr = self._mgr()
+        self.assertTrue(mgr.executar("graph_neighbors", {"entity_id": self.ent_a}).ok)
+        self._reg().disable("graph_neighbors")
+        bloq = mgr.executar("graph_neighbors", {"entity_id": self.ent_a})   # lê estado fresco
+        self.assertFalse(bloq.ok)
+        self.assertEqual(bloq.error_code, COD_NAO_HABILITADA)
+        self._reg().enable("graph_neighbors")
+        self.assertTrue(mgr.executar("graph_neighbors", {"entity_id": self.ent_a}).ok)
+
+    def test_disable_hq_bloqueia(self):
+        from core.skills.manager import COD_NAO_HABILITADA
+        self._instalar("hybrid_query", granted=["search.hybrid"])
+        mgr = self._mgr()
+        self.assertTrue(mgr.executar("hybrid_query", {"q": "React"}).ok)
+        self._reg().disable("hybrid_query")
+        res = mgr.executar("hybrid_query", {"q": "React"})
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, COD_NAO_HABILITADA)
+
+    def test_estado_persiste_nova_instancia(self):
+        self._instalar("graph_neighbors", granted=["graph.read"])
+        # nova instância de manager+registry lê o mesmo estado do disco
+        self.assertTrue(self._mgr().executar("graph_neighbors",
+                                             {"entity_id": self.ent_a}).ok)
+
+    # -- FAULT ISOLATION (fixture quebrada) ------------------------------
+    def _skill_quebrada(self):
+        import os
+        ext = os.path.join(self.tmp, "ext")
+        pkg = os.path.join(ext, "quebrada")
+        os.makedirs(pkg)
+        open(os.path.join(pkg, "__init__.py"), "w").close()
+        with open(os.path.join(pkg, "main.py"), "w", encoding="utf-8") as f:
+            f.write("raise RuntimeError('segredo falha no import')\n")
+        man = {"name": "quebrada", "version": "1.0.0", "api_version": "1",
+               "description": "quebrada", "entrypoint": "quebrada.main:Impl",
+               "capabilities": [], "dependencies": [], "hooks": []}
+        return ext, man
+
+    def test_fixture_quebrada_isolada_refs_seguem(self):
+        from core.skills.manager import SkillManager, EntrypointInvalido, COD_ENTRYPOINT
+        ext, man_bad = self._skill_quebrada()
+        reg = self._reg()
+        reg.install(man_bad); reg.enable("quebrada")
+        reg.install(self._manifest("graph_neighbors"), granted_capabilities=["graph.read"])
+        reg.enable("graph_neighbors")
+        reg.install(self._manifest("hybrid_query"), granted_capabilities=["search.hybrid"])
+        reg.enable("hybrid_query")
+        # roots inclui o externo (para a quebrada); refs carregam por import absoluto
+        mgr = SkillManager(reg, roots=[ext], graph_store=self.gs,
+                           hybrid_search=self.hs, store=self.st)
+        rq = mgr.executar("quebrada", {})
+        self.assertFalse(rq.ok)
+        self.assertEqual(rq.error_code, COD_ENTRYPOINT)
+        # após a falha, ambas as refs seguem funcionando
+        self.assertTrue(mgr.executar("graph_neighbors", {"entity_id": self.ent_a}).ok)
+        self.assertTrue(mgr.executar("hybrid_query", {"q": "React"}).ok)
+
+    def test_fixture_quebrada_sem_traceback(self):
+        from core.skills.manager import SkillManager
+        ext, man_bad = self._skill_quebrada()
+        reg = self._reg(); reg.install(man_bad); reg.enable("quebrada")
+        mgr = SkillManager(reg, roots=[ext])
+        res = mgr.executar("quebrada", {})
+        blob = repr(res.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("segredo falha", blob)
+
+    # -- INVARIANTES -----------------------------------------------------
+    def test_registry_em_tmp_e_schema_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_setup_app_nao_precisa_alterar_para_bundle(self):
+        # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
+        from app.setup_app import PACKAGES
+        self.assertIn("core", PACKAGES)
