@@ -11528,3 +11528,235 @@ class TestSprint6VizGrafo(unittest.TestCase):
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
         self.assertFalse(any("mkb" in t.lower() for t in tabs))
+
+
+class TestSprint7Manifesto(unittest.TestCase):
+    """Sprint 7 — Incremento 1: manifesto de skill + validador PURO (fail-closed)."""
+
+    def _base(self):
+        # manifesto mínimo VÁLIDO (usado como ponto de partida dos casos negativos).
+        from core.skills.manifest import SKILL_API_VERSION
+        return {
+            "name": "graph_neighbors",
+            "version": "1.0.0",
+            "api_version": SKILL_API_VERSION,
+            "description": "Lista vizinhos de uma entidade no grafo (read-only).",
+            "entrypoint": "skills.graph_neighbors:run",
+        }
+
+    def _codigos(self, erros, campo=None):
+        return [e["codigo"] for e in erros if campo is None or e["campo"] == campo]
+
+    # -- constantes / allowlists -----------------------------------------
+    def test_api_version_e_string_unica(self):
+        from core.skills.manifest import SKILL_API_VERSION
+        self.assertEqual(SKILL_API_VERSION, "1")
+        self.assertIsInstance(SKILL_API_VERSION, str)
+
+    def test_capabilities_sao_read_only_esperadas(self):
+        from core.skills.manifest import SKILL_CAPABILITIES
+        self.assertEqual(set(SKILL_CAPABILITIES),
+                         {"graph.read", "search.hybrid", "memory.read", "source.read"})
+        # todas terminam em .read ou são a busca híbrida — nenhuma capability de escrita
+        for cap in SKILL_CAPABILITIES:
+            self.assertTrue(cap.endswith(".read") or cap == "search.hybrid")
+            self.assertNotIn("write", cap)
+
+    def test_hooks_sao_conjunto_pequeno_fixo(self):
+        from core.skills.manifest import SKILL_HOOKS
+        self.assertIn("query_context", SKILL_HOOKS)
+        self.assertTrue(all(isinstance(h, str) for h in SKILL_HOOKS))
+
+    # -- caminho feliz ---------------------------------------------------
+    def test_manifesto_minimo_valido(self):
+        from core.skills.manifest import validar_manifesto
+        ok, erros = validar_manifesto(self._base())
+        self.assertTrue(ok)
+        self.assertEqual(erros, [])
+
+    def test_manifesto_completo_valido(self):
+        from core.skills.manifest import validar_manifesto
+        m = self._base()
+        m["capabilities"] = ["graph.read", "search.hybrid"]
+        m["hooks"] = ["query_context"]
+        m["dependencies"] = [{"name": "hybrid_query"}, {"name": "core_reader", "version": "2.1.0"}]
+        ok, erros = validar_manifesto(m)
+        self.assertTrue(ok, erros)
+        self.assertEqual(erros, [])
+
+    def test_listas_vazias_e_ausencia_de_opcionais_sao_validas(self):
+        from core.skills.manifest import validar_manifesto
+        m = self._base()
+        m["capabilities"] = []
+        m["hooks"] = []
+        m["dependencies"] = []
+        ok, _ = validar_manifesto(m)
+        self.assertTrue(ok)
+
+    # -- obrigatórios ausentes ------------------------------------------
+    def test_campos_obrigatorios_ausentes(self):
+        from core.skills.manifest import validar_manifesto, CAMPO_AUSENTE
+        for campo in ("name", "version", "api_version", "description", "entrypoint"):
+            m = self._base(); del m[campo]
+            ok, erros = validar_manifesto(m)
+            self.assertFalse(ok)
+            self.assertIn(CAMPO_AUSENTE, self._codigos(erros, campo))
+
+    # -- campo desconhecido ---------------------------------------------
+    def test_campo_desconhecido_reprova(self):
+        from core.skills.manifest import validar_manifesto, CAMPO_DESCONHECIDO
+        m = self._base(); m["permissions"] = ["*"]
+        ok, erros = validar_manifesto(m)
+        self.assertFalse(ok)
+        self.assertIn(CAMPO_DESCONHECIDO, self._codigos(erros, "permissions"))
+
+    # -- capability / hook fora da allowlist -----------------------------
+    def test_capability_fora_da_allowlist(self):
+        from core.skills.manifest import validar_manifesto, CAPABILITY_DESCONHECIDA
+        m = self._base(); m["capabilities"] = ["graph.read", "graph.write"]
+        ok, erros = validar_manifesto(m)
+        self.assertFalse(ok)
+        self.assertIn(CAPABILITY_DESCONHECIDA, self._codigos(erros, "capabilities[1]"))
+
+    def test_hook_fora_da_allowlist(self):
+        from core.skills.manifest import validar_manifesto, HOOK_DESCONHECIDO
+        m = self._base(); m["hooks"] = ["on_write"]
+        ok, erros = validar_manifesto(m)
+        self.assertFalse(ok)
+        self.assertIn(HOOK_DESCONHECIDO, self._codigos(erros, "hooks[0]"))
+
+    # -- api_version incompatível ---------------------------------------
+    def test_api_version_incompativel(self):
+        from core.skills.manifest import validar_manifesto, API_INCOMPATIVEL
+        for v in ("2", "0", "1.0", "x"):
+            m = self._base(); m["api_version"] = v
+            ok, erros = validar_manifesto(m)
+            self.assertFalse(ok, v)
+            self.assertIn(API_INCOMPATIVEL, self._codigos(erros, "api_version"))
+
+    # -- versão semver inválida -----------------------------------------
+    def test_versao_semver_invalida(self):
+        from core.skills.manifest import validar_manifesto, VERSAO_INVALIDA
+        for v in ("1.0", "1", "1.0.0.0", "v1.0.0", "01.0.0", "1.0.x", ""):
+            m = self._base(); m["version"] = v
+            ok, erros = validar_manifesto(m)
+            self.assertFalse(ok, v)
+            self.assertIn(VERSAO_INVALIDA, self._codigos(erros, "version"))
+
+    def test_versao_semver_valida_helper(self):
+        from core.skills.manifest import versao_valida
+        self.assertTrue(versao_valida("0.0.0"))
+        self.assertTrue(versao_valida("10.20.30"))
+        self.assertFalse(versao_valida("1.0"))
+        self.assertFalse(versao_valida("01.0.0"))
+        self.assertFalse(versao_valida(100))
+
+    # -- dependências malformadas ---------------------------------------
+    def test_dependencias_malformadas(self):
+        from core.skills.manifest import validar_manifesto, DEPENDENCIA_MALFORMADA
+        casos = [
+            "nao_um_dict",                       # string em vez de objeto
+            {"version": "1.0.0"},                # sem name
+            {"name": "X Maiuscula"},             # name fora do padrão
+            {"name": "ok", "version": "1.0"},    # version não-semver
+            {"name": "ok", "extra": 1},          # chave desconhecida
+        ]
+        for i, dep in enumerate(casos):
+            m = self._base(); m["dependencies"] = [dep]
+            ok, erros = validar_manifesto(m)
+            self.assertFalse(ok, dep)
+            self.assertIn(DEPENDENCIA_MALFORMADA, self._codigos(erros, "dependencies[0]"))
+
+    def test_dependencia_valida_com_e_sem_versao(self):
+        from core.skills.manifest import validar_manifesto
+        m = self._base()
+        m["dependencies"] = [{"name": "a"}, {"name": "b.c-d", "version": "0.1.2"}]
+        ok, erros = validar_manifesto(m)
+        self.assertTrue(ok, erros)
+
+    # -- tipos errados ---------------------------------------------------
+    def test_tipos_errados_reprovam(self):
+        from core.skills.manifest import validar_manifesto, CAMPO_TIPO
+        m = self._base(); m["name"] = 123
+        self.assertIn(CAMPO_TIPO, self._codigos(validar_manifesto(m)[1], "name"))
+        m = self._base(); m["capabilities"] = "graph.read"      # string, não lista
+        self.assertIn(CAMPO_TIPO, self._codigos(validar_manifesto(m)[1], "capabilities"))
+        m = self._base(); m["hooks"] = {"query_context": 1}     # dict, não lista
+        self.assertIn(CAMPO_TIPO, self._codigos(validar_manifesto(m)[1], "hooks"))
+        m = self._base(); m["dependencies"] = "hybrid_query"    # string, não lista
+        self.assertIn(CAMPO_TIPO, self._codigos(validar_manifesto(m)[1], "dependencies"))
+
+    def test_nao_dict_reprova(self):
+        from core.skills.manifest import validar_manifesto
+        for dado in (None, "x", 5, ["name"], ()):
+            ok, erros = validar_manifesto(dado)
+            self.assertFalse(ok)
+            self.assertTrue(len(erros) >= 1)
+
+    def test_name_e_entrypoint_invalidos(self):
+        from core.skills.manifest import validar_manifesto, NOME_INVALIDO, ENTRYPOINT_INVALIDO
+        m = self._base(); m["name"] = "Nome Com Espaco"
+        self.assertIn(NOME_INVALIDO, self._codigos(validar_manifesto(m)[1], "name"))
+        m = self._base(); m["entrypoint"] = "modulo com espaco"
+        self.assertIn(ENTRYPOINT_INVALIDO, self._codigos(validar_manifesto(m)[1], "entrypoint"))
+        m = self._base(); m["description"] = "   "
+        ok, erros = validar_manifesto(m)
+        self.assertFalse(ok)
+
+    # -- pureza / determinismo -------------------------------------------
+    def test_validador_nao_muta_entrada(self):
+        import copy
+        from core.skills.manifest import validar_manifesto
+        m = self._base()
+        m["capabilities"] = ["graph.write"]
+        m["dependencies"] = [{"name": "x", "extra": 1}]
+        snapshot = copy.deepcopy(m)
+        validar_manifesto(m)
+        self.assertEqual(m, snapshot)   # entrada intacta
+
+    def test_erros_deterministicos_e_ordenados(self):
+        from core.skills.manifest import validar_manifesto
+        m = {
+            "zzz_unknown": 1,
+            "version": "1.0",              # inválida
+            "capabilities": ["graph.write"],
+            # faltam name, api_version, description, entrypoint
+        }
+        r1 = validar_manifesto(m)[1]
+        r2 = validar_manifesto(m)[1]
+        self.assertEqual(r1, r2)          # mesma entrada → mesma saída
+        campos = [e["campo"] for e in r1]
+        # ordem canônica dos campos vem antes do campo desconhecido no fim
+        self.assertLess(campos.index("name"), campos.index("zzz_unknown"))
+        self.assertEqual(campos[-1], "zzz_unknown")
+
+    # -- SkillManifest dataclass ----------------------------------------
+    def test_from_dict_levanta_em_invalido(self):
+        from core.skills.manifest import SkillManifest, ManifestoInvalido
+        m = self._base(); del m["name"]
+        with self.assertRaises(ManifestoInvalido) as ctx:
+            SkillManifest.from_dict(m)
+        self.assertTrue(len(ctx.exception.erros) >= 1)
+
+    def test_round_trip_to_dict_from_dict(self):
+        from core.skills.manifest import SkillManifest
+        m = self._base()
+        m["capabilities"] = ["graph.read"]
+        m["hooks"] = ["query_context"]
+        m["dependencies"] = [{"name": "hybrid_query", "version": "1.2.3"}, {"name": "a"}]
+        obj = SkillManifest.from_dict(m)
+        d = obj.to_dict()
+        obj2 = SkillManifest.from_dict(d)
+        self.assertEqual(obj, obj2)
+        self.assertEqual(obj.to_dict(), obj2.to_dict())
+        # dependência sem versão não injeta chave "version"
+        self.assertNotIn("version", d["dependencies"][1])
+
+    def test_manifest_e_dependency_imutaveis(self):
+        from core.skills.manifest import SkillManifest, SkillDependency
+        obj = SkillManifest.from_dict(self._base())
+        with self.assertRaises(Exception):
+            obj.name = "outro"           # frozen dataclass
+        dep = SkillDependency("x")
+        with self.assertRaises(Exception):
+            dep.name = "y"

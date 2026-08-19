@@ -72,6 +72,7 @@ CLASSES_TESTE = (
     "TestSprint66TextoGrafo", "TestSprint66Politica", "TestSprint66RankingLimites",
     "TestSprint66Proveniencia",
     "TestSprint6VizGrafo",
+    "TestSprint7Manifesto",
 )
 
 
