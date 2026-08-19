@@ -29,6 +29,23 @@ from .manifest import (
     HOOK_DESCONHECIDO,
     DEPENDENCIA_MALFORMADA,
 )
+from .host import (
+    CapabilityNegada,
+    SkillContext,
+    SkillHost,
+    SkillExecutionResult,
+    GraphReadFacade,
+    HybridSearchFacade,
+    SourceReadFacade,
+    MemoryReadFacade,
+    calcular_effective,
+    executar_skill,
+    ERRO_CAPABILITY,
+    ERRO_INTERNO,
+    MOTIVO_DESCONHECIDA,
+    MOTIVO_NAO_CONCEDIDA,
+    MOTIVO_INDISPONIVEL,
+)
 
 __all__ = [
     "SKILL_API_VERSION",
@@ -51,4 +68,20 @@ __all__ = [
     "CAPABILITY_DESCONHECIDA",
     "HOOK_DESCONHECIDO",
     "DEPENDENCIA_MALFORMADA",
+    # host (Incremento 2)
+    "CapabilityNegada",
+    "SkillContext",
+    "SkillHost",
+    "SkillExecutionResult",
+    "GraphReadFacade",
+    "HybridSearchFacade",
+    "SourceReadFacade",
+    "MemoryReadFacade",
+    "calcular_effective",
+    "executar_skill",
+    "ERRO_CAPABILITY",
+    "ERRO_INTERNO",
+    "MOTIVO_DESCONHECIDA",
+    "MOTIVO_NAO_CONCEDIDA",
+    "MOTIVO_INDISPONIVEL",
 ]

@@ -11760,3 +11760,293 @@ class TestSprint7Manifesto(unittest.TestCase):
         dep = SkillDependency("x")
         with self.assertRaises(Exception):
             dep.name = "y"
+
+
+class TestSprint7Host(unittest.TestCase):
+    """Sprint 7 — Incremento 2: capabilities (declared/granted/effective) + SkillContext +
+    facades read-only + isolamento de falha. Usa backends REAIS já homologados."""
+
+    def setUp(self):
+        import os
+        from core.persistence import PersistenceStore
+        from core.graph_store import GraphStore
+        from core.graph_contract import Entity, Relation, Evidence, EV_SOURCE, OBSERVED
+        from core.hybrid_search import HybridSearch
+        from core.mkb_access import MKBAccess
+        from core.skills.host import SkillHost
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "s7host.db")
+        self.store = PersistenceStore(self.db).inicializar()
+        self.gs = GraphStore(self.store)
+        a = self.gs.upsert_entity(Entity("skill", "React"))
+        b = self.gs.upsert_entity(Entity("skill", "Node"))
+        self.gs.upsert_relation(
+            Relation(a.id, "uses", b.id, OBSERVED,
+                     evidence=[Evidence(kind=EV_SOURCE, source_id="src-1")]))
+        self.ent_a, self.ent_b = a.id, b.id
+        self.hs = HybridSearch(self.store, self.gs)
+        mkbdir = os.path.join(self.tmp, "MKB")
+        os.makedirs(mkbdir)
+        self.mkb_file = os.path.join(mkbdir, "nota.md")
+        with open(self.mkb_file, "w", encoding="utf-8") as f:
+            f.write("# Nota\nReact e Node juntos.\n")
+        self.mkb = MKBAccess(mkbdir)
+        self.host = SkillHost(graph_store=self.gs, hybrid_search=self.hs,
+                              store=self.store, mkb_access=self.mkb)
+
+    def tearDown(self):
+        try:
+            self.store.fechar()
+        except Exception:
+            pass
+
+    def _ctx(self, declared, granted):
+        return self.host.build_context(declared, granted)
+
+    # -- CAPABILITIES: declared/granted/effective ------------------------
+    def test_declared_e_granted_produzem_effective(self):
+        ctx = self._ctx(["graph.read", "search.hybrid"], ["graph.read", "search.hybrid"])
+        self.assertEqual(ctx.effective, ("graph.read", "search.hybrid"))
+
+    def test_declared_sem_granted_negada(self):
+        ctx = self._ctx(["graph.read"], [])
+        self.assertNotIn("graph.read", ctx.effective)
+        from core.skills.host import CapabilityNegada
+        with self.assertRaises(CapabilityNegada):
+            ctx.require("graph.read")
+
+    def test_granted_sem_declared_negada(self):
+        ctx = self._ctx([], ["graph.read"])
+        self.assertNotIn("graph.read", ctx.effective)
+        from core.skills.host import CapabilityNegada
+        with self.assertRaises(CapabilityNegada):
+            ctx.require("graph.read")
+
+    def test_capability_desconhecida_negada(self):
+        from core.skills.host import CapabilityNegada, MOTIVO_DESCONHECIDA
+        ctx = self._ctx(["graph.write"], ["graph.write"])   # fora da allowlist
+        self.assertEqual(ctx.effective, ())
+        with self.assertRaises(CapabilityNegada) as c:
+            ctx.require("graph.write")
+        self.assertEqual(c.exception.motivo, MOTIVO_DESCONHECIDA)
+
+    def test_effective_imutavel(self):
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        eff = ctx.effective
+        self.assertIsInstance(eff, tuple)                 # tuplas são imutáveis
+        with self.assertRaises(AttributeError):
+            ctx.effective = ("memory.read",)              # sem setter (slots)
+
+    def test_effective_deterministico(self):
+        d = ["search.hybrid", "graph.read", "source.read"]
+        g = ["source.read", "graph.read", "search.hybrid"]
+        e1 = self._ctx(d, g).effective
+        e2 = self._ctx(list(reversed(d)), list(reversed(g))).effective
+        self.assertEqual(e1, e2)
+        self.assertEqual(list(e1), sorted(e1))            # ordenado
+
+    def test_nenhuma_concessao_implicita(self):
+        ctx = self._ctx([], [])
+        self.assertEqual(ctx.effective, ())
+        from core.skills.host import CapabilityNegada
+        for cap in ("graph.read", "search.hybrid", "memory.read", "source.read"):
+            with self.assertRaises(CapabilityNegada):
+                ctx.require(cap)
+
+    def test_granted_extra_nao_vaza(self):
+        # declara só graph.read; granted inclui um extra concedido → extra NÃO fica efetivo
+        ctx = self._ctx(["graph.read"], ["graph.read", "search.hybrid", "source.read"])
+        self.assertEqual(ctx.effective, ("graph.read",))
+        from core.skills.host import CapabilityNegada
+        with self.assertRaises(CapabilityNegada):
+            ctx.require("search.hybrid")
+
+    # -- SkillContext -----------------------------------------------------
+    def test_require_aceita_capability_efetiva(self):
+        from core.skills.host import GraphReadFacade
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        self.assertIsInstance(ctx.require("graph.read"), GraphReadFacade)
+        self.assertTrue(ctx.tem("graph.read"))
+
+    def test_require_rejeita_nao_concedida(self):
+        from core.skills.host import CapabilityNegada, MOTIVO_NAO_CONCEDIDA
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        with self.assertRaises(CapabilityNegada) as c:
+            ctx.require("memory.read")
+        self.assertEqual(c.exception.motivo, MOTIVO_NAO_CONCEDIDA)
+
+    def test_facade_autorizada_funciona(self):
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        f = ctx.require("graph.read")
+        ent = f.get_entity(self.ent_a)
+        self.assertIsNotNone(ent)
+        rels = f.outgoing(self.ent_a)
+        self.assertTrue(any(r.relation_type == "uses" for r in rels))
+
+    def test_facade_nao_autorizada_capability_negada(self):
+        from core.skills.host import CapabilityNegada
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        with self.assertRaises(CapabilityNegada):
+            ctx.require("search.hybrid")
+
+    def test_contexto_nao_expoe_store_cru(self):
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        # nenhum atributo público entrega store/persistência
+        for attr in ("store", "gs", "graph_store", "persistence", "db"):
+            self.assertFalse(hasattr(ctx, attr))
+        # a facade guarda o backend só em atributo privado, sem API pública de store cru
+        f = ctx.require("graph.read")
+        publicos = [a for a in dir(f) if not a.startswith("_")]
+        self.assertNotIn("store", publicos)
+        self.assertNotIn("upsert_entity", publicos)
+
+    def test_contexto_nao_expoe_jarviscore(self):
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        for attr in ("core", "jarvis", "jarvis_core", "runtime"):
+            self.assertFalse(hasattr(ctx, attr))
+
+    def test_contexto_sem_fallback_magico(self):
+        from core.skills.host import CapabilityNegada
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        # sem __getattr__ mágico: atributo inexistente falha; e "quase-nomes" não resolvem
+        with self.assertRaises(AttributeError):
+            ctx.qualquer_coisa_inexistente
+        with self.assertRaises(CapabilityNegada):
+            ctx.require("graph.reader")          # sem fuzzy matching
+
+    # -- READ-ONLY --------------------------------------------------------
+    def _snapshot(self):
+        import os
+        rels = len(self.store.graph_relacoes(limite=1_000_000))
+        with open(self.mkb_file, "rb") as f:
+            mkb = f.read()
+        return rels, mkb
+
+    def test_facade_grafo_so_le(self):
+        f = self._ctx(["graph.read"], ["graph.read"]).require("graph.read")
+        publicos = {a for a in dir(f) if not a.startswith("_")}
+        for proibido in ("upsert_entity", "upsert_relation", "supersede",
+                         "remover_relacao_derivada"):
+            self.assertNotIn(proibido, publicos)
+        antes = self._snapshot()
+        f.get_entity(self.ent_a); f.outgoing(self.ent_a); f.incoming(self.ent_b)
+        f.neighbors(self.ent_a); f.get_relation("x"); f.evidence_of("x")
+        self.assertEqual(self._snapshot(), antes)
+
+    def test_facade_hibrida_so_busca(self):
+        f = self._ctx(["search.hybrid"], ["search.hybrid"]).require("search.hybrid")
+        publicos = {a for a in dir(f) if not a.startswith("_")}
+        self.assertEqual(publicos, {"buscar"})
+        antes = self._snapshot()
+        res = f.buscar("React")
+        self.assertIn("results", res)
+        self.assertEqual(self._snapshot(), antes)
+
+    def test_facades_source_e_memory_so_leem(self):
+        fs = self._ctx(["source.read"], ["source.read"]).require("source.read")
+        fm = self._ctx(["memory.read"], ["memory.read"]).require("memory.read")
+        for f, permitido in ((fs, {"fonte_obter", "fontes_listar", "chunks_de", "buscar_conteudo"}),
+                             (fm, {"buscar"})):
+            publicos = {a for a in dir(f) if not a.startswith("_")}
+            self.assertEqual(publicos, permitido)
+        antes = self._snapshot()
+        fs.fontes_listar(); fs.buscar_conteudo("React"); fs.chunks_de("src-1")
+        fm.buscar("React")
+        self.assertEqual(self._snapshot(), antes)
+
+    def test_nenhuma_operacao_altera_sqlite(self):
+        antes = self._snapshot()
+        for cap in ("graph.read", "search.hybrid", "source.read"):
+            f = self._ctx([cap], [cap]).require(cap)
+            if cap == "graph.read":
+                f.neighbors(self.ent_a)
+            elif cap == "search.hybrid":
+                f.buscar("Node")
+            else:
+                f.fontes_listar()
+        self.assertEqual(self._snapshot(), antes)
+
+    def test_mkb_permanece_intocada(self):
+        _, mkb_antes = self._snapshot()
+        fm = self._ctx(["memory.read"], ["memory.read"]).require("memory.read")
+        fm.buscar("React"); fm.buscar("inexistente_zzz")
+        _, mkb_depois = self._snapshot()
+        self.assertEqual(mkb_antes, mkb_depois)
+
+    # -- FAULT ISOLATION --------------------------------------------------
+    def test_skill_valida_resultado_sucesso(self):
+        from core.skills.host import executar_skill
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        res = executar_skill(lambda c: c.require("graph.read").get_entity(self.ent_a), ctx)
+        self.assertTrue(res.ok)
+        self.assertIsNone(res.error_code)
+        self.assertIsNotNone(res.output)
+
+    def test_skill_excecao_resultado_erro(self):
+        from core.skills.host import executar_skill, ERRO_INTERNO
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        def explode(c):
+            raise RuntimeError("falha proposital interna")
+        res = executar_skill(explode, ctx)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_INTERNO)
+        self.assertIsNone(res.output)
+
+    def test_erro_de_execucao_nao_impede_a_seguinte(self):
+        from core.skills.host import executar_skill
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        r1 = executar_skill(lambda c: (_ for _ in ()).throw(ValueError("x")), ctx)
+        r2 = executar_skill(lambda c: c.require("graph.read").get_entity(self.ent_a), ctx)
+        self.assertFalse(r1.ok)
+        self.assertTrue(r2.ok)                     # host segue vivo; próxima execução funciona
+
+    def test_capability_negada_distinguivel_de_erro_interno(self):
+        from core.skills.host import executar_skill, ERRO_CAPABILITY, ERRO_INTERNO
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        neg = executar_skill(lambda c: c.require("memory.read"), ctx)     # não concedida
+        interno = executar_skill(lambda c: 1 / 0, ctx)
+        self.assertEqual(neg.error_code, ERRO_CAPABILITY)
+        self.assertEqual(interno.error_code, ERRO_INTERNO)
+        self.assertNotEqual(neg.error_code, interno.error_code)
+
+    def test_erro_publico_sem_traceback(self):
+        from core.skills.host import executar_skill
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        def explode(c):
+            raise RuntimeError("segredo interno com detalhe sensível")
+        res = executar_skill(explode, ctx)
+        blob = repr(res.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("segredo interno", blob)   # mensagem crua não vaza
+        self.assertNotIn("/", res.error_detail or "")  # sem caminhos
+        self.assertEqual(res.error_detail, "RuntimeError")   # só o nome do tipo
+
+    def test_formato_de_erro_deterministico(self):
+        from core.skills.host import executar_skill
+        ctx = self._ctx(["graph.read"], ["graph.read"])
+        def explode(c):
+            raise KeyError("varia")
+        r1 = executar_skill(explode, ctx).to_dict()
+        r2 = executar_skill(explode, ctx).to_dict()
+        self.assertEqual(r1, r2)
+
+    # -- INVARIANTES ------------------------------------------------------
+    def test_schema_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_reutiliza_allowlist_do_incremento_1(self):
+        # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
+        from core.skills.manifest import SKILL_CAPABILITIES
+        from core.skills.host import _CAPABILITIES_SET
+        self.assertEqual(_CAPABILITIES_SET, frozenset(SKILL_CAPABILITIES))
+
+    def test_context_for_manifest_usa_capabilities_declaradas(self):
+        from core.skills.manifest import SkillManifest
+        man = SkillManifest.from_dict({
+            "name": "graph_neighbors", "version": "1.0.0", "api_version": "1",
+            "description": "vizinhos", "entrypoint": "s:run",
+            "capabilities": ["graph.read"],
+        })
+        ctx = self.host.context_for_manifest(man, granted=["graph.read", "memory.read"])
+        self.assertEqual(ctx.effective, ("graph.read",))   # granted extra não vaza
