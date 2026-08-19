@@ -57,6 +57,17 @@ from .registry import (
     RollbackIndisponivel,
     SkillJaInstalada,
 )
+from .sdk import Skill, e_classe_skill
+from .manager import (
+    SkillManager,
+    roots_padrao,
+    SkillManagerError,
+    SkillNaoHabilitada,
+    SkillIncompativel,
+    EntrypointInvalido,
+    DependencyNaoSatisfeita,
+    DependencyCiclica,
+)
 
 __all__ = [
     "SKILL_API_VERSION",
@@ -105,4 +116,15 @@ __all__ = [
     "RegistryVersaoIncompativel",
     "RollbackIndisponivel",
     "SkillJaInstalada",
+    # sdk + manager (Incremento 4)
+    "Skill",
+    "e_classe_skill",
+    "SkillManager",
+    "roots_padrao",
+    "SkillManagerError",
+    "SkillNaoHabilitada",
+    "SkillIncompativel",
+    "EntrypointInvalido",
+    "DependencyNaoSatisfeita",
+    "DependencyCiclica",
 ]

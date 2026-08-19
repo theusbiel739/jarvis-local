@@ -12329,3 +12329,399 @@ class TestSprint7Registry(unittest.TestCase):
         d = os.path.join(self.tmp, "appdata")
         self.assertEqual(caminho_registry_padrao(env={"JARVIS_APP_DATA_DIR": d}),
                          os.path.join(d, "skills_registry.json"))
+
+
+class TestSprint7Manager(unittest.TestCase):
+    """Sprint 7 — Incremento 4: SDK + SkillManager + descoberta + dependencies + execução.
+    Fixtures de pacote em tmpdir (nunca toca o Application Support real)."""
+
+    def setUp(self):
+        import os
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "skills")
+        os.makedirs(self.root)
+        self.regpath = os.path.join(self.tmp, "skills_registry.json")
+        self._pkgs = []
+
+    def tearDown(self):
+        import sys
+        for slug in self._pkgs:
+            for m in [k for k in list(sys.modules) if k == slug or k.startswith(slug + ".")]:
+                sys.modules.pop(m, None)
+
+    _seq = 0
+
+    def _next(self):
+        type(self)._seq += 1
+        return type(self)._seq
+
+    def _reg(self):
+        from core.skills.registry import SkillRegistry
+        return SkillRegistry(caminho=self.regpath)
+
+    def _mgr(self, **backends):
+        from core.skills.manager import SkillManager
+        return SkillManager(self._reg(), roots=[self.root], **backends)
+
+    def _body(self, kind):
+        if kind == "notskill":
+            return "class Impl:\n    pass\n"
+        if kind == "badimport":
+            return "raise RuntimeError('falha no import da skill')\n"
+        L = ["from core.skills.sdk import Skill", "class Impl(Skill):"]
+        if kind == "raises":
+            L += ["    def executar(self, ctx, entrada):",
+                  "        raise RuntimeError('segredo boom interno')"]
+        elif kind == "introspect":
+            L += ["    def executar(self, ctx, entrada):",
+                  "        return {'effective': list(ctx.effective)}"]
+        elif kind == "require":
+            L += ["    def executar(self, ctx, entrada):",
+                  "        ctx.require(entrada['cap'])",
+                  "        return {'ok': True}"]
+        else:  # ok
+            L += ["    def executar(self, ctx, entrada):",
+                  "        return {'echo': entrada, 'name': getattr(self.manifest, 'name', None)}"]
+        L += ["class Impl2(Skill):",
+              "    def executar(self, ctx, entrada):",
+              "        return {'marca': 'v2'}"]
+        return "\n".join(L) + "\n"
+
+    def _write_skill(self, name, version="1.0.0", caps=(), deps=(), api="1",
+                     kind="ok", entry=None):
+        import os, json
+        slug = "sk%d_%s" % (self._next(), name)
+        d = os.path.join(self.root, slug)
+        os.makedirs(d)
+        open(os.path.join(d, "__init__.py"), "w").close()
+        entrypoint = entry if entry is not None else ("%s.main:Impl" % slug)
+        manifest = {"name": name, "version": version, "api_version": api,
+                    "description": "desc", "entrypoint": entrypoint,
+                    "capabilities": list(caps), "dependencies": [dict(x) for x in deps]}
+        with open(os.path.join(d, "skill.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        with open(os.path.join(d, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self._body(kind))
+        self._pkgs.append(slug)
+        return manifest, slug
+
+    def _instalar(self, name, granted=(), enable=True, **kw):
+        m, slug = self._write_skill(name, **kw)
+        r = self._reg()
+        r.install(m, granted_capabilities=list(granted))
+        if enable:
+            r.enable(name)
+        return m, slug
+
+    def _tamper(self, name, mutate):
+        import json
+        with open(self.regpath, encoding="utf-8") as f:
+            estado = json.load(f)
+        entry = estado["skills"][name]
+        man = entry["versions"][entry["active_version"]]["manifest"]
+        mutate(man)
+        with open(self.regpath, "w", encoding="utf-8") as f:
+            json.dump(estado, f)
+
+    # -- SDK -------------------------------------------------------------
+    def test_sdk_classe_compativel_e_incompativel(self):
+        from core.skills.sdk import Skill, e_classe_skill
+
+        class Boa(Skill):
+            def executar(self, ctx, entrada):
+                return {}
+        self.assertTrue(e_classe_skill(Boa))
+        self.assertFalse(e_classe_skill(object))
+        self.assertFalse(e_classe_skill(123))
+        self.assertFalse(e_classe_skill(Skill))   # a própria ABC não é uma skill concreta
+
+    def test_entrypoint_malformado_rejeitado(self):
+        from core.skills.manager import EntrypointInvalido
+        mgr = self._mgr()
+        for ep in ("sem_dois_pontos", "a:b:c", ":Impl", "modulo:"):
+            with self.assertRaises(EntrypointInvalido):
+                mgr._carregar_classe(ep)
+
+    # -- DISCOVERY -------------------------------------------------------
+    def test_discovery_vazio(self):
+        self.assertEqual(self._mgr().descobrir(self.root), [])
+
+    def test_discovery_skill_valida(self):
+        self._write_skill("alpha")
+        res = self._mgr().descobrir(self.root)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["name"], "alpha")
+        self.assertIsNone(res[0]["erro"])
+
+    def test_discovery_ordem_deterministica(self):
+        self._write_skill("zzz"); self._write_skill("aaa"); self._write_skill("mmm")
+        res = self._mgr().descobrir(self.root)
+        slugs = [r["slug"] for r in res]
+        self.assertEqual(slugs, sorted(slugs))
+
+    def test_discovery_manifesto_invalido_nao_derruba(self):
+        import os, json
+        self._write_skill("boa")
+        ruim = os.path.join(self.root, "sk_ruim")
+        os.makedirs(ruim)
+        with open(os.path.join(ruim, "skill.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "1.0.0"}, f)   # sem name/api/etc → inválido
+        res = self._mgr().descobrir(self.root)
+        nomes_ok = [r for r in res if r["erro"] is None]
+        com_erro = [r for r in res if r["erro"] is not None]
+        self.assertEqual(len(nomes_ok), 1)
+        self.assertEqual(len(com_erro), 1)
+        self.assertEqual(com_erro[0]["erro"]["codigo"], "manifesto_invalido")
+
+    def test_discovery_nao_instala_nem_habilita_nem_executa(self):
+        self._write_skill("alpha")
+        mgr = self._mgr()
+        mgr.descobrir(self.root)
+        self.assertEqual(self._reg().listar(), [])   # registry intocado
+
+    # -- LOAD / STATE ----------------------------------------------------
+    def test_installed_enabled_carrega(self):
+        self._instalar("alpha")
+        from core.skills.sdk import Skill
+        self.assertIsInstance(self._mgr().carregar("alpha"), Skill)
+
+    def test_discovered_nao_instalado_nao_carrega(self):
+        self._write_skill("alpha")   # existe em disco, não instalado
+        from core.skills.manager import SkillManagerError, COD_NAO_INSTALADA
+        with self.assertRaises(SkillManagerError) as c:
+            self._mgr().carregar("alpha")
+        self.assertEqual(c.exception.codigo, COD_NAO_INSTALADA)
+
+    def test_installed_disabled_nao_carrega(self):
+        self._instalar("alpha", enable=False)
+        from core.skills.manager import SkillNaoHabilitada
+        with self.assertRaises(SkillNaoHabilitada):
+            self._mgr().carregar("alpha")
+
+    def test_manifesto_invalido_nao_carrega(self):
+        self._instalar("alpha")
+        self._tamper("alpha", lambda m: m.pop("description"))   # torna inválido
+        from core.skills.manager import SkillIncompativel
+        with self.assertRaises(SkillIncompativel):
+            self._mgr().carregar("alpha")
+
+    def test_api_version_incompativel_nao_inicia(self):
+        self._instalar("alpha")
+        self._tamper("alpha", lambda m: m.__setitem__("api_version", "2"))
+        from core.skills.manager import SkillIncompativel
+        with self.assertRaises(SkillIncompativel):
+            self._mgr().carregar("alpha")
+
+    def test_entrypoint_modulo_inexistente_nao_inicia(self):
+        m, slug = self._write_skill("alpha", entry="pacote_que_nao_existe_zzz.main:Impl")
+        r = self._reg(); r.install(m); r.enable("alpha")
+        from core.skills.manager import EntrypointInvalido
+        with self.assertRaises(EntrypointInvalido):
+            self._mgr().carregar("alpha")
+
+    def test_entrypoint_objeto_inexistente_nao_inicia(self):
+        m, slug = self._write_skill("alpha")
+        m2 = dict(m); m2["entrypoint"] = "%s.main:NaoExiste" % slug
+        r = self._reg(); r.install(m2); r.enable("alpha")
+        from core.skills.manager import EntrypointInvalido
+        with self.assertRaises(EntrypointInvalido):
+            self._mgr().carregar("alpha")
+
+    def test_entrypoint_objeto_incompativel_nao_inicia(self):
+        self._instalar("alpha", kind="notskill")
+        from core.skills.manager import SkillIncompativel
+        with self.assertRaises(SkillIncompativel):
+            self._mgr().carregar("alpha")
+
+    def test_import_quebrado_nao_derruba_manager(self):
+        self._instalar("alpha", kind="badimport")
+        from core.skills.manager import EntrypointInvalido
+        mgr = self._mgr()
+        with self.assertRaises(EntrypointInvalido):
+            mgr.carregar("alpha")
+        # manager segue vivo: outra skill boa ainda carrega
+        self._instalar("beta")
+        from core.skills.sdk import Skill
+        self.assertIsInstance(mgr.carregar("beta"), Skill)
+
+    # -- DEPENDENCIES ----------------------------------------------------
+    def test_dependency_ok_permite_carga(self):
+        self._instalar("base")
+        self._instalar("app", deps=[{"name": "base"}])
+        from core.skills.sdk import Skill
+        self.assertIsInstance(self._mgr().carregar("app"), Skill)
+
+    def test_dependency_ausente_bloqueia(self):
+        self._instalar("app", deps=[{"name": "faltante"}])
+        from core.skills.manager import DependencyNaoSatisfeita
+        with self.assertRaises(DependencyNaoSatisfeita):
+            self._mgr().carregar("app")
+
+    def test_dependency_disabled_bloqueia(self):
+        self._instalar("base", enable=False)
+        self._instalar("app", deps=[{"name": "base"}])
+        from core.skills.manager import DependencyNaoSatisfeita
+        with self.assertRaises(DependencyNaoSatisfeita):
+            self._mgr().carregar("app")
+
+    def test_dependency_versao_incompativel_bloqueia(self):
+        self._instalar("base", version="1.0.0")
+        self._instalar("app", deps=[{"name": "base", "version": "2.0.0"}])
+        from core.skills.manager import DependencyNaoSatisfeita
+        with self.assertRaises(DependencyNaoSatisfeita):
+            self._mgr().carregar("app")
+
+    def test_dependency_versao_exata_satisfaz(self):
+        self._instalar("base", version="2.0.0")
+        self._instalar("app", deps=[{"name": "base", "version": "2.0.0"}])
+        from core.skills.sdk import Skill
+        self.assertIsInstance(self._mgr().carregar("app"), Skill)
+
+    def test_cadeia_a_b_c_valida(self):
+        self._instalar("c")
+        self._instalar("b", deps=[{"name": "c"}])
+        self._instalar("a", deps=[{"name": "b"}])
+        from core.skills.sdk import Skill
+        self.assertIsInstance(self._mgr().carregar("a"), Skill)
+
+    def test_ciclo_detectado_sem_loop(self):
+        self._instalar("a", deps=[{"name": "b"}])
+        self._instalar("b", deps=[{"name": "a"}])
+        from core.skills.manager import DependencyCiclica
+        with self.assertRaises(DependencyCiclica):
+            self._mgr().carregar("a")
+
+    # -- CONTEXT / CAPABILITIES ------------------------------------------
+    def test_contexto_recebe_apenas_effective(self):
+        self._instalar("alpha", caps=("graph.read", "search.hybrid"),
+                       granted=["graph.read"], kind="introspect")
+        res = self._mgr().executar("alpha", {})
+        self.assertTrue(res.ok, res.error_detail)
+        self.assertEqual(res.output["effective"], ["graph.read"])
+
+    def test_granted_nao_declarado_nao_vaza(self):
+        self._instalar("alpha", caps=("graph.read",),
+                       granted=["graph.read", "search.hybrid"], kind="introspect")
+        res = self._mgr().executar("alpha", {})
+        self.assertEqual(res.output["effective"], ["graph.read"])
+
+    def test_declared_nao_granted_nao_aparece(self):
+        self._instalar("alpha", caps=("graph.read", "search.hybrid"),
+                       granted=["graph.read"], kind="introspect")
+        perm = self._mgr().permissoes("alpha")
+        self.assertEqual(perm["declared"], ("graph.read", "search.hybrid"))
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    def test_skill_cap_ausente_capability_negada(self):
+        from core.skills.host import ERRO_CAPABILITY
+        self._instalar("alpha", caps=("graph.read",), granted=["graph.read"], kind="require")
+        res = self._mgr().executar("alpha", {"cap": "search.hybrid"})   # não efetiva
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_CAPABILITY)
+
+    # -- FAULT ISOLATION -------------------------------------------------
+    def test_skill_valida_sucesso(self):
+        self._instalar("alpha")
+        res = self._mgr().executar("alpha", {"x": 1})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.output["echo"], {"x": 1})
+        self.assertEqual(res.output["name"], "alpha")
+
+    def test_skill_excecao_erro_estruturado(self):
+        from core.skills.host import ERRO_INTERNO
+        self._instalar("alpha", kind="raises")
+        res = self._mgr().executar("alpha", {})
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_INTERNO)
+
+    def test_skill_quebrada_nao_impede_outra(self):
+        self._instalar("ruim", kind="raises")
+        self._instalar("boa")
+        mgr = self._mgr()
+        r1 = mgr.executar("ruim", {})
+        r2 = mgr.executar("boa", {"y": 2})
+        self.assertFalse(r1.ok)
+        self.assertTrue(r2.ok)
+
+    def test_sem_traceback_publico(self):
+        self._instalar("alpha", kind="raises")
+        res = self._mgr().executar("alpha", {})
+        blob = repr(res.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("segredo boom", blob)
+        self.assertEqual(res.error_detail, "RuntimeError")
+
+    def test_erro_capability_distinguivel_de_interno(self):
+        from core.skills.host import ERRO_CAPABILITY, ERRO_INTERNO
+        self._instalar("cap", caps=("graph.read",), granted=["graph.read"], kind="require")
+        self._instalar("int", kind="raises")
+        mgr = self._mgr()
+        rc = mgr.executar("cap", {"cap": "memory.read"})
+        ri = mgr.executar("int", {})
+        self.assertEqual(rc.error_code, ERRO_CAPABILITY)
+        self.assertEqual(ri.error_code, ERRO_INTERNO)
+        self.assertNotEqual(rc.error_code, ri.error_code)
+
+    # -- LIFECYCLE INTEROP -----------------------------------------------
+    def test_disable_impede_execucao_imediatamente(self):
+        from core.skills.manager import COD_NAO_HABILITADA
+        self._instalar("alpha")
+        mgr = self._mgr()
+        self.assertTrue(mgr.executar("alpha", {}).ok)
+        self._reg().disable("alpha")
+        res = mgr.executar("alpha", {})   # sem cache: lê registry fresco
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, COD_NAO_HABILITADA)
+
+    def test_reenable_permite_novamente(self):
+        self._instalar("alpha")
+        mgr = self._mgr()
+        self._reg().disable("alpha")
+        self.assertFalse(mgr.executar("alpha", {}).ok)
+        self._reg().enable("alpha")
+        self.assertTrue(mgr.executar("alpha", {}).ok)
+
+    def test_update_usa_nova_active_version(self):
+        m, slug = self._instalar("alpha", version="1.0.0")
+        m2 = dict(m); m2["version"] = "2.0.0"; m2["entrypoint"] = "%s.main:Impl2" % slug
+        self._reg().update("alpha", m2)
+        res = self._mgr().executar("alpha", {})
+        self.assertEqual(res.output, {"marca": "v2"})
+
+    def test_rollback_volta_versao_anterior(self):
+        m, slug = self._instalar("alpha", version="1.0.0")
+        m2 = dict(m); m2["version"] = "2.0.0"; m2["entrypoint"] = "%s.main:Impl2" % slug
+        r = self._reg(); r.update("alpha", m2); r.rollback("alpha")
+        res = self._mgr().executar("alpha", {"z": 9})
+        self.assertEqual(res.output["echo"], {"z": 9})   # voltou ao Impl v1
+
+    def test_update_rollback_nao_concede_cap_nova(self):
+        m, slug = self._instalar("alpha", version="1.0.0", caps=("graph.read",),
+                                 granted=["graph.read"], kind="introspect")
+        m2 = dict(m); m2["version"] = "1.1.0"
+        m2["capabilities"] = ["graph.read", "search.hybrid"]
+        self._reg().update("alpha", m2)
+        perm = self._mgr().permissoes("alpha")
+        self.assertEqual(perm["declared"], ("graph.read", "search.hybrid"))
+        self.assertEqual(perm["granted"], ("graph.read",))
+        self.assertEqual(perm["effective"], ("graph.read",))
+
+    # -- INVARIANTES -----------------------------------------------------
+    def test_nao_cria_sqlite_nem_toca_app_support(self):
+        import os
+        self._instalar("alpha")
+        self._mgr().executar("alpha", {})
+        # nenhum .db criado no tmp; registry é o único JSON de estado
+        for _dir, _sub, files in os.walk(self.tmp):
+            self.assertFalse(any(fn.endswith(".db") for fn in files))
+        self.assertTrue(os.path.exists(self.regpath))
+
+    def test_schema_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
+        # o manager delega permissões ao registry (sem allowlist concorrente)
+        self._instalar("alpha", caps=("graph.read",), granted=["graph.read", "graph.write"])
+        perm = self._mgr().permissoes("alpha")
+        self.assertEqual(perm["granted"], ("graph.read",))   # write nunca concedida
