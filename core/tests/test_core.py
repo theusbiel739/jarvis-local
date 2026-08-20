@@ -13194,3 +13194,216 @@ class TestFixIntentConversaGeral(unittest.TestCase):
         inter = core.processar("qwerty zxcvb plft")
         self.assertEqual(inter.resposta.status, "erro")
         self.assertIn("intencao_nao_reconhecida", inter.resposta.lacunas)
+
+
+class TestSprint8Contract(unittest.TestCase):
+    """Sprint 8 — Incremento 8.1: SpecialistRequest/Result + Specialist SDK + adapter.
+    Aditivo; não altera Solicitacao/Resposta nem o fluxo do Core."""
+
+    def _req(self, **kw):
+        from core.specialist_contract import SpecialistRequest
+        base = {"request_id": "req-1", "capability": "job_hunter", "texto_usuario": "quero vagas"}
+        base.update(kw)
+        return SpecialistRequest(**base)
+
+    def _ev(self):
+        from core.specialist_contract import Evidencia
+        return Evidencia("web:https://x/y", localizador="p1")
+
+    def _lim(self):
+        from core.specialist_contract import Limite
+        return Limite("apenas 3 fontes consultadas")
+
+    # -- SpecialistRequest ----------------------------------------------
+    def test_request_valido(self):
+        r = self._req(contexto={"a": 1}, metadata={"m": 2})
+        self.assertEqual(r.request_id, "req-1")
+        self.assertEqual(r.capability, "job_hunter")
+        self.assertEqual(r.contexto, {"a": 1})
+
+    def test_request_imutavel(self):
+        r = self._req()
+        with self.assertRaises(Exception):
+            r.capability = "outro"        # frozen dataclass
+
+    def test_request_copia_defensiva_contexto(self):
+        ctx = {"a": 1}
+        r = self._req(contexto=ctx)
+        ctx["a"] = 999                    # mutar o dict externo não afeta o request
+        self.assertEqual(r.contexto["a"], 1)
+
+    def test_request_validacao(self):
+        from core.specialist_contract import SpecialistContractError
+        with self.assertRaises(SpecialistContractError):
+            self._req(capability="")      # capability obrigatória
+        with self.assertRaises(SpecialistContractError):
+            self._req(contexto=["nao", "dict"])
+
+    def test_request_da_solicitacao(self):
+        from core.specialist_contract import SpecialistRequest
+        sol = Solicitacao(intencao="descoberta e analise de vagas",
+                          contexto_autorizado={"k": "v"}, modulo="job_hunter",
+                          restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        r = SpecialistRequest.da_solicitacao(sol, "quero vagas")
+        self.assertEqual(r.request_id, sol.id)
+        self.assertEqual(r.capability, "job_hunter")
+        self.assertEqual(r.contexto, {"k": "v"})
+        self.assertIs(r.solicitacao, sol)
+
+    # -- SpecialistResult ------------------------------------------------
+    def test_result_sucesso(self):
+        from core.specialist_contract import SpecialistResult
+        res = SpecialistResult.sucesso({"vagas": [1, 2]}, evidencias=[self._ev()],
+                                       limites=[self._lim()], confianca="alta")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.conteudo, {"vagas": [1, 2]})
+        self.assertEqual(res.confianca, "alta")
+
+    def test_result_erro(self):
+        from core.specialist_contract import SpecialistResult, ERRO_SEM_ESPECIALISTA
+        res = SpecialistResult.erro(ERRO_SEM_ESPECIALISTA, "nenhum especialista")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, ERRO_SEM_ESPECIALISTA)
+        self.assertIsNone(res.conteudo)
+
+    def test_evidencias_preservadas(self):
+        from core.specialist_contract import SpecialistResult
+        res = SpecialistResult.sucesso({"x": 1}, evidencias=[self._ev()], limites=[self._lim()])
+        self.assertEqual(len(res.evidencias), 1)
+        self.assertEqual(res.evidencias[0].fonte, "web:https://x/y")
+        self.assertEqual(res.to_dict()["evidencias"][0]["localizador"], "p1")
+
+    def test_limites_preservados(self):
+        from core.specialist_contract import SpecialistResult
+        res = SpecialistResult.sucesso({"x": 1}, evidencias=[self._ev()], limites=[self._lim()])
+        self.assertEqual(res.limites[0].descricao, "apenas 3 fontes consultadas")
+
+    def test_sucesso_exige_evidencias_e_limites_no_contrato(self):
+        from core.specialist_contract import SpecialistResult, SpecialistContractError
+        # a fábrica de sucesso OBRIGA evidencias e limites (parte real do contrato)
+        with self.assertRaises(TypeError):
+            SpecialistResult.sucesso({"x": 1})            # faltam evidencias/limites
+        # sucesso sem conteudo (dict) é rejeitado pelo contrato
+        with self.assertRaises(SpecialistContractError):
+            SpecialistResult(ok=True, conteudo=None, evidencias=(), limites=())
+        # erro sem error_code é rejeitado
+        with self.assertRaises(SpecialistContractError):
+            SpecialistResult(ok=False)
+
+    def test_evidencia_limite_validam_tipo(self):
+        from core.specialist_contract import SpecialistResult, SpecialistContractError, Evidencia
+        with self.assertRaises(SpecialistContractError):
+            SpecialistResult.sucesso({"x": 1}, evidencias=["texto solto"], limites=[self._lim()])
+        with self.assertRaises(SpecialistContractError):
+            Evidencia("")                                  # fonte obrigatória
+
+    def test_result_imutavel(self):
+        from core.specialist_contract import SpecialistResult
+        res = SpecialistResult.erro("x")
+        with self.assertRaises(Exception):
+            res.ok = True
+
+    def test_erro_publico_sem_traceback(self):
+        from core.specialist_contract import SpecialistResult
+        try:
+            raise RuntimeError("segredo interno sensível")
+        except RuntimeError as ex:
+            res = SpecialistResult.de_excecao(ex)
+        blob = repr(res.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("segredo interno", blob)
+        self.assertEqual(res.error_detail, "RuntimeError")
+
+    # -- adapter para Resposta -------------------------------------------
+    def test_adapter_sucesso_para_resposta(self):
+        from core.specialist_contract import SpecialistResult, resultado_para_resposta
+        res = SpecialistResult.sucesso({"vagas": [1]}, evidencias=[self._ev()],
+                                       limites=[self._lim()], confianca="alta")
+        resp = resultado_para_resposta(res, self._req())
+        self.assertEqual(resp.status, "sucesso")
+        self.assertEqual(resp.id, "req-1")
+        self.assertEqual(resp.resultado, {"vagas": [1]})
+        self.assertEqual(resp.confianca, "alta")
+        self.assertEqual(resp.fontes, ["web:https://x/y"])
+        self.assertEqual(resp.evidencias[0]["fonte"], "web:https://x/y")
+        self.assertIn("apenas 3 fontes consultadas", resp.lacunas)
+
+    def test_adapter_erro_para_resposta(self):
+        from core.specialist_contract import SpecialistResult, resultado_para_resposta
+        res = SpecialistResult.erro("vagas_nao_encontradas", "sem resultados")
+        resp = resultado_para_resposta(res, self._req())
+        self.assertEqual(resp.status, "erro")
+        self.assertIsNone(resp.resultado)
+        self.assertIn("erro:vagas_nao_encontradas", resp.lacunas)
+
+    def test_adapter_nao_altera_resposta_original_nem_result(self):
+        from core.specialist_contract import SpecialistResult, resultado_para_resposta
+        res = SpecialistResult.sucesso({"x": 1}, evidencias=[self._ev()], limites=[self._lim()])
+        antes = res.to_dict()
+        resp = resultado_para_resposta(res, self._req())
+        self.assertEqual(res.to_dict(), antes)            # result não é mutado (frozen)
+        self.assertIsInstance(resp, Resposta)
+        # Resposta continua com as MESMAS regras de contrato (não foi alterada)
+        with self.assertRaises(ValueError):
+            Resposta(id="x", status="sucesso", confianca="alta", fontes=[], lacunas=[],
+                     proxima_acao_sugerida={}, resultado=None)   # sucesso exige resultado
+
+    # -- Specialist SDK --------------------------------------------------
+    def test_sdk_reconhece_e_rejeita(self):
+        from core.specialist_contract import (SpecialistBase, e_especialista_valido,
+                                              SpecialistResult)
+
+        class MeuEspecialista(SpecialistBase):
+            capability = "job_hunter"
+            capabilities = ("job_hunter.search", "job_hunter.filter")
+
+            def executar(self, request):
+                return SpecialistResult.sucesso({"ok": True}, evidencias=[], limites=[])
+
+        self.assertTrue(e_especialista_valido(MeuEspecialista))
+        self.assertFalse(e_especialista_valido(object))
+        self.assertFalse(e_especialista_valido(SpecialistBase))   # base abstrata não é válida
+        # executa e adapta
+        inst = MeuEspecialista()
+        resp = inst.responder(self._req())
+        self.assertIsInstance(resp, Resposta)
+        self.assertEqual(resp.status, "sucesso")
+
+    def test_capabilities_deterministicas_imutaveis(self):
+        from core.specialist_contract import SpecialistBase, SpecialistResult
+
+        class E(SpecialistBase):
+            capabilities = ("b", "a", "a")
+
+            def executar(self, request):
+                return SpecialistResult.erro("x")
+        self.assertEqual(E.capacidades(), ("a", "b"))     # ordenado + dedup
+        self.assertIsInstance(E.capacidades(), tuple)     # imutável
+
+    def test_base_abstrata_nao_instancia(self):
+        from core.specialist_contract import SpecialistBase
+        with self.assertRaises(TypeError):
+            SpecialistBase()                               # ABC sem executar
+
+    # -- isolamento de responsabilidade / pureza -------------------------
+    def test_sem_dependencia_de_registry_de_skills(self):
+        import core.specialist_contract as sc
+        self.assertFalse(hasattr(sc, "SkillRegistry"))
+        self.assertFalse(hasattr(sc, "SkillManager"))
+        # uma classe de Skill (subsistema diferente) NÃO é um especialista válido
+        from core.skills.sdk import Skill
+        self.assertFalse(sc.e_especialista_valido(Skill))
+
+    def test_schema_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_sem_io_persistencia(self):
+        # operações puras: não criam arquivos no diretório de trabalho
+        import os as _os
+        from core.specialist_contract import SpecialistResult, resultado_para_resposta
+        antes = set(_os.listdir("."))
+        r = SpecialistResult.sucesso({"x": 1}, evidencias=[self._ev()], limites=[self._lim()])
+        resultado_para_resposta(r, self._req())
+        self.assertEqual(set(_os.listdir(".")), antes)
+        self.assertFalse(any(n.endswith(".db") for n in _os.listdir(".")))
