@@ -13921,3 +13921,229 @@ class TestSprint8Fallback(unittest.TestCase):
         self.assertEqual(SCHEMA_VERSION, 7)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
+
+
+class TestSprint8EvalHarness(unittest.TestCase):
+    """Sprint 8 — Incremento 8.5: harness de avaliação determinístico + fixtures por domínio."""
+
+    def _mod(self):
+        import core.specialist_eval as ev
+        return ev
+
+    def _caso(self, **kw):
+        from core.specialist_eval import SpecialistEvalCase
+        base = {"id": "c1", "texto": "ache vagas de python", "kind": "routing",
+                "expected_module": "job_hunter", "expected_reason_code": "keyword_match"}
+        base.update(kw)
+        return SpecialistEvalCase(**base)
+
+    # -- CONTRATO --------------------------------------------------------
+    def test_evalcase_valido_e_imutavel(self):
+        c = self._caso(fixture={"searcher": "ok"})
+        self.assertEqual(c.id, "c1")
+        with self.assertRaises(Exception):
+            c.texto = "x"                                  # frozen
+        # cópia defensiva do fixture
+        f = {"searcher": "ok"}
+        c2 = self._caso(fixture=f)
+        f["searcher"] = "erro"
+        self.assertEqual(c2.fixture["searcher"], "ok")
+
+    def test_evalresult_valido_e_serializavel(self):
+        import json
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso())
+        self.assertTrue(hasattr(r, "passed"))
+        json.dumps(r.to_dict())                            # serializável
+        self.assertIsInstance(r.checks, tuple)             # imutável
+
+    def test_input_nao_mutado(self):
+        import copy
+        from core.specialist_eval import avaliar_caso
+        c = self._caso(fixture={"searcher": "ok"})
+        snap = copy.deepcopy(c.to_dict()) if hasattr(c, "to_dict") else (c.id, c.texto, dict(c.fixture))
+        avaliar_caso(c)
+        self.assertEqual((c.id, c.texto, dict(c.fixture)), (snap[0], snap[1], snap[2])
+                         if isinstance(snap, tuple) else (c.id, c.texto, dict(c.fixture)))
+
+    def test_checks_e_failures_estruturados(self):
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso())
+        self.assertTrue(all(hasattr(ch, "nome") and hasattr(ch, "passed") for ch in r.checks))
+        self.assertIsInstance(r.failures, tuple)
+
+    def test_harness_erro_publico_sem_traceback(self):
+        # caso com kind inválido → reprovado estruturado, sem traceback
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(kind="inexistente"))
+        self.assertFalse(r.passed)
+        self.assertNotIn("Traceback", repr(r.to_dict()))
+
+    def test_ordem_deterministica(self):
+        from core.specialist_eval import avaliar_suite, CASOS_PADRAO
+        ids1 = [r.case_id for r in avaliar_suite(CASOS_PADRAO)]
+        ids2 = [r.case_id for r in avaliar_suite(CASOS_PADRAO)]
+        self.assertEqual(ids1, ids2)
+        self.assertEqual(ids1, [c.id for c in CASOS_PADRAO])
+
+    # -- ROUTING ---------------------------------------------------------
+    def test_routing_por_dominio(self):
+        from core.specialist_eval import avaliar_caso
+        casos = {
+            "job_hunter": ("ache vagas de python", "keyword_match"),
+            "study": ("explique o que é SQL", "keyword_match"),
+            "research": ("pesquise as novidades sobre IA", "keyword_match"),
+            "career": ("analise minha aderência à vaga de dados", "keyword_match"),
+            "document": ("resumir documento em pdf", "keyword_match"),
+        }
+        for mod, (txt, rc) in casos.items():
+            r = avaliar_caso(self._caso(id="r_"+mod, texto=txt, kind="routing",
+                                        expected_module=mod, expected_reason_code=rc))
+            self.assertTrue(r.passed, (mod, r.failures))
+
+    def test_routing_geral_e_desconhecida(self):
+        from core.specialist_eval import avaliar_caso
+        r1 = avaliar_caso(self._caso(id="g", texto="o que você sabe sobre mim?", kind="routing",
+                                     expected_module=None, expected_reason_code="general_conversation"))
+        r2 = avaliar_caso(self._caso(id="d", texto="qwerty zxcvb plft", kind="routing",
+                                     expected_module=None, expected_reason_code="no_specialist_match"))
+        self.assertTrue(r1.passed, r1.failures)
+        self.assertTrue(r2.passed, r2.failures)
+
+    def test_routing_reason_code_e_confianca_e_signals(self):
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(id="rt", texto="ache vagas de python remotas", kind="routing",
+                                    expected_module="job_hunter", expected_reason_code="keyword_match"))
+        nomes = {c.nome for c in r.checks}
+        self.assertIn("reason_code_expected", nomes)
+        self.assertIn("confidence_present", nomes)
+        self.assertIn("signals_coherent", nomes)
+        self.assertTrue(r.passed)
+
+    def test_routing_detecta_expectativa_errada(self):
+        # o harness NÃO mascara: expectativa errada → reprovado
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(id="w", texto="ache vagas de python", kind="routing",
+                                    expected_module="study", expected_reason_code="keyword_match"))
+        self.assertFalse(r.passed)
+        self.assertIn("routing_selected_expected", r.failures)
+
+    # -- JOB HUNTER ------------------------------------------------------
+    def test_job_hunter_sucesso_evidencias_limites(self):
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(id="jh", texto="ache vagas de python", kind="specialist",
+                                    expected_module="job_hunter", expected_status="sucesso",
+                                    require_evidence=True, require_limits=True,
+                                    fixture={"searcher": "ok"}))
+        self.assertTrue(r.passed, r.failures)
+        nomes = {c.nome for c in r.checks}
+        self.assertIn("evidence_present", nomes)
+        self.assertIn("limits_present", nomes)
+        self.assertIn("legacy_response_compatible", nomes)
+        self.assertEqual(r.status, "sucesso")
+
+    def test_job_hunter_sem_resultados_e_erro_busca(self):
+        from core.specialist_eval import avaliar_caso
+        rv = avaliar_caso(self._caso(id="v", texto="ache vagas de zzz", kind="specialist",
+                                     expected_module="job_hunter", expected_status="erro",
+                                     fixture={"searcher": "vazio"}))
+        re_ = avaliar_caso(self._caso(id="e", texto="ache vagas de dados", kind="specialist",
+                                      expected_module="job_hunter", expected_status="erro",
+                                      fixture={"searcher": "erro"}))
+        self.assertTrue(rv.passed, rv.failures)
+        self.assertTrue(re_.passed, re_.failures)
+
+    def test_job_hunter_usa_fake_sem_rede(self):
+        # a fábrica padrão injeta o searcher fake; nenhuma chamada de rede real
+        import core.specialist_eval as ev
+        spec = ev._fabrica_job_hunter({"searcher": "ok"})
+        self.assertIsInstance(spec.searcher, ev._FakeSearcherEval)
+
+    # -- FALLBACK --------------------------------------------------------
+    def test_fallback_especialista_que_levanta(self):
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(id="fb", texto="ache vagas de python", kind="fallback",
+                                    expected_module="job_hunter", expected_reason_code=None))
+        self.assertTrue(r.passed, r.failures)
+        nomes = {c.nome for c in r.checks}
+        self.assertIn("fallback_safe", nomes)
+        self.assertIn("core_still_usable", nomes)
+
+    def test_fallback_sem_traceback(self):
+        from core.specialist_eval import avaliar_caso
+        r = avaliar_caso(self._caso(id="fb2", texto="ache vagas de python", kind="fallback",
+                                    expected_module="job_hunter", expected_reason_code=None))
+        blob = repr(r.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("secreto", blob)
+
+    # -- LEGADOS ---------------------------------------------------------
+    def test_legados_hermeticos_sem_ollama_real(self):
+        from core.specialist_eval import avaliar_caso
+        for mod, txt in (("study", "explique o que é SQL"),
+                         ("research", "pesquise sobre mercado de dados"),
+                         ("career", "analise minha aderência à vaga de dados")):
+            r = avaliar_caso(self._caso(id="lg_"+mod, texto=txt, kind="legacy",
+                                        expected_module=mod, expected_reason_code=None))
+            self.assertTrue(r.passed, (mod, r.failures))
+            nomes = {c.nome for c in r.checks}
+            self.assertIn("legacy_response_compatible", nomes)
+            self.assertIn("no_traceback_public", nomes)
+
+    def test_legados_nao_forcam_specialistbase(self):
+        # Study/Research/Career NÃO herdam SpecialistBase (não foram migrados)
+        from core.specialist_contract import SpecialistBase
+        from core.specialists import StudySpecialist, ResearchSpecialist, CareerSpecialist
+        for cls in (StudySpecialist, ResearchSpecialist, CareerSpecialist):
+            self.assertFalse(issubclass(cls, SpecialistBase))
+
+    # -- SUÍTE -----------------------------------------------------------
+    def test_avaliar_suite_completa_verde(self):
+        from core.specialist_eval import avaliar_suite, resumo_suite, CASOS_PADRAO
+        res = avaliar_suite(CASOS_PADRAO)
+        resumo = resumo_suite(res)
+        self.assertEqual(resumo["total"], len(CASOS_PADRAO))
+        self.assertEqual(resumo["failed"], 0, resumo["reprovados"])
+        self.assertEqual(resumo["passed"], len(CASOS_PADRAO))
+
+    def test_caso_falho_nao_interrompe_suite(self):
+        from core.specialist_eval import avaliar_suite, resumo_suite, SpecialistEvalCase
+        casos = (
+            SpecialistEvalCase("bom1", "ache vagas de python", "routing", "job_hunter", "keyword_match"),
+            SpecialistEvalCase("ruim", "ache vagas de python", "routing", "study", "keyword_match"),
+            SpecialistEvalCase("bom2", "explique o que é SQL", "routing", "study", "keyword_match"),
+        )
+        res = avaliar_suite(casos)
+        self.assertEqual([r.case_id for r in res], ["bom1", "ruim", "bom2"])   # ordem + não interrompe
+        resumo = resumo_suite(res)
+        self.assertEqual(resumo["failed"], 1)
+        self.assertEqual(resumo["reprovados"], ["ruim"])
+
+    def test_resultado_agregado_deterministico(self):
+        from core.specialist_eval import avaliar_suite, resumo_suite, CASOS_PADRAO
+        self.assertEqual(resumo_suite(avaliar_suite(CASOS_PADRAO)),
+                         resumo_suite(avaliar_suite(CASOS_PADRAO)))
+
+    def test_sem_rede_nem_arquivo_real(self):
+        import os as _os
+        from core.specialist_eval import avaliar_suite, CASOS_PADRAO
+        antes = set(_os.listdir("."))
+        avaliar_suite(CASOS_PADRAO)
+        self.assertEqual(set(_os.listdir(".")), antes)
+        self.assertFalse(any(n.endswith(".db") for n in _os.listdir(".")))
+
+    # -- INVARIANTES -----------------------------------------------------
+    def test_schema_e_skills_isolados(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+        import core.specialist_eval as ev
+        self.assertFalse(hasattr(ev, "SkillRegistry"))
+        self.assertFalse(hasattr(ev, "SkillManager"))
+
+    def test_reusa_contratos_anteriores(self):
+        # o harness reusa 8.2 (explicar_roteamento) e 8.3 (SpecialistResult) sem duplicar
+        import core.specialist_eval as ev
+        from core.specialist_catalog import explicar_roteamento
+        from core.specialist_contract import SpecialistResult
+        self.assertIs(ev.explicar_roteamento, explicar_roteamento)
+        self.assertIs(ev.SpecialistResult, SpecialistResult)
