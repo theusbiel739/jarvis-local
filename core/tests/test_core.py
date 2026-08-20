@@ -13724,3 +13724,200 @@ class TestSprint8JobHunter(unittest.TestCase):
         import core.specialists as sp
         self.assertFalse(hasattr(sp, "SkillRegistry"))
         self.assertFalse(hasattr(sp, "SkillManager"))
+
+
+class _ExplodingSpecialist:
+    """Especialista que LEVANTA exceção (com dado sensível na mensagem, para provar redação)."""
+    modulo = "job_hunter"
+
+    def __init__(self, msg="segredo /home/usuario/token.txt boom"):
+        self._msg = msg
+        self.chamadas = 0
+
+    def atender(self, solicitacao, texto_usuario=""):
+        self.chamadas += 1
+        raise RuntimeError(self._msg)
+
+
+class _HealthySpecialist:
+    """Especialista saudável que devolve Resposta de sucesso e conta chamadas."""
+    def __init__(self):
+        self.chamadas = 0
+
+    def atender(self, solicitacao, texto_usuario=""):
+        self.chamadas += 1
+        return Resposta(id=solicitacao.id, status="sucesso", confianca="alta", fontes=[],
+                        lacunas=[], proxima_acao_sugerida={}, resultado={"ok": True})
+
+
+class _ErroRespostaSpecialist:
+    """Especialista que já devolve Resposta(status='erro') — NÃO deve virar fallback do Core."""
+    def atender(self, solicitacao, texto_usuario=""):
+        return Resposta(id=solicitacao.id, status="erro", confianca="baixa", fontes=[],
+                        lacunas=["meu_erro_estruturado"], proxima_acao_sugerida={}, resultado=None)
+
+
+class _SearcherBoom:
+    def buscar(self, consulta, max_resultados=5):
+        raise RuntimeError("boom generico do searcher")
+
+
+class TestSprint8Fallback(unittest.TestCase):
+    """Sprint 8 — Incremento 8.4: isolamento de falha do especialista + fallback seguro no Core."""
+
+    def _core(self, especialistas):
+        return JarvisCore(especialistas=especialistas)
+
+    # -- ISOLAMENTO ------------------------------------------------------
+    def test_especialista_saudavel_funciona(self):
+        core = self._core({"job_hunter": _HealthySpecialist()})
+        inter = core.processar("ache vagas de python")
+        self.assertEqual(inter.resposta.status, "sucesso")
+
+    def test_excecao_nao_derruba_core(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        inter = core.processar("ache vagas de python")   # não levanta
+        self.assertEqual(inter.solicitacao.modulo, "job_hunter")
+
+    def test_fallback_estruturado(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.status, "erro")
+        self.assertIn("especialista_falhou:job_hunter", r.lacunas)
+        self.assertIn("nenhuma_acao_externa_executada", r.lacunas)
+
+    def test_fallback_sem_traceback_nem_path(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        blob = repr(core.processar("ache vagas de python").resposta.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("/home/", blob)
+        self.assertNotIn("token.txt", blob)
+        self.assertNotIn("segredo", blob)
+
+    def test_fallback_identifica_dominio(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.resultado["dominio"], "job_hunter")
+
+    # -- CONTINUIDADE ----------------------------------------------------
+    def test_proximo_turno_funciona_apos_falha(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        core.processar("ache vagas de python")           # falha isolada
+        inter2 = core.processar("oi")                    # Core segue vivo
+        self.assertEqual(inter2.resposta.status, "sucesso")
+
+    def test_outro_especialista_funciona_depois(self):
+        study = _HealthySpecialist()
+        core = self._core({"job_hunter": _ExplodingSpecialist(), "study": study})
+        core.processar("ache vagas de python")           # job_hunter falha
+        inter2 = core.processar("explique o que é SQL")  # study saudável
+        self.assertEqual(inter2.resposta.status, "sucesso")
+        self.assertEqual(study.chamadas, 1)
+
+    def test_mesma_instancia_continua_utilizavel(self):
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        a = core.processar("ache vagas de python").resposta
+        b = core.processar("ache vagas de dados").resposta
+        self.assertEqual(a.status, "erro")
+        self.assertEqual(b.status, "erro")               # segue respondendo com segurança
+
+    # -- SEGURANÇA -------------------------------------------------------
+    def test_fallback_nao_chama_segundo_especialista(self):
+        study = _HealthySpecialist()
+        core = self._core({"job_hunter": _ExplodingSpecialist(), "study": study})
+        core.processar("ache vagas de python")           # falha no job_hunter
+        self.assertEqual(study.chamadas, 0)              # nenhum segundo especialista automático
+
+    def test_fallback_nao_duplica_approval_memoria_persistencia(self):
+        import os as _os
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        aprov, working, memoria = core.aprovacao, core.working, core.memoria
+        antes = set(_os.listdir("."))
+        core.processar("ache vagas de python")
+        self.assertIs(core.aprovacao, aprov)
+        self.assertIs(core.working, working)
+        self.assertIs(core.memoria, memoria)
+        self.assertFalse(core.working.tem_pendencia())   # fallback não abre aprovação
+        self.assertEqual(set(_os.listdir(".")), antes)   # nada de .db/arquivo
+        self.assertFalse(any(n.endswith(".db") for n in _os.listdir(".")))
+
+    # -- ROUTING ---------------------------------------------------------
+    def test_routing_preservado_e_explicavel(self):
+        from core.specialist_catalog import explicar_roteamento
+        clf = RuleBasedIntentClassifier()
+        self.assertEqual(clf.classificar("ache vagas de python").modulo, "job_hunter")
+        self.assertEqual(explicar_roteamento("ache vagas de python", clf).selected, "job_hunter")
+
+    def test_fallback_nao_altera_regra_de_intencao(self):
+        # a falha do especialista não muda a decisão de roteamento
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        core.processar("ache vagas de python")
+        clf = RuleBasedIntentClassifier()
+        self.assertEqual(clf.classificar("ache vagas de python").modulo, "job_hunter")
+
+    # -- JOB HUNTER ------------------------------------------------------
+    def test_job_hunter_saudavel_via_core(self):
+        from core.specialists import JobHunterSpecialist
+        core = self._core({"job_hunter": JobHunterSpecialist(searcher=_FakeSearcher(_fontes_vagas()))})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["quantidade"], 2)
+
+    def test_job_hunter_searcher_generico_explode_isolado_pelo_core(self):
+        from core.specialists import JobHunterSpecialist
+        core = self._core({"job_hunter": JobHunterSpecialist(searcher=_SearcherBoom())})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.status, "erro")
+        self.assertIn("especialista_falhou:job_hunter", r.lacunas)   # exceção genérica → fronteira do Core
+
+    def test_job_hunter_websearcherror_e_erro_estruturado_legado(self):
+        from core.specialists import JobHunterSpecialist
+        from core.web_search import WebSearchError
+        core = self._core({"job_hunter": JobHunterSpecialist(
+            searcher=_FakeSearcher(erro=WebSearchError("sem rede")))})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.status, "erro")
+        self.assertIn("pesquisa_web_falhou", r.lacunas)              # tratado DENTRO do especialista
+        self.assertNotIn("especialista_falhou:job_hunter", r.lacunas)
+
+    # -- ERROS -----------------------------------------------------------
+    def test_resposta_erro_nao_e_tratada_como_excecao(self):
+        core = self._core({"job_hunter": _ErroRespostaSpecialist()})
+        r = core.processar("ache vagas de python").resposta
+        self.assertEqual(r.status, "erro")
+        self.assertIn("meu_erro_estruturado", r.lacunas)
+        self.assertNotIn("especialista_falhou:job_hunter", r.lacunas)
+
+    def test_detalhe_publico_deterministico(self):
+        c1 = self._core({"job_hunter": _ExplodingSpecialist()})
+        c2 = self._core({"job_hunter": _ExplodingSpecialist()})
+        r1 = c1.processar("ache vagas de python").resposta
+        r2 = c2.processar("ache vagas de python").resposta
+        # ids diferem por turno; o restante do contrato público é idêntico/determinístico
+        d1 = {k: v for k, v in r1.to_dict().items() if k != "id"}
+        d2 = {k: v for k, v in r2.to_dict().items() if k != "id"}
+        self.assertEqual(d1, d2)
+
+    # -- HISTORY ---------------------------------------------------------
+    def test_falha_registra_evento_existente_sem_traceback(self):
+        from core.operational_history import CORE_ERRO
+        core = self._core({"job_hunter": _ExplodingSpecialist()})
+        core.processar("ache vagas de python")
+        eventos = [e for e in core.history.eventos if e.tipo == CORE_ERRO]
+        self.assertTrue(eventos)                                    # reusa o mecanismo existente
+        blob = repr([e.to_dict() for e in eventos])
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("token.txt", blob)
+
+    def test_sucesso_nao_gera_evento_de_erro(self):
+        from core.operational_history import CORE_ERRO
+        core = self._core({"job_hunter": _HealthySpecialist()})
+        core.processar("ache vagas de python")
+        self.assertNotIn(CORE_ERRO, [e.tipo for e in core.history.eventos])
+
+    # -- INVARIANTES -----------------------------------------------------
+    def test_schema_e_skills_isolados(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+        import core.jarvis_core as jc
+        self.assertFalse(hasattr(jc, "SkillRegistry"))

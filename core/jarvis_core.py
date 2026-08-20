@@ -191,9 +191,20 @@ class JarvisCore:
             if especialista is not None:
                 # Despacha pela interface Specialist. O especialista analisa o
                 # pedido e devolve uma Resposta compatível com o CORE_CONTRACT.
-                resposta = especialista.atender(solicitacao, texto_usuario)
-                self._registrar_eventos_estudo(solicitacao, resposta)
-                decisao = PERMITIDO
+                # ISOLAMENTO (Sprint 8.4): a captura envolve SOMENTE a chamada ao
+                # especialista — erros de Core/Approval/persistence/routing NÃO são
+                # mascarados aqui (seguem para o handler global de `processar`).
+                try:
+                    resposta = especialista.atender(solicitacao, texto_usuario)
+                except Exception as exc:   # noqa: BLE001 — falha do especialista não derruba o Core
+                    self.history.registrar(
+                        CORE_ERRO, solicitacao.id, solicitacao.modulo,
+                        f"falha do especialista {solicitacao.modulo}: {type(exc).__name__}")
+                    resposta = self._resposta_falha_especialista(solicitacao, exc)
+                    decisao = NEGADO       # fallback seguro; nada externo foi executado
+                else:
+                    self._registrar_eventos_estudo(solicitacao, resposta)
+                    decisao = PERMITIDO
             else:
                 # Nenhum especialista conectado a este módulo ainda.
                 resposta = self._resposta_indisponivel(solicitacao, self.registro.get(intent.modulo))
@@ -347,6 +358,26 @@ class JarvisCore:
                             "vaga/currículo, carreira, documento ou organização.",
                 "necessidade_aprovacao": False,
             },
+        )
+
+    def _resposta_falha_especialista(self, sol: Solicitacao, erro: Exception) -> Resposta:
+        """Fallback SEGURO quando o especialista escolhido LEVANTA exceção (Sprint 8.4).
+        Estruturado e determinístico, SEM traceback/path/repr da exceção; não executa ação
+        externa, não escolhe outro especialista automaticamente e não aprova nada. Identifica
+        de forma segura o domínio que falhou. O tipo do erro fica só no history (interno)."""
+        return Resposta(
+            id=sol.id,
+            status="erro",
+            confianca="baixa",
+            fontes=[],
+            evidencias=[],
+            lacunas=[f"especialista_falhou:{sol.modulo}", "nenhuma_acao_externa_executada"],
+            resultado={
+                "mensagem": (f"O especialista '{sol.modulo}' não conseguiu concluir o pedido. "
+                             "Nenhuma ação externa foi executada."),
+                "dominio": sol.modulo,
+            },
+            proxima_acao_sugerida={"acao": "tentar_novamente", "necessidade_aprovacao": False},
         )
 
     def _resposta_indisponivel(self, sol: Solicitacao, info: Optional[ModuleInfo]) -> Resposta:
