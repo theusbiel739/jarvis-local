@@ -13577,3 +13577,150 @@ class TestSprint8Routing(unittest.TestCase):
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(SCHEMA_VERSION, 7)
+
+
+class TestSprint8JobHunter(unittest.TestCase):
+    """Sprint 8 — Incremento 8.3: Job Hunter no novo contrato (SpecialistResult) com
+    evidências e limites reais, ADITIVO. `atender` (contrato antigo) permanece intacto."""
+
+    def _sol(self, contexto=None):
+        return Solicitacao("descoberta e analise de vagas", contexto or {},
+                           "job_hunter", [], "baixo", False)
+
+    def _spec(self, fontes=None, erro=None, **kw):
+        from core.specialists import JobHunterSpecialist
+        return JobHunterSpecialist(searcher=_FakeSearcher(fontes, erro=erro), **kw)
+
+    def _req(self, texto="ache vagas de python", contexto=None):
+        from core.specialist_contract import SpecialistRequest
+        return SpecialistRequest.da_solicitacao(self._sol(contexto), texto)
+
+    # -- CONTRATO --------------------------------------------------------
+    def test_executar_aceita_request_retorna_result(self):
+        from core.specialist_contract import SpecialistResult
+        from core.specialist_contract import SpecialistRequest
+        spec = self._spec(_fontes_vagas())
+        res = spec.executar(self._req())
+        self.assertIsInstance(res, SpecialistResult)
+        self.assertTrue(res.ok)
+
+    def test_capability_correta(self):
+        from core.specialists import JobHunterSpecialist
+        self.assertEqual(JobHunterSpecialist.capability, "job_hunter")
+        self.assertEqual(JobHunterSpecialist.capacidades(), ("job_hunter.search",))
+        from core.specialist_contract import e_especialista_valido
+        self.assertTrue(e_especialista_valido(JobHunterSpecialist))
+
+    def test_evidencias_obrigatorias_e_reais(self):
+        spec = self._spec(_fontes_vagas())
+        res = spec.executar(self._req())
+        self.assertTrue(res.evidencias)                       # presentes no sucesso
+        fontes_ev = {e.fonte for e in res.evidencias}
+        # cada evidência é um link REAL de uma vaga estruturada (nada inventado)
+        links = {v["link"] for v in res.conteudo["vagas"]}
+        self.assertTrue(fontes_ev.issubset(links))
+        self.assertIn("https://vagas.com/1", fontes_ev)
+
+    def test_limites_obrigatorios_e_reais(self):
+        spec = self._spec(_fontes_vagas())
+        res = spec.executar(self._req())
+        self.assertTrue(res.limites)
+        descr = " | ".join(l.descricao for l in res.limites)
+        self.assertIn("web", descr.lower())                   # limite real: dados web mudam
+        self.assertIn("salário", descr.lower())               # salário não informado (real)
+
+    def test_erro_estruturado_web_falha(self):
+        from core.web_search import WebSearchError
+        res = self._spec(erro=WebSearchError("sem rede")).executar(self._req())
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, "pesquisa_web_falhou")
+
+    def test_erro_sem_resultados(self):
+        res = self._spec([]).executar(self._req())
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_code, "vagas_nao_encontradas")
+
+    def test_erro_nao_vaza_traceback(self):
+        from core.web_search import WebSearchError
+        res = self._spec(erro=WebSearchError("detalhe interno sensível")).executar(self._req())
+        blob = repr(res.to_dict())
+        self.assertNotIn("Traceback", blob)
+        self.assertNotIn("detalhe interno", blob)
+
+    # -- ADAPTER / COMPATIBILIDADE ---------------------------------------
+    def test_solicitacao_para_request(self):
+        from core.specialist_contract import SpecialistRequest
+        sol = self._sol({"k": "v"})
+        req = SpecialistRequest.da_solicitacao(sol, "ache vagas")
+        self.assertEqual(req.request_id, sol.id)
+        self.assertEqual(req.capability, "job_hunter")
+        self.assertEqual(req.contexto, {"k": "v"})
+
+    def test_result_para_resposta(self):
+        from core.specialist_contract import resultado_para_resposta
+        spec = self._spec(_fontes_vagas())
+        req = self._req()
+        resp = resultado_para_resposta(spec.executar(req), req)
+        self.assertIsInstance(resp, Resposta)
+        self.assertEqual(resp.status, "sucesso")
+        self.assertIn("https://vagas.com/1", resp.fontes)      # evidências viram fontes
+        self.assertTrue(resp.evidencias)
+
+    def test_atender_antigo_continua_funcionando(self):
+        r = self._spec(_fontes_vagas()).atender(self._sol(), "ache vagas para Analista de BI")
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["quantidade"], 2)         # comportamento homologado
+        self.assertIn("https://vagas.com/1", r.fontes)         # fontes preservadas
+        self.assertIn("links_reais_das_fontes_sem_validacao_de_conteudo", r.lacunas)
+        self.assertEqual(r.proxima_acao_sugerida["acao"], "revisar_vagas")
+
+    def test_atender_resultado_semanticamente_compativel(self):
+        r = self._spec(_fontes_vagas()).atender(self._sol(), "procure vagas de python")
+        for campo in ("tipo", "quantidade", "vagas", "filtros", "resumo", "mensagem"):
+            self.assertIn(campo, r.resultado)
+
+    # -- REUSO / NÃO DUPLICAÇÃO ------------------------------------------
+    def test_usa_searcher_injetado(self):
+        spec = self._spec(_fontes_vagas())
+        spec.executar(self._req())
+        self.assertTrue(spec.searcher.consultas)               # o searcher injetado foi usado
+
+    def test_nao_cria_approval_persistencia_nem_memoria_paralela(self):
+        wm = WorkingMemory()
+        spec = self._spec(_fontes_vagas(), working=wm)
+        # não instancia Approval Gate próprio nem store de persistência
+        for attr in ("aprovacao", "approval", "gate", "store", "persistence", "db", "conn"):
+            self.assertFalse(hasattr(spec, attr), attr)
+        self.assertIs(spec.working, wm)                        # reusa a working injetada
+        self.assertIsNone(spec.memory)                         # nenhuma memória paralela criada
+
+    def test_nao_escreve_sqlite_nem_arquivo(self):
+        import os as _os
+        antes = set(_os.listdir("."))
+        self._spec(_fontes_vagas()).executar(self._req())
+        self.assertEqual(set(_os.listdir(".")), antes)
+        self.assertFalse(any(n.endswith(".db") for n in _os.listdir(".")))
+
+    # -- BUSCA -----------------------------------------------------------
+    def test_busca_com_resultados_deterministica(self):
+        spec = self._spec(_fontes_vagas())
+        r1 = spec.executar(self._req()).to_dict()
+        r2 = self._spec(_fontes_vagas()).executar(self._req()).to_dict()
+        self.assertEqual([v["link"] for v in r1["conteudo"]["vagas"]],
+                         [v["link"] for v in r2["conteudo"]["vagas"]])
+
+    def test_url_preservada_nas_vagas(self):
+        res = self._spec(_fontes_vagas()).executar(self._req())
+        links = [v["link"] for v in res.conteudo["vagas"]]
+        self.assertTrue(set(links).issubset({"https://vagas.com/1", "https://gupy.io/2"}))
+
+    # -- INVARIANTES -----------------------------------------------------
+    def test_schema_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_skills_permanece_isolado(self):
+        # o especialista não depende do subsistema de skills
+        import core.specialists as sp
+        self.assertFalse(hasattr(sp, "SkillRegistry"))
+        self.assertFalse(hasattr(sp, "SkillManager"))

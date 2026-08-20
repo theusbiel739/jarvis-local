@@ -20,6 +20,7 @@ import re
 import unicodedata
 
 from .contract import Solicitacao, Resposta
+from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, Limite)
 from .ollama import OllamaError
 from .prompts import (
     build_explanation_prompt, build_summary_prompt, build_quiz_prompt,
@@ -782,15 +783,23 @@ class CareerSpecialist:
         )
 
 
-class JobHunterSpecialist:
+class JobHunterSpecialist(SpecialistBase):
     """Job Hunter — localiza vagas na web, estrutura e remove duplicidades.
 
     Reutiliza WebSearcher (busca), MKB e Working Memory (melhoram a consulta),
     e o ResearchSpecialist (contexto de mercado no caso de perfil). NÃO faz
     candidatura, login, envio de currículo nem integrações externas.
+
+    Sprint 8.3: adota o Specialist SDK (`SpecialistBase`) de forma ADITIVA — `executar`
+    produz um `SpecialistResult` estruturado (evidências + limites reais), enquanto
+    `atender` (contrato antigo do Core) permanece inalterado. Reutiliza os MESMOS
+    `searcher`/memória/contexto/Approval do Core: não cria Approval Gate, persistência
+    nem memória paralelos.
     """
 
     modulo = "job_hunter"
+    capability = "job_hunter"
+    capabilities = ("job_hunter.search",)
     _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
 
     _PREFIXOS = [
@@ -837,6 +846,58 @@ class JobHunterSpecialist:
             return self._resposta(solicitacao, "erro", filtros, [],
                                   ["vagas_nao_encontradas"], "Nenhuma vaga encontrada para os filtros informados.")
         return self._resposta(solicitacao, "sucesso", filtros, vagas, [], None)
+
+    # -- Specialist SDK (Sprint 8.3): fronteira estruturada, ADITIVA -----
+    def executar(self, request: SpecialistRequest) -> SpecialistResult:
+        """Busca de vagas devolvendo `SpecialistResult` com EVIDÊNCIAS e LIMITES reais.
+        Reutiliza o MESMO `searcher`/contexto/memória do Core; não cria Approval Gate,
+        persistência ou memória paralelos. Não resolve follow-up/referências (fora de escopo)."""
+        norm = _normalizar(request.texto_usuario)
+        itens = []
+        if isinstance(request.contexto, dict):
+            disponivel = request.contexto.get("contexto_disponivel", [])
+            itens = disponivel if isinstance(disponivel, list) else []
+        filtros = self._filtros(norm, itens)
+        try:
+            fontes = self.searcher.buscar(filtros["query"], self.max_vagas * 2)
+        except WebSearchError:
+            return SpecialistResult.erro(
+                "pesquisa_web_falhou", "a busca web está indisponível no momento",
+                limites=[Limite("busca web indisponível — resultado não pôde ser obtido")])
+        vagas = self._estruturar(fontes, filtros)
+        if not vagas:
+            return SpecialistResult.erro(
+                "vagas_nao_encontradas", "nenhuma vaga para os filtros informados",
+                limites=[Limite("nenhuma vaga encontrada para os filtros informados")])
+        evidencias = [Evidencia(fonte=v["link"], localizador=v.get("empresa") or "")
+                      for v in vagas if v.get("link")]
+        conteudo = {
+            "tipo": "vagas", "quantidade": len(vagas), "vagas": vagas,
+            "filtros": {k: filtros[k] for k in ("cargo", "modalidade", "localizacao", "tecnologias")},
+            "resumo": self._resumo(vagas, filtros),
+            "mkb_utilizada": filtros["mkb_utilizada"],
+            "historico_utilizado": filtros["historico_utilizado"],
+        }
+        return SpecialistResult.sucesso(conteudo, evidencias=evidencias,
+                                        limites=self._limites(vagas, filtros), confianca="media")
+
+    def _resumo(self, vagas: list, filtros: dict) -> str:
+        return (f"Encontrei {len(vagas)} vaga(s) para '{filtros['cargo']}'"
+                + (f", modalidade {filtros['modalidade']}" if filtros["modalidade"] else "")
+                + (f", em {filtros['localizacao']}" if filtros["localizacao"] else "") + ".")
+
+    def _limites(self, vagas: list, filtros: dict) -> list:
+        """Limites REAIS derivados do estado da busca (não texto genérico de preenchimento)."""
+        lims = [Limite("links das fontes preservados, sem validação de conteúdo além da fonte"),
+                Limite("dados obtidos da web podem mudar")]
+        if len(vagas) >= self.max_vagas:
+            lims.append(Limite(f"resultados limitados a {self.max_vagas}"))
+        if any(v["localizacao"] == "não informado" for v in vagas):
+            lims.append(Limite("algumas vagas não trazem localização explícita"))
+        if any(v["modalidade"] == "não informado" for v in vagas):
+            lims.append(Limite("algumas vagas não trazem modalidade explícita"))
+        lims.append(Limite("salário não informado pelas fontes consultadas"))
+        return lims
 
     # -- filtros / consulta ----------------------------------------------
     def _filtros(self, norm: str, itens: list) -> dict:
