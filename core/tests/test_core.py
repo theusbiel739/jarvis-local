@@ -3,6 +3,7 @@
 Rodar da raiz do repositório:
     python3 -m unittest discover -s core/tests -p 'test_*.py' -v
 """
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -13051,3 +13052,145 @@ class TestSprint7Refs(unittest.TestCase):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
         from app.setup_app import PACKAGES
         self.assertIn("core", PACKAGES)
+
+
+class TestFixOllamaModeloAusente(unittest.TestCase):
+    """Correção: default de modelo robusto (resolve por /api/tags) preservando OLLAMA_MODEL
+    como override prioritário. urlopen mockado — hermético, sem rede real."""
+
+    def _resp(self, payload: bytes):
+        class R:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s): return payload
+        return R()
+
+    def _http404_modelo(self, url, modelo):
+        import io
+        import urllib.error
+        corpo = ('{"error":"model \'%s\' not found"}' % modelo).encode("utf-8")
+        return urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(corpo))
+
+    def _dispatcher(self, tags_models):
+        import json as _j
+        estado = {"tags": 0, "gen": 0}
+
+        def fake(req, timeout=None):
+            url = req.full_url
+            if url.endswith("/api/tags"):
+                estado["tags"] += 1
+                return self._resp(_j.dumps(
+                    {"models": [{"name": n} for n in tags_models]}).encode("utf-8"))
+            estado["gen"] += 1
+            payload = _j.loads(req.data)
+            if payload["model"] == "llama3":                 # default inexistente
+                raise self._http404_modelo(url, "llama3")
+            return self._resp(b'{"response":"ok"}')          # modelo instalado responde
+        return fake, estado
+
+    def test_default_ausente_resolve_por_tags(self):
+        from core.ollama import OllamaClient
+        fake, estado = self._dispatcher(["qwen3:latest", "mistral"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_MODEL", None)
+            with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+                cli = OllamaClient()
+                self.assertEqual(cli.generate("x"), "ok")
+                self.assertEqual(cli.modelo, "mistral")      # escolha determinística (sorted[0])
+        self.assertEqual(estado["tags"], 1)                  # consultou /api/tags uma vez
+        self.assertEqual(estado["gen"], 2)                   # generate: 1 falha + 1 retry
+
+    def test_override_explicito_ausente_erro_claro_sem_troca(self):
+        from core.ollama import OllamaClient, OllamaError
+        fake, estado = self._dispatcher(["mistral"])
+        with mock.patch.dict(os.environ, {"OLLAMA_MODEL": "llama3"}, clear=False):
+            with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+                cli = OllamaClient()
+                self.assertTrue(cli._modelo_explicito)
+                with self.assertRaises(OllamaError) as c:
+                    cli.generate("x")
+                self.assertIn("OLLAMA_MODEL", str(c.exception))
+                self.assertEqual(cli.modelo, "llama3")        # NÃO troca silenciosamente
+        self.assertEqual(estado["tags"], 0)                   # nem consultou tags (respeita override)
+
+    def test_default_ausente_sem_modelos_instalados_erro(self):
+        from core.ollama import OllamaClient, OllamaError
+        fake, estado = self._dispatcher([])                   # nenhum modelo instalado
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_MODEL", None)
+            with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+                with self.assertRaises(OllamaError) as c:
+                    OllamaClient().generate("x")
+                self.assertIn("nenhum modelo", str(c.exception).lower())
+
+    def test_env_override_prioritario(self):
+        from core.ollama import OllamaClient
+        with mock.patch.dict(os.environ, {"OLLAMA_MODEL": "meu-modelo"}, clear=False):
+            cli = OllamaClient()
+            self.assertEqual(cli.modelo, "meu-modelo")
+            self.assertTrue(cli._modelo_explicito)
+        # argumento explícito vence env
+        with mock.patch.dict(os.environ, {"OLLAMA_MODEL": "env-modelo"}, clear=False):
+            self.assertEqual(OllamaClient(modelo="arg-modelo").modelo, "arg-modelo")
+
+    def test_sucesso_normal_nao_toca_tags(self):
+        from core.ollama import OllamaClient
+        chamadas = {"tags": 0}
+
+        def fake(req, timeout=None):
+            if req.full_url.endswith("/api/tags"):
+                chamadas["tags"] += 1
+            return self._resp(b'{"response":"ok"}')
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_MODEL", None)
+            with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+                self.assertEqual(OllamaClient().generate("x"), "ok")
+        self.assertEqual(chamadas["tags"], 0)                 # caminho feliz não consulta tags
+
+
+class TestFixIntentConversaGeral(unittest.TestCase):
+    """Correção: mensagens gerais/conversacionais claras vão ao comportamento geral já
+    existente (não à resposta robótica 'reescreva mencionando o domínio')."""
+
+    def _clf(self):
+        from core.intent import RuleBasedIntentClassifier
+        return RuleBasedIntentClassifier()
+
+    def test_conversa_geral_roteia_para_geral(self):
+        clf = self._clf()
+        for msg in ["o que você sabe sobre mim?", "o que você lembra?", "me ajuda",
+                    "o que podemos fazer?", "o que tem pra hoje?", "o que você conhece",
+                    "pode me ajudar?"]:
+            r = clf.classificar(msg)
+            self.assertEqual(r.categoria, "geral", msg)
+            self.assertEqual(r.modulo, "core", msg)
+            self.assertEqual(r.intencao, "conversa_geral", msg)
+
+    def test_ambiguo_continua_desconhecida(self):
+        r = self._clf().classificar("qwerty zxcvb plft")
+        self.assertEqual(r.categoria, "desconhecida")
+
+    def test_especialista_ainda_tem_prioridade(self):
+        # "me ajuda a montar um plano de estudo" casa study — não é capturado por "me ajuda"
+        r = self._clf().classificar("me ajuda a montar um plano de estudo")
+        self.assertEqual(r.categoria, "especialista")
+        self.assertEqual(r.modulo, "study")
+
+    def test_saudacao_preservada(self):
+        r = self._clf().classificar("oi")
+        self.assertEqual(r.categoria, "geral")
+
+    def test_e2e_jarviscore_nao_pede_reformular(self):
+        core = JarvisCore()
+        inter = core.processar("o que você sabe sobre mim?")
+        self.assertEqual(inter.resposta.status, "sucesso")
+        self.assertNotIn("intencao_nao_reconhecida", inter.resposta.lacunas)
+        self.assertEqual(inter.solicitacao.modulo, "core")
+        sug = (inter.resposta.proxima_acao_sugerida or {}).get("sugestao", "")
+        self.assertNotIn("Reescreva mencionando o domínio", sug)
+
+    def test_e2e_desconhecido_ainda_pede_reformular(self):
+        core = JarvisCore()
+        inter = core.processar("qwerty zxcvb plft")
+        self.assertEqual(inter.resposta.status, "erro")
+        self.assertIn("intencao_nao_reconhecida", inter.resposta.lacunas)

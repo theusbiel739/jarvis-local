@@ -54,6 +54,25 @@ def _eh_saudacao(norm: str) -> bool:
         return True
     return any(norm.startswith(p) for p in _SAUDACAO_PREFIXO)
 
+
+# Conversa geral/contextual CLARA (não é saudação e não casou especialista): perguntas
+# sobre o próprio assistente/contexto e pedidos amplos de ajuda. Só é consultado quando
+# NENHUM especialista pontuou — então não afrouxa roteamento nem segurança; apenas evita a
+# resposta robótica "reescreva mencionando o domínio..." para mensagens conversacionais.
+# Casos genuinamente ambíguos (que não casam aqui) seguem em "desconhecida" (pede reformular).
+_CONVERSA_GERAL_PREFIXO = (
+    "o que voce sabe", "o que voce lembra", "o que voce conhece",
+    "o que voce tem sobre mim", "o que sabe sobre mim", "o que lembra",
+    "o que podemos fazer", "o que da pra fazer", "o que da para fazer",
+    "o que tem pra hoje", "o que temos pra hoje", "o que tem para hoje",
+    "me ajuda", "me ajude", "pode me ajudar", "voce pode me ajudar",
+    "como voce pode me ajudar", "o que voce pode fazer por mim",
+)
+
+
+def _eh_conversa_geral(norm: str) -> bool:
+    return any(norm.startswith(p) for p in _CONVERSA_GERAL_PREFIXO)
+
 # Palavras-chave por especialista. Livres de acento (o input é normalizado).
 _REGRAS = {
     # Explicações, questionários, resumos para estudo e planos vão para study.
@@ -108,9 +127,9 @@ class RuleBasedIntentClassifier:
             if achados:
                 placar[modulo] = achados
 
-        # 2) Sem especialista? Pode ser conversa geral (saudação/ajuda).
+        # 2) Sem especialista? Pode ser conversa geral (saudação/ajuda/pergunta contextual).
         if not placar:
-            if _eh_saudacao(norm):
+            if _eh_saudacao(norm) or _eh_conversa_geral(norm):
                 return IntentResult("geral", "conversa_geral", "core", "alta", [])
             return IntentResult("desconhecida", "intencao_nao_reconhecida", None, "baixa", [])
 
