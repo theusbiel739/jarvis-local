@@ -13407,3 +13407,173 @@ class TestSprint8Contract(unittest.TestCase):
         resultado_para_resposta(r, self._req())
         self.assertEqual(set(_os.listdir(".")), antes)
         self.assertFalse(any(n.endswith(".db") for n in _os.listdir(".")))
+
+
+class TestSprint8Routing(unittest.TestCase):
+    """Sprint 8 — Incremento 8.2: catálogo de capacidades + roteamento explicável.
+    Torna a decisão ATUAL explicável sem alterar o que o classificador escolhe."""
+
+    def _clf(self):
+        from core.intent import RuleBasedIntentClassifier
+        return RuleBasedIntentClassifier()
+
+    # -- catálogo --------------------------------------------------------
+    def test_catalogo_conhecido_e_ordenado(self):
+        from core.specialist_catalog import catalogo
+        cat = catalogo()
+        mods = [e.modulo for e in cat]
+        self.assertEqual(mods, sorted(mods))                 # determinístico
+        esperados = {"study", "research", "job_hunter", "career",
+                     "document", "personal_organization"}
+        self.assertTrue(esperados.issubset(set(mods)))
+
+    def test_catalogo_imutavel_readonly(self):
+        from core.specialist_catalog import catalogo, CapacidadeEspecialista
+        cat = catalogo()
+        self.assertIsInstance(cat, tuple)
+        with self.assertRaises(Exception):
+            cat[0].modulo = "x"                              # frozen
+        # duas chamadas → mesmo conteúdo (sem estado mutável)
+        self.assertEqual([e.to_dict() for e in catalogo()], [e.to_dict() for e in cat])
+
+    def test_catalogo_capabilities_nao_duplicadas(self):
+        from core.specialist_catalog import catalogo
+        caps = [e.capability for e in catalogo()]
+        self.assertEqual(len(caps), len(set(caps)))
+
+    def test_catalogo_fonte_unica_intent(self):
+        # o catálogo deriva de intent._REGRAS (mesma fonte das keywords) — sem segunda lista
+        from core.specialist_catalog import catalogo
+        from core.intent import _REGRAS
+        for e in catalogo():
+            self.assertEqual(e.sinais, tuple(_REGRAS[e.modulo]))
+
+    def test_catalogo_sem_registry_de_skills_nem_io(self):
+        import os as _os
+        import core.specialist_catalog as sc
+        self.assertFalse(hasattr(sc, "SkillRegistry"))
+        self.assertFalse(hasattr(sc, "SkillManager"))
+        antes = set(_os.listdir("."))
+        sc.catalogo()
+        self.assertEqual(set(_os.listdir(".")), antes)       # sem I/O
+
+    # -- explicação por caso --------------------------------------------
+    def test_explicacao_job_hunter(self):
+        from core.specialist_catalog import explicar_roteamento, REASON_KEYWORD_MATCH
+        e = explicar_roteamento("ache vagas de python remotas", self._clf())
+        self.assertEqual(e.selected, "job_hunter")
+        self.assertEqual(e.category, "especialista")
+        self.assertEqual(e.reason_code, REASON_KEYWORD_MATCH)
+        self.assertFalse(e.fallback)
+        self.assertIn("vaga", e.signals)
+
+    def test_explicacao_study_research_career(self):
+        from core.specialist_catalog import explicar_roteamento
+        self.assertEqual(explicar_roteamento("explique o que é recursão", self._clf()).selected, "study")
+        self.assertEqual(explicar_roteamento("pesquise as novidades sobre IA", self._clf()).selected, "research")
+        self.assertEqual(explicar_roteamento("analise minha aderência à vaga de dados", self._clf()).selected, "career")
+
+    def test_explicacao_sinais_realmente_presentes(self):
+        from core.specialist_catalog import explicar_roteamento
+        from core.intent import _REGRAS
+        e = explicar_roteamento("resumir documento em pdf", self._clf())
+        self.assertEqual(e.selected, "document")
+        # cada sinal explicado é uma keyword REAL do módulo escolhido
+        for s in e.signals:
+            self.assertIn(s, [t.strip() for t in _REGRAS["document"]])
+
+    def test_explicacao_alternativas_deterministicas(self):
+        from core.specialist_catalog import explicar_roteamento
+        e = explicar_roteamento("quero preparar meu currículo para uma vaga", self._clf())
+        self.assertEqual(e.selected, "job_hunter")
+        # "curriculo" também casa career → aparece como alternativa
+        alts = dict(e.alternatives)
+        self.assertIn("career", alts)
+        # duas execuções → explicação idêntica (determinística, serializável)
+        self.assertEqual(explicar_roteamento("quero preparar meu currículo para uma vaga",
+                                             self._clf()).to_dict(), e.to_dict())
+
+    def test_explicacao_geral_e_saudacao(self):
+        from core.specialist_catalog import explicar_roteamento, REASON_GENERAL_CONVERSATION
+        for msg in ("o que você sabe sobre mim?", "oi"):
+            e = explicar_roteamento(msg, self._clf())
+            self.assertEqual(e.category, "geral")
+            self.assertIsNone(e.selected)
+            self.assertTrue(e.fallback)
+            self.assertEqual(e.reason_code, REASON_GENERAL_CONVERSATION)
+
+    def test_explicacao_desconhecida(self):
+        from core.specialist_catalog import explicar_roteamento, REASON_NO_SPECIALIST_MATCH
+        e = explicar_roteamento("qwerty zxcvb plft", self._clf())
+        self.assertEqual(e.category, "desconhecida")
+        self.assertTrue(e.fallback)
+        self.assertEqual(e.reason_code, REASON_NO_SPECIALIST_MATCH)
+        self.assertEqual(e.signals, ())
+
+    def test_explicacao_confianca_preservada(self):
+        # a confiança da explicação == confiança do classificador (mesma fonte)
+        from core.specialist_catalog import explicar_roteamento
+        clf = self._clf()
+        for msg in ("ache vagas de python remotas", "quero achar uma vaga",
+                    "o que você sabe sobre mim?", "qwerty zxcvb plft"):
+            self.assertEqual(explicar_roteamento(msg, clf).confidence,
+                             clf.classificar(msg).confianca)
+
+    def test_explicacao_sem_traceback_e_serializavel(self):
+        import json
+        from core.specialist_catalog import explicar_roteamento
+        d = explicar_roteamento("ache vagas de python", self._clf()).to_dict()
+        blob = json.dumps(d)                                  # serializável
+        self.assertNotIn("Traceback", blob)
+
+    # -- NÃO REGRESSÃO de roteamento (matriz homologada capturada antes do 8.2) --
+    def test_nao_regressao_matriz(self):
+        clf = self._clf()
+        matriz = {
+            "quero preparar meu currículo para uma vaga": ("especialista", "descoberta e analise de vagas", "job_hunter", "media"),
+            "me ajuda a montar um plano de estudo": ("especialista", "apoio a estudos", "study", "alta"),
+            "pesquise as novidades sobre inteligência artificial": ("especialista", "pesquisa e sintese", "research", "alta"),
+            "analise minha aderência à vaga de dados": ("especialista", "apoio de carreira", "career", "media"),
+            "ache vagas de python remotas": ("especialista", "descoberta e analise de vagas", "job_hunter", "alta"),
+            "quero achar uma vaga": ("especialista", "descoberta e analise de vagas", "job_hunter", "media"),
+            "resumir documento em pdf": ("especialista", "leitura ou producao de documentos", "document", "alta"),
+            "preciso de um lembrete para amanhã": ("especialista", "organizacao pessoal", "personal_organization", "media"),
+            "o que você sabe sobre mim?": ("geral", "conversa_geral", "core", "alta"),
+            "oi": ("geral", "conversa_geral", "core", "alta"),
+            "qwerty zxcvb plft": ("desconhecida", "intencao_nao_reconhecida", None, "baixa"),
+            "explique o que é recursão": ("especialista", "apoio a estudos", "study", "alta"),
+            "compare duas fontes sobre o assunto": ("especialista", "pesquisa e sintese", "research", "media"),
+            "quais sao os links das vagas ??": ("especialista", "descoberta e analise de vagas", "job_hunter", "alta"),
+        }
+        for frase, exp in matriz.items():
+            r = clf.classificar(frase)
+            self.assertEqual((r.categoria, r.intencao, r.modulo, r.confianca), exp, frase)
+
+    def test_pontuar_nao_altera_classificar(self):
+        # pontuar() é read-only e não muda a decisão de classificar()
+        clf = self._clf()
+        for msg in ("ache vagas de python", "explique recursão", "oi", "qwerty zxcvb"):
+            antes = clf.classificar(msg)
+            clf.pontuar(msg)
+            depois = clf.classificar(msg)
+            self.assertEqual((antes.categoria, antes.intencao, antes.modulo, antes.confianca),
+                             (depois.categoria, depois.intencao, depois.modulo, depois.confianca))
+
+    # -- explicação programática não altera contratos do Core -----------
+    def test_explicacao_nao_altera_solicitacao_nem_resposta(self):
+        from core.specialist_catalog import explicar_roteamento
+        explicar_roteamento("ache vagas", self._clf())
+        # Solicitacao/Resposta continuam com suas regras intactas
+        sol = Solicitacao(intencao="x", contexto_autorizado={}, modulo="job_hunter",
+                          restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        self.assertEqual(sol.modulo, "job_hunter")
+        with self.assertRaises(ValueError):
+            Resposta(id="1", status="sucesso", confianca="alta", fontes=[], lacunas=[],
+                     proxima_acao_sugerida={}, resultado=None)
+
+    def test_contratos_8_1_e_skills_isolados(self):
+        # 8.2 não depende do contrato 8.1 nem do subsistema de skills
+        import core.specialist_catalog as sc
+        self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)

@@ -111,17 +111,23 @@ _INTENCAO_LABEL = {
 }
 
 
+# Códigos de motivo do roteamento (explicabilidade — Sprint 8.2). Determinísticos, estáveis.
+REASON_KEYWORD_MATCH = "keyword_match"              # casou palavra-chave de especialista
+REASON_GENERAL_CONVERSATION = "general_conversation"  # saudação/conversa geral (fallback)
+REASON_NO_SPECIALIST_MATCH = "no_specialist_match"  # nenhuma regra suficiente (fallback)
+
+
 class RuleBasedIntentClassifier:
     """Classificador determinístico por pontuação de palavras-chave."""
 
     def __init__(self, regras: Optional[dict] = None) -> None:
         self._regras = regras if regras is not None else _REGRAS
 
-    def classificar(self, texto: str) -> IntentResult:
-        norm = _normalizar(texto)
-
+    def _avaliar(self, norm: str) -> dict:
+        """Decisão + sinais brutos do roteamento (fonte única). Mesma lógica homologada;
+        `classificar` e `pontuar` consomem daqui para não divergirem."""
         # 1) Especialistas primeiro: pontua cada módulo pelos termos presentes.
-        placar: dict[str, list] = {}
+        placar = {}
         for modulo, termos in self._regras.items():
             achados = [t.strip() for t in termos if t in norm]
             if achados:
@@ -130,8 +136,12 @@ class RuleBasedIntentClassifier:
         # 2) Sem especialista? Pode ser conversa geral (saudação/ajuda/pergunta contextual).
         if not placar:
             if _eh_saudacao(norm) or _eh_conversa_geral(norm):
-                return IntentResult("geral", "conversa_geral", "core", "alta", [])
-            return IntentResult("desconhecida", "intencao_nao_reconhecida", None, "baixa", [])
+                return {"categoria": "geral", "intencao": "conversa_geral", "modulo": "core",
+                        "confianca": "alta", "termos": [], "placar": placar, "ordenado": [],
+                        "reason_code": REASON_GENERAL_CONVERSATION}
+            return {"categoria": "desconhecida", "intencao": "intencao_nao_reconhecida",
+                    "modulo": None, "confianca": "baixa", "termos": [], "placar": placar,
+                    "ordenado": [], "reason_code": REASON_NO_SPECIALIST_MATCH}
 
         ordenado = sorted(placar.items(), key=lambda kv: len(kv[1]), reverse=True)
         melhor_mod, melhor_termos = ordenado[0]
@@ -146,10 +156,15 @@ class RuleBasedIntentClassifier:
         else:
             confianca = "baixa"  # empate técnico entre módulos
 
-        return IntentResult(
-            "especialista",
-            _INTENCAO_LABEL.get(melhor_mod, melhor_mod),
-            melhor_mod,
-            confianca,
-            melhor_termos,
-        )
+        return {"categoria": "especialista", "intencao": _INTENCAO_LABEL.get(melhor_mod, melhor_mod),
+                "modulo": melhor_mod, "confianca": confianca, "termos": melhor_termos,
+                "placar": placar, "ordenado": ordenado, "reason_code": REASON_KEYWORD_MATCH}
+
+    def classificar(self, texto: str) -> IntentResult:
+        a = self._avaliar(_normalizar(texto))
+        return IntentResult(a["categoria"], a["intencao"], a["modulo"], a["confianca"], a["termos"])
+
+    def pontuar(self, texto: str) -> dict:
+        """Sinais brutos + decisão para EXPLICABILIDADE (Sprint 8.2). Read-only, determinístico,
+        NÃO altera a decisão de `classificar` (ambos derivam de `_avaliar`)."""
+        return self._avaliar(_normalizar(texto))
