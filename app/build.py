@@ -77,6 +77,7 @@ CLASSES_TESTE = (
     "TestFixOllamaModeloAusente", "TestFixIntentConversaGeral",
     "TestSprint8Contract", "TestSprint8Routing", "TestSprint8JobHunter",
     "TestSprint8Fallback", "TestSprint8EvalHarness",
+    "TestSprint86ConversationState",
 )
 
 

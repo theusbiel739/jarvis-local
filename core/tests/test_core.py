@@ -14147,3 +14147,264 @@ class TestSprint8EvalHarness(unittest.TestCase):
         from core.specialist_contract import SpecialistResult
         self.assertIs(ev.explicar_roteamento, explicar_roteamento)
         self.assertIs(ev.SpecialistResult, SpecialistResult)
+
+
+class TestSprint86ConversationState(unittest.TestCase):
+    """Sprint 8.6.1 — contrato/derivação do Artifact reutilizável de vagas.
+
+    Cobre SOMENTE contrato + derivação a partir de uma `Resposta` homologada do
+    caminho vivo (JobHunter.atender -> Resposta.resultado). Sem reference resolver,
+    política de reuso, short-circuit, integração no Core ou persistência."""
+
+    def _vaga(self, cargo, link="", **extra):
+        v = {"cargo": cargo, "empresa": "ACME", "localizacao": "remoto",
+             "modalidade": "remoto", "descricao": "desc", "tecnologias": ["python"]}
+        if link:
+            v["link"] = link
+        v.update(extra)
+        return v
+
+    def _resp_vagas(self, vagas, rid="req-000000000001", tipo="vagas"):
+        from core.contract import Resposta
+        return Resposta(
+            id=rid, status="sucesso", confianca="media", fontes=[], lacunas=[],
+            proxima_acao_sugerida={},
+            resultado={"tipo": tipo, "quantidade": len(vagas), "vagas": list(vagas)})
+
+    # -- caminho feliz ----------------------------------------------------
+    def test_resposta_vagas_valida_gera_artifact(self):
+        from core.conversation_state import artifact_de_resposta, Artifact, ARTIFACT_KIND_VAGAS
+        a = artifact_de_resposta(self._resp_vagas(
+            [self._vaga("Dev Jr", "https://a.com/1"), self._vaga("Dev Jr", "https://b.com/2")]))
+        self.assertIsInstance(a, Artifact)
+        self.assertEqual(a.kind, ARTIFACT_KIND_VAGAS)
+        self.assertEqual(len(a), 2)
+        self.assertTrue(a.artifact_id.startswith("art-"))
+        self.assertEqual(a.origem_request_id, "req-000000000001")   # proveniência mínima
+
+    # -- proveniência (origem_request_id == Solicitacao.id no caminho vivo) ---
+    def test_proveniencia_origem_request_id_e_o_id_da_solicitacao(self):
+        # Prova, pelo CAMINHO REAL (JobHunter.atender), que Resposta.id == Solicitacao.id
+        # e que o Artifact preserva esse id como proveniência. Searcher stub → sem rede.
+        from core.contract import Solicitacao
+        from core.specialists import JobHunterSpecialist
+        from core.conversation_state import artifact_de_resposta
+
+        class _FakeSearcher:
+            def buscar(self, query, n):
+                from core.web_search import Fonte
+                return [Fonte(titulo="Dev Jr - ACME", url="https://a.com/1",
+                              dominio="a.com", trecho="python sql"),
+                        Fonte(titulo="Dev Jr - B", url="https://b.com/2",
+                              dominio="b.com", trecho="python")]
+
+        sol = Solicitacao(intencao="descoberta e analise de vagas", contexto_autorizado={},
+                          modulo="job_hunter", restricoes=[], nivel_risco="baixo",
+                          necessidade_aprovacao=False)
+        jh = JobHunterSpecialist(searcher=_FakeSearcher())
+        resp = jh.atender(sol, "ache vagas de dev junior")
+        self.assertEqual(resp.status, "sucesso")
+        self.assertEqual(resp.id, sol.id)                 # invariante do caminho vivo
+        art = artifact_de_resposta(resp)
+        self.assertIsNotNone(art)
+        self.assertEqual(art.origem_request_id, sol.id)   # proveniência = id do request/solicitação
+
+    # -- casos que devem devolver None ------------------------------------
+    def test_sem_resultado_retorna_none(self):
+        from core.contract import Resposta
+        from core.conversation_state import artifact_de_resposta
+        r = Resposta(id="req-1", status="erro", confianca="baixa", fontes=[],
+                     lacunas=["x"], proxima_acao_sugerida={}, resultado=None)
+        self.assertIsNone(artifact_de_resposta(r))
+
+    def test_tipo_diferente_de_vagas_retorna_none(self):
+        from core.conversation_state import artifact_de_resposta
+        r = self._resp_vagas([self._vaga("Dev", "https://a.com/1")], tipo="pesquisa_web")
+        self.assertIsNone(artifact_de_resposta(r))
+
+    def test_lista_de_vagas_vazia_retorna_none(self):
+        from core.conversation_state import artifact_de_resposta
+        # status 'sucesso' exige resultado; usamos 'erro' para permitir vagas=[] no contrato.
+        from core.contract import Resposta
+        r = Resposta(id="req-2", status="erro", confianca="baixa", fontes=[], lacunas=["x"],
+                     proxima_acao_sugerida={}, resultado={"tipo": "vagas", "vagas": []})
+        self.assertIsNone(artifact_de_resposta(r))
+
+    def test_vagas_ausente_ou_nao_lista_retorna_none(self):
+        from core.contract import Resposta
+        from core.conversation_state import artifact_de_resposta
+        r = Resposta(id="req-3", status="erro", confianca="baixa", fontes=[], lacunas=["x"],
+                     proxima_acao_sugerida={}, resultado={"tipo": "vagas"})
+        self.assertIsNone(artifact_de_resposta(r))
+        r2 = Resposta(id="req-4", status="erro", confianca="baixa", fontes=[], lacunas=["x"],
+                      proxima_acao_sugerida={}, resultado={"tipo": "vagas", "vagas": "x"})
+        self.assertIsNone(artifact_de_resposta(r2))
+
+    def test_todas_vagas_malformadas_retorna_none(self):
+        from core.conversation_state import artifact_de_resposta
+        r = self._resp_vagas(["nao-dict", 123])
+        self.assertIsNone(artifact_de_resposta(r))
+
+    # -- identidade / determinismo ----------------------------------------
+    def test_artifact_id_deterministico_independe_do_request_e_sem_timestamp(self):
+        from core.conversation_state import artifact_de_resposta
+        vagas = [self._vaga("Dev", "https://a.com/1"), self._vaga("Eng", "https://b.com/2")]
+        a1 = artifact_de_resposta(self._resp_vagas(vagas, rid="req-AAAA"))
+        a2 = artifact_de_resposta(self._resp_vagas(vagas, rid="req-BBBB"))
+        # mesmo conjunto ordenado/normalizado => mesmo artifact_id (mesmo com request id distinto)
+        self.assertEqual(a1.artifact_id, a2.artifact_id)
+        self.assertNotEqual(a1.origem_request_id, a2.origem_request_id)  # proveniência fora da identidade
+
+    def test_ordem_afeta_identidade(self):
+        from core.conversation_state import artifact_de_resposta
+        v1, v2 = self._vaga("Dev", "https://a.com/1"), self._vaga("Eng", "https://b.com/2")
+        a = artifact_de_resposta(self._resp_vagas([v1, v2]))
+        b = artifact_de_resposta(self._resp_vagas([v2, v1]))
+        self.assertNotEqual(a.artifact_id, b.artifact_id)          # ordem preservada é significativa
+        self.assertEqual(a.links(), ("https://a.com/1", "https://b.com/2"))
+
+    def test_ids_das_vagas_baseados_no_link(self):
+        from core.conversation_state import artifact_de_resposta
+        a = artifact_de_resposta(self._resp_vagas([self._vaga("Dev", "https://a.com/1")]))
+        b = artifact_de_resposta(self._resp_vagas(
+            [self._vaga("OUTRO CARGO", "https://a.com/1")], rid="req-ZZZZ"))
+        # mesmo link => mesmo item_id, ainda que outros campos difiram
+        self.assertEqual(a.itens[0].item_id, b.itens[0].item_id)
+        self.assertEqual(a.itens[0].identidade, "link")
+
+    def test_link_normalizado_para_identidade(self):
+        from core.conversation_state import artifact_de_resposta
+        a = artifact_de_resposta(self._resp_vagas([self._vaga("Dev", "https://a.com/1")]))
+        b = artifact_de_resposta(self._resp_vagas([self._vaga("Dev", "  HTTPS://A.COM/1  ")]))
+        self.assertEqual(a.itens[0].item_id, b.itens[0].item_id)   # trim + minúsculas
+
+    def test_link_duplicado_e_fail_closed_sem_escolha_silenciosa(self):
+        from core.conversation_state import artifact_de_resposta, ConversationStateError
+        r = self._resp_vagas([
+            self._vaga("PRIMEIRA", "https://a.com/1"),
+            self._vaga("SEGUNDA", "https://a.com/1")])
+        # Fronteira de confiança: link duplicado (inesperado) é RECUSADO, não first-wins
+        # silencioso. Nenhum id aponta arbitrariamente para uma das vagas.
+        with self.assertRaises(ConversationStateError):
+            artifact_de_resposta(r)
+
+    def test_link_ausente_tratado_deterministicamente(self):
+        from core.conversation_state import artifact_de_resposta
+        vagas = [self._vaga("NL1"), self._vaga("NL2")]            # sem link
+        a1 = artifact_de_resposta(self._resp_vagas(vagas, rid="req-1"))
+        a2 = artifact_de_resposta(self._resp_vagas(vagas, rid="req-2"))
+        self.assertEqual(len(a1), 2)                               # linkless não colapsam
+        self.assertEqual(a1.itens[0].identidade, "posicao")
+        self.assertEqual(a1.artifact_id, a2.artifact_id)          # determinístico
+        self.assertNotEqual(a1.itens[0].item_id, a1.itens[1].item_id)
+
+    def test_construcao_direta_com_ids_duplicados_recusada(self):
+        from types import MappingProxyType
+        from core.conversation_state import Artifact, ArtifactItem, ConversationStateError
+        it = ArtifactItem(item_id="vaga-x", identidade="link",
+                          dados=MappingProxyType({"link": "z"}))
+        with self.assertRaises(ConversationStateError):
+            Artifact(artifact_id="art-x", kind="vagas", itens=(it, it), origem_request_id="r")
+
+    def test_kind_nao_suportado_recusado(self):
+        from types import MappingProxyType
+        from core.conversation_state import Artifact, ArtifactItem, ConversationStateError
+        it = ArtifactItem(item_id="vaga-x", identidade="link", dados=MappingProxyType({"link": "z"}))
+        with self.assertRaises(ConversationStateError):
+            Artifact(artifact_id="art-x", kind="curriculos", itens=(it,), origem_request_id="r")
+
+    # -- imutabilidade / snapshot defensivo -------------------------------
+    def test_mutar_resultado_original_nao_afeta_artifact(self):
+        from core.conversation_state import artifact_de_resposta
+        vagas = [self._vaga("Dev Jr", "https://a.com/1")]
+        r = self._resp_vagas(vagas)
+        a = artifact_de_resposta(r)
+        # muta o resultado/lista da Resposta original DEPOIS de criar o Artifact
+        r.resultado["vagas"].append(self._vaga("Novo", "https://c.com/9"))
+        r.resultado["tipo"] = "outro"
+        self.assertEqual(len(a), 1)
+        self.assertEqual(a.kind, "vagas")
+
+    def test_mutar_vaga_original_nao_afeta_artifact(self):
+        from core.conversation_state import artifact_de_resposta
+        vaga = self._vaga("Dev Jr", "https://a.com/1")
+        a = artifact_de_resposta(self._resp_vagas([vaga]))
+        vaga["cargo"] = "HACKED"
+        vaga["tecnologias"].append("HACKED")                      # muta lista aninhada
+        self.assertEqual(a.itens[0].dados["cargo"], "Dev Jr")
+        self.assertEqual(tuple(a.itens[0].dados["tecnologias"]), ("python",))
+
+    def test_consumidor_nao_muta_estado_interno(self):
+        from core.conversation_state import artifact_de_resposta
+        a = artifact_de_resposta(self._resp_vagas([self._vaga("Dev", "https://a.com/1")]))
+        dados = a.itens[0].dados
+        with self.assertRaises(TypeError):
+            dados["cargo"] = "X"                                   # MappingProxyType read-only
+        with self.assertRaises(AttributeError):
+            dados["tecnologias"].append("X")                      # tupla, não lista
+        # to_dict devolve cópia independente e mutável (não vaza o estado interno)
+        d = a.itens[0].to_dict()
+        d["cargo"] = "X"
+        d["tecnologias"].append("Y")
+        self.assertEqual(a.itens[0].dados["cargo"], "Dev")
+        self.assertEqual(tuple(a.itens[0].dados["tecnologias"]), ("python",))
+
+    def test_nao_confia_em_payload_da_ui_como_autoridade(self):
+        from core.conversation_state import artifact_de_resposta
+        # dict "parecido com Resposta" reconstruído pela UI NÃO é autoridade.
+        ui_payload = {"id": "req-ui", "status": "sucesso",
+                      "resultado": {"tipo": "vagas", "vagas": [self._vaga("Dev", "https://a.com/1")]}}
+        self.assertIsNone(artifact_de_resposta(ui_payload))
+        self.assertIsNone(artifact_de_resposta("qualquer string"))
+        self.assertIsNone(artifact_de_resposta(None))
+
+    def test_campos_reais_da_vaga_preservados(self):
+        from core.conversation_state import artifact_de_resposta
+        vaga = self._vaga("Dev Jr", "https://a.com/1", salario_hint="n/d")
+        a = artifact_de_resposta(self._resp_vagas([vaga]))
+        d = a.itens[0].to_dict()
+        for campo in ("cargo", "empresa", "localizacao", "modalidade", "descricao",
+                      "tecnologias", "link", "salario_hint"):
+            self.assertIn(campo, d)                                # nada é descartado
+
+    # -- INVARIANTES ------------------------------------------------------
+    def _modulos_importados(self, mod):
+        # imports REAIS (via AST) — não confunde a docstring (que cita nomes só para
+        # explicar o que NÃO faz) com dependências de fato.
+        import ast
+        import inspect
+        mods = set()
+        for node in ast.walk(ast.parse(inspect.getsource(mod))):
+            if isinstance(node, ast.Import):
+                for n in node.names:
+                    mods.add(n.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mods.add((node.module or "").split(".")[0])
+        return mods
+
+    def test_nao_cria_persistencia_nem_migration(self):
+        import core.conversation_state as cs
+        mods = self._modulos_importados(cs)
+        for proibido in ("sqlite3", "persistence"):
+            self.assertNotIn(proibido, mods)
+        self.assertFalse(hasattr(cs, "SCHEMA_VERSION"))
+
+    def test_schema_version_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_isolado_nao_importa_memoria_nem_core(self):
+        import core.conversation_state as cs
+        mods = self._modulos_importados(cs)
+        # aditivo e isolado: só depende de .contract (Resposta) e stdlib
+        for proibido in ("memory_engine", "working_memory", "conversation_memory",
+                         "jarvis_core"):
+            self.assertNotIn(proibido, mods)
+        for attr in ("MemoryEngine", "WorkingMemory", "ConversationMemory"):
+            self.assertFalse(hasattr(cs, attr))
+
+    def test_contratos_sprint8_preservados(self):
+        # a 8.6.1 não migra o Core para SpecialistResult nem altera o SDK da Sprint 8
+        from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
+        self.assertEqual(SPECIALIST_API_VERSION, "1")
+        self.assertTrue(hasattr(SpecialistResult, "sucesso"))
