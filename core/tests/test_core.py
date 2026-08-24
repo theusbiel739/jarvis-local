@@ -14408,3 +14408,450 @@ class TestSprint86ConversationState(unittest.TestCase):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
         self.assertEqual(SPECIALIST_API_VERSION, "1")
         self.assertTrue(hasattr(SpecialistResult, "sucesso"))
+
+
+class TestSprint862ReferenceResolver(unittest.TestCase):
+    """Sprint 8.6.2 — Reference Resolver determinístico sobre o Artifact da 8.6.1.
+
+    Herméticos: sem Ollama, sem servidor HTTP, sem web real. Provam reuso do conjunto
+    ativo (projeção/ordinal/transformação), fail-closed (ausência/ambiguidade), e que
+    turnos de reuso NÃO disparam nova busca."""
+
+    # -- helpers ----------------------------------------------------------
+    def _vaga(self, cargo, link, **extra):
+        v = {"cargo": cargo, "empresa": "X", "link": link, "tecnologias": ["python"]}
+        v.update(extra)
+        return v
+
+    def _resp_vagas(self, vagas, rid="req-000000000abc"):
+        from core.contract import Resposta
+        return Resposta(id=rid, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={},
+                        resultado={"tipo": "vagas", "quantidade": len(vagas), "vagas": list(vagas)})
+
+    def _artifact(self, vagas):
+        from core.conversation_state import artifact_de_resposta
+        return artifact_de_resposta(self._resp_vagas(vagas))
+
+    def _tres(self):
+        return [self._vaga("Dev A", "https://aaa.com/1"),
+                self._vaga("Dev B", "https://bbb.com/2"),
+                self._vaga("Dev C", "https://aaa.com/3")]
+
+    # -- pass-through (não é referência) ----------------------------------
+    def test_turno_de_busca_nova_nao_e_interceptado(self):
+        from core.reference_resolver import resolver_referencia, tem_sinal_de_referencia
+        art = self._artifact(self._tres())
+        for t in ("pesquise vagas de dev junior", "ache vagas de python remoto",
+                  "explique o que é SQL", "monte um plano de estudos"):
+            self.assertFalse(tem_sinal_de_referencia(t), t)
+            self.assertIsNone(resolver_referencia(t, art), t)
+
+    def test_verbo_de_busca_com_sinal_ainda_passa_direto(self):
+        from core.reference_resolver import resolver_referencia
+        # "pesquise os links de X" tem 'links', mas o verbo de busca vence → pass-through
+        self.assertIsNone(resolver_referencia("pesquise os links de python", self._artifact(self._tres())))
+
+    # -- projeção ---------------------------------------------------------
+    def test_projecao_de_links(self):
+        from core.reference_resolver import resolver_referencia
+        art = self._artifact(self._tres())
+        for t in ("quais os links?", "os links", "me dá as urls"):
+            inter = resolver_referencia(t, art)
+            self.assertEqual(inter.resposta.status, "sucesso", t)
+            r = inter.resposta.resultado
+            self.assertEqual(r["tipo"], "reuso_links")
+            self.assertEqual(r["links"], ["https://aaa.com/1", "https://bbb.com/2", "https://aaa.com/3"])
+            self.assertEqual(inter.resposta.fontes, r["links"])   # links viram fontes/evidências
+
+    # -- ordinal ----------------------------------------------------------
+    def test_ordinal_primeira_segunda_ultima(self):
+        from core.reference_resolver import resolver_referencia
+        art = self._artifact(self._tres())
+        casos = {"a primeira": 1, "a segunda": 2, "a última": 3, "o terceiro": 3, "a 2": 2}
+        for t, pos in casos.items():
+            inter = resolver_referencia(t, art)
+            self.assertEqual(inter.resposta.status, "sucesso", t)
+            self.assertEqual(inter.resposta.resultado["posicao"], pos, t)
+            self.assertEqual(inter.resposta.resultado["vaga"]["link"], art.itens[pos - 1].link)
+
+    def test_ordinal_fora_de_faixa_e_fail_closed(self):
+        from core.reference_resolver import resolver_referencia
+        inter = resolver_referencia("a décima", self._artifact(self._tres()))
+        self.assertEqual(inter.resposta.status, "erro")
+        self.assertIn("ordinal_fora_de_faixa", inter.resposta.lacunas)
+
+    # -- transformação "1 de cada site" -----------------------------------
+    def test_transformacao_um_por_site(self):
+        from core.reference_resolver import resolver_referencia
+        art = self._artifact(self._tres())            # aaa.com, bbb.com, aaa.com
+        for t in ("1 de cada site", "um de cada site", "traga 1 de cada site"):
+            inter = resolver_referencia(t, art)
+            r = inter.resposta.resultado
+            self.assertEqual(inter.resposta.status, "sucesso", t)
+            self.assertEqual(r["tipo"], "reuso_por_site")
+            self.assertEqual(r["quantidade"], 2, t)   # aaa.com (1ª) + bbb.com
+            self.assertEqual(r["sites"], ["aaa.com", "bbb.com"])
+            self.assertEqual([v["link"] for v in r["vagas"]],
+                             ["https://aaa.com/1", "https://bbb.com/2"])
+
+    # -- comparação (diferida) --------------------------------------------
+    def test_comparacao_e_diferida_fail_closed_sem_busca(self):
+        from core.reference_resolver import resolver_referencia
+        inter = resolver_referencia("qual dessas combina mais comigo?", self._artifact(self._tres()))
+        self.assertEqual(inter.resposta.status, "erro")
+        self.assertIn("operacao_nao_suportada:comparacao", inter.resposta.lacunas)
+        self.assertEqual(inter.resposta.resultado["pendente"], "comparacao")
+
+    # -- referência ambígua / sem conjunto --------------------------------
+    def test_deitico_sem_operacao_e_fail_closed(self):
+        from core.reference_resolver import resolver_referencia
+        inter = resolver_referencia("essas vagas", self._artifact(self._tres()))
+        self.assertEqual(inter.resposta.status, "erro")
+        self.assertIn("operacao_ambigua_sobre_conjunto", inter.resposta.lacunas)
+
+    def test_sem_conjunto_ativo_e_fail_closed(self):
+        from core.reference_resolver import resolver_referencia
+        for t in ("os links", "a primeira", "1 de cada site"):
+            inter = resolver_referencia(t, None)
+            self.assertEqual(inter.resposta.status, "erro", t)
+            self.assertIn("sem_conjunto_ativo", inter.resposta.lacunas)
+
+    # -- recuperação do conjunto ativo (executions) -----------------------
+    def _fake_busca(self, mapa):
+        return lambda rid: mapa.get(rid)
+
+    def test_recupera_conjunto_ativo_mais_recente(self):
+        from core.reference_resolver import artifact_ativo_de_conversa
+        art_alvo = self._artifact(self._tres())
+        conv = {"mensagens": [
+            {"role": "user", "texto": "vagas", "request_id": "u1"},
+            {"role": "jarvis", "texto": "achei", "request_id": "vagas-antigo", "status": "sucesso"},
+            {"role": "jarvis", "texto": "achei", "request_id": "vagas-novo", "status": "sucesso"},
+            {"role": "user", "texto": "os links", "request_id": "u2"},
+        ]}
+        mapa = {
+            "vagas-antigo": {"resposta": self._resp_vagas([self._vaga("Velha", "https://z.com/9")]).to_dict()},
+            "vagas-novo": {"resposta": self._resp_vagas(self._tres(), rid="vagas-novo").to_dict()},
+        }
+        art = artifact_ativo_de_conversa(conv, self._fake_busca(mapa))
+        self.assertEqual(art.artifact_id, art_alvo.artifact_id)   # o mais recente vence
+
+    def test_turno_nao_vagas_nao_sobrescreve_conjunto(self):
+        from core.reference_resolver import artifact_ativo_de_conversa
+        alvo = self._artifact(self._tres())
+        conv = {"mensagens": [
+            {"role": "jarvis", "texto": "achei", "request_id": "vagas1", "status": "sucesso"},
+            {"role": "jarvis", "texto": "links", "request_id": "reuso1", "status": "sucesso"},
+        ]}
+        mapa = {
+            "vagas1": {"resposta": self._resp_vagas(self._tres(), rid="vagas1").to_dict()},
+            "reuso1": {"resposta": {"id": "reuso1", "status": "sucesso", "confianca": "alta",
+                                    "fontes": [], "lacunas": [], "proxima_acao_sugerida": {},
+                                    "evidencias": [], "resultado": {"tipo": "reuso_links", "links": []}}},
+        }
+        art = artifact_ativo_de_conversa(conv, self._fake_busca(mapa))
+        self.assertEqual(art.artifact_id, alvo.artifact_id)       # turno de reuso é ignorado
+
+    def test_recuperacao_execucao_malformada_e_fail_closed(self):
+        from core.reference_resolver import artifact_ativo_de_conversa
+        conv = {"mensagens": [{"role": "jarvis", "texto": "x", "request_id": "vg", "status": "sucesso"}]}
+        # vagas mais recente com LINK DUPLICADO → artifact_de_resposta levanta → None (fail-closed)
+        dup = [self._vaga("A", "https://a.com/1"), self._vaga("B", "https://a.com/1")]
+        mapa = {"vg": {"resposta": self._resp_vagas(dup).to_dict()}}
+        self.assertIsNone(artifact_ativo_de_conversa(conv, self._fake_busca(mapa)))
+        # execução ausente também → None
+        self.assertIsNone(artifact_ativo_de_conversa(conv, self._fake_busca({})))
+
+    def _exec_por_site(self, vagas, rid, origem="req-orig"):
+        # Execução DEFINIDORA de transformação, no formato server-side persistido.
+        return {"resposta": {"id": rid, "status": "sucesso", "confianca": "alta",
+                             "fontes": [], "lacunas": [], "evidencias": [],
+                             "proxima_acao_sugerida": {},
+                             "resultado": {"tipo": "reuso_por_site", "origem_artifact": "art-x",
+                                           "quantidade": len(vagas), "vagas": vagas}}}
+
+    def test_transform_e_definidor_de_conjunto_ativo(self):
+        # A execução de transformação (reuso_por_site) MAIS RECENTE define o conjunto ativo.
+        from core.reference_resolver import artifact_ativo_de_conversa
+        conv = {"mensagens": [
+            {"role": "jarvis", "texto": "6 vagas", "request_id": "vagas6", "status": "sucesso"},
+            {"role": "jarvis", "texto": "3 vagas", "request_id": "site3", "status": "sucesso"},
+        ]}
+        sub = [self._vaga("A", "https://aaa.com/1"), self._vaga("B", "https://bbb.com/1"),
+               self._vaga("C", "https://ccc.com/1")]
+        mapa = {"vagas6": {"resposta": self._resp_vagas(self._vaga_seis(), "vagas6").to_dict()},
+                "site3": self._exec_por_site(sub, "site3")}
+        art = artifact_ativo_de_conversa(conv, self._fake_busca(mapa))
+        self.assertEqual(len(art), 3)                              # o subconjunto, não as 6
+        self.assertEqual(list(art.links()),
+                         ["https://aaa.com/1", "https://bbb.com/1", "https://ccc.com/1"])
+
+    def test_definidor_transform_malformado_e_fail_closed(self):
+        # Transform mais recente inconsistente (link duplicado) → None; não cai para as 6 antigas.
+        from core.reference_resolver import artifact_ativo_de_conversa
+        conv = {"mensagens": [
+            {"role": "jarvis", "texto": "6", "request_id": "vagas6", "status": "sucesso"},
+            {"role": "jarvis", "texto": "bug", "request_id": "site_bug", "status": "sucesso"},
+        ]}
+        dup = [self._vaga("A", "https://a.com/1"), self._vaga("B", "https://a.com/1")]
+        mapa = {"vagas6": {"resposta": self._resp_vagas(self._vaga_seis(), "vagas6").to_dict()},
+                "site_bug": self._exec_por_site(dup, "site_bug")}
+        self.assertIsNone(artifact_ativo_de_conversa(conv, self._fake_busca(mapa)))
+        # transform com lista vazia também → None (não usa conjunto antigo)
+        mapa2 = {"vagas6": mapa["vagas6"], "site_bug": self._exec_por_site([], "site_bug")}
+        self.assertIsNone(artifact_ativo_de_conversa(conv, self._fake_busca(mapa2)))
+
+    def _vaga_seis(self):
+        return [self._vaga("A1", "https://aaa.com/1"), self._vaga("A2", "https://aaa.com/2"),
+                self._vaga("B1", "https://bbb.com/1"), self._vaga("B2", "https://bbb.com/2"),
+                self._vaga("C1", "https://ccc.com/1"), self._vaga("C2", "https://ccc.com/2")]
+
+    # -- INTEGRAÇÃO HERMÉTICA: nenhuma busca extra nos turnos de reuso ------
+    class _FakeOllamaOK:
+        """Ollama fake: qualquer chamada devolve algo truthy. Basta para que um turno
+        de estudo seja roteado ao módulo 'study' (o que importa para a boundary)."""
+        def __getattr__(self, nome):
+            return lambda *a, **k: "ok"
+
+    def _core_store(self):
+        import tempfile as _tf
+        import os as _os
+        from core.persistence import PersistenceStore
+        from core.jarvis_core import JarvisCore
+        from core.specialists import JobHunterSpecialist, StudySpecialist
+        from core.memory import MemoryStub
+        from core.web_search import Fonte
+        db = _os.path.join(_tf.mkdtemp(), "reuse.db")
+        store = PersistenceStore(db).inicializar()
+        # Fixture inequívoca: 6 vagas em 3 sites (aaa, bbb, ccc), 2 por site.
+        searcher = _FakeSearcher(fontes=[
+            Fonte("Dev A1", "https://aaa.com/1", "aaa.com", "python"),
+            Fonte("Dev A2", "https://aaa.com/2", "aaa.com", "python"),
+            Fonte("Dev B1", "https://bbb.com/1", "bbb.com", "sql"),
+            Fonte("Dev B2", "https://bbb.com/2", "bbb.com", "sql"),
+            Fonte("Dev C1", "https://ccc.com/1", "ccc.com", "java"),
+            Fonte("Dev C2", "https://ccc.com/2", "ccc.com", "java")])
+        jh = JobHunterSpecialist(searcher=searcher, research=None, assistente=None)
+        core = JarvisCore(especialistas={"job_hunter": jh,
+                                         "study": StudySpecialist(self._FakeOllamaOK())},
+                          memoria=MemoryStub())
+        return core, store, searcher
+
+    def _run(self, core, store, texto, cid="conv-reuse"):
+        import json as _j
+        from core.runtime import processar_requisicao
+        body = _j.dumps({"texto": texto, "origem": "dashboard", "conversation_id": cid}).encode()
+        env, code = processar_requisicao(core, body, store=store)
+        return env
+
+    _TODAS = ["https://aaa.com/1", "https://aaa.com/2", "https://bbb.com/1",
+              "https://bbb.com/2", "https://ccc.com/1", "https://ccc.com/2"]
+    _POR_SITE = ["https://aaa.com/1", "https://bbb.com/1", "https://ccc.com/1"]
+
+    def test_integracao_reuso_nao_dispara_nova_busca(self):
+        core, store, searcher = self._core_store()
+        env1 = self._run(core, store, "ache vagas de dev junior")
+        self.assertEqual(env1["resposta"]["resultado"]["tipo"], "vagas")
+        self.assertEqual(len(searcher.consultas), 1)              # T1: 1 busca
+        for texto, tipo in (("quais os links?", "reuso_links"),
+                            ("a primeira", "reuso_ordinal"),
+                            ("traga 1 de cada site", "reuso_por_site")):
+            env = self._run(core, store, texto)
+            self.assertEqual(env["resposta"]["resultado"]["tipo"], tipo, texto)
+            self.assertEqual(len(searcher.consultas), 1, texto)   # nenhuma busca adicional
+        store.fechar()
+
+    def test_transform_depois_projection_usa_subconjunto(self):
+        # T1 6 vagas → T2 "1 de cada site" (3) → T3 "os links" = SÓ os 3 do subconjunto.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")        # searcher: 1
+        r2 = self._run(core, store, "traga 1 de cada site")["resposta"]["resultado"]
+        r3 = self._run(core, store, "quais os links?")["resposta"]["resultado"]
+        t2_links = [v["link"] for v in r2["vagas"]]
+        self.assertEqual(t2_links, self._POR_SITE)
+        self.assertEqual(r3["links"], t2_links)                   # links(T3) == links(T2)
+        self.assertNotEqual(r3["links"], self._TODAS)             # e NÃO o conjunto original
+        self.assertEqual(len(searcher.consultas), 1)              # searcher por turno: 1,1,1
+        store.fechar()
+
+    def test_transform_depois_ordinal_usa_subconjunto(self):
+        # "a segunda" após o transform deve ser bbb/1 (2ª do subconjunto), não aaa/2.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        self._run(core, store, "traga 1 de cada site")
+        r = self._run(core, store, "a segunda")["resposta"]["resultado"]
+        self.assertEqual(r["tipo"], "reuso_ordinal")
+        self.assertEqual(r["vaga"]["link"], "https://bbb.com/1")  # subconjunto, não aaa/2
+        self.assertEqual(len(searcher.consultas), 1)
+        store.fechar()
+
+    def test_artifact_original_preservado_apos_transform(self):
+        from core.conversation_state import artifact_de_resposta
+        from core.reference_resolver import _resposta_de_execucao
+        core, store, searcher = self._core_store()
+        env1 = self._run(core, store, "ache vagas de dev junior")
+        orig_vagas = [dict(v) for v in env1["resposta"]["resultado"]["vagas"]]   # cópia p/ comparar
+        env2 = self._run(core, store, "traga 1 de cada site")
+        # execução original permanece com as 6, inalterada
+        vagas_execs = [e for e in store.listar_execucoes(50)
+                       if (e.get("resposta") or {}).get("resultado", {}).get("tipo") == "vagas"]
+        self.assertTrue(any(len(e["resposta"]["resultado"]["vagas"]) == 6 for e in vagas_execs))
+        orig_exec = next(e for e in vagas_execs if len(e["resposta"]["resultado"]["vagas"]) == 6)
+        self.assertEqual([v["link"] for v in orig_exec["resposta"]["resultado"]["vagas"]], self._TODAS)
+        self.assertEqual([v["link"] for v in orig_exec["resposta"]["resultado"]["vagas"]],
+                         [v["link"] for v in orig_vagas])          # nenhuma vaga original mutada
+        # a execução transformada tem 3
+        self.assertEqual(env2["resposta"]["resultado"]["quantidade"], 3)
+        # IDs das 3 transformadas == IDs (por link) das mesmas 3 no conjunto original
+        art_orig = artifact_de_resposta(_resposta_de_execucao(orig_exec["resposta"]))
+        art_sub = artifact_de_resposta(_resposta_de_execucao(
+            {**env2["resposta"], "resultado": {"tipo": "vagas",
+             "vagas": env2["resposta"]["resultado"]["vagas"]}}))
+        ids_orig = {i.link: i.item_id for i in art_orig.itens}
+        for it in art_sub.itens:
+            self.assertEqual(it.item_id, ids_orig[it.link])        # mesmos IDs/link
+        store.fechar()
+
+    def test_leitura_nao_redefine_conjunto(self):
+        # busca 6 → "os links" (leitura) → "a segunda" ainda é a 2ª das 6 (aaa/2), não de subconjunto.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        r_links = self._run(core, store, "os links")["resposta"]["resultado"]
+        self.assertEqual(r_links["links"], self._TODAS)           # projeção não colapsa o conjunto
+        r_ord = self._run(core, store, "a segunda")["resposta"]["resultado"]
+        self.assertEqual(r_ord["vaga"]["link"], "https://aaa.com/2")   # 2ª das 6
+        self.assertEqual(len(searcher.consultas), 1)
+        store.fechar()
+
+    def test_nova_busca_substitui_contexto(self):
+        # buscaA → transformA → buscaB (outro conjunto) → "os links" = SÓ o conjunto B.
+        from core.web_search import Fonte
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")        # A: 6 vagas
+        self._run(core, store, "traga 1 de cada site")            # transformA (3)
+        searcher._fontes = [Fonte("Nova 1", "https://zzz.com/1", "zzz.com", "go"),
+                            Fonte("Nova 2", "https://zzz.com/2", "zzz.com", "go")]
+        self._run(core, store, "procure vagas de golang")         # B: 2 vagas (nova busca)
+        self.assertEqual(len(searcher.consultas), 2)              # exatamente 2 buscas reais
+        r = self._run(core, store, "os links")["resposta"]["resultado"]
+        self.assertEqual(r["links"], ["https://zzz.com/1", "https://zzz.com/2"])   # só B
+        self.assertEqual(len(searcher.consultas), 2)              # "os links" não busca
+        store.fechar()
+
+    # -- CONTEXT BOUNDARY: mudança de domínio quebra a continuidade --------
+    def test_boundary_saudacao_nao_quebra_reuso(self):
+        # vagas → "obrigado" (conversa geral) → "os links" → AINDA reusa as vagas.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        env2 = self._run(core, store, "obrigado")
+        self.assertEqual((env2["resposta"]["resultado"] or {}).get("tipo"), None)   # conversa geral
+        r = self._run(core, store, "quais os links?")["resposta"]["resultado"]
+        self.assertEqual(r["tipo"], "reuso_links")
+        self.assertEqual(r["links"], self._TODAS)               # reusa as 6
+        self.assertEqual(len(searcher.consultas), 1)
+        store.fechar()
+
+    def test_boundary_estudo_quebra_projecao(self):
+        # vagas → estudo (outro domínio) → "os links" → sem_conjunto_ativo.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        env2 = self._run(core, store, "me explique recursão")
+        self.assertEqual((env2["resposta"]["resultado"] or {}).get("tipo"), "explicacao")
+        r = self._run(core, store, "quais os links?")["resposta"]
+        self.assertEqual(r["status"], "erro")
+        self.assertIn("sem_conjunto_ativo", r["lacunas"])
+        self.assertEqual(len(searcher.consultas), 1)            # nenhuma nova busca
+        store.fechar()
+
+    def test_boundary_estudo_quebra_ordinal(self):
+        # vagas → estudo → "a segunda" → NÃO resolve como vaga.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        self._run(core, store, "me explique recursão")
+        r = self._run(core, store, "a segunda")["resposta"]
+        self.assertEqual(r["status"], "erro")
+        self.assertIn("sem_conjunto_ativo", r["lacunas"])
+        self.assertEqual(len(searcher.consultas), 1)
+        store.fechar()
+
+    def test_boundary_estudo_quebra_deitico(self):
+        # vagas → estudo → "dessas" → não reconhece conjunto antigo.
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        self._run(core, store, "me explique recursão")
+        r = self._run(core, store, "dessas")["resposta"]
+        self.assertEqual(r["status"], "erro")
+        self.assertIn("sem_conjunto_ativo", r["lacunas"])
+        store.fechar()
+
+    def test_nova_busca_apos_estudo_usa_somente_b(self):
+        # vagas A → estudo → vagas B → "os links" → somente B.
+        from core.web_search import Fonte
+        core, store, searcher = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")       # A: 6
+        self._run(core, store, "me explique recursão")           # boundary
+        searcher._fontes = [Fonte("Nova 1", "https://zzz.com/1", "zzz.com", "go"),
+                            Fonte("Nova 2", "https://zzz.com/2", "zzz.com", "go")]
+        self._run(core, store, "procure vagas de golang")        # B: 2 (definidor mais recente)
+        r = self._run(core, store, "os links")["resposta"]["resultado"]
+        self.assertEqual(r["links"], ["https://zzz.com/1", "https://zzz.com/2"])   # só B
+        self.assertEqual(len(searcher.consultas), 2)
+        store.fechar()
+
+    def test_boundary_intermediaria_impede_definidor_antigo_unit(self):
+        # Varredura unitária: um turno de OUTRO domínio entre vagas e a referência
+        # atual impede alcançar o conjunto de vagas anterior.
+        from core.reference_resolver import artifact_ativo_de_conversa, _classificar_execucao
+        conv = {"mensagens": [
+            {"role": "jarvis", "texto": "6 vagas", "request_id": "vagas6", "status": "sucesso"},
+            {"role": "jarvis", "texto": "recursão", "request_id": "study1", "status": "sucesso"},
+        ]}
+        mapa = {
+            "vagas6": {"solicitacao": {"modulo": "job_hunter", "intencao": "vagas"},
+                       "resposta": self._resp_vagas(self._vaga_seis(), "vagas6").to_dict()},
+            "study1": {"solicitacao": {"modulo": "study", "intencao": "apoio a estudos"},
+                       "resposta": {"id": "study1", "status": "sucesso", "confianca": "alta",
+                                    "fontes": [], "lacunas": [], "evidencias": [],
+                                    "proxima_acao_sugerida": {},
+                                    "resultado": {"tipo": "explicacao"}}},
+        }
+        self.assertEqual(_classificar_execucao(mapa["study1"]), "boundary")
+        self.assertEqual(_classificar_execucao(mapa["vagas6"]), "definidor")
+        self.assertIsNone(artifact_ativo_de_conversa(conv, self._fake_busca(mapa)))
+
+    def test_classificacao_saudacao_e_transparente_unit(self):
+        from core.reference_resolver import _classificar_execucao
+        saud = {"solicitacao": {"modulo": "core", "intencao": "conversa_geral"},
+                "resposta": {"id": "g", "status": "sucesso", "confianca": "alta",
+                             "fontes": [], "lacunas": [], "proxima_acao_sugerida": {},
+                             "evidencias": [], "resultado": {"tipo": None}}}
+        self.assertEqual(_classificar_execucao(saud), "transparente")
+
+    # -- INVARIANTES ------------------------------------------------------
+    def _modulos_importados(self, mod):
+        import ast
+        import inspect
+        mods = set()
+        for node in ast.walk(ast.parse(inspect.getsource(mod))):
+            if isinstance(node, ast.Import):
+                for n in node.names:
+                    mods.add(n.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mods.add((node.module or "").split(".")[0])
+        return mods
+
+    def test_resolver_sem_llm_sem_busca_sem_persistencia(self):
+        import core.reference_resolver as rr
+        mods = self._modulos_importados(rr)
+        for proibido in ("ollama", "web_search", "persistence", "sqlite3"):
+            self.assertNotIn(proibido, mods)           # sem LLM/busca/persistência acoplados
+
+    def test_schema_version_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)
+
+    def test_specialist_sdk_intacto(self):
+        from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
+        self.assertEqual(SPECIALIST_API_VERSION, "1")
+        self.assertTrue(hasattr(SpecialistResult, "sucesso"))

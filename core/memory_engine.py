@@ -157,13 +157,42 @@ class MemoryEngine:
     def plano_ativo(self, conversation_id: str):
         return StudyMemory(self.store, conversation_id).plano_ativo()
 
+    # -- reuso de resultados (Sprint 8.6.2) ------------------------------
+    def _resolver_referencia(self, conversation_id: str, texto: str):
+        """Reference Resolver (8.6.2): resolve referências ao conjunto ativo de vagas
+        a partir do Artifact recuperado das `executions`. Devolve uma `Interacao`
+        (short-circuit, sem Core e sem busca) ou None (não é referência). Best-effort:
+        falha de persistência/reconstrução nunca derruba o turno."""
+        from .reference_resolver import (
+            tem_sinal_de_referencia, artifact_ativo_de_conversa, resolver_referencia,
+        )
+        if not conversation_id or not tem_sinal_de_referencia(texto):
+            return None
+        try:
+            conv = self.store.buscar_conversa(conversation_id)
+            artifact = artifact_ativo_de_conversa(conv, self.store.buscar_execucao)
+        except PersistenceError:
+            return None
+        return resolver_referencia(texto, artifact)
+
     # -- orquestração do turno (mesma lógica do runtime 9.2 + 9.3) -------
     def preparar(self, conversation_id: str, texto: str):
         """Devolve (inter_ou_None, texto_para_core). Replica EXATAMENTE o fluxo atual:
         reconstrução conversacional (9.2) + memória de estudo (9.3: turno de
         acompanhamento resolvido direto; pesquisa enriquecida com o tema; continuação
-        ancorada no tema). Best-effort — falha de persistência não derruba o turno."""
+        ancorada no tema). Best-effort — falha de persistência não derruba o turno.
+
+        Sprint 8.6.2 — REUSO DE RESULTADOS: antes de tudo, se o turno referencia o
+        conjunto ativo de vagas ("os links", "a primeira", "1 de cada site"...), o
+        Reference Resolver responde a partir do Artifact recuperado das `executions`,
+        SEM Core e SEM nova busca (short-circuit). Só intercepta referências reais;
+        qualquer outro turno segue o fluxo 9.2/9.3 inalterado."""
         texto_para_core = texto
+        # 8.6.2 — reuso determinístico do conjunto ativo (fail-closed; nenhuma busca).
+        inter_reuso = self._resolver_referencia(conversation_id, texto)
+        if inter_reuso is not None:
+            return inter_reuso, texto_para_core
+
         # 9.2 — referência implícita → solicitação explícita.
         try:
             memoria = self.conversation_memory(conversation_id)
