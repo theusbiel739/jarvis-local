@@ -166,14 +166,18 @@ class MemoryEngine:
         from .reference_resolver import (
             tem_sinal_de_referencia, artifact_ativo_de_conversa, resolver_referencia,
         )
+        from .candidate_facts import detectar_tecnologias
         if not conversation_id or not tem_sinal_de_referencia(texto):
             return None
         try:
             conv = self.store.buscar_conversa(conversation_id)
             artifact = artifact_ativo_de_conversa(conv, self.store.buscar_execucao)
+            perfil = self.profile.obter()
         except PersistenceError:
             return None
-        return resolver_referencia(texto, artifact)
+        # Perfil determinístico p/ comparação: tecnologias do stack já persistido (sem LLM).
+        perfil_tec = detectar_tecnologias(perfil.get("stack_principal") or "")
+        return resolver_referencia(texto, artifact, perfil_tec)
 
     # -- orquestração do turno (mesma lógica do runtime 9.2 + 9.3) -------
     def preparar(self, conversation_id: str, texto: str):

@@ -14495,13 +14495,38 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
             self.assertEqual([v["link"] for v in r["vagas"]],
                              ["https://aaa.com/1", "https://bbb.com/2"])
 
-    # -- comparação (diferida) --------------------------------------------
-    def test_comparacao_e_diferida_fail_closed_sem_busca(self):
+    # -- comparação (8.6: determinística com perfil; ASK sem perfil) ------
+    def test_comparacao_sem_perfil_e_ask_clarification(self):
         from core.reference_resolver import resolver_referencia
+        # sem perfil de tecnologias → clarificação (não adivinha, não busca)
         inter = resolver_referencia("qual dessas combina mais comigo?", self._artifact(self._tres()))
         self.assertEqual(inter.resposta.status, "erro")
-        self.assertIn("operacao_nao_suportada:comparacao", inter.resposta.lacunas)
-        self.assertEqual(inter.resposta.resultado["pendente"], "comparacao")
+        self.assertIn("perfil_insuficiente_para_comparar", inter.resposta.lacunas)
+
+    def test_comparacao_com_perfil_e_deterministica(self):
+        from core.reference_resolver import resolver_referencia
+        vagas = [self._vaga("Dev Py", "https://a.com/1", tecnologias=["python"]),
+                 self._vaga("Dev Java", "https://b.com/2", tecnologias=["java"]),
+                 self._vaga("Dev SQL", "https://c.com/3", tecnologias=["sql"])]
+        art = self._artifact(vagas)
+        inter = resolver_referencia("qual dessas combina mais comigo?", art,
+                                    perfil_tecnologias=["python", "docker"])
+        r = inter.resposta.resultado
+        self.assertEqual(inter.resposta.status, "sucesso")
+        self.assertEqual(r["tipo"], "reuso_comparacao")
+        self.assertEqual(r["melhor"]["link"], "https://a.com/1")   # única com interseção (python)
+        self.assertEqual(r["razoes"], ["python"])
+        self.assertTrue(r["limitacoes"])                            # limitações explícitas
+        self.assertEqual(inter.resposta.fontes, ["https://a.com/1"])
+
+    def test_comparacao_sem_intersecao_e_honesta(self):
+        from core.reference_resolver import resolver_referencia
+        art = self._artifact([self._vaga("Dev Go", "https://a.com/1", tecnologias=["go"])])
+        inter = resolver_referencia("qual combina comigo?", art, perfil_tecnologias=["python"])
+        r = inter.resposta.resultado
+        self.assertEqual(inter.resposta.status, "sucesso")
+        self.assertIsNone(r["melhor"])                              # nenhuma interseção → não destaca
+        self.assertIn("sem_intersecao_de_tecnologias", inter.resposta.lacunas)
 
     # -- referência ambígua / sem conjunto --------------------------------
     def test_deitico_sem_operacao_e_fail_closed(self):
@@ -14855,3 +14880,189 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
         self.assertEqual(SPECIALIST_API_VERSION, "1")
         self.assertTrue(hasattr(SpecialistResult, "sucesso"))
+
+
+class TestSprint86Fechamento(unittest.TestCase):
+    """Sprint 8.6 (fechamento) — política REUSE/TRANSFORM/EXECUTE_TOOL/ASK_CLARIFICATION,
+    comparação determinística, atualização explícita e caso de aceite ponta a ponta.
+    Herméticos: sem Ollama, sem servidor HTTP, sem web real."""
+
+    class _FakeOllamaOK:
+        def __getattr__(self, nome):
+            return lambda *a, **k: "ok"
+
+    def _vaga(self, cargo, link, techs):
+        return {"cargo": cargo, "empresa": "X", "localizacao": "remoto", "modalidade": "remoto",
+                "descricao": cargo, "link": link, "tecnologias": list(techs)}
+
+    def _artifact(self, vagas):
+        from core.contract import Resposta
+        from core.conversation_state import artifact_de_resposta
+        return artifact_de_resposta(Resposta(
+            id="req-x", status="sucesso", confianca="media", fontes=[], lacunas=[],
+            proxima_acao_sugerida={}, resultado={"tipo": "vagas", "vagas": vagas}))
+
+    # -- POLÍTICA: tabela determinística ----------------------------------
+    def test_politica_decisoes(self):
+        from core.conversation_policy import (decidir, REUSE, TRANSFORM, EXECUTE_TOOL,
+                                              ASK_CLARIFICATION)
+        art = self._artifact([self._vaga("A", "https://a.com/1", ["python"]),
+                              self._vaga("B", "https://b.com/2", ["java"])])
+        casos = [
+            ("quais os links?", art, None, REUSE, "links"),
+            ("a segunda", art, None, REUSE, "ordinal"),
+            ("traga 1 de cada site", art, None, TRANSFORM, "por_site"),
+            ("qual dessas combina comigo?", art, ["python"], REUSE, "comparacao"),
+            ("qual dessas combina comigo?", art, None, ASK_CLARIFICATION, "comparacao"),
+            ("essas vagas", art, None, ASK_CLARIFICATION, "deitico"),
+            ("os links", None, None, ASK_CLARIFICATION, "sem_conjunto"),
+            ("atualize essas vagas", art, None, EXECUTE_TOOL, "atualizar"),
+            ("refaça a busca", art, None, EXECUTE_TOOL, "atualizar"),
+            ("busque novamente", art, None, EXECUTE_TOOL, "atualizar"),
+            ("pesquise vagas de dev junior", art, None, EXECUTE_TOOL, "atualizar"),
+            ("me explique recursão", art, None, EXECUTE_TOOL, "nenhum"),
+        ]
+        for texto, a, perfil, acao, op in casos:
+            d = decidir(texto, a, perfil)
+            self.assertEqual(d.acao, acao, texto)
+            self.assertEqual(d.op, op, texto)
+
+    # -- infra E2E --------------------------------------------------------
+    def _core_store(self, stack="Python, SQL"):
+        import tempfile as _tf
+        import os as _os
+        from core.persistence import PersistenceStore
+        from core.jarvis_core import JarvisCore
+        from core.specialists import JobHunterSpecialist, StudySpecialist
+        from core.memory import MemoryStub
+        from core.web_search import Fonte
+        store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "e2e.db")).inicializar()
+        if stack:
+            store.perfil_definir(stack_principal=stack)
+        searcher = _FakeSearcher(fontes=[
+            Fonte("Dev Python - A1", "https://aaa.com/1", "aaa.com", "python"),
+            Fonte("Dev Python - A2", "https://aaa.com/2", "aaa.com", "python"),
+            Fonte("Dev SQL - B1", "https://bbb.com/1", "bbb.com", "sql"),
+            Fonte("Dev SQL - B2", "https://bbb.com/2", "bbb.com", "sql"),
+            Fonte("Dev Java - C1", "https://ccc.com/1", "ccc.com", "java"),
+            Fonte("Dev Java - C2", "https://ccc.com/2", "ccc.com", "java")])
+        core = JarvisCore(especialistas={
+            "job_hunter": JobHunterSpecialist(searcher=searcher, research=None, assistente=None),
+            "study": StudySpecialist(self._FakeOllamaOK())}, memoria=MemoryStub())
+        return core, store, searcher
+
+    def _run(self, core, store, texto, cid="c1"):
+        import json as _j
+        from core.runtime import processar_requisicao
+        env, _ = processar_requisicao(
+            core, _j.dumps({"texto": texto, "origem": "dashboard", "conversation_id": cid}).encode(),
+            store=store)
+        return env["resposta"]
+
+    # -- CASO DE ACEITE PRINCIPAL (E2E) -----------------------------------
+    def test_e2e_caso_de_aceite(self):
+        core, store, s = self._core_store(stack="Python, SQL")
+        # T1 EXECUTE_TOOL → busca #1
+        t1 = self._run(core, store, "pesquise vagas de dev junior")["resultado"]
+        self.assertEqual(t1["tipo"], "vagas")
+        self.assertEqual(len(s.consultas), 1)
+        # T2 TRANSFORM → 0 busca
+        t2 = self._run(core, store, "traga 1 de cada site")["resultado"]
+        self.assertEqual(t2["tipo"], "reuso_por_site")
+        self.assertEqual([v["link"] for v in t2["vagas"]],
+                         ["https://aaa.com/1", "https://bbb.com/1", "https://ccc.com/1"])
+        self.assertEqual(len(s.consultas), 1)
+        # T3 REUSE links → subconjunto, 0 busca
+        t3 = self._run(core, store, "quais os links?")["resultado"]
+        self.assertEqual(t3["links"], ["https://aaa.com/1", "https://bbb.com/1", "https://ccc.com/1"])
+        self.assertEqual(len(s.consultas), 1)
+        # T4 REUSE ordinal → 2ª do subconjunto (bbb/1), 0 busca
+        t4 = self._run(core, store, "a segunda")["resultado"]
+        self.assertEqual(t4["vaga"]["link"], "https://bbb.com/1")
+        self.assertEqual(len(s.consultas), 1)
+        # T5 comparação determinística (perfil Python,SQL) sobre subconjunto → 0 busca
+        t5r = self._run(core, store, "qual dessas combina mais comigo?")
+        self.assertEqual(t5r["status"], "sucesso")
+        self.assertEqual(t5r["resultado"]["tipo"], "reuso_comparacao")
+        # aaa/1(python) e bbb/1(sql) empatam em 1; ordem preservada → aaa/1
+        self.assertEqual(t5r["resultado"]["melhor"]["link"], "https://aaa.com/1")
+        self.assertEqual(len(s.consultas), 1)
+        # T6 muda de domínio (estudo) → boundary
+        t6 = self._run(core, store, "agora me explique recursão")["resultado"]
+        self.assertEqual((t6 or {}).get("tipo"), "explicacao")
+        self.assertEqual(len(s.consultas), 1)
+        # T7 referência antiga NÃO vaza
+        t7 = self._run(core, store, "quais os links?")
+        self.assertEqual(t7["status"], "erro")
+        self.assertIn("sem_conjunto_ativo", t7["lacunas"])
+        self.assertEqual(len(s.consultas), 1)
+        # T8 atualização explícita → EXECUTE_TOOL → busca #2
+        t8 = self._run(core, store, "atualize as vagas de dev junior")["resultado"]
+        self.assertEqual(t8["tipo"], "vagas")
+        self.assertEqual(len(s.consultas), 2)                 # MÉTRICA DURA: exatamente 2
+        store.fechar()
+
+    def test_e2e_comparacao_sem_perfil_e_ask(self):
+        # Sem stack no perfil → T5 vira ASK_CLARIFICATION, sem busca.
+        core, store, s = self._core_store(stack=None)
+        self._run(core, store, "pesquise vagas de dev junior")
+        self._run(core, store, "traga 1 de cada site")
+        r = self._run(core, store, "qual dessas combina mais comigo?")
+        self.assertEqual(r["status"], "erro")
+        self.assertIn("perfil_insuficiente_para_comparar", r["lacunas"])
+        self.assertEqual(len(s.consultas), 1)
+        store.fechar()
+
+    def test_atualizar_com_deitico_executa_nova_busca(self):
+        # "atualize essas vagas" (tem deitico) NÃO reusa → EXECUTE_TOOL → nova busca.
+        core, store, s = self._core_store()
+        self._run(core, store, "ache vagas de dev junior")
+        self.assertEqual(len(s.consultas), 1)
+        r = self._run(core, store, "atualize essas vagas de dev junior")["resultado"]
+        self.assertEqual(r["tipo"], "vagas")                  # executou a ferramenta
+        self.assertEqual(len(s.consultas), 2)
+        store.fechar()
+
+    # -- TRUST / PRIVACIDADE ----------------------------------------------
+    def test_active_set_nao_cruza_conversation_id(self):
+        core, store, s = self._core_store()
+        self._run(core, store, "ache vagas de dev junior", cid="convA")
+        # conversa B nunca teve vagas → referência é fail-closed, não vaza de A
+        r = self._run(core, store, "quais os links?", cid="convB")
+        self.assertEqual(r["status"], "erro")
+        self.assertIn("sem_conjunto_ativo", r["lacunas"])
+        self.assertEqual(len(s.consultas), 1)                 # nenhuma busca em B
+        store.fechar()
+
+    def test_reuso_nao_expoe_campos_alem_do_artifact(self):
+        # projeção só devolve links presentes no Artifact; comparação só usa tecnologias.
+        from core.reference_resolver import resolver_referencia
+        art = self._artifact([self._vaga("A", "https://a.com/1", ["python"])])
+        r = resolver_referencia("os links", art).resposta.resultado
+        self.assertEqual(set(r.keys()) & {"salario", "cpf", "email"}, set())   # nada inventado
+        self.assertEqual(r["links"], ["https://a.com/1"])
+
+    def test_artifact_nunca_de_payload_ui(self):
+        from core.conversation_state import artifact_de_resposta
+        ui = {"id": "x", "status": "sucesso",
+              "resultado": {"tipo": "vagas", "vagas": [self._vaga("A", "https://a/1", ["py"])]}}
+        self.assertIsNone(artifact_de_resposta(ui))            # dict de UI não é autoridade
+
+    # -- INVARIANTES ------------------------------------------------------
+    def test_policy_sem_llm_web_persistencia(self):
+        import ast
+        import inspect
+        import core.conversation_policy as cp
+        mods = set()
+        for node in ast.walk(ast.parse(inspect.getsource(cp))):
+            if isinstance(node, ast.Import):
+                for n in node.names:
+                    mods.add(n.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mods.add((node.module or "").split(".")[0])
+        for proibido in ("ollama", "web_search", "persistence", "sqlite3", "intent"):
+            self.assertNotIn(proibido, mods)
+
+    def test_schema_version_permanece_7(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 7)

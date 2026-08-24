@@ -61,6 +61,17 @@ _COMPARACAO = {"combina", "combinam", "combino", "compativel", "compativeis", "m
 # Verbos de BUSCA nova: se presentes, é pedido novo → o resolvedor NÃO reusa (pass-through).
 _VERBOS_BUSCA = {"pesquise", "pesquisar", "pesquisa", "busque", "buscar", "ache", "achar",
                  "procure", "procurar", "encontre", "encontrar", "traz", "traga_vagas"}
+# Atualização EXPLÍCITA do conjunto (Sprint 8.6): força EXECUTE_TOOL (nova busca), mesmo
+# quando há um deitico ("atualize essas vagas"). Freshness explícita, sem TTL/persistência.
+_ATUALIZAR = {"atualize", "atualizar", "atualiza", "atualizado", "atualizados", "atualizada",
+              "atualizadas", "refaca", "refazer", "refaz", "novamente", "recente", "recentes"}
+
+
+def _tem_atualizar(pal: list) -> bool:
+    if any(p in _ATUALIZAR for p in pal):
+        return True
+    s = " ".join(pal)
+    return "de novo" in s or "mais recente" in s or "nova busca" in s
 
 _SOL_MODULO = "core"          # reuso é resolvido na camada de memória, não por especialista
 
@@ -69,7 +80,8 @@ _SOL_MODULO = "core"          # reuso é resolvido na camada de memória, não p
 TIPO_REUSO_POR_SITE = "reuso_por_site"     # transformação "1 de cada site" (subconjunto)
 _TIPOS_DEFINIDORES = frozenset({ARTIFACT_KIND_VAGAS, TIPO_REUSO_POR_SITE})
 # Leituras/clarificações do PRÓPRIO reuso de vagas: atravessam sem quebrar o contexto.
-_TIPOS_REUSO_TRANSPARENTE = frozenset({"reuso_links", "reuso_ordinal", "reuso_indisponivel"})
+_TIPOS_REUSO_TRANSPARENTE = frozenset({"reuso_links", "reuso_ordinal", "reuso_indisponivel",
+                                       "reuso_comparacao"})
 # Especialistas de OUTRO domínio: um turno destes é uma BOUNDARY de contexto.
 _MODULOS_OUTRO_DOMINIO = frozenset({"study", "research", "career", "document",
                                     "personal_organization"})
@@ -260,88 +272,133 @@ def _fail_closed(op: str, lacunas: list, mensagem: str, acao: str = "descrever_t
     return Interacao(sol, resp)
 
 
-def resolver_referencia(texto: str, artifact: Optional[Artifact]) -> Optional[Interacao]:
-    """Resolve um turno de referência ao conjunto ativo. Devolve `Interacao`
-    (short-circuit, sem Core e sem busca) quando o turno é uma referência tratável;
-    devolve `None` quando NÃO é referência (pass-through para o fluxo atual)."""
-    pal = _palavras(texto)
-    if not pal:
-        return None
+# -- builders por operação (cada um só LÊ o Artifact; nunca busca) -----------
+def _projecao_links(artifact: Artifact) -> Interacao:
+    links = [l for l in artifact.links() if l]
+    return _sucesso("links", {
+        "tipo": "reuso_links", "origem_artifact": artifact.artifact_id,
+        "quantidade": len(links), "links": links,
+        "mensagem": f"Aqui estão os {len(links)} link(s) das vagas anteriores."}, links)
 
-    tem_projecao = any(p in _PROJECAO for p in pal)
-    ordinal = _ordinal(pal)
-    tem_transform = _tem_transform_site(pal)
-    tem_comparacao = any(p in _COMPARACAO for p in pal)
-    tem_deitico = any(p in _DEITICOS for p in pal)
-    tem_qualquer = tem_projecao or ordinal is not None or tem_transform or tem_comparacao or tem_deitico
-    if not tem_qualquer:
-        return None  # não é referência — não interceptar
 
-    # Pedido de BUSCA nova (verbo de busca) → não reusar (deixa o Core buscar).
-    if any(p in _VERBOS_BUSCA for p in pal):
-        return None
+def _ordinal_reuse(artifact: Artifact, ordinal: int) -> Interacao:
+    idx = len(artifact) - 1 if ordinal == -1 else ordinal - 1
+    if idx < 0 or idx >= len(artifact):
+        return _fail_closed(
+            "ordinal", ["ordinal_fora_de_faixa"],
+            f"O conjunto tem {len(artifact)} vaga(s); não existe essa posição.",
+            acao="nenhuma", extra={"origem_artifact": artifact.artifact_id,
+                                   "quantidade": len(artifact)})
+    item = artifact.itens[idx]
+    return _sucesso("ordinal", {
+        "tipo": "reuso_ordinal", "origem_artifact": artifact.artifact_id,
+        "posicao": idx + 1, "vaga": item.to_dict(),
+        "mensagem": f"Vaga na posição {idx + 1} do conjunto anterior."},
+        [item.link] if item.link else [])
 
-    # A partir daqui é referência ao conjunto. Sem conjunto ativo → fail-closed.
-    if artifact is None or len(artifact) == 0:
+
+def _transform_por_site(artifact: Artifact) -> Interacao:
+    vistos, escolhidas, sites = set(), [], []
+    for it in artifact.itens:
+        dom = _dominio(it.link)
+        chave = dom or f"__sem_dominio__{it.item_id}"
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        escolhidas.append(it.to_dict())
+        sites.append(dom)
+    links = [v.get("link") for v in escolhidas if v.get("link")]
+    return _sucesso("por_site", {
+        "tipo": TIPO_REUSO_POR_SITE, "origem_artifact": artifact.artifact_id,
+        "quantidade": len(escolhidas), "vagas": escolhidas, "sites": sites,
+        "mensagem": f"Selecionei 1 vaga por site: {len(escolhidas)} no total."}, links)
+
+
+def _comparacao(artifact: Artifact, perfil_tecnologias) -> Interacao:
+    """Comparação DETERMINÍSTICA (sem LLM): interseção entre as tecnologias declaradas
+    de cada vaga do conjunto ativo e o stack do perfil. Devolve a mais compatível, as
+    razões (tecs em comum) e limitações explícitas. Nunca inventa perfil nem requisitos."""
+    perfil = sorted({str(t).lower() for t in (perfil_tecnologias or []) if str(t).strip()})
+    if not perfil:   # sem perfil suficiente → clarificação (não adivinha)
+        return _fail_closed(
+            "comparacao", ["perfil_insuficiente_para_comparar"],
+            ("Para dizer qual combina mais preciso conhecer suas tecnologias/stack. "
+             "Cadastre seu stack no perfil e pergunte de novo."),
+            acao="informar_perfil",
+            extra={"origem_artifact": artifact.artifact_id, "quantidade": len(artifact)})
+    pset = set(perfil)
+    ranking = []
+    for it in artifact.itens:
+        techs = sorted({str(t).lower() for t in (it.dados.get("tecnologias") or [])})
+        comuns = sorted(pset.intersection(techs))
+        ranking.append({"link": it.link, "cargo": it.dados.get("cargo"),
+                        "empresa": it.dados.get("empresa"), "tecnologias": techs,
+                        "tec_em_comum": comuns, "score": len(comuns)})
+    melhor_i = max(range(len(ranking)), key=lambda i: (ranking[i]["score"], -i))
+    melhor = ranking[melhor_i]
+    tem_match = melhor["score"] > 0
+    limitacoes = [
+        "comparação baseada apenas na interseção de tecnologias declaradas (stack do perfil)",
+        "modalidade, localização, senioridade e salário não foram avaliados",
+        "não infere requisitos ausentes das vagas nem do perfil",
+    ]
+    if tem_match:
+        msg = (f"A vaga mais compatível é '{melhor['cargo']}' ({melhor['empresa']}) — "
+               f"tecnologias em comum: {', '.join(melhor['tec_em_comum'])}.")
+    else:
+        msg = ("Nenhuma das vagas do conjunto lista tecnologias em comum com seu stack "
+               f"({', '.join(perfil)}); não dá para destacar uma como mais compatível.")
+    sol = _solicitacao("comparacao")
+    fontes = [melhor["link"]] if (tem_match and melhor["link"]) else []
+    resp = Resposta(
+        id=sol.id, status="sucesso", confianca="media", fontes=list(fontes),
+        lacunas=[] if tem_match else ["sem_intersecao_de_tecnologias"],
+        evidencias=[{"fonte": f} for f in fontes],
+        resultado={"tipo": "reuso_comparacao", "reuso": True,
+                   "origem_artifact": artifact.artifact_id, "perfil_tecnologias": perfil,
+                   "quantidade": len(artifact), "ranking": ranking,
+                   "melhor": melhor if tem_match else None,
+                   "razoes": melhor["tec_em_comum"] if tem_match else [],
+                   "limitacoes": limitacoes, "mensagem": msg},
+        proxima_acao_sugerida={"acao": "nenhuma", "necessidade_aprovacao": False})
+    return Interacao(sol, resp)
+
+
+def _clarificar(op: str, artifact: Optional[Artifact]) -> Interacao:
+    if op == "sem_conjunto":
         return _fail_closed(
             "sem_conjunto", ["sem_conjunto_ativo"],
             "Não há um conjunto de vagas anterior para referenciar. Faça uma busca primeiro.")
-
-    # Comparação fica DIFERIDA nesta sprint (reconhece o conjunto, não computa match).
-    if tem_comparacao:
-        return _fail_closed(
-            "comparacao", ["operacao_nao_suportada:comparacao"],
-            (f"Reconheci que você se refere a essas {len(artifact)} vagas, mas a comparação "
-             "ainda não está disponível. Nenhuma nova busca foi feita."),
-            acao="nenhuma",
-            extra={"origem_artifact": artifact.artifact_id, "quantidade": len(artifact),
-                   "pendente": "comparacao"})
-
-    # Projeção de links.
-    if tem_projecao:
-        links = [l for l in artifact.links() if l]
-        return _sucesso("links", {
-            "tipo": "reuso_links", "origem_artifact": artifact.artifact_id,
-            "quantidade": len(links), "links": links,
-            "mensagem": f"Aqui estão os {len(links)} link(s) das vagas anteriores."}, links)
-
-    # Ordinal (uma vaga do conjunto).
-    if ordinal is not None:
-        idx = len(artifact) - 1 if ordinal == -1 else ordinal - 1
-        if idx < 0 or idx >= len(artifact):
-            return _fail_closed(
-                "ordinal", ["ordinal_fora_de_faixa"],
-                f"O conjunto tem {len(artifact)} vaga(s); não existe essa posição.",
-                acao="nenhuma", extra={"origem_artifact": artifact.artifact_id,
-                                       "quantidade": len(artifact)})
-        item = artifact.itens[idx]
-        return _sucesso("ordinal", {
-            "tipo": "reuso_ordinal", "origem_artifact": artifact.artifact_id,
-            "posicao": idx + 1, "vaga": item.to_dict(),
-            "mensagem": f"Vaga na posição {idx + 1} do conjunto anterior."},
-            [item.link] if item.link else [])
-
-    # Transformação "1 de cada site": 1 vaga por domínio, ordem preservada.
-    if tem_transform:
-        vistos, escolhidas, sites = set(), [], []
-        for it in artifact.itens:
-            dom = _dominio(it.link)
-            chave = dom or f"__sem_dominio__{it.item_id}"
-            if chave in vistos:
-                continue
-            vistos.add(chave)
-            escolhidas.append(it.to_dict())
-            sites.append(dom)
-        links = [v.get("link") for v in escolhidas if v.get("link")]
-        return _sucesso("por_site", {
-            "tipo": TIPO_REUSO_POR_SITE, "origem_artifact": artifact.artifact_id,
-            "quantidade": len(escolhidas), "vagas": escolhidas, "sites": sites,
-            "mensagem": f"Selecionei 1 vaga por site: {len(escolhidas)} no total."}, links)
-
-    # Deitico sem operação reconhecível → fail-closed (não adivinha).
+    if op == "comparacao":       # referência reconhecida, mas perfil insuficiente
+        return _comparacao(artifact, None)
+    # deitico sem operação reconhecível
     return _fail_closed(
         "referencia_ambigua", ["operacao_ambigua_sobre_conjunto"],
         (f"Entendi que você se refere às {len(artifact)} vagas anteriores, mas não identifiquei "
          "a operação. Você quer os links, uma delas (ex.: a primeira) ou 1 de cada site?"),
         acao="descrever_tarefa",
         extra={"origem_artifact": artifact.artifact_id, "quantidade": len(artifact)})
+
+
+def resolver_referencia(texto: str, artifact: Optional[Artifact],
+                        perfil_tecnologias=None) -> Optional[Interacao]:
+    """Resolve um turno seguindo a POLÍTICA determinística (fonte única em
+    `conversation_policy`). Devolve `Interacao` (short-circuit, sem Core e sem busca) para
+    REUSE/TRANSFORM/ASK_CLARIFICATION; devolve `None` para EXECUTE_TOOL (deixa o Core agir —
+    inclusive nova busca em atualização explícita ou turno não-referência)."""
+    from . import conversation_policy as cp
+    d = cp.decidir(texto, artifact, perfil_tecnologias)
+    if d.acao == cp.EXECUTE_TOOL:
+        return None
+    if d.acao == cp.ASK_CLARIFICATION:
+        return _clarificar(d.op, artifact)
+    if d.acao == cp.TRANSFORM:
+        return _transform_por_site(artifact)
+    # REUSE
+    if d.op == "links":
+        return _projecao_links(artifact)
+    if d.op == "ordinal":
+        return _ordinal_reuse(artifact, d.alvo)
+    if d.op == "comparacao":
+        return _comparacao(artifact, perfil_tecnologias)
+    return None

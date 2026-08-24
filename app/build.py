@@ -78,6 +78,7 @@ CLASSES_TESTE = (
     "TestSprint8Contract", "TestSprint8Routing", "TestSprint8JobHunter",
     "TestSprint8Fallback", "TestSprint8EvalHarness",
     "TestSprint86ConversationState", "TestSprint862ReferenceResolver",
+    "TestSprint86Fechamento",
 )
 
 
