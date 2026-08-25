@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from . import reference_resolver as rr
+from .conversation_memory import eh_continuacao
 from .conversation_state import Artifact
 
 REUSE = "REUSE"
@@ -66,6 +67,14 @@ def decidir(texto: str, artifact: Optional[Artifact],
     tem_deitico = any(p in rr._DEITICOS for p in pal)
     if not (tem_projecao or ordinal is not None or tem_transform or tem_comparacao or tem_deitico):
         return PolicyDecision(EXECUTE_TOOL, op="nenhum", motivo="nao_referencia")
+
+    # Anti-sequestro cross-domain: se o turno é uma CONTINUAÇÃO reconhecida do foco
+    # conversacional atual (`conversation_memory.eh_continuacao` — ex.: "aprofunde esse tópico",
+    # "quais assuntos vêm primeiro?"), ele pertence à memória conversacional 9.2/9.3, NÃO ao
+    # reuso de vagas. Genéricos como "primeiro"/"esse" NÃO devem ser lidos como ordinal/deitico
+    # de vaga. Reusa a FONTE ÚNICA de detecção de continuação (sem duplicar sinais).
+    if eh_continuacao(texto):
+        return PolicyDecision(EXECUTE_TOOL, op="nenhum", motivo="continuacao_conversacional")
 
     # 3) É referência ao conjunto. Sem conjunto ativo → clarificação (fail-closed).
     if artifact is None or len(artifact) == 0:

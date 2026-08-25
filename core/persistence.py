@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 7   # v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 8   # v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -255,6 +255,44 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS ix_graph_rel_src ON graph_relation(src)",
     "CREATE INDEX IF NOT EXISTS ix_graph_rel_dst ON graph_relation(dst)",
     "CREATE INDEX IF NOT EXISTS ix_graph_ev_relation ON graph_evidence(relation_id)",
+    # -- Sprint 9 (orquestração): estado operacional AUTORITATIVO de Tasks e Leases.
+    # NÃO duplica executions/approvals/operational_events — estes seguem íntegros. A
+    # trilha auditável continua em operational_events; aqui vive o estado consultável.
+    """CREATE TABLE IF NOT EXISTS orchestration_tasks (
+        task_id           TEXT PRIMARY KEY,
+        dag_id            TEXT,
+        capability        TEXT,
+        state             TEXT NOT NULL,
+        deps_json         TEXT,
+        input_json        TEXT,
+        output_json       TEXT,
+        effect_class      TEXT,
+        idempotency_key   TEXT,
+        effect_committed  INTEGER NOT NULL DEFAULT 0,
+        attempts          INTEGER NOT NULL DEFAULT 0,
+        max_attempts      INTEGER NOT NULL DEFAULT 1,
+        deadline_ts       REAL,
+        budget_calls      INTEGER,
+        approval_id       TEXT,
+        correlation_id    TEXT,
+        erro              TEXT,
+        criado_em         TEXT,
+        atualizado_em     TEXT
+    )""",
+    # Uma linha por resource_id (single-writer). `fencing_token` é a GERAÇÃO da posse:
+    # monotônico por recurso, só cresce a cada acquire, persistido de forma autoritativa
+    # (sobrevive a release/expire). Independente de operational_events.id.
+    """CREATE TABLE IF NOT EXISTS orchestration_leases (
+        resource_id       TEXT PRIMARY KEY,
+        owner_task_id     TEXT,
+        fencing_token     INTEGER NOT NULL DEFAULT 0,
+        state             TEXT NOT NULL DEFAULT 'FREE',
+        expires_at        REAL,
+        criado_em         TEXT,
+        atualizado_em     TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_orch_tasks_dag ON orchestration_tasks(dag_id)",
+    "CREATE INDEX IF NOT EXISTS ix_orch_tasks_state ON orchestration_tasks(state)",
 )
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
 _PROFILE_ID = "local"   # perfil único do usuário local
@@ -468,6 +506,12 @@ class PersistenceStore:
         if decisao not in ("sim", "nao"):
             raise PersistenceError(f"decisao inválida: {decisao!r} (use 'sim' ou 'nao')")
         return bool(self._transacao(lambda c: self._resolver(c, solicitacao_id, decisao)))
+
+    def aprovacao_get(self, solicitacao_id) -> dict:
+        """Estado de UMA aprovação pelo id (para reuso pelo orquestrador; None se ausente)."""
+        row = self._consultar_um(
+            "SELECT * FROM approvals WHERE solicitacao_id = ?", (solicitacao_id,))
+        return dict(row) if row else None
 
     def buscar_aprovacao_pendente(self) -> dict:
         """Aprovação pendente MAIS RECENTE (regra determinística). None se não houver."""
@@ -1059,6 +1103,163 @@ class PersistenceStore:
              ev.get("source_id"), ev.get("chunk_id"),
              _dumps(loc) if loc is not None else None,
              ev.get("decision_id"), ev.get("edge_id"), ev.get("created_at") or _agora()))
+
+    # -- Sprint 9: Tasks (estado autoritativo) ---------------------------
+    def task_upsert(self, task: dict) -> dict:
+        """Cria/atualiza uma Task pelo `task_id` (upsert). Estado autoritativo em coluna."""
+        agora = _agora()
+        campos = ("task_id", "dag_id", "capability", "state", "deps_json", "input_json",
+                  "output_json", "effect_class", "idempotency_key", "effect_committed",
+                  "attempts", "max_attempts", "deadline_ts", "budget_calls", "approval_id",
+                  "correlation_id", "erro")
+        vals = {k: task.get(k) for k in campos}
+        # Coalesce das colunas NOT NULL (robusto a dicts mínimos).
+        vals["state"] = vals.get("state") or "PENDING"
+        vals["effect_committed"] = int(vals.get("effect_committed") or 0)
+        vals["attempts"] = int(vals.get("attempts") or 0)
+        vals["max_attempts"] = int(vals.get("max_attempts") or 1)
+
+        def _op(conn):
+            conn.execute(
+                """INSERT INTO orchestration_tasks
+                     (task_id, dag_id, capability, state, deps_json, input_json, output_json,
+                      effect_class, idempotency_key, effect_committed, attempts, max_attempts,
+                      deadline_ts, budget_calls, approval_id, correlation_id, erro,
+                      criado_em, atualizado_em)
+                   VALUES (:task_id,:dag_id,:capability,:state,:deps_json,:input_json,:output_json,
+                      :effect_class,:idempotency_key,:effect_committed,:attempts,:max_attempts,
+                      :deadline_ts,:budget_calls,:approval_id,:correlation_id,:erro,:ag,:ag)
+                   ON CONFLICT(task_id) DO UPDATE SET
+                      dag_id=excluded.dag_id, capability=excluded.capability, state=excluded.state,
+                      deps_json=excluded.deps_json, input_json=excluded.input_json,
+                      output_json=excluded.output_json, effect_class=excluded.effect_class,
+                      idempotency_key=excluded.idempotency_key,
+                      effect_committed=excluded.effect_committed, attempts=excluded.attempts,
+                      max_attempts=excluded.max_attempts, deadline_ts=excluded.deadline_ts,
+                      budget_calls=excluded.budget_calls, approval_id=excluded.approval_id,
+                      correlation_id=excluded.correlation_id, erro=excluded.erro,
+                      atualizado_em=excluded.atualizado_em""",
+                dict(vals, ag=agora))
+        self._transacao(_op)
+        return self.task_get(vals["task_id"])
+
+    def task_get(self, task_id) -> dict:
+        row = self._consultar_um(
+            "SELECT * FROM orchestration_tasks WHERE task_id = ?", (task_id,))
+        return dict(row) if row else None
+
+    def tasks_list(self, dag_id=None, state=None, limite: int = 500) -> list:
+        sql = "SELECT * FROM orchestration_tasks"
+        cond, params = [], []
+        if dag_id is not None:
+            cond.append("dag_id = ?"); params.append(dag_id)
+        if state is not None:
+            cond.append("state = ?"); params.append(state)
+        if cond:
+            sql += " WHERE " + " AND ".join(cond)
+        sql += " ORDER BY criado_em ASC, rowid ASC LIMIT ?"; params.append(int(limite))
+        return [dict(r) for r in self._consultar(sql, tuple(params))]
+
+    # -- Sprint 9: Leases (single-writer por recurso + fencing atômico) --
+    def lease_get(self, resource_id) -> dict:
+        row = self._consultar_um(
+            "SELECT * FROM orchestration_leases WHERE resource_id = ?", (resource_id,))
+        return dict(row) if row else None
+
+    def lease_acquire(self, resource_id, owner_task_id, expires_at, agora_ts) -> dict:
+        """ACQUIRE atômico e single-writer. Concede o lease só se o recurso estiver livre,
+        liberado ou EXPIRADO (expires_at <= agora). Emite uma NOVA geração (fencing_token =
+        último + 1), monotônica e persistida. Devolve o lease concedido, ou None se o recurso
+        estiver validamente possuído por outro owner."""
+        def _op(conn):
+            agora = _agora()
+            row = conn.execute(
+                "SELECT * FROM orchestration_leases WHERE resource_id = ?",
+                (resource_id,)).fetchone()
+            if row is not None:
+                d = dict(row)
+                ativo = d["state"] == "HELD" and d["expires_at"] is not None and d["expires_at"] > agora_ts
+                if ativo and d["owner_task_id"] != owner_task_id:
+                    return None                         # posse válida de outro → nega
+                novo_token = int(d["fencing_token"]) + 1
+                conn.execute(
+                    """UPDATE orchestration_leases SET owner_task_id=?, fencing_token=?,
+                         state='HELD', expires_at=?, atualizado_em=? WHERE resource_id=?""",
+                    (owner_task_id, novo_token, expires_at, agora, resource_id))
+            else:
+                novo_token = 1
+                conn.execute(
+                    """INSERT INTO orchestration_leases
+                         (resource_id, owner_task_id, fencing_token, state, expires_at,
+                          criado_em, atualizado_em)
+                       VALUES (?, ?, ?, 'HELD', ?, ?, ?)""",
+                    (resource_id, owner_task_id, novo_token, expires_at, agora, agora))
+            return {"resource_id": resource_id, "owner_task_id": owner_task_id,
+                    "fencing_token": novo_token, "state": "HELD", "expires_at": expires_at}
+        return self._transacao(_op)
+
+    def lease_renew(self, resource_id, owner_task_id, fencing_token, expires_at, agora_ts) -> bool:
+        """Renova a posse SE o solicitante ainda é o holder válido (owner + token + não expirado)."""
+        def _op(conn):
+            agora = _agora()
+            row = conn.execute("SELECT * FROM orchestration_leases WHERE resource_id=?",
+                               (resource_id,)).fetchone()
+            if row is None:
+                return False
+            d = dict(row)
+            if not (d["state"] == "HELD" and d["owner_task_id"] == owner_task_id
+                    and int(d["fencing_token"]) == int(fencing_token)
+                    and d["expires_at"] is not None and d["expires_at"] > agora_ts):
+                return False
+            conn.execute("UPDATE orchestration_leases SET expires_at=?, atualizado_em=? "
+                         "WHERE resource_id=?", (expires_at, agora, resource_id))
+            return True
+        return bool(self._transacao(_op))
+
+    def lease_release(self, resource_id, owner_task_id, fencing_token) -> bool:
+        """Release AUDITADO: só o holder (owner+token) libera; token preservado (monotonicidade)."""
+        def _op(conn):
+            agora = _agora()
+            row = conn.execute("SELECT * FROM orchestration_leases WHERE resource_id=?",
+                               (resource_id,)).fetchone()
+            if row is None:
+                return False
+            d = dict(row)
+            if not (d["state"] == "HELD" and d["owner_task_id"] == owner_task_id
+                    and int(d["fencing_token"]) == int(fencing_token)):
+                return False
+            conn.execute("UPDATE orchestration_leases SET state='RELEASED', owner_task_id=NULL, "
+                         "atualizado_em=? WHERE resource_id=?", (agora, resource_id))
+            return True
+        return bool(self._transacao(_op))
+
+    def lease_write_valido(self, resource_id, fencing_token, agora_ts) -> bool:
+        """Write-fencing: a escrita só é aceita do holder ATUAL (HELD, não expirado, token
+        igual ao vigente). Um holder cujo lease expirou ou foi superado (token menor) é
+        REJEITADO — não consegue mais gravar."""
+        row = self.lease_get(resource_id)
+        if not row:
+            return False
+        return (row["state"] == "HELD" and row["expires_at"] is not None
+                and row["expires_at"] > agora_ts and int(row["fencing_token"]) == int(fencing_token))
+
+    def leases_expirar(self, agora_ts) -> list:
+        """Marca como EXPIRED os leases HELD cujo TTL venceu (recuperação de holder órfão).
+        Preserva o fencing_token (monotonicidade). Devolve os resource_ids expirados."""
+        def _op(conn):
+            agora = _agora()
+            rows = conn.execute(
+                "SELECT resource_id FROM orchestration_leases "
+                "WHERE state='HELD' AND (expires_at IS NULL OR expires_at <= ?)",
+                (agora_ts,)).fetchall()
+            ids = [r["resource_id"] for r in rows]
+            if ids:
+                conn.execute(
+                    "UPDATE orchestration_leases SET state='EXPIRED', owner_task_id=NULL, "
+                    "atualizado_em=? WHERE state='HELD' AND (expires_at IS NULL OR expires_at <= ?)",
+                    (agora, agora_ts))
+            return ids
+        return self._transacao(_op)
 
     def _transacao(self, op):
         try:

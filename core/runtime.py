@@ -219,6 +219,46 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
     return None
 
 
+# Sprint 9 — capabilities de FERRAMENTA (read-only) cuja execução viva passa pelo Orchestrator.
+# Minimal por design: o caso homologado é o Job Hunter (busca read-only na web).
+_CAPS_ORQUESTRADAS = {"job_hunter"}
+
+
+def _executar_turno(core: JarvisCore, texto: str, store=None):
+    """Fiação viva da Sprint 9 (menor possível): quando o turno é uma EXECUÇÃO de ferramenta
+    read-only (EXECUTE_TOOL → capability orquestrada), roteia-o por um `Supervisor` como
+    Task/DAG cujo EXECUTOR é o próprio `core.processar` — reusando o MESMO router, o MESMO
+    especialista, o MESMO Approval Gate e as MESMAS `executions`. Nenhum segundo router/
+    executor/persistência/memória. Demais turnos (conversa, aprovação sim/não) seguem diretos.
+    Fail-safe: qualquer falha de orquestração cai no caminho direto sem derrubar o turno."""
+    if store is None:
+        return core.processar(texto)
+    try:
+        intent = core.classificador.classificar(texto)
+    except Exception:   # noqa: BLE001 — classificação nunca derruba o turno
+        return core.processar(texto)
+    if not (getattr(intent, "categoria", None) == "especialista"
+            and getattr(intent, "modulo", None) in _CAPS_ORQUESTRADAS):
+        return core.processar(texto)                     # conversa/aprovação/outros → direto
+    from .orchestrator import Supervisor, Agent, AgentResult, nova_task
+    holder = {}
+
+    def _exec(task, ctx):
+        it = core.processar(task["input"]["texto"])      # o Core homologado É o executor
+        holder["inter"] = it
+        ok = it.resposta.status in ("sucesso", "parcial")
+        return AgentResult(ok=ok, error=None if ok else it.resposta.status,
+                           output={"status": it.resposta.status,
+                                   "tipo": (it.resposta.resultado or {}).get("tipo")})
+    try:
+        sup = Supervisor(store, {intent.modulo: Agent(intent.modulo, _exec,
+                                                      resource_id="web_search")})
+        sup.rodar_dag(sup.submeter_dag([nova_task(intent.modulo, input={"texto": texto})]))
+    except Exception:   # noqa: BLE001 — orquestração indisponível não pode derrubar o turno
+        pass
+    return holder.get("inter") or core.processar(texto)
+
+
 def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
@@ -268,7 +308,7 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                 inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
 
             if inter is None:
-                inter = core.processar(texto_para_core)
+                inter = _executar_turno(core, texto_para_core, store)
                 if usou_engine:
                     engine.registrar_apos_core(conv_id, inter, origem)
             if store is not None:

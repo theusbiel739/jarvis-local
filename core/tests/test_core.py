@@ -9131,8 +9131,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
-        self.assertEqual(self._store().health()["schema_versao"], 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(self._store().health()["schema_versao"], 8)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9358,8 +9358,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(st2.health()["schema_versao"], 8)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9368,7 +9368,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(st2.health()["schema_versao"], 8)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -9595,13 +9595,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(st2.health()["schema_versao"], 8)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(st2.health()["schema_versao"], 8)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10195,8 +10195,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(st.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(st.health()["schema_versao"], 8)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10221,15 +10221,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(st2.health()["schema_versao"], 8)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 7)
+            self.assertEqual(st2.health()["schema_versao"], 8)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -10834,8 +10834,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(store.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(store.health()["schema_versao"], 8)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11150,8 +11150,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(st.health()["schema_versao"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(st.health()["schema_versao"], 8)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11388,7 +11388,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11524,7 +11524,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12034,7 +12034,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12315,7 +12315,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -12719,7 +12719,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13046,7 +13046,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13396,7 +13396,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -13576,7 +13576,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -13717,7 +13717,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -13918,7 +13918,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14135,7 +14135,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14389,9 +14389,9 @@ class TestSprint86ConversationState(unittest.TestCase):
             self.assertNotIn(proibido, mods)
         self.assertFalse(hasattr(cs, "SCHEMA_VERSION"))
 
-    def test_schema_version_permanece_7(self):
+    def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -14451,6 +14451,19 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
         from core.reference_resolver import resolver_referencia
         # "pesquise os links de X" tem 'links', mas o verbo de busca vence → pass-through
         self.assertIsNone(resolver_referencia("pesquise os links de python", self._artifact(self._tres())))
+
+    def test_continuacao_textual_com_deitico_nao_e_sequestrada(self):
+        # Regressão: "aprofunde esse tópico" (continuação de ESTUDO, deitico "esse" + operação
+        # "aprofunde") NÃO pode ser sequestrada pelo resolver de vagas → pass-through.
+        from core.reference_resolver import resolver_referencia
+        from core.conversation_policy import decidir, EXECUTE_TOOL
+        for t in ("aprofunde esse tópico", "detalhe isso melhor", "explique esse ponto"):
+            self.assertEqual(decidir(t, None, None).acao, EXECUTE_TOOL, t)
+            self.assertIsNone(resolver_referencia(t, None), t)          # sem conjunto: não intercepta
+            self.assertIsNone(resolver_referencia(t, self._artifact(self._tres())), t)  # com conjunto: idem
+        # deitico puro (sem operação) segue fail-closed quando referenciando vagas
+        from core.conversation_policy import ASK_CLARIFICATION
+        self.assertEqual(decidir("dessas", self._artifact(self._tres()), None).acao, ASK_CLARIFICATION)
 
     # -- projeção ---------------------------------------------------------
     def test_projecao_de_links(self):
@@ -14872,9 +14885,9 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
         for proibido in ("ollama", "web_search", "persistence", "sqlite3"):
             self.assertNotIn(proibido, mods)           # sem LLM/busca/persistência acoplados
 
-    def test_schema_version_permanece_7(self):
+    def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15063,6 +15076,462 @@ class TestSprint86Fechamento(unittest.TestCase):
         for proibido in ("ollama", "web_search", "persistence", "sqlite3", "intent"):
             self.assertNotIn(proibido, mods)
 
-    def test_schema_version_permanece_7(self):
+    def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
+
+
+class _RelogioFake:
+    """Clock injetável e determinístico (segundos float)."""
+    def __init__(self, t=1000.0):
+        self.t = float(t)
+    def __call__(self):
+        return self.t
+    def avancar(self, dt):
+        self.t += float(dt)
+
+
+def _store_orq():
+    import tempfile as _tf
+    import os as _os
+    from core.persistence import PersistenceStore
+    return PersistenceStore(_os.path.join(_tf.mkdtemp(), "orq.db")).inicializar()
+
+
+class TestSprint9Orchestrator(unittest.TestCase):
+    """Sprint 9 — orquestração multiagente local. Herméticos, clock injetável, sem Ollama/web/HTTP."""
+
+    def _sup(self, store, agents, clk, **kw):
+        from core.orchestrator import Supervisor
+        return Supervisor(store, agents, clock=clk, ttl_lease=kw.pop("ttl", 10.0), **kw)
+
+    def _ag(self, cap, fn, resource_id=None):
+        from core.orchestrator import Agent
+        return Agent(cap, fn, resource_id=resource_id)
+
+    def _ok(self, out=None):
+        from core.orchestrator import AgentResult
+        return AgentResult(ok=True, output=out or {})
+
+    # 1) dois agentes disputam recurso single-writer → só um lease
+    def test_01_disputa_single_writer(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=10)
+        a = lm.acquire("web_search", "A")
+        b = lm.acquire("web_search", "B")
+        self.assertIsNotNone(a)
+        self.assertIsNone(b)                         # segundo é negado
+
+    # 2) lease expira → outro adquire
+    def test_02_lease_expira_outro_adquire(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=10)
+        lm.acquire("R", "A")
+        clk.avancar(11)
+        lm.recuperar_expirados()
+        b = lm.acquire("R", "B")
+        self.assertIsNotNone(b)
+
+    # 3) holder antigo escreve com token velho → rejeitado
+    def test_03_fencing_rejeita_token_velho(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=10)
+        a = lm.acquire("R", "A")
+        clk.avancar(11); lm.recuperar_expirados()
+        b = lm.acquire("R", "B")
+        self.assertGreater(b["fencing_token"], a["fencing_token"])
+        self.assertFalse(lm.pode_escrever("R", a["fencing_token"]))   # velho REJEITADO
+        self.assertTrue(lm.pode_escrever("R", b["fencing_token"]))    # novo aceito
+
+    # 4) renew mantém posse
+    def test_04_renew_mantem_posse(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=10)
+        a = lm.acquire("R", "A")
+        clk.avancar(8)
+        self.assertTrue(lm.renew(a))
+        clk.avancar(5)                               # 13s total, mas renovado em 8 → válido até 18
+        self.assertTrue(lm.pode_escrever("R", a["fencing_token"]))
+
+    # 5) release libera
+    def test_05_release_libera(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=10)
+        a = lm.acquire("R", "A")
+        self.assertTrue(lm.release(a))
+        self.assertIsNotNone(lm.acquire("R", "B"))   # livre após release
+        self.assertFalse(lm.pode_escrever("R", a["fencing_token"]))
+
+    # 6) owner morto/sem renew → recuperação
+    def test_06_owner_morto_recuperacao(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        lm = LeaseManager(st, clock=clk, ttl=5)
+        lm.acquire("R", "morto")
+        clk.avancar(6)
+        self.assertEqual(lm.recuperar_expirados(), ["R"])
+        self.assertEqual(st.lease_get("R")["state"], "EXPIRED")
+
+    # 7) retry INTERNAL executa novamente
+    def test_07_retry_internal(self):
+        from core.orchestrator import nova_task, AgentResult
+        st, clk = _store_orq(), _RelogioFake()
+        n = {"c": 0}
+        def flaky(t, c):
+            n["c"] += 1
+            return AgentResult(ok=(n["c"] >= 2), output={}, error="boom")
+        sup = self._sup(st, {"w": self._ag("w", flaky)}, clk)
+        t = nova_task("w", max_attempts=3)
+        sup.rodar_dag(sup.submeter_dag([t]))
+        self.assertEqual(n["c"], 2)
+        self.assertEqual(st.task_get(t["task_id"])["state"], "SUCCEEDED")
+
+    # 8) retry de efeito externo já committed → NÃO repete
+    def test_08_efeito_externo_nao_repete(self):
+        from core.orchestrator import nova_task, AgentResult, EXTERNAL_SIDE_EFFECT
+        st, clk = _store_orq(), _RelogioFake()
+        ef = {"c": 0}
+        def efeito(t, c):
+            ef["c"] += 1
+            return AgentResult(ok=True, output={"enviado": True}, external_effect=True)
+        sup = self._sup(st, {"send": self._ag("send", efeito)}, clk)
+        t = nova_task("send", effect_class=EXTERNAL_SIDE_EFFECT, idempotency_key="k1")
+        sup.rodar_dag(sup.submeter_dag([t]))
+        self.assertEqual(st.task_get(t["task_id"])["effect_committed"], 1)
+        sup.executar_task(t["task_id"])              # reprocesso
+        self.assertEqual(ef["c"], 1)                 # efeito NÃO repetiu
+
+    # 9) operação de risco reusa Approval Gate (single-use)
+    def test_09_risco_reusa_approval_gate(self):
+        from core.orchestrator import nova_task, AgentResult, REQUIRES_HUMAN_APPROVAL, BLOCKED_APPROVAL
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"apply": self._ag("apply",
+                        lambda t, c: AgentResult(ok=True, output={}, external_effect=True))}, clk)
+        t = nova_task("apply", effect_class=REQUIRES_HUMAN_APPROVAL, approval_id="ap1")
+        sup.rodar_dag(sup.submeter_dag([t]))
+        self.assertEqual(st.task_get(t["task_id"])["state"], BLOCKED_APPROVAL)
+        self.assertIsNotNone(st.aprovacao_get("ap1"))            # usou o approvals existente
+        self.assertTrue(st.resolver_aprovacao("ap1", "sim"))
+        sup.executar_task(t["task_id"])
+        self.assertEqual(st.task_get(t["task_id"])["state"], "SUCCEEDED")
+        self.assertFalse(st.resolver_aprovacao("ap1", "sim"))    # single-use
+
+    # 10) cancel durante execução (efeito não ocorre)
+    def test_10_cancel(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w"); sup.submeter_dag([t])
+        sup.cancelar(t["task_id"])
+        self.assertEqual(st.task_get(t["task_id"])["state"], "CANCELLED")
+        sup.executar_task(t["task_id"])              # não executa cancelada
+        self.assertEqual(st.task_get(t["task_id"])["state"], "CANCELLED")
+
+    # 11) pause/resume
+    def test_11_pause_resume(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w"); sup.submeter_dag([t])
+        sup.pausar(t["task_id"]); self.assertEqual(st.task_get(t["task_id"])["state"], "PAUSED")
+        sup.retomar(t["task_id"]); self.assertEqual(st.task_get(t["task_id"])["state"], "READY")
+
+    # 12) takeover humano (preserva histórico/autoria)
+    def test_12_takeover(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w"); sup.submeter_dag([t])
+        sup.takeover(t["task_id"], actor="humano")
+        evs = [e["evento"] for e in st.listar_eventos(limite=100)]
+        self.assertIn("orch.takeover", evs)          # autoria registrada, histórico preservado
+        self.assertGreaterEqual(evs.count("orch.task_state"), 1)
+
+    # 13) DAG respeita dependências (merge só após buscas)
+    def test_13_dag_dependencias(self):
+        from core.orchestrator import planejar_busca_multi_site, AgentResult
+        st, clk = _store_orq(), _RelogioFake()
+        ordem = []
+        def busca(t, c): ordem.append(("busca", t["input"]["site"])); return AgentResult(ok=True, output={"v": 1})
+        def merge(t, c): ordem.append(("merge", None)); return AgentResult(ok=True, output={"m": 1})
+        sup = self._sup(st, {"job_hunter": self._ag("job_hunter", busca, resource_id="web_search"),
+                             "merge": self._ag("merge", merge)}, clk)
+        tasks = planejar_busca_multi_site(["a", "b"], "dev")
+        board = sup.rodar_dag(sup.submeter_dag(tasks))
+        self.assertEqual(board["resumo"].get("SUCCEEDED"), 3)
+        self.assertEqual(ordem[-1][0], "merge")      # merge por último (após deps)
+
+    # 14) ciclo no DAG rejeitado
+    def test_14_ciclo_rejeitado(self):
+        from core.orchestrator import nova_task, OrchestratorError
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        a = nova_task("w"); b = nova_task("w", deps=[a["task_id"]])
+        a["deps"] = [b["task_id"]]
+        with self.assertRaises(OrchestratorError):
+            sup.submeter_dag([a, b])
+
+    # 15) dependency failure → fail-fast
+    def test_15_fail_fast(self):
+        from core.orchestrator import nova_task, AgentResult
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"f": self._ag("f", lambda t, c: AgentResult(ok=False, error="x")),
+                             "g": self._ag("g", lambda t, c: self._ok())}, clk)
+        a = nova_task("f", max_attempts=1); b = nova_task("g", deps=[a["task_id"]])
+        board = sup.rodar_dag(sup.submeter_dag([a, b]))
+        estados = {x["capability"]: x["state"] for x in board["tasks"]}
+        self.assertEqual(estados["f"], "FAILED")
+        self.assertEqual(estados["g"], "CANCELLED")   # dependente cancelado (fail-fast)
+
+    # 16) planner/loop excede limite → contido
+    def test_16_loop_guard(self):
+        from core.orchestrator import nova_task, AgentResult
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: AgentResult(ok=False, error="x"))},
+                        clk, max_iteracoes=3)
+        t = nova_task("w", max_attempts=999)          # tentaria para sempre
+        board = sup.rodar_dag(sup.submeter_dag([t]))
+        self.assertEqual(st.task_get(t["task_id"])["state"], "FAILED")
+        self.assertIn("orch.loop_guard", [e["evento"] for e in st.listar_eventos(limite=100)])
+
+    # 16b) max_tasks excedido
+    def test_16b_max_tasks(self):
+        from core.orchestrator import nova_task, OrchestratorError
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk, max_tasks=2)
+        with self.assertRaises(OrchestratorError):
+            sup.submeter_dag([nova_task("w"), nova_task("w"), nova_task("w")])
+
+    # 17) timeout/deadline → Task encerrada
+    def test_17_timeout(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake(2000.0)
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w", deadline_ts=1000.0)        # já vencido
+        sup.rodar_dag(sup.submeter_dag([t]))
+        row = st.task_get(t["task_id"])
+        self.assertEqual(row["state"], "FAILED")
+        self.assertEqual(row["erro"], "timeout")
+
+    # 18) restart reconstrói Tasks/Leases
+    def test_18_restart_reconstroi(self):
+        from core.orchestrator import nova_task, _para_row
+        st, clk = _store_orq(), _RelogioFake()
+        t = nova_task("w")
+        st.task_upsert(_para_row(dict(t, state="RUNNING")))   # interrompida
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        rec = sup.recuperar()
+        self.assertIn(t["task_id"], rec["tasks_recuperadas"])
+        self.assertEqual(st.task_get(t["task_id"])["state"], "READY")
+
+    # 19) lease expirado no restart é recuperável
+    def test_19_lease_expirado_no_restart(self):
+        from core.orchestrator import LeaseManager
+        st, clk = _store_orq(), _RelogioFake()
+        LeaseManager(st, clock=clk, ttl=5).acquire("R", "A")
+        clk.avancar(10)
+        sup = self._sup(st, {}, clk)
+        rec = sup.recuperar()
+        self.assertIn("R", rec["leases_expirados"])
+        self.assertIsNotNone(sup.leases.acquire("R", "B"))    # recuperável
+
+    # 20) Task Board reflete estado autoritativo
+    def test_20_task_board_projecao(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w"); dag = sup.submeter_dag([t])
+        sup.rodar_dag(dag)
+        board = sup.board(dag)
+        self.assertEqual(board["tasks"][0]["state"], st.task_get(t["task_id"])["state"])
+        self.assertEqual(board["resumo"].get("SUCCEEDED"), 1)
+
+    # 21) event stream registra transições importantes
+    def test_21_event_stream(self):
+        from core.orchestrator import nova_task
+        st, clk = _store_orq(), _RelogioFake()
+        sup = self._sup(st, {"w": self._ag("w", lambda t, c: self._ok())}, clk)
+        t = nova_task("w"); sup.rodar_dag(sup.submeter_dag([t]))
+        kinds = {e["evento"] for e in st.listar_eventos(limite=200)}
+        self.assertIn("orch.task_created", kinds)
+        self.assertIn("orch.task_state", kinds)
+
+    # 22) migration v7→v8 preserva banco existente
+    def test_22_migration_v7_para_v8(self):
+        import sqlite3
+        import tempfile as _tf
+        import os as _os
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        db = _os.path.join(_tf.mkdtemp(), "mig.db")
+        st = PersistenceStore(db).inicializar()
+        st.criar_conversa("conv-1", titulo="t", origem="dashboard")
+        st.perfil_definir(idioma="pt")
+        # rebaixa para "v7": remove tabelas de orquestração e versao=7
+        conn = sqlite3.connect(db)
+        conn.execute("DROP TABLE orchestration_tasks")
+        conn.execute("DROP TABLE orchestration_leases")
+        conn.execute("UPDATE schema_info SET versao=7")
+        conn.commit(); conn.close()
+        st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
+        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(st2.health()["schema_versao"], 8)
+        self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
+        self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
+        # tabelas recriadas e utilizáveis
+        st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
+        self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
+        st2.inicializar()                                         # idempotente
+        self.assertEqual(st2.health()["schema_versao"], 8)
+
+    # 23) banco novo nasce em v8
+    def test_23_banco_novo_em_v8(self):
+        from core.persistence import SCHEMA_VERSION
+        st = _store_orq()
+        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(st.health()["schema_versao"], 8)
+        self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
+
+    # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
+    def test_24_sprint86_intacta(self):
+        from core.conversation_state import artifact_de_resposta
+        from core.contract import Resposta
+        r = Resposta(id="req-1", status="sucesso", confianca="media", fontes=[], lacunas=[],
+                     proxima_acao_sugerida={}, resultado={"tipo": "vagas",
+                     "vagas": [{"cargo": "Dev", "link": "https://a/1", "tecnologias": ["python"]}]})
+        self.assertIsNotNone(artifact_de_resposta(r))            # Artifact 8.6.1 intacto
+
+    # 25) REUSE/TRANSFORM NÃO passam pelo Orchestrator; só EXECUTE_TOOL é elegível
+    def test_25_reuse_transform_nao_orquestram(self):
+        from core.conversation_policy import decidir, REUSE, TRANSFORM, EXECUTE_TOOL
+        from core.conversation_state import artifact_de_resposta
+        from core.contract import Resposta
+        from core.orchestrator import elegivel_para_orquestrar
+        art = artifact_de_resposta(Resposta(
+            id="r", status="sucesso", confianca="media", fontes=[], lacunas=[],
+            proxima_acao_sugerida={}, resultado={"tipo": "vagas",
+            "vagas": [{"cargo": "A", "link": "https://a/1", "tecnologias": ["python"]},
+                      {"cargo": "B", "link": "https://b/2", "tecnologias": ["sql"]}]}))
+        d_reuse = decidir("quais os links?", art, None)
+        d_transform = decidir("traga 1 de cada site", art, None)
+        d_exec = decidir("pesquise vagas de dev", art, None)
+        self.assertEqual(d_reuse.acao, REUSE)
+        self.assertEqual(d_transform.acao, TRANSFORM)
+        self.assertEqual(d_exec.acao, EXECUTE_TOOL)
+        self.assertFalse(elegivel_para_orquestrar(d_reuse))      # REUSE não orquestra
+        self.assertFalse(elegivel_para_orquestrar(d_transform))  # TRANSFORM não orquestra
+        self.assertTrue(elegivel_para_orquestrar(d_exec))        # só EXECUTE_TOOL
+
+
+class TestSprint9IntegracaoViva(unittest.TestCase):
+    """Sprint 9 — fiação viva: EXECUTE_TOOL passa pelo Orchestrator/Supervisor e volta ao
+    fluxo normal; REUSE/TRANSFORM/ASK/conversa não criam Task. Hermético (sem Ollama/web/HTTP)."""
+
+    class _FakeOllamaOK:
+        def __getattr__(self, nome):
+            return lambda *a, **k: "ok"
+
+    def _fix(self, searcher=None):
+        import tempfile as _tf
+        import os as _os
+        from core.persistence import PersistenceStore
+        from core.jarvis_core import JarvisCore
+        from core.specialists import JobHunterSpecialist, StudySpecialist
+        from core.memory import MemoryStub
+        from core.web_search import Fonte
+        store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "viva.db")).inicializar()
+        searcher = searcher or _FakeSearcher(fontes=[
+            Fonte("Py A1", "https://aaa.com/1", "aaa.com", "python"),
+            Fonte("Py A2", "https://aaa.com/2", "aaa.com", "python"),
+            Fonte("SQL B1", "https://bbb.com/1", "bbb.com", "sql")])
+        core = JarvisCore(especialistas={
+            "job_hunter": JobHunterSpecialist(searcher=searcher, research=None, assistente=None),
+            "study": StudySpecialist(self._FakeOllamaOK())}, memoria=MemoryStub())
+        return core, store, searcher
+
+    def _run(self, core, store, texto, cid="c1"):
+        import json as _j
+        from core.runtime import processar_requisicao
+        env, code = processar_requisicao(
+            core, _j.dumps({"texto": texto, "origem": "dashboard", "conversation_id": cid}).encode(),
+            store=store)
+        return env, code
+
+    def _ntasks(self, store):
+        return len(store.tasks_list())
+
+    def test_execute_tool_passa_pelo_orchestrator(self):
+        core, store, s = self._fix()
+        self.assertEqual(self._ntasks(store), 0)
+        env, code = self._run(core, store, "pesquise vagas de dev junior")
+        self.assertEqual(code, 200)
+        self.assertEqual(env["resposta"]["resultado"]["tipo"], "vagas")
+        self.assertEqual(self._ntasks(store), 1)                 # criou 1 Task
+        board = store.tasks_list()
+        self.assertEqual(board[0]["capability"], "job_hunter")
+        self.assertEqual(board[0]["state"], "SUCCEEDED")
+        kinds = {e["evento"] for e in store.listar_eventos(limite=100)}
+        self.assertIn("orch.task_created", kinds)                # eventos orch.*
+        self.assertIn("orch.task_state", kinds)
+        self.assertIn("orch.lease_acquired", kinds)
+        self.assertEqual(len(s.consultas), 1)                    # uma busca real
+
+    def test_reuse_nao_cria_task(self):
+        core, store, s = self._fix()
+        self._run(core, store, "ache vagas de dev junior")
+        n = self._ntasks(store)
+        env, _ = self._run(core, store, "quais os links?")
+        self.assertEqual(env["resposta"]["resultado"]["tipo"], "reuso_links")
+        self.assertEqual(self._ntasks(store), n)                 # nenhuma Task nova
+        self.assertEqual(len(s.consultas), 1)                    # nenhuma busca nova
+
+    def test_transform_nao_cria_task(self):
+        core, store, s = self._fix()
+        self._run(core, store, "ache vagas de dev junior")
+        n = self._ntasks(store)
+        env, _ = self._run(core, store, "traga 1 de cada site")
+        self.assertEqual(env["resposta"]["resultado"]["tipo"], "reuso_por_site")
+        self.assertEqual(self._ntasks(store), n)
+        self.assertEqual(len(s.consultas), 1)
+
+    def test_ask_e_conversa_nao_criam_task(self):
+        core, store, s = self._fix()
+        self._run(core, store, "ache vagas de dev junior")
+        n = self._ntasks(store)
+        self._run(core, store, "essas vagas")                    # ASK_CLARIFICATION
+        self._run(core, store, "obrigado")                       # conversa geral
+        self.assertEqual(self._ntasks(store), n)                 # nenhuma Task nova
+
+    def test_falha_executor_atualiza_task_sem_derrubar_runtime(self):
+        from core.web_search import WebSearchError
+        core, store, s = self._fix(searcher=_FakeSearcher(erro=WebSearchError("web fora")))
+        env, code = self._run(core, store, "pesquise vagas de dev junior")
+        self.assertEqual(code, 200)                              # runtime NÃO caiu
+        self.assertEqual(env["resposta"]["status"], "erro")
+        board = store.tasks_list()
+        self.assertEqual(board[0]["state"], "FAILED")            # Task marcada FAILED
+        kinds = {e["evento"] for e in store.listar_eventos(limite=100)}
+        self.assertIn("orch.task_state", kinds)                  # transições registradas
+
+    def test_execucao_persistida_alimenta_artifact_86(self):
+        from core.reference_resolver import artifact_ativo_de_conversa
+        core, store, s = self._fix()
+        self._run(core, store, "pesquise vagas de dev junior")
+        conv = store.buscar_conversa("c1")
+        art = artifact_ativo_de_conversa(conv, store.buscar_execucao)
+        self.assertIsNotNone(art)                                # mesmo Artifact 8.6, sem duplicar
+        self.assertEqual(len(art), 3)
+
+    def test_e2e_vivo_metrica_de_busca(self):
+        # T1 busca (1 Task) → T2 transform (0) → T3 links (0) → 1 busca total.
+        core, store, s = self._fix()
+        self._run(core, store, "pesquise vagas de dev junior")
+        self._run(core, store, "traga 1 de cada site")
+        self._run(core, store, "quais os links?")
+        self.assertEqual(len(s.consultas), 1)                    # só a busca do T1
+        self.assertEqual(self._ntasks(store), 1)                 # só a Task do T1
+        self.assertEqual(store.tasks_list()[0]["state"], "SUCCEEDED")
