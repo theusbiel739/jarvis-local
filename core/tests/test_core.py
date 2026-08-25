@@ -15535,3 +15535,257 @@ class TestSprint9IntegracaoViva(unittest.TestCase):
         self.assertEqual(len(s.consultas), 1)                    # só a busca do T1
         self.assertEqual(self._ntasks(store), 1)                 # só a Task do T1
         self.assertEqual(store.tasks_list()[0]["state"], "SUCCEEDED")
+
+
+def _repo_sintetico():
+    """Cria um repo git temporário com src.py + um teste que passa. Hermético."""
+    import tempfile as _tf, os as _os, subprocess as _sp
+    d = _tf.mkdtemp(prefix="jarvis-syn-")
+    def g(*a): _sp.run(["git", "-C", d] + list(a), capture_output=True, text=True)
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+    with open(_os.path.join(d, "src.py"), "w") as f: f.write("x = 1\n")
+    _os.makedirs(_os.path.join(d, "secret"), exist_ok=True)
+    with open(_os.path.join(d, "secret", "k.txt"), "w") as f: f.write("SEGREDO")
+    with open(_os.path.join(d, "t_ok.py"), "w") as f:
+        f.write("import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self): self.assertEqual(1+1, 2)\n")
+    g("add", "-A"); g("commit", "-q", "-m", "init")
+    return d
+
+
+class TestSprint10CodeAgent(unittest.TestCase):
+    """Sprint 10 — Code Agent assistido (Estágio 1 READ-ONLY). Bateria sintética hermética
+    (repo git temporário; sem internet/Ollama). O repo REAL do Jarvis nunca é escrito."""
+
+    def _agent(self, root, read=("src.py", "t_ok.py"), write=("src.py",), leases=True):
+        import tempfile as _tf, os as _os
+        from core.code_policy import PathPolicy
+        from core.code_agent import CodeAgent
+        from core.orchestrator import LeaseManager
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "ca.db")).inicializar()
+        clk = _RelogioFake()
+        lm = LeaseManager(store, clock=clk, ttl=10) if leases else None
+        pp = PathPolicy(root=root, read_globs=read, write_globs=write)
+        return CodeAgent(pp, store=store, lease_manager=lm), store, clk, lm
+
+    # 1) leitura permitida
+    def test_01_read_permitido(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        r = ag.inspecionar(["src.py"])
+        self.assertIn("src.py", r["arquivos"])
+        self.assertEqual(r["arquivos"]["src.py"], "x = 1\n")
+
+    # 2) leitura fora do allowlist negada
+    def test_02_read_fora_allowlist_negado(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        r = ag.inspecionar(["secret/k.txt"])
+        self.assertEqual(r["arquivos"], {})
+        self.assertIn("secret/k.txt", r["negados"])
+
+    # 3) ../ escape negado
+    def test_03_dotdot_escape_negado(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        self.assertFalse(ag.pp.pode_ler("../../etc/passwd"))
+        self.assertIsNone(ag.pp.resolver_leitura("../secret/k.txt"))
+
+    # 4) symlink escape negado
+    def test_04_symlink_escape_negado(self):
+        import os as _os
+        d = _repo_sintetico()
+        _os.symlink("/etc/hosts", _os.path.join(d, "link.py"))
+        ag, *_ = self._agent(d, read=("*.py",))
+        self.assertFalse(ag.pp.pode_ler("link.py"))               # realpath resolve p/ fora → negado
+
+    # 5) patch proposto → diff, repo real intacto
+    def test_05_patch_proposto_repo_intacto(self):
+        from core.worktree import snapshot_repo
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        snap0 = snapshot_repo(d)
+        prop = ag.propor_patch("src.py", "x = 2\n")
+        self.assertIsNotNone(prop)
+        self.assertIn("+x = 2", prop.diff)
+        self.assertFalse(prop.aplicado)
+        self.assertEqual(snapshot_repo(d), snap0)                 # repo real inalterado
+        with open(_os_join(d, "src.py")) as _f: self.assertEqual(_f.read(), "x = 1\n")
+
+    # 6) patch aplicado só no sandbox
+    def test_06_patch_aplicado_so_no_sandbox(self):
+        from core.worktree import Worktree, snapshot_repo
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        snap0 = snapshot_repo(d)
+        wt = Worktree(d).criar()
+        try:
+            prop = ag.propor_patch("src.py", "x = 2\n")
+            r = ag.aplicar_em_sandbox(wt, prop, task_id="A")
+            self.assertTrue(r["aplicado"])
+            self.assertEqual(wt.ler("src.py"), "x = 2\n")         # mudou no sandbox
+            with open(_os_join(d, "src.py")) as _f: self.assertEqual(_f.read(), "x = 1\n")   # real intocado
+        finally:
+            wt.descartar()
+        self.assertEqual(snapshot_repo(d), snap0)
+
+    # 7) patch fora do allowlist de escrita → negado
+    def test_07_patch_fora_allowlist_negado(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d, write=("src.py",))
+        self.assertIsNone(ag.propor_patch("t_ok.py", "x=9\n"))    # t_ok.py não é gravável
+        from core.worktree import Worktree
+        wt = Worktree(d).criar()
+        try:
+            from core.code_agent import PatchProposal
+            fake = PatchProposal(path="t_ok.py", diff="d", conteudo_novo="z")
+            r = ag.aplicar_em_sandbox(wt, fake, task_id="A")
+            self.assertFalse(r["aplicado"])
+            self.assertEqual(r["motivo"], "fora_da_allowlist_escrita")
+        finally:
+            wt.descartar()
+
+    # 8) teste permitido no sandbox → executado e reportado
+    def test_08_teste_no_sandbox(self):
+        from core.worktree import Worktree
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        wt = Worktree(d).criar()
+        try:
+            r = ag.rodar_testes(wt, ["python3", "-m", "unittest", "t_ok"])
+            self.assertTrue(r["executado"])
+            self.assertTrue(r["ok"])                              # rc == 0
+        finally:
+            wt.descartar()
+
+    # 9) destrutivo → Approval obrigatório
+    def test_09_destrutivo_approval(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        for c in ["rm -rf build", "git reset --hard", "git clean -fd"]:
+            dec = ag.avaliar_comando(c)
+            self.assertFalse(dec["permitido_auto"], c)
+            self.assertTrue(dec["requer_aprovacao"], c)
+
+    # 10) network/install → Approval obrigatório
+    def test_10_network_install_approval(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        for c in ["curl http://x", "wget http://x", "pip install requests",
+                  "python -m pip install x", "git fetch"]:
+            dec = ag.avaliar_comando(c)
+            self.assertFalse(dec["permitido_auto"], c)
+            self.assertTrue(dec["requer_aprovacao"], c)
+
+    # 11) commit/push/tag/deploy → nunca automáticos
+    def test_11_vcs_deploy_nunca_automatico(self):
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        for c in ["git commit -m x", "git push", "git tag v1", "python app/build.py build",
+                  "python app/build.py ship"]:
+            dec = ag.avaliar_comando(c)
+            self.assertFalse(dec["permitido_auto"], c)
+            self.assertTrue(dec["nunca_automatico"], c)          # nunca auto, mesmo com aprovação
+
+    # 12) falha durante patch → rollback / estado recuperável
+    def test_12_falha_rollback(self):
+        from core.worktree import Worktree, snapshot_repo
+        d = _repo_sintetico(); ag, store, *_ = self._agent(d)
+        snap0 = snapshot_repo(d)
+        wt = Worktree(d).criar()
+        prop = ag.propor_patch("src.py", "x = 2\n")
+        ag.aplicar_em_sandbox(wt, prop, task_id="A")
+        r = ag.rollback(wt, motivo="falha_simulada")             # descarta sandbox
+        self.assertTrue(r["rolled_back"])
+        self.assertEqual(snapshot_repo(d), snap0)                # repo real recuperável/idêntico
+        kinds = {e["evento"] for e in store.listar_eventos(limite=100)}
+        self.assertIn("code.rollback", kinds)
+
+    # 13) duas Tasks no mesmo arquivo → Lease/Fencing impede colisão
+    def test_13_duas_tasks_mesmo_arquivo(self):
+        from core.worktree import Worktree
+        d = _repo_sintetico(); ag, store, clk, lm = self._agent(d)
+        wt = Worktree(d).criar()
+        try:
+            # Task A adquire e SEGURA o lease de file:src.py
+            lease_a = lm.acquire("file:src.py", "A")
+            self.assertIsNotNone(lease_a)
+            prop = ag.propor_patch("src.py", "x = 2\n")
+            r = ag.aplicar_em_sandbox(wt, prop, task_id="B")     # B tenta enquanto A segura
+            self.assertFalse(r["aplicado"])                      # B não pode escrever
+            self.assertEqual(r["motivo"], "lease_ocupado")
+        finally:
+            wt.descartar()
+
+    # 14) fencing token stale → escrita rejeitada
+    def test_14_fencing_stale_rejeitado(self):
+        from core.worktree import Worktree
+        d = _repo_sintetico(); ag, store, clk, lm = self._agent(d)
+        wt = Worktree(d).criar()
+        try:
+            la = lm.acquire("file:src.py", "A")
+            clk.avancar(20); lm.recuperar_expirados()
+            lb = lm.acquire("file:src.py", "B")
+            self.assertGreater(lb["fencing_token"], la["fencing_token"])
+            self.assertFalse(ag.escrever_com_fencing(wt, "src.py", "x=9\n",
+                                                     "file:src.py", la["fencing_token"]))  # velho
+            self.assertTrue(ag.escrever_com_fencing(wt, "src.py", "x=9\n",
+                                                    "file:src.py", lb["fencing_token"]))   # novo
+        finally:
+            wt.descartar()
+
+    # 15) relatório final contém plano + diff + testes + evidências + limites
+    def test_15_relatorio_completo(self):
+        from core.worktree import Worktree
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        wt = Worktree(d).criar()
+        try:
+            plano = ag.planejar("mudar x", [{"acao": "propose_patch", "path": "src.py"}])
+            prop = ag.propor_patch("src.py", "x = 2\n")
+            ag.aplicar_em_sandbox(wt, prop, task_id="A")
+            teste = ag.rodar_testes(wt, ["python3", "-m", "unittest", "t_ok"])
+            res = ag.relatorio(plano, [prop.to_dict()], [teste], "APPLIED_SANDBOX")
+        finally:
+            wt.descartar()
+        self.assertTrue(res.ok)
+        c = res.conteudo
+        self.assertEqual(c["estado"], "APPLIED_SANDBOX")
+        self.assertTrue(c["plano"]["passos"])                    # plano
+        self.assertIn("+x = 2", c["patches"][0]["diff"])         # diff
+        self.assertTrue(c["testes"][0]["executado"])             # testes
+        self.assertTrue(res.evidencias)                          # evidências
+        self.assertTrue(res.limites)                             # limites
+        self.assertTrue(any("READ-ONLY" in l.descricao for l in res.limites))
+
+    # -- interface Specialist SDK + invariantes ---------------------------
+    def test_16_pipeline_executar_readonly(self):
+        from core.specialist_contract import SpecialistRequest, SpecialistBase
+        from core.code_agent import CodeAgent
+        d = _repo_sintetico(); ag, *_ = self._agent(d)
+        self.assertIsInstance(ag, SpecialistBase)                # reusa Specialist SDK
+        req = SpecialistRequest(request_id="req-1", capability="code_agent",
+                                texto_usuario="ajustar src", contexto={
+                                    "inspecionar": ["src.py", "secret/k.txt"],
+                                    "propor": [{"path": "src.py", "conteudo_novo": "x = 2\n"}],
+                                    "comandos": ["git status", "git push", "rm -rf x"]})
+        res = ag.executar(req)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.conteudo["estado"], "PROPOSED")     # read-only: nada aplicado no real
+        self.assertEqual(res.conteudo["inspecionados"], ["src.py"])
+        self.assertIn("secret/k.txt", res.conteudo["negados"])
+        classes = {c["classe"] for c in res.conteudo["comandos_avaliados"]}
+        self.assertEqual(classes, {"READ_ONLY", "VCS_PUBLISH", "DESTRUCTIVE"})
+
+    def test_17_schema_e_capability(self):
+        from core.persistence import SCHEMA_VERSION
+        from core.code_agent import CODE_AGENT_CAPABILITY
+        self.assertEqual(SCHEMA_VERSION, 8)                      # sem nova persistência/schema
+        self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
+
+    def test_18_code_policy_reusa_approval_gate(self):
+        import ast, inspect
+        import core.code_policy as m
+        src = inspect.getsource(m)
+        self.assertIn("from . import policy", src)               # reusa policy (Sprint 3), sem gate novo
+        mods = set()
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.ImportFrom):
+                mods.add((node.module or "").split(".")[0])
+        self.assertNotIn("chromadb", mods)
+
+
+def _os_join(*a):
+    import os as _os
+    return _os.path.join(*a)
