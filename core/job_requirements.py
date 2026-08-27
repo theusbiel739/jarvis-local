@@ -186,6 +186,14 @@ def extrair_requisitos(vaga_texto: str) -> JobRequirements:
             continue
         baldes[atual].append(s)
 
+    # Vaga em PROSA, sem nenhum cabeçalho de seção reconhecido: o corpo não é
+    # introdução institucional — é a descrição da vaga. Passa para responsabilidades
+    # (contexto) em vez de "ignorar", para não perder o sinal (redes, tickets, SLA,
+    # local/escala…). Vagas COM cabeçalho seguem inalteradas (Sprint 11, item 2 QA).
+    if not viu_cabecalho and baldes["ignorar"]:
+        baldes["responsabilidades"].extend(baldes["ignorar"])
+        baldes["ignorar"] = []
+
     def _requisitos(chave):
         vistos, out = set(), []
         for item in baldes[chave]:

@@ -46,7 +46,7 @@ MAX_BODY_BYTES = 256 * 1024          # limite do /process (só texto)
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # limite do /upload (arquivo em disco)
 _TIMEOUT_HEALTH = 5
 _TIMEOUT_PROCESS = 120
-_SLOTS = ("curriculo", "vaga")
+_SLOTS = ("curriculo", "vaga", "fonte")   # 'fonte': ingestão genérica pela UI (Sprint 11)
 _EXT_OK = (".pdf", ".docx", ".txt", ".md")
 
 
@@ -306,7 +306,7 @@ async function decidirAprovacao(sid, decisao, opts) {
     return;
   }
   aprovState[chave] = decisao === "sim" ? "aprovada" : "recusada";
-  if (opts.viaCard && env) addMsg(textoDaResposta(env), "jarvis");
+  if (opts.viaCard && env) mostrarResposta(env);
   finalizarAprovacao(sid, aprovState[chave]);
   atualizarSidebar();                            // recarrega fila/histórico sem recriar botões ativos
   checarStatus();
@@ -341,6 +341,32 @@ function textoDaResposta(env) {
 }
 function res_erro(r) {
   return (r.mensagem) || (r.erro ? ("Erro: " + r.erro) : "Ocorreu um erro.");
+}
+
+// Sprint 11 — apresentação de erro: mensagem humana + orientação + ID correlacionável,
+// com detalhes técnicos em disclosure (não despeja stacktrace/erro cru como texto principal).
+function ehErroTecnico(t){ return /urlopen|errno|connection refused|traceback|<[^>]*error/i.test(String(t||"")); }
+function copiarId(t){ try{ navigator.clipboard.writeText(t); }catch(e){} }
+function bolhaErro(env, tecnico){
+  const id = (env && (env.request_id || (env.resposta && env.resposta.id))) || "";
+  const div = document.createElement("div");
+  div.className = "msg jarvis"; div.setAttribute("role", "alert");
+  const humano = /urlopen|connection refused|errno 61/i.test(tecnico)
+    ? "Não consegui gerar a resposta agora: a IA local (Ollama) parece indisponível. Se a busca encontrou fontes, elas continuam válidas."
+    : "Não foi possível concluir esta ação.";
+  let html = esc(humano) +
+    "<div style='color:#9aa0a6;font-size:12px'>O que fazer: verifique se o serviço (ex.: Ollama) está ativo e tente novamente.</div>";
+  if (id) html += "<div style='font-size:12px'>ID: <code>" + esc(id) + "</code> " +
+    "<button onclick=\\"copiarId('" + esc(id) + "')\\">Copiar ID</button></div>";
+  html += "<details><summary>Detalhes técnicos</summary><code>" + esc(tecnico) + "</code></details>";
+  div.innerHTML = html; conversa.appendChild(div); rolar(); return div;
+}
+function mostrarResposta(env){
+  const txt = textoDaResposta(env);
+  // dispara para QUALQUER status (inclui 'parcial', ex.: busca ok mas Ollama OFF) quando o
+  // texto exibido carrega um erro técnico cru (urlopen/Errno/traceback...).
+  if (ehErroTecnico(txt)) { bolhaErro(env, txt); return; }
+  addMsg(txt, "jarvis");
 }
 
 function cardAprovacao(sid) {
@@ -385,7 +411,7 @@ async function enviar(texto) {
   addMsg(texto, "user");
   try {
     const env = await processarTexto(texto);
-    addMsg(textoDaResposta(env), "jarvis");
+    mostrarResposta(env);
     if (env.status === "pendente_aprovacao")
       cardAprovacao(env.solicitacao && env.solicitacao.id);
   } catch (e) {
@@ -663,7 +689,7 @@ async function abrirExecucao(exec) {
     trocarView("conversa");
     conversa.innerHTML = "";
     addMsg(rec.texto || "(sem texto)", "user");
-    addMsg(textoDaResposta({ status: rec.status, resposta: rec.resposta || {} }), "jarvis");
+    mostrarResposta({ status: rec.status, request_id: rec.request_id, resposta: rec.resposta || {} });
     // Só mostra card ativo se a aprovação AINDA estiver pendente; senão, estado
     // final. Consulta o estado LOCAL (aprovState) além do persistido, para não
     // recriar botões ativos de uma aprovação já resolvida nesta sessão (Bug 2).
@@ -884,15 +910,64 @@ function chips(itens, cls) {
   return '<div class="chips">' + itens.map(x => '<span class="chip ' + cls + '">' + esc(x) + "</span>").join("") + "</div>";
 }
 
+// Sprint 11 (Fluxo B): matching por CATEGORIAS. Mostra a compatibilidade geral
+// (obrigatórios aplicáveis), a quebra por categoria e o status de cada requisito.
+var _STATUS_ROTULO = {comprovado:"comprovado", parcial:"parcial",
+                      nao_comprovado:"não comprovado", nao_aplicavel:"não aplicável"};
+var _STATUS_COR = {comprovado:"#2e7d32", parcial:"#b8860b",
+                   nao_comprovado:"#b00020", nao_aplicavel:"#6b7280"};
+function _statusChip(st) {
+  return '<span style="font-size:11px;padding:1px 7px;border-radius:9px;color:#fff;background:'
+    + (_STATUS_COR[st] || "#6b7280") + '">' + esc(_STATUS_ROTULO[st] || st) + '</span>';
+}
+function blocoCategorias(pkg) {
+  const mc = pkg.match_categorias;
+  if (!mc || !mc.por_categoria || !mc.por_categoria.length) return "";
+  const pct = (mc.compatibilidade_geral_pct != null) ? mc.compatibilidade_geral_pct : "?";
+  const semObrig = !mc.obrigatorios_aplicaveis;
+  let html =
+    (semObrig
+      ? '<div class="compat" style="font-size:18px">Análise por categorias ' +
+        '<small>(a vaga não traz requisitos obrigatórios estruturados — avaliação por contexto)</small></div>'
+      : '<div class="compat">' + esc(pct) + '% ' +
+        '<small>compatibilidade geral (requisitos obrigatórios aplicáveis: ' +
+        esc(mc.obrigatorios_aplicaveis) + ')</small></div>') +
+    "<div class='arq' style='color:#9aa0a6'>Cada requisito é classificado em uma de 6 categorias e " +
+    "recebe um status factual (comprovado / parcial / não comprovado / não aplicável). " +
+    "Logística/condições (local, escala) não penalizam — ficam “não aplicável”. Pesos: " +
+    "comprovado=1, parcial=0,5, não comprovado=0; “não aplicável” fora do denominador.</div>";
+  mc.por_categoria.forEach(function (c) {
+    const sp = (c.score_obrigatorio != null) ? Math.round(c.score_obrigatorio * 100) + "%" : "—";
+    html += '<div style="margin:10px 0;padding:8px 10px;border:1px solid #23262d;border-radius:8px">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px">' +
+      '<strong>' + esc(c.rotulo) + '</strong>' +
+      '<span class="arq" style="color:#9aa0a6">obrig.: ' + esc(sp) + '</span></div>' +
+      '<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px">' +
+      (c.requisitos || []).map(function (r) {
+        return '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center">' +
+          '<span>' + esc(r.requisito) + (r.classe !== "obrigatorio"
+            ? ' <em class="arq" style="color:#9aa0a6">(' + esc(r.classe) + ')</em>' : '') + '</span>' +
+          _statusChip(r.status) + '</div>';
+      }).join("") + '</div></div>';
+  });
+  return html;
+}
+
 function blocoFontesValidacao(pkg) {
   const val = pkg.validacao || {};
   const obs = pkg.observacoes || [];
   // Fallbacks aplicados = observações que descrevem descartes/substituições.
   const fallbacks = obs.filter(o => /descartad|fallback|substitu|mantid/i.test(o));
   const outros = obs.filter(o => !fallbacks.includes(o));
-  const okFactual = (val.ok !== false) && fallbacks.length === 0;
+  const qissues = pkg.qualidade_issues || [];
+  const incompleto = pkg.rascunho_incompleto || qissues.length > 0;
+  const okFactual = (val.ok !== false) && fallbacks.length === 0 && !incompleto;
   let valHtml;
-  if (okFactual) {
+  if (incompleto) {
+    // Sprint 11 (QA C): nunca "pronto" com placeholders/afirmações/objetivo anterior/perguntas off-topic.
+    valHtml = "<div class='chip falta'>⛔ RASCUNHO INCOMPLETO — requer revisão humana</div>" +
+      ul(qissues.map(q => q.tipo + ": " + (q.encontrado || "")));
+  } else if (okFactual) {
     valHtml = "<div class='chip ok'>✅ Aprovada</div>";
   } else {
     valHtml = "<div class='chip falta'>⚠ Conteúdo corrigido por fallback</div>" + ul(fallbacks);
@@ -913,13 +988,27 @@ function renderAnalise(pkg) {
   const fracos = (pkg.lacunas && pkg.lacunas.length) ? pkg.lacunas : gaps;
   const el = document.getElementById("analise");
   el.classList.remove("oculto");
+  const temCategorias = pkg.match_categorias && (pkg.match_categorias.por_categoria || []).length;
   el.innerHTML =
     "<h2>2 · Análise</h2>" +
-    '<div class="compat">' + esc(pkg.compatibilidade || "?") + ' <small>compatibilidade</small></div>' +
-    "<h3>Tecnologias encontradas</h3>" + chips(m.tecnologias_comprovadas || [], "ok") +
-    "<h3>Tecnologias ausentes</h3>" + chips(m.tecnologias_ausentes || [], "falta") +
+    // Fluxo B: análise por categorias é a principal quando disponível.
+    (temCategorias
+      ? blocoCategorias(pkg) +
+        "<hr style='border:0;border-top:1px solid #23262d;margin:14px 0'>" +
+        '<div class="compat" style="font-size:16px">' + esc(pkg.compatibilidade || "?") +
+        ' <small>aderência técnica (só tecnologias da vaga — métrica secundária)</small></div>'
+      : '<div class="compat">' + esc(pkg.compatibilidade || "?") + ' <small>aderência técnica (só tecnologias da vaga)</small></div>' +
+        "<div class='arq' style='color:#9aa0a6'>⚠ Este percentual mede apenas as TECNOLOGIAS da vaga. " +
+        "Formação, experiência, ferramentas/processos, LGPD/segurança e logística (local/escala) " +
+        "não entram no cálculo automático — revise os requisitos da vaga abaixo manualmente.</div>" +
+        "<h3>Requisitos da vaga (revisão manual)</h3>" +
+        ul([].concat((pkg.requisitos && pkg.requisitos.obrigatorios) || [],
+                     (pkg.requisitos && pkg.requisitos.desejaveis) || []))) +
+    "<h3>Requisitos atendidos (tecnologias)</h3>" + chips(m.tecnologias_comprovadas || [], "ok") +
+    "<h3>Requisitos não comprovados (tecnologias)</h3>" + chips(m.tecnologias_ausentes || [], "falta") +
+    "<h3>Outros requisitos sem evidência</h3>" + ul(m.requisitos_sem_evidencia || []) +
     "<h3>Pontos fortes</h3>" + ul(pkg.pontos_fortes || []) +
-    "<h3>Pontos fracos</h3>" + ul(fracos) +
+    "<h3>Lacunas / a desenvolver</h3>" + ul(fracos) +
     "<h3>Recomendações</h3>" + ul(pkg.recomendacoes || []) +
     "<hr style='border:0;border-top:1px solid #23262d;margin:14px 0'>" +
     blocoFontesValidacao(pkg);
@@ -932,25 +1021,79 @@ function renderErroAnalise(msg) {
   document.getElementById("gerar-area").classList.add("oculto");
 }
 
+function _a4Preview(estr, textoCru) {
+  // Preview visual (A4) do currículo adaptado a partir do dict estruturado do pipeline.
+  const e = estr || {};
+  const comp = (e.competencias || []).map(c => esc(c.nome) + (c.nivel ? " (" + esc(c.nivel) + ")" : "")).join(" · ");
+  const exps = (e.experiencias || []).map(x =>
+    "<div class='a4-item'><b>" + esc(x.cargo || "") + (x.empresa ? " — " + esc(x.empresa) : "") + "</b>" +
+    ((x.descricoes || []).length ? "<ul>" + x.descricoes.map(d => "<li>" + esc(d) + "</li>").join("") + "</ul>" : "") +
+    "</div>").join("");
+  const form = (e.formacao || []).map(f =>
+    "<div class='a4-item'>" + esc(f.curso || "") + (f.instituicao ? " — " + esc(f.instituicao) : "") + "</div>").join("");
+  const proj = (e.projetos || []).map(p => "<div class='a4-item'>" + esc(p.nome || "") + "</div>").join("");
+  const nome = (e.contato && e.contato.nome) || e.nome || "Currículo";
+  return "<div class='a4'>" +
+    "<div class='a4-head'><h2>" + esc(nome) + "</h2></div>" +
+    (e.resumo_profissional ? "<h4>Resumo</h4><p>" + esc(e.resumo_profissional) + "</p>" : "") +
+    (exps ? "<h4>Experiência</h4>" + exps : "") +
+    (form ? "<h4>Formação</h4>" + form : "") +
+    (proj ? "<h4>Projetos</h4>" + proj : "") +
+    (comp ? "<h4>Competências</h4><p>" + comp + "</p>" : "") +
+    (!e.resumo_profissional && !exps && !form ? "<pre class='doc'>" + esc(textoCru || "—") + "</pre>" : "") +
+    "</div>";
+}
 function renderCandidaturaGerada(pkg) {
-  // Currículo adaptado JÁ traz os níveis originais preservados (nivel_original),
-  // pois é o texto persistido pelo pipeline — nada é regenerado aqui.
+  // Currículo adaptado JÁ traz os níveis originais preservados; nada é regenerado aqui.
   const el = document.getElementById("candidatura-gerada");
   el.classList.remove("oculto");
+  const estr = pkg.curriculo_adaptado_estruturado || {};
+  const cru = pkg.curriculo_adaptado || "";
   el.innerHTML =
-    "<h3>Currículo adaptado</h3><pre class='doc'>" + esc(pkg.curriculo_adaptado || "—") + "</pre>" +
+    "<div class='rascunho-banner' role='note'>⚠ RASCUNHO — exige revisão e aprovação humana antes de qualquer envio.</div>" +
+    "<h3>Currículo adaptado</h3>" +
+    "<button class='btn-editar' onclick='alternarEditarCurriculo()'>✎ Editar currículo</button>" +
+    "<div id='cv-preview'>" + _a4Preview(estr, cru) + "</div>" +
+    "<textarea id='cv-editor' class='oculto' aria-label='Editar currículo adaptado'>" + esc(cru) + "</textarea>" +
     "<h3>Mensagem de apresentação</h3><pre class='doc'>" + esc(pkg.mensagem_apresentacao || "—") + "</pre>" +
     "<h3>Perguntas previstas</h3>" + ul(pkg.perguntas_entrevista || []) +
     "<h3>Recomendações</h3>" + ul(pkg.recomendacoes || []);
+}
+function alternarEditarCurriculo() {
+  const pv = document.getElementById("cv-preview"), ed = document.getElementById("cv-editor");
+  if (!pv || !ed) return;
+  const editando = !ed.classList.contains("oculto");
+  pv.classList.toggle("oculto", !editando);   // ao voltar, mostra preview
+  ed.classList.toggle("oculto", editando);
 }
 
 document.getElementById("btn-gerar").addEventListener("click", () => {
   const pkg = estado.pacote; if (!pkg) return;
   renderCandidaturaGerada(pkg);
-  document.getElementById("btn-enviar-cand").classList.remove("oculto");
+  atualizarBotaoEnvio(pkg);
 });
 
+// Fail-closed (item 3 QA Sprint 11): rascunho_incompleto NÃO pode progredir para
+// envio/aprovação. O botão fica visível mas desabilitado, com o motivo. Não remove
+// a aprovação humana — impede apenas seguir com conteúdo reprovado pelo gate.
+function _rascunhoIncompleto(pkg){
+  return !!(pkg && (pkg.rascunho_incompleto || (pkg.qualidade_issues||[]).length));
+}
+function atualizarBotaoEnvio(pkg){
+  const btn = document.getElementById("btn-enviar-cand");
+  btn.classList.remove("oculto");
+  if(_rascunhoIncompleto(pkg)){
+    btn.disabled = true;
+    btn.title = "RASCUNHO INCOMPLETO — corrija os itens sinalizados antes de enviar.";
+    btn.textContent = "Envio bloqueado — rascunho incompleto";
+  } else {
+    btn.disabled = false;
+    btn.title = "";
+    btn.textContent = "Enviar candidatura (requer aprovação)";
+  }
+}
 document.getElementById("btn-enviar-cand").addEventListener("click", () => {
+  if(_rascunhoIncompleto(estado.pacote)) return;   // fail-closed
   enviar("envie minha candidatura para esta vaga");
 });
 
@@ -963,7 +1106,7 @@ function abrirCandidatura(pkg) {
   renderAnalise(pkg);                       // compatibilidade, tecnologias, fontes, validação, avisos, revisão
   document.getElementById("gerar-area").classList.remove("oculto");
   renderCandidaturaGerada(pkg);             // currículo (com níveis), mensagem, perguntas, recomendações
-  document.getElementById("btn-enviar-cand").classList.remove("oculto");
+  atualizarBotaoEnvio(pkg);
   document.getElementById("cand-aviso").textContent = "Candidatura reaberta da biblioteca (dados persistidos).";
 }
 
@@ -1101,6 +1244,331 @@ iniciarChat();
 """
 
 
+# ---------------------------------------------------------------------------
+# Sprint 11 — UX e Dashboard unificado. Painel operacional que PROJETA os contratos
+# do Runtime (status/tasks/history/approvals/skills/agents/diagnostics/privacy). A UI
+# não é fonte de verdade: só lê e, para mutações, chama endpoints que delegam ao
+# Approval Gate/Supervisor. Design system acessível (tokens, teclado, contraste,
+# reduced-motion), estados loading/empty/error e erro com ID correlacionável.
+# ---------------------------------------------------------------------------
+SPRINT11_HTML = """
+<style>
+:root{
+  --s11-bg:#0e1116; --s11-surface:#171b22; --s11-border:#2a2f3a; --s11-text:#e6e9ef;
+  --s11-muted:#9aa4b2; --s11-accent:#4f8cff; --s11-success:#3fb950; --s11-warning:#d29922;
+  --s11-danger:#f85149; --s11-focus:#79c0ff; --s11-radius:10px; --s11-space:12px;
+}
+#ops-overlay{position:fixed;inset:0;background:var(--s11-bg);color:var(--s11-text);
+  display:none;grid-template-columns:220px 1fr;z-index:9999;font-family:-apple-system,Segoe UI,Roboto,sans-serif}
+#ops-overlay.aberto{display:grid}
+#ops-nav{background:var(--s11-surface);border-right:1px solid var(--s11-border);padding:var(--s11-space);overflow:auto}
+#ops-nav h2{font-size:13px;color:var(--s11-muted);text-transform:uppercase;letter-spacing:.05em}
+.ops-navbtn{display:block;width:100%;text-align:left;background:none;border:1px solid transparent;
+  color:var(--s11-text);padding:8px 10px;border-radius:var(--s11-radius);margin:2px 0;cursor:pointer;font-size:14px}
+.ops-navbtn[aria-current="true"]{background:#1f2733;border-color:var(--s11-border)}
+.ops-navbtn:hover{background:#1f2733}
+.ops-navbtn:focus-visible,.ops-btn:focus-visible,.ops-navbtn:focus,.ops-close:focus-visible{
+  outline:2px solid var(--s11-focus);outline-offset:2px}
+#ops-main{padding:20px;overflow:auto}
+.ops-card{background:var(--s11-surface);border:1px solid var(--s11-border);border-radius:var(--s11-radius);
+  padding:14px;margin:8px 0}
+.ops-badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:12px;border:1px solid var(--s11-border)}
+.ops-badge[data-state="RUNNING"],.ops-badge[data-tone="ok"]{color:var(--s11-success);border-color:var(--s11-success)}
+.ops-badge[data-state="FAILED"],.ops-badge[data-tone="danger"]{color:var(--s11-danger);border-color:var(--s11-danger)}
+.ops-badge[data-state="BLOCKED_APPROVAL"],.ops-badge[data-tone="warn"]{color:var(--s11-warning);border-color:var(--s11-warning)}
+.ops-table{width:100%;border-collapse:collapse;font-size:13px}
+.ops-table th,.ops-table td{border-bottom:1px solid var(--s11-border);padding:6px 8px;text-align:left}
+.ops-btn{background:var(--s11-accent);color:#fff;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-size:13px}
+.ops-btn.danger{background:var(--s11-danger)}
+.ops-muted{color:var(--s11-muted)}
+.ops-empty,.ops-loading,.ops-error{padding:16px;color:var(--s11-muted);text-align:center}
+.ops-error{color:var(--s11-danger)}
+.ops-corr{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:#10141b;padding:2px 6px;border-radius:6px}
+#ops-dialog{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:10000}
+#ops-dialog.aberto{display:flex}
+.ops-dialog-box{background:var(--s11-surface);border:1px solid var(--s11-border);border-radius:12px;
+  padding:20px;max-width:520px;width:90%}
+#ops-open{position:fixed;right:16px;bottom:16px;z-index:9000}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+@media (max-width:760px){#ops-overlay{grid-template-columns:1fr}#ops-nav{display:none}}
+/* Preview A4 do currículo adaptado (Sprint 11) */
+.rascunho-banner{background:#2a2410;border:1px solid #d29922;color:#f0d890;border-radius:8px;padding:8px 12px;margin:8px 0}
+.btn-editar{background:#1f2733;border:1px solid #2a2f3a;color:#e6e9ef;border-radius:8px;padding:6px 10px;cursor:pointer;margin-bottom:8px}
+.btn-editar:focus-visible{outline:2px solid #79c0ff;outline-offset:2px}
+.a4{background:#fff;color:#1a1a1a;max-width:820px;margin:8px 0;padding:32px 40px;border-radius:6px;
+    box-shadow:0 2px 12px rgba(0,0,0,.4);line-height:1.5}
+.a4 .a4-head h2{margin:0 0 4px;font-size:22px;color:#111}
+.a4 h4{margin:14px 0 4px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#444;border-bottom:1px solid #ddd;padding-bottom:2px}
+.a4 .a4-item{margin:4px 0}
+.a4 ul{margin:4px 0 4px 18px}
+#cv-editor{width:100%;min-height:280px;background:#0c0e13;color:#e6e6e6;border:1px solid #23262d;border-radius:8px;padding:10px;font-family:ui-monospace,Menlo,monospace}
+.oculto{display:none}
+</style>
+
+<button id="ops-open" class="ops-btn" onclick="opsToggle(true)" aria-haspopup="dialog">🛰️ Operações</button>
+
+<div id="ops-overlay" role="dialog" aria-modal="true" aria-label="Painel operacional do Jarvis">
+  <nav id="ops-nav" role="navigation" aria-label="Navegação do painel">
+    <h2>Jarvis</h2>
+    <button class="ops-navbtn" data-screen="home" aria-current="true" onclick="opsShow('home')">Home</button>
+    <button class="ops-navbtn" data-screen="tasks" onclick="opsShow('tasks')">Tasks</button>
+    <button class="ops-navbtn" data-screen="timeline" onclick="opsShow('timeline')">Timeline</button>
+    <button class="ops-navbtn" data-screen="aprovacoes" onclick="opsShow('aprovacoes')">Aprovações</button>
+    <button class="ops-navbtn" data-screen="memoria" onclick="opsShow('memoria')">Memória</button>
+    <button class="ops-navbtn" data-screen="grafo" onclick="opsShow('grafo')">Grafo</button>
+    <button class="ops-navbtn" data-screen="fontes" onclick="opsShow('fontes')">Fontes</button>
+    <button class="ops-navbtn" data-screen="skills" onclick="opsShow('skills')">Skills &amp; Agentes</button>
+    <button class="ops-navbtn" data-screen="saude" onclick="opsShow('saude')">Saúde</button>
+    <button class="ops-navbtn" data-screen="privacidade" onclick="opsShow('privacidade')">Privacidade</button>
+    <button class="ops-navbtn" onclick="opsToggle(false)" style="margin-top:16px">← Voltar à conversa</button>
+  </nav>
+  <main id="ops-main" role="main" aria-live="polite" tabindex="-1">
+    <div id="ops-screen"><div class="ops-loading" role="status">Carregando…</div></div>
+  </main>
+</div>
+
+<div id="ops-dialog" role="dialog" aria-modal="true" aria-label="Confirmação de ação de risco">
+  <div class="ops-dialog-box" id="ops-dialog-box"></div>
+</div>
+
+<script>
+// A UI é PROJEÇÃO: só lê contratos e, p/ mutar, chama endpoints que delegam ao Core.
+// Nenhuma regra de autorização/transição vive aqui.
+const OPS = {tela:"home", timer:null, foco:null};
+function opsToggle(abrir){
+  const ov=document.getElementById('ops-overlay');
+  ov.classList.toggle('aberto', abrir);
+  if(abrir){ OPS.foco=document.activeElement; document.getElementById('ops-main').focus(); opsShow(OPS.tela); }
+  else { if(OPS.timer) clearInterval(OPS.timer); if(OPS.foco) OPS.foco.focus(); }
+}
+async function opsGet(p){
+  try{ const r=await fetch(p,{headers:{'Accept':'application/json'}}); return {ok:r.ok, code:r.status, data:await r.json()}; }
+  catch(e){ return {ok:false, code:0, data:{erro:'runtime_indisponivel'}}; }
+}
+async function opsPost(p, body){
+  try{ const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+       return {ok:r.ok, code:r.status, data:await r.json()}; }
+  catch(e){ return {ok:false, code:0, data:{erro:'runtime_indisponivel'}}; }
+}
+function opsErro(msg, id){
+  const idhtml = id ? '<div>ID: <span class="ops-corr">'+opsSafe(id)+'</span> '+
+    '<button class="ops-btn" onclick="opsCopiar(\\''+opsSafe(id)+'\\')">Copiar ID</button></div>' : '';
+  return '<div class="ops-error" role="alert">'+opsSafe(msg)+
+    '<div class="ops-muted">Ação sugerida: tentar novamente ou verificar o serviço.</div>'+idhtml+'</div>';
+}
+function opsCopiar(t){ try{ navigator.clipboard.writeText(t); }catch(e){} }
+function opsSafe(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function opsKV(obj){  // renderiza campos legíveis (não JSON cru); vazio → nota
+  const ks=Object.keys(obj||{}).filter(k=>obj[k]!=null && obj[k]!=='' && !(Array.isArray(obj[k])&&!obj[k].length));
+  if(!ks.length) return '<div class="ops-muted">— sem dados</div>';
+  return '<table class="ops-table"><tbody>'+ks.map(k=>{ let v=obj[k];
+    if(typeof v==='object') v=JSON.stringify(v);
+    return '<tr><td class="ops-muted">'+opsSafe(k)+'</td><td>'+opsSafe(v)+'</td></tr>'; }).join('')+'</tbody></table>';
+}
+async function opsImportar(){  // upload → ingestão pelo pipeline EXISTENTE (não parseia na UI)
+  const inp=document.getElementById('ops-file'); const st=document.getElementById('ops-import-status');
+  const f=inp && inp.files && inp.files[0];
+  if(!f){ st.textContent='Selecione um arquivo primeiro.'; return; }
+  st.textContent='Enviando '+f.name+'…';
+  let up;
+  try{
+    const r=await fetch('/upload',{method:'POST',body:f,
+      headers:{'X-Filename':encodeURIComponent(f.name),'X-Slot':'fonte'}});
+    up=await r.json(); if(!r.ok||!up.ok){ throw up; }
+  }catch(e){ st.innerHTML=opsErro('Falha ao enviar o arquivo ('+opsSafe((e&&e.erro)||'')+').'); return; }
+  st.textContent='Ingerindo…';
+  const ing=await opsPost('/ingest/sources',{path:up.caminho});
+  if(!ing.ok){
+    const id=(ing.data&&(ing.data.correlation_id||ing.data.request_id))||'';
+    st.innerHTML=opsErro('Não foi possível ingerir o arquivo. '+opsSafe((ing.data&&ing.data.detalhe)||''), id);
+    return;
+  }
+  st.innerHTML='<span class="ops-badge" data-tone="ok">Ingerido</span> '+opsSafe(f.name);
+  opsShow('fontes');   // recarrega Fontes do Core
+}
+async function opsGrafoBuscar(){  // só consulta o endpoint que EXIGE entity após entrada válida
+  const q=(document.getElementById('ops-graph-q').value||'').trim();
+  const res=document.getElementById('ops-graph-res');
+  if(!q){ res.innerHTML='<div class="ops-empty">Digite uma entidade para explorar.</div>'; return; }
+  res.innerHTML='<div class="ops-loading" role="status">Buscando…</div>';
+  const r=await opsGet('/graph/neighbors?entity='+encodeURIComponent(q)+'&direction=both');
+  if(!r.ok){
+    // distingue (mesmo contrato do Core): entidade ausente × grafo indisponível.
+    const err=(r.data&&r.data.erro)||'';
+    if(err==='entidade_nao_encontrada'){
+      res.innerHTML='<div class="ops-empty">A entidade “'+opsSafe(q)+'” não existe no grafo. '+
+        'O grafo é populado por ingestão de documentos (não por pesquisa web).</div>'; }
+    else if(err==='nao_encontrado'){
+      res.innerHTML=opsErro('Grafo indisponível no momento.', q); }
+    else { res.innerHTML=opsErro('Não foi possível consultar o grafo.', q); }
+    return;
+  }
+  const viz=(r.data.neighbors||r.data.vizinhos||[]);
+  const rels=(r.data.relations||[]);
+  if(!viz.length){ res.innerHTML='<div class="ops-empty">Sem relações para “'+opsSafe(q)+'”.</div>'; return; }
+  const centroId=r.data.entity||'';
+  // relação (+evidência) que conecta o centro a cada vizinho — apresentação humana.
+  const relDe=(vid)=> rels.find(x=> x.src===vid || x.dst===vid) || null;
+  const TIPO={source:'Fonte',conceito:'Conceito',skill:'Competência',project:'Projeto',
+              person:'Pessoa',study:'Estudo',goal:'Objetivo',decision:'Decisão'};
+  res.innerHTML='<div class="ops-card"><b>Vizinhos de “'+opsSafe(q)+'” ('+viz.length+')</b></div>'+
+    viz.map(v=>{
+      const rel=relDe(v.id);
+      const ev=(rel&&(rel.evidence||[])[0])||null;
+      let pagina='';
+      if(ev&&ev.locator&&ev.locator.page!=null) pagina='página '+opsSafe(ev.locator.page);
+      else if(ev&&ev.chunk_id) pagina='trecho '+opsSafe(ev.chunk_id);
+      let c='<div class="ops-card">';
+      c+='<div class="ops-badge">'+opsSafe(TIPO[v.type]||v.type||'entidade')+'</div> ';
+      c+='<b>'+opsSafe(v.name||v.id)+'</b>';
+      if(rel) c+='<div class="ops-muted">Relação: '+opsSafe(rel.relation_type)+
+                 (rel.status_efetivo==='proposed'?' (proposta — ainda não aprovada)':'')+'</div>';
+      if(ev) c+='<div class="ops-muted">Evidência/proveniência: '+
+                (pagina?opsSafe(pagina):'registrada')+'</div>';
+      // detalhes técnicos ficam recolhidos (não são a representação principal).
+      c+='<details><summary class="ops-muted">detalhes técnicos</summary>'+
+         '<pre style="white-space:pre-wrap;font-size:11px">'+
+         opsSafe(JSON.stringify(rel?{entidade:v,relacao:rel}:v,null,2))+'</pre></details>';
+      return c+'</div>';
+    }).join('');
+}
+function opsShow(tela){
+  OPS.tela=tela;
+  document.querySelectorAll('.ops-navbtn').forEach(b=>b.setAttribute('aria-current', b.dataset.screen===tela ? 'true':'false'));
+  const el=document.getElementById('ops-screen'); el.innerHTML='<div class="ops-loading" role="status">Carregando…</div>';
+  if(OPS.timer) clearInterval(OPS.timer);
+  const rapido = (tela==='home'||tela==='tasks'||tela==='aprovacoes');
+  (opsRender[tela]||opsRender.home)();
+  OPS.timer=setInterval(()=> (opsRender[tela]||opsRender.home)(), rapido?4000:15000);  // polling adaptativo
+}
+const opsRender={
+  async home(){ const r=await opsGet('/status'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Home.');return;}
+    const d=r.data; el.innerHTML='<section role="region" aria-label="Home"><h1>Home</h1>'+
+      '<div class="ops-card">Jarvis: <span class="ops-badge" data-tone="'+(d.persistencia?'ok':'danger')+'">'+opsSafe(d.online)+'</span>'+
+      ' · Persistência: '+(d.persistencia?'ok':'—')+' · schema '+opsSafe(d.schema_versao)+'</div>'+
+      '<div class="ops-card"><b>Precisa da sua ação:</b> '+ (d.acao_necessaria?('<span class="ops-badge" data-tone="warn">sim</span>'):'não') +
+      ' · Aprovações pendentes: '+opsSafe(d.aprovacoes_pendentes)+'</div>'+
+      '<div class="ops-card">Tarefas ativas: '+opsSafe(d.tarefas_ativas)+' · Especialistas: '+opsSafe(d.especialistas)+'</div>'+
+      '<div class="ops-card">Falhas recentes: '+((d.falhas_recentes||[]).length||'nenhuma')+'</div></section>'; },
+  async tasks(){ const r=await opsGet('/tasks'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Tasks.');return;}
+    const ts=r.data.tasks||[]; if(!ts.length){el.innerHTML='<div class="ops-empty">Nenhuma task.</div>';return;}
+    let h='<section role="region" aria-label="Task Board"><h1>Task Board</h1><table class="ops-table"><thead><tr>'+
+      '<th>task_id</th><th>capability</th><th>estado</th><th>attempts</th><th>erro</th><th>ações</th></tr></thead><tbody>';
+    ts.forEach(t=>{ const acoes=opsAcoesTask(t);
+      h+='<tr><td class="ops-corr">'+opsSafe(t.task_id)+'</td><td>'+opsSafe(t.capability)+'</td>'+
+      '<td><span class="ops-badge" data-state="'+opsSafe(t.state)+'">'+opsSafe(t.state)+'</span></td>'+
+      '<td>'+opsSafe(t.attempts)+'</td><td>'+opsSafe(t.erro||'')+'</td><td>'+acoes+'</td></tr>'; });
+    el.innerHTML=h+'</tbody></table></section>'; },
+  async timeline(){ const r=await opsGet('/history'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Timeline.');return;}
+    const evs=r.data.events||[]; if(!evs.length){el.innerHTML='<div class="ops-empty">Sem eventos.</div>';return;}
+    let h='<section role="region" aria-label="Timeline"><h1>Timeline</h1>';
+    evs.slice(0,200).forEach(e=>{ h+='<div class="ops-card"><span class="ops-badge">'+opsSafe(e.evento)+'</span> '+
+      '<span class="ops-muted">'+opsSafe(e.criado_em)+'</span><details><summary>Detalhes técnicos</summary>'+
+      '<code>'+opsSafe(e.detalhe)+'</code></details></div>'; });
+    el.innerHTML=h+'</section>'; },
+  async aprovacoes(){ const r=await opsGet('/approvals'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Aprovações.');return;}
+    const aps=(r.data.approvals||[]).filter(a=>a.status==='pendente'); if(!aps.length){el.innerHTML='<div class="ops-empty">Nenhuma aprovação pendente.</div>';return;}
+    let h='<section role="region" aria-label="Aprovações"><h1>Aprovações</h1>';
+    aps.forEach(a=>{ h+='<div class="ops-card"><b>'+opsSafe(a.capability||'ação')+'</b> · risco '+
+      '<span class="ops-badge" data-tone="warn">'+opsSafe(a.risco)+'</span><div class="ops-muted">'+opsSafe((a.motivos||[]).join(', '))+
+      ' · task/req: <span class="ops-corr">'+opsSafe(a.solicitacao_id||a.request_id)+'</span></div>'+
+      '<button class="ops-btn" onclick="opsAprovar(\\''+opsSafe(a.solicitacao_id)+'\\',\\'approve\\')">Aprovar</button> '+
+      '<button class="ops-btn danger" onclick="opsAprovar(\\''+opsSafe(a.solicitacao_id)+'\\',\\'reject\\')">Recusar</button></div>'; });
+    el.innerHTML=h+'</section>'; },
+  async memoria(){ const r=await opsGet('/memory'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Memória.');return;}
+    const d=r.data||{}; let h='<section role="region" aria-label="Memória"><h1>Memória</h1>';
+    const perfil=d.profile||{}; const conv=d.conversation||{}; const study=d.study||{};
+    h+='<div class="ops-card"><b>Perfil</b> <span class="ops-badge" data-tone="ok">persistido</span>'+opsKV(perfil)+'</div>';
+    h+='<div class="ops-card"><b>Foco da conversa</b> <span class="ops-badge">memória de conversa</span>'+
+       (conv.assunto?opsKV({assunto:conv.assunto}):'<div class="ops-muted">— sem foco ativo</div>')+'</div>';
+    h+='<div class="ops-card"><b>Plano de estudo ativo</b>'+(study && Object.keys(study).length?opsKV(study):'<div class="ops-muted">— nenhum</div>')+'</div>';
+    h+='<div class="ops-card"><b>Propostas de memória</b> <span class="ops-badge" data-tone="warn">proposta (requer aprovação)</span> '+opsSafe((d.proposals||[]).length||0)+'</div>';
+    el.innerHTML=h+'</section>'; },
+  async grafo(){ const el=document.getElementById('ops-screen');
+    // Estado VAZIO por padrão: só consulta o endpoint que exige entity após entrada válida.
+    el.innerHTML='<section role="region" aria-label="Grafo"><h1>Knowledge Graph</h1>'+
+      '<div class="ops-card ops-muted">Digite uma entidade para explorar relações, vizinhos e evidências (graph_entity/relation/evidence).</div>'+
+      '<div class="ops-card"><label for="ops-graph-q">Entidade</label> '+
+      '<input id="ops-graph-q" type="text" aria-label="Entidade do grafo" placeholder="ex.: python" '+
+      'onkeydown="if(event.key===\\'Enter\\')opsGrafoBuscar()"> '+
+      '<button class="ops-btn" onclick="opsGrafoBuscar()">Explorar</button></div>'+
+      '<div id="ops-graph-res"><div class="ops-empty">Nenhuma entidade selecionada.</div></div></section>'; },
+  async fontes(){ const r=await opsGet('/ingest/sources'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Fontes.');return;}
+    const fs=r.data.sources||[]; let h='<section role="region" aria-label="Fontes"><h1>Fontes e arquivos</h1>';
+    // Importar arquivo → pipeline de ingestão existente (upload → /ingest/sources).
+    h+='<div class="ops-card"><label for="ops-file">Adicionar arquivo (.pdf/.docx/.txt/.md)</label> '+
+       '<input id="ops-file" type="file" accept=".pdf,.docx,.txt,.md" aria-label="Arquivo para ingestão"> '+
+       '<button class="ops-btn" onclick="opsImportar()">Importar arquivo</button>'+
+       '<div id="ops-import-status" role="status" aria-live="polite"></div></div>';
+    if(!fs.length){ h+='<div class="ops-empty">Nenhuma fonte disponível/ingerida.</div>'; }
+    else { h+='<table class="ops-table"><thead><tr><th>fonte</th><th>tipo</th><th>status</th><th>data</th></tr></thead><tbody>';
+      fs.forEach(f=>{ const nome=f.display_name||f.nome||f.titulo||f.id||'—';
+        const sid=(f.id&&f.id!==nome)?('<div class="ops-muted" style="font-size:11px">'+opsSafe(f.id)+'</div>'):'';
+        h+='<tr><td>'+opsSafe(nome)+sid+'</td><td>'+opsSafe(f.media_type||f.tipo||'—')+'</td>'+
+        '<td><span class="ops-badge">'+opsSafe(f.status||'—')+'</span></td><td class="ops-muted">'+opsSafe(f.created_at||f.criado_em||f.data||'')+'</td></tr>'; });
+      h+='</tbody></table>'; }
+    el.innerHTML=h+'</section>'; },
+  async skills(){ const rs=await opsGet('/skills'); const ra=await opsGet('/agents'); const el=document.getElementById('ops-screen');
+    let h='<section role="region" aria-label="Skills e Agentes"><h1>Skills &amp; Agentes</h1>';
+    h+='<h2>Especialistas</h2>'; (ra.data.agents||[]).forEach(a=>{ h+='<div class="ops-card"><b>'+opsSafe(a.capability)+'</b> · '+opsSafe(a.descricao)+'</div>'; });
+    (ra.data.dev_only||[]).forEach(d=>{ h+='<div class="ops-card"><b>'+opsSafe(d)+'</b> <span class="ops-badge" data-tone="warn">DEV-ONLY</span> — não executável pela UI</div>'; });
+    h+='<h2>Skills</h2>'; const sk=rs.data.skills||[]; if(!sk.length){h+='<div class="ops-empty">Nenhuma skill instalada.</div>';}
+    sk.forEach(s=>{ h+='<div class="ops-card"><b>'+opsSafe(s.name)+'</b> · grants: '+opsSafe((s.granted||[]).join(', ')||'—')+'</div>'; });
+    el.innerHTML=h+'</section>'; },
+  async saude(){ const r=await opsGet('/diagnostics'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar o Diagnóstico.');return;}
+    const d=r.data||{}; const p=d.persistencia||{}; let h='<section role="region" aria-label="Saúde"><h1>Saúde / Diagnóstico</h1>';
+    h+='<div class="ops-card">Runtime: <span class="ops-badge" data-tone="ok">'+opsSafe(d.runtime)+'</span></div>';
+    h+='<div class="ops-card">Persistência (SQLite): <span class="ops-badge" data-tone="'+(p.ok?'ok':'danger')+'">'+(p.ok?'ok':'falha')+'</span>'+
+       ' · schema '+opsSafe(p.schema_versao)+' · execuções '+opsSafe(p.execucoes)+'</div>';
+    h+='<div class="ops-card"><b>Tarefas por estado</b>'+opsKV(d.tarefas_por_estado||{})+'</div>';
+    h+='<div class="ops-card">Eventos recentes: '+opsSafe(d.eventos_recentes)+'</div>';
+    h+='<div class="ops-card ops-muted">'+opsSafe((d.ollama||{}).nota||'')+'</div>';
+    el.innerHTML=h+'</section>'; },
+  async privacidade(){ const r=await opsGet('/privacy'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar Privacidade.');return;}
+    const d=r.data; let h='<section role="region" aria-label="Privacidade"><h1>Privacidade / Permissões</h1>';
+    h+='<div class="ops-card">Segredos (apenas NOMES): '+opsSafe((d.secrets_nomes||[]).join(', ')||'nenhum')+'</div>';
+    h+='<div class="ops-card ops-muted">'+opsSafe(d.nota||'')+'</div></section>'; el.innerHTML=h; }
+};
+function opsAcoesTask(t){
+  const b=(a,l)=>'<button class="ops-btn" onclick="opsTask(\\''+opsSafe(t.task_id)+'\\',\\''+a+'\\')">'+l+'</button> ';
+  let s='';
+  if(t.state==='RUNNING'||t.state==='READY') s+=b('pause','Pausar')+b('cancel','Cancelar')+b('takeover','Assumir');
+  if(t.state==='PAUSED') s+=b('resume','Retomar')+b('cancel','Cancelar');
+  return s||'<span class="ops-muted">—</span>';
+}
+async function opsTask(id, acao){
+  const r=await opsPost('/tasks/'+encodeURIComponent(id)+'/'+acao, {});
+  if(!r.ok){ alert('Falha ('+r.code+'): a decisão pertence ao Supervisor.'); }
+  opsShow('tasks');
+}
+function opsAprovar(id, action){
+  const box=document.getElementById('ops-dialog-box');
+  box.innerHTML='<h2>Confirmar '+(action==='approve'?'aprovação':'recusa')+'</h2>'+
+    '<p>Esta ação de risco será '+(action==='approve'?'APROVADA':'RECUSADA')+' e passará pelo Approval Gate do Core.</p>'+
+    '<p class="ops-muted">ID: <span class="ops-corr">'+opsSafe(id)+'</span></p>'+
+    '<button class="ops-btn" onclick="opsConfirmar(\\''+opsSafe(id)+'\\',\\''+action+'\\')">Confirmar</button> '+
+    '<button class="ops-btn danger" onclick="opsDialog(false)">Cancelar</button>';
+  opsDialog(true);
+}
+async function opsConfirmar(id, action){
+  opsDialog(false);
+  const r=await opsPost('/approvals/'+encodeURIComponent(id)+'/decision', {action});
+  if(!r.ok){ document.getElementById('ops-screen').insertAdjacentHTML('afterbegin', opsErro('Decisão não aplicada.', id)); }
+  opsShow('aprovacoes');   // recarrega do Core (fonte de verdade)
+}
+function opsDialog(abrir){ document.getElementById('ops-dialog').classList.toggle('aberto', abrir); }
+document.addEventListener('keydown', e=>{  // teclado: Esc fecha modal/overlay
+  if(e.key==='Escape'){ if(document.getElementById('ops-dialog').classList.contains('aberto')) opsDialog(false);
+    else if(document.getElementById('ops-overlay').classList.contains('aberto')) opsToggle(false); }
+});
+</script>
+"""
+
+# Injeta o painel operacional ANTES de </body>, preservando todo o conteúdo (e marcadores
+# de teste) do dashboard de conversa/candidatura existente.
+INDEX_HTML = INDEX_HTML.replace("</body>", SPRINT11_HTML + "\n</body>")
+
+
 def _runtime_url(base: str) -> str:
     return base.rstrip("/")
 
@@ -1162,8 +1630,26 @@ class _Handler(BaseHTTPRequestHandler):
             # runtime (entities/relations/neighbors/path). Query preservada. Nenhuma mutação.
             code, dados = self._proxy_get(self.path)
             self._responder(code, dados)
+        elif (caminho in ("/status", "/tasks", "/approvals", "/skills", "/agents",
+                          "/diagnostics", "/privacy", "/history")
+              or caminho.startswith("/ingest/")):
+            # Sprint 11 — projeções READ-ONLY: PROXY dos contratos do Runtime (origem única,
+            # sem CORS). A UI não é fonte de verdade; só projeta. (/ingest/* alimenta Fontes.)
+            code, dados = self._proxy_get(self.path)
+            self._responder(code, dados)
         else:
             self._responder(404, {"erro": "nao_encontrado"})
+
+    def _origem_confiavel(self) -> bool:
+        """Anti-CSRF local (Sprint 11): Host esperado + Origin local quando presente. Fail-closed."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        if host not in ("", "127.0.0.1", "localhost", "::1"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not any(h in origin.lower()
+                              for h in ("://127.0.0.1", "://localhost", "://[::1]")):
+            return False
+        return True
 
     def _proxy_get(self, caminho: str):
         try:
@@ -1229,6 +1715,26 @@ class _Handler(BaseHTTPRequestHandler):
                     length = 0
                 body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
                 code, dados = self._proxy_post("/conversations", body)
+                self._responder(code, dados)
+                return
+            if (caminho.startswith("/approvals/") or caminho.startswith("/tasks/")
+                    or caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/")):
+                # Sprint 11 — mutações: PROXY para o Runtime, que delega a Approval Gate/
+                # Supervisor/pipeline de ingestão (a UI NUNCA decide autorização/transição/parse).
+                # Anti-CSRF NA BORDA (o navegador toca o dashboard): Host local + Origin local.
+                if not self._origem_confiavel():
+                    self._responder(403, {"status": "erro", "erro": "origem_invalida"})
+                    return
+                ct = (self.headers.get("Content-Type") or "").lower()
+                if ct and not ct.startswith("application/json"):
+                    self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    length = 0
+                body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
+                code, dados = self._proxy_post(caminho, body)
                 self._responder(code, dados)
                 return
             if caminho != "/process":

@@ -31,7 +31,8 @@ from . import policy                       # gate fail-closed (risco médio) —
 ONTOLOGY_VERSION = "0.1"
 
 # Ontologia mínima e FECHADA (estende-se apenas via bump de ONTOLOGY_VERSION).
-ENTITY_TYPES = ("person", "project", "skill", "study", "goal", "source", "decision")
+ENTITY_TYPES = ("person", "project", "skill", "study", "goal", "source", "decision",
+                "conceito")   # Sprint 11: conceito de documento (coexiste com skills/projects)
 # MÍNIMO exigido pelos casos reais desta fundação (TechBridge --uses--> React; TechBridge
 # --evidences--> Web Development Skill). Não cristalizar cedo: cresce só quando um caso real exigir.
 RELATION_TYPES = ("uses", "evidences")

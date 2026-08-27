@@ -177,10 +177,30 @@ class AssistedApplication:
             return livre, "vaga:texto", False
         return "", "", False
 
+    # Fronteira comando→vaga: quando a mensagem é uma INSTRUÇÃO conversacional que
+    # aponta para a descrição ("prepare candidatura ... considere a descrição da vaga
+    # que está em: <VAGA>"), o que segue o marcador de introdução é a vaga. Só corta
+    # se houver preâmbulo de comando ANTES do marcador (senão é uma vaga colada que
+    # legitimamente começa com "Vaga:"). Genérico — não hardcoda o comando.
+    _VAGA_INTRO_RE = re.compile(
+        r"(?i)(?:a\s+)?(?:descri[cç][aã]o\s+(?:d[ao]s?\s+)?)?vagas?\b"
+        r"(?:\s+(?:que\s+est[aá]\s+em|em|abaixo|a\s+seguir|segue))*\s*[:\-–—]?\s*")
+    _CMD_CUES = ("prepare", "preparar", "monte", "montar", "gere", "gerar", "gera",
+                 "adapte", "adaptar", "faca", "faça", "candidatura", "curriculo",
+                 "currículo", "considere", "usando")
+
     def _texto_livre(self, texto: str) -> str:
         t = self._URL_RE.sub(" ", texto or "")
         t = self._DOC_RE.sub(" ", t)
-        return " ".join(t.split()).strip()
+        t = " ".join(t.split()).strip()
+        m = self._VAGA_INTRO_RE.search(t)
+        if m and m.end() < len(t):
+            antes = t[:m.start()].lower()
+            if any(c in antes for c in self._CMD_CUES):     # havia comando antes do marcador
+                cauda = t[m.end():].strip(" :-—–\t")
+                if len(cauda) >= 12:                        # a cauda é a descrição real da vaga
+                    return cauda
+        return t
 
     # -- erro estruturado -------------------------------------------------
     def _erro(self, sol, lacunas, mensagem):

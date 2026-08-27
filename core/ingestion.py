@@ -345,8 +345,56 @@ class IngestionEngine:
         motivo = None if ext.status == "ok" else ext.status
         self.store.fonte_atualizar(sid, status=READY, error=motivo,
                                    ingested_at=_agora_seguro(), **campos)
+        # Sprint 11: enriquecimento do Knowledge Graph com CONCEITOS do documento. Best-effort e
+        # ISOLADO — falha aqui NÃO derruba a ingestão. Semântica de READY: conteúdo (chunks+FTS)
+        # concluído; o grafo é enriquecimento aditivo sobre o conteúdo já persistido.
+        if ext.status == "ok":
+            self._popular_grafo_conceitos(sid)
         self._auditar(cid, "ingestion_completed", PERMITIDO, "sucesso", RISCO_INGESTAO)
         return self.store.fonte_obter(sid)
+
+    def _popular_grafo_conceitos(self, sid) -> None:
+        """Popula `graph_entity`(conceito)/`graph_relation`(source --evidences--> conceito) com
+        proveniência (source_id + chunk/locator). Determinístico, sem IA, sem hardcode. Isolado:
+        qualquer erro é engolido (a fonte permanece READY com o conteúdo)."""
+        try:
+            from .graph_store import GraphStore
+            from .graph_contract import (Entity, Relation, Evidence, EV_SOURCE, OBSERVED,
+                                         PROPOSED, sanitizar_propostas)
+            from .graph_extractor import source_entity_id
+            from .concept_extractor import extrair_conceitos
+            fonte = self.store.fonte_obter(sid)
+            chunks = self.store.chunks_de(sid)
+            if not fonte or not chunks:
+                return
+            # une por quebra de linha (não espaço): preserva a estrutura de linhas
+            # para a heurística de "palavras-chave:" do extrator de conceitos.
+            texto = "\n".join((c.get("texto") or "") for c in chunks)
+            conceitos = extrair_conceitos(texto)
+            if not conceitos:
+                return
+            gs = GraphStore(self.store)
+            src = Entity("source", fonte.get("display_name") or sid, ref=sid,
+                         id=source_entity_id(sid))
+            gs.upsert_entity(src)
+            relacoes = []
+            for termo in conceitos:
+                ent = Entity("conceito", termo)
+                gs.upsert_entity(ent)
+                alvo = termo.lower()
+                ev_ch = next((c for c in chunks if alvo in (c.get("texto") or "").lower()),
+                             chunks[0])
+                ev = Evidence(kind=EV_SOURCE, source_id=sid, chunk_id=ev_ch.get("id"),
+                              locator=ev_ch.get("locator"))
+                relacoes.append(Relation(src.id, "evidences", ent.id, OBSERVED,
+                                         evidence=[ev], confidence="media", status=PROPOSED))
+            for r in sanitizar_propostas(relacoes):
+                try:
+                    gs.upsert_relation(r)
+                except Exception:   # noqa: BLE001 — conflito/duplicata não derruba a ingestão
+                    pass
+        except Exception:   # noqa: BLE001 — grafo é enriquecimento; nunca derruba a ingestão
+            pass
 
     # -- catálogo / consulta ---------------------------------------------
     def catalogo(self, status=None, media_type=None) -> list:

@@ -43,6 +43,9 @@ _TECH_CANON = {
     "c++": "c++", "go": "go", "rust": "rust", "kotlin": "kotlin", "swift": "swift",
     "linux": "linux", "rest": "rest", "graphql": "graphql", "redis": "redis",
     "power query": "power query", "dax": "dax", "vba": "vba",
+    # Sistemas operacionais universais (completude da whitelist; simétrico ao 'linux').
+    "windows": "windows", "macos": "macos", "mac os": "macos", "macos x": "macos",
+    "mac os x": "macos", "osx": "macos",
 }
 # Termos multi-palavra primeiro (match mais específico).
 _TECH_TERMOS = sorted(_TECH_CANON.keys(), key=len, reverse=True)
@@ -878,11 +881,17 @@ def extrair_facts_markdown(texto: str) -> CandidateFacts:
             t = normalizar_tech(p)
             if t and t not in tech_explicitas:
                 tech_explicitas.append(t)
+    # Sprint 11 (QA fix): inclui o TEXTO CRU dos blocos de competências/tecnologias — muitos
+    # currículos listam techs pipe-separated ("Excel intermediário | Linux básico | ...") sob
+    # "Competências técnicas", que o parser de competências não estrutura em itens. Assim
+    # `detectar_tecnologias` (whitelist, literal na fonte — NUNCA inventa) captura essas techs.
     corpo_tech = " ".join(
         [resumo] + [c.nome for c in competencias]
         + [d for e in experiencias for d in e.descricoes]
         + [e.cargo for e in experiencias]
-        + [p.nome + " " + p.descricao for p in projetos])
+        + [p.nome + " " + p.descricao for p in projetos]
+        + _itens_de_bloco(blocos.get("competencias", []))
+        + _itens_de_bloco(blocos.get("tecnologias", [])))
     tecnologias = list(dict.fromkeys(
         tech_explicitas + detectar_tecnologias(corpo_tech)
         + detectar_tecnologias(" ".join(tech_explicitas))))

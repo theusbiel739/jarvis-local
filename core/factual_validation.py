@@ -549,6 +549,86 @@ def validar_estrutura_pacote(pacote: dict) -> ValidationReport:
     return rep
 
 
+_AFIRMA_EXPERTISE = re.compile(
+    r'(?:experi[eê]ncia(?:\s+[\wçãáéíóúâê-]+){0,2}\s+(?:em|com)|'
+    r'especializ[ao]d[ao]\s+em|expert(?:ise)?\s+(?:em|in)|'
+    r'dom[ií]nio\s+(?:de|em)|profici[eê]ncia\s+em|s[óo]lid[ao]\s+experi[eê]ncia\s+em|'
+    r'atua[çc][aã]o\s+(?:estrat[eé]gica\s+)?em)\s+'
+    r'([a-zç0-9][\wçãáéíóúâê\s-]{2,45})', re.IGNORECASE)
+_STOP_TERMO = re.compile(r'\b(e|com|para|de forma|visando|no|na|que|como|sua|suas|onde|dos|das)\b',
+                         re.IGNORECASE)
+
+
+def validar_experiencia_afirmada_texto(texto, facts) -> list:
+    """Sprint 11 (QA factual): afirmações de EXPERIÊNCIA/EXPERTISE/domínio em <X> onde <X> NÃO
+    é sustentado pela fonte congelada = invenção. Determinístico. Alvo principal: a MENSAGEM
+    (linguagem de enquadramento), capturando 'experiência relevante em análise de dados' ou
+    'especializado em soluções de otimização processual' SEM barrar interesse/intenção
+    (que não usam padrão de experiência/expertise em <X>)."""
+    fonte = _texto_fonte_facts(facts)
+    viol = []
+    for m in _AFIRMA_EXPERTISE.finditer(texto or ""):
+        termo = _STOP_TERMO.split(m.group(1).strip(), 1)[0].strip(" .,;:")
+        if len(termo) < 3:
+            continue
+        if _sem_acento(termo) not in fonte:      # o domínio afirmado não existe na fonte
+            viol.append(Violacao(tipo="experiencia_afirmada_sem_evidencia",
+                                 campo="mensagem_apresentacao",
+                                 esperado="fato sustentado pela fonte", encontrado=termo))
+    return viol
+
+
+_PLACEHOLDER_RE = re.compile(r"\[[^\]\n]{2,80}\]")
+_OBJ_ALVO_RE = re.compile(r"(?:atuar|vaga|est[aá]gio|programa|oportunidade)\b[^.\n]{0,80}",
+                          re.IGNORECASE)
+_PALAVRAS_OBJ = frozenset({"atuar", "vaga", "estagio", "programa", "oportunidade", "de", "no",
+                           "na", "do", "da", "em", "para", "com", "area", "tecnologia", "ti"})
+
+
+def _objetivo_de_candidatura_anterior(curriculo: str, vaga: str) -> str:
+    """Heurística determinística: trecho de OBJETIVO que nomeia uma organização/programa
+    (nome próprio) que NÃO aparece na vaga atual → objetivo de candidatura anterior vazado.
+    Genérico (sem hardcode de empresa)."""
+    vn = _sem_acento(vaga or "")
+    for m in _OBJ_ALVO_RE.finditer(curriculo or ""):
+        trecho = m.group(0)
+        for pn in re.findall(r"\b[A-ZÀ-Ý][a-zà-ÿ]{2,}", trecho):
+            base = _sem_acento(pn)
+            if base in _PALAVRAS_OBJ:
+                continue
+            if base not in vn:                      # org/programa não citado na vaga corrente
+                return trecho.strip()
+    return ""
+
+
+def validar_qualidade_final(curriculo_texto: str, mensagem: str, perguntas, facts,
+                            req_tecnologias=(), vaga_texto: str = "") -> list:
+    """Sprint 11 (QA C): GATE determinístico de qualidade FINAL. Detecta o que NUNCA pode
+    chegar como 'pronto' — placeholders `[...]` não resolvidos, afirmações sem lastro, objetivo
+    de candidatura anterior incompatível, perguntas sem vínculo com a vaga. Devolve lista de
+    Violacao; se não-vazia, o pacote é RASCUNHO INCOMPLETO / requer revisão (nunca pronto)."""
+    issues = []
+    for txt, campo in ((curriculo_texto, "curriculo_adaptado"), (mensagem, "mensagem_apresentacao")):
+        for m in _PLACEHOLDER_RE.finditer(txt or ""):
+            issues.append(Violacao("placeholder_nao_resolvido", campo,
+                                   "sem placeholders", m.group(0)))
+    for v in validar_experiencia_afirmada_texto(
+            (curriculo_texto or "") + " " + (mensagem or ""), facts):
+        issues.append(Violacao("afirmacao_sem_evidencia", v.campo,
+                               "fato sustentado pela fonte", v.encontrado))
+    obj = _objetivo_de_candidatura_anterior(curriculo_texto or "", vaga_texto or "")
+    if obj:
+        issues.append(Violacao("objetivo_de_candidatura_anterior", "curriculo_adaptado",
+                               "objetivo compatível com a vaga atual", obj))
+    reqset = {_sem_acento(t) for t in (req_tecnologias or [])}
+    for p in (perguntas or []):
+        techs_p = {_sem_acento(t) for t in detectar_tecnologias(p)}
+        if techs_p and not (techs_p & reqset):      # pergunta cita tech fora da vaga
+            issues.append(Violacao("pergunta_sem_vinculo_com_vaga", "perguntas_entrevista",
+                                   "pergunta ligada a requisito/evidência", p[:80]))
+    return issues
+
+
 def validar_pacote(resume, mensagem: str, perguntas, recomendacoes,
                    facts: CandidateFacts, tech_ausentes=()) -> ValidationReport:
     """Validação factual + estrutural final. `resume` é um AdaptedResume."""
@@ -618,6 +698,12 @@ def validar_pacote(resume, mensagem: str, perguntas, recomendacoes,
     # (resumo + bullets), NÃO sobre a mensagem (que usa linguagem de enquadramento).
     for v in validar_grounding_texto(texto_resume, facts):
         rep.adicionar(v)
+    # Sprint 11 (QA factual): experiência/expertise/domínio afirmados na MENSAGEM sem lastro na
+    # fonte viram AVISO (lacuna/recomendação) — não bloqueiam enquadramento legítimo, mas
+    # sinalizam ao revisor humano. O Jarvis pode destacar fatos, não inventar experiência.
+    for v in validar_experiencia_afirmada_texto(mensagem or "", facts):
+        rep.aviso("Afirmação sem evidência na carta (revisar/remover): experiência/expertise em "
+                  "'%s' não consta na fonte." % v.encontrado)
 
     # -- truncamento -----------------------------------------------------
     if isinstance(resume.resumo_profissional, str) and resume.resumo_profissional.rstrip().endswith(("…",)):

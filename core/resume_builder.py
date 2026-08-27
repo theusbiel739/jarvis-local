@@ -138,11 +138,25 @@ def montar_resume(facts: CandidateFacts, match, req, gerar=None) -> AdaptedResum
     competencias = _ordenar_competencias(facts, match) if match else list(facts.competencias)
 
     # -- resumo profissional -------------------------------------------
-    resumo = facts.resumo_oficial or _resumo_sintetico(facts, competencias)
+    # Item 4 (QA Sprint 11): o "objetivo" do CV pode ser de uma candidatura ANTERIOR
+    # (nomeia uma organização/programa que não pertence à vaga atual). Isso NÃO pode
+    # vazar para o currículo adaptado nem alimentar a reescrita da IA. Detector genérico
+    # (sem hardcode de empresa); se disparar, o objetivo vazado é descartado como fonte
+    # e o resumo cai no determinístico neutro baseado nas competências.
+    resumo_fonte = facts.resumo_oficial
+    if resumo_fonte and req is not None:
+        from .factual_validation import _objetivo_de_candidatura_anterior
+        vaga_sig = " ".join([cargo] + [r.texto for r in (req.todos() if req else [])]
+                            + list(getattr(req, "responsabilidades", ()) or []))
+        if _objetivo_de_candidatura_anterior(resumo_fonte, vaga_sig):
+            resumo_fonte = ""
+            avisos.append("Objetivo de candidatura anterior removido do resumo; "
+                          "usado resumo factual neutro baseado nas competências comprovadas.")
+    resumo = resumo_fonte or _resumo_sintetico(facts, competencias)
     if gerar is not None:
         aderencias = [a.tecnologia or a.requisito for a in (getattr(match, "aderencias", ()) or [])][:5]
         from .prompts import build_resumo_prompt
-        ia = gerar(build_resumo_prompt(facts.resumo_oficial, aderencias, cargo), "resumo")
+        ia = gerar(build_resumo_prompt(resumo_fonte, aderencias, cargo), "resumo")
         # Bloqueador 1: além dos validadores factuais, exige grounding — a reescrita
         # não pode introduzir termo/atividade sem raiz na fonte. Se falhar, mantém o
         # resumo determinístico (fonte) e registra o fallback.

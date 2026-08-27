@@ -526,6 +526,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self._responder(200, d)
                 else:
                     self._responder(404, {"status": "erro", "erro": "relacao_nao_encontrada"})
+            elif self._sprint11_get(caminho, store):    # Sprint 11 — projeções read-only
+                pass
             else:
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
         except PersistenceError:
@@ -544,6 +546,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/"):
                 self._ingest_post(caminho)
+                return
+            if caminho.startswith("/approvals/") or caminho.startswith("/tasks/"):
+                self._sprint11_post(caminho)                # Sprint 11 — mutações via gate/Supervisor
                 return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
@@ -566,6 +571,236 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
                 novo_id(), "erro_interno", "Falha interna no runtime."))
+
+    # -- Sprint 11 (UX/Dashboard): projeções READ-ONLY e mutações via gate/Supervisor -----
+    # A UI é PROJEÇÃO de contratos existentes; toda escrita passa por Approval Gate/Supervisor.
+    def _host_local(self) -> bool:
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ("", "127.0.0.1", "localhost", "::1")
+
+    def _origem_local(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True                                   # sem Origin (não-navegador) é permitido
+        low = origin.lower()
+        return any(h in low for h in ("://127.0.0.1", "://localhost", "://[::1]"))
+
+    def _redigir(self, obj):
+        """Redação recursiva de PII/segredos (reusa audit.redigir) nas respostas de UI."""
+        from .audit import redigir
+        if isinstance(obj, dict):
+            return {k: self._redigir(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self._redigir(v) for v in obj]
+        if isinstance(obj, str):
+            return redigir(obj)
+        return obj
+
+    def _task_view(self, t: dict) -> dict:
+        if not t:
+            return {}
+        import json as _j
+        deps = _j.loads(t.get("deps_json") or "[]") if isinstance(t.get("deps_json"), str) else t.get("deps", [])
+        return {"task_id": t.get("task_id"), "dag_id": t.get("dag_id"),
+                "capability": t.get("capability"), "state": t.get("state"),
+                "deps": deps, "attempts": t.get("attempts"), "max_attempts": t.get("max_attempts"),
+                "effect_class": t.get("effect_class"), "correlation_id": t.get("correlation_id"),
+                "erro": t.get("erro"), "atualizado_em": t.get("atualizado_em")}
+
+    def _approval_view(self, a: dict) -> dict:
+        import json as _j
+        sol = {}
+        try:
+            sol = _j.loads(a.get("solicitacao_json") or "{}")
+        except (ValueError, TypeError):
+            sol = {}
+        motivos = []
+        try:
+            motivos = _j.loads(a.get("motivos_json") or "[]")
+        except (ValueError, TypeError):
+            motivos = []
+        return {"solicitacao_id": a.get("solicitacao_id"), "request_id": a.get("request_id"),
+                "status": a.get("status"), "motivos": motivos,
+                "capability": sol.get("modulo") or sol.get("capability"),
+                "intencao": sol.get("intencao"), "risco": sol.get("nivel_risco"),
+                "criado_em": a.get("criado_em"), "atualizado_em": a.get("atualizado_em")}
+
+    def _skills_view(self) -> list:
+        try:
+            from .skills.registry import SkillRegistry
+            reg = SkillRegistry()
+            saida = []
+            for nome in reg.listar():
+                try:
+                    saida.append(reg.permissoes(nome))
+                except Exception:   # noqa: BLE001
+                    saida.append({"name": nome})
+            return saida
+        except Exception:   # noqa: BLE001 — sem registry → vazio (projeção best-effort)
+            return []
+
+    def _status_payload(self, store) -> dict:
+        ativos = {"PENDING", "READY", "RUNNING"}
+        tasks_ativas, aprov_pend, falhas = 0, 0, []
+        persist_ok, schema = False, None
+        if store is not None:
+            try:
+                h = store.health(); persist_ok = h.get("ok", False); schema = h.get("schema_versao")
+            except PersistenceError:
+                persist_ok = False
+            try:
+                tasks_ativas = sum(1 for t in store.tasks_list() if t.get("state") in ativos)
+            except PersistenceError:
+                pass
+            try:
+                aprov_pend = sum(1 for a in store.listar_aprovacoes(500) if a.get("status") == "pendente")
+            except PersistenceError:
+                pass
+            try:
+                falhas = [self._redigir({"evento": e.get("evento"), "detalhe": (e.get("detalhe") or "")[:200],
+                                         "criado_em": e.get("criado_em")})
+                          for e in store.listar_eventos(limite=200)
+                          if "erro" in (e.get("evento") or "") or "fail" in (e.get("evento") or "").lower()][:5]
+            except PersistenceError:
+                pass
+        from .specialist_catalog import catalogo
+        online = "ok" if persist_ok else "degradado"
+        return {"online": online, "persistencia": persist_ok, "schema_versao": schema,
+                "tarefas_ativas": tasks_ativas, "aprovacoes_pendentes": aprov_pend,
+                "falhas_recentes": falhas, "especialistas": len(catalogo()),
+                "acao_necessaria": aprov_pend > 0 or bool(falhas)}
+
+    def _diagnostics_payload(self, store) -> dict:
+        d = {"runtime": "ok", "persistencia": {"ok": False}, "tarefas_por_estado": {},
+             "eventos_recentes": 0, "ollama": {"verificado_pelo_runtime": False,
+             "nota": "status do Ollama é verificado pelo RuntimeManager (processo separado)"}}
+        if store is not None:
+            try:
+                d["persistencia"] = store.health()
+            except PersistenceError:
+                d["persistencia"] = {"ok": False}
+            try:
+                por_estado = {}
+                for t in store.tasks_list():
+                    por_estado[t.get("state")] = por_estado.get(t.get("state"), 0) + 1
+                d["tarefas_por_estado"] = por_estado
+            except PersistenceError:
+                pass
+            try:
+                d["eventos_recentes"] = len(store.listar_eventos(limite=200))
+            except PersistenceError:
+                pass
+        return self._redigir(d)
+
+    def _privacy_payload(self, store) -> dict:
+        from .secrets import SecretProvider
+        import os as _os
+        pay = {"secrets_nomes": [], "skills": self._skills_view(),
+               "armazenamento_local": None, "nota": "somente NOMES de segredos; valores nunca expostos"}
+        try:
+            pay["secrets_nomes"] = SecretProvider().nomes()   # NOMES apenas
+        except Exception:   # noqa: BLE001
+            pay["secrets_nomes"] = []
+        if store is not None:
+            try:
+                pay["armazenamento_local"] = _os.path.basename(store.health().get("caminho") or "")
+            except PersistenceError:
+                pass
+        return self._redigir(pay)
+
+    def _sprint11_get(self, caminho: str, store) -> bool:
+        if caminho not in ("/status", "/tasks", "/approvals", "/agents", "/skills",
+                           "/diagnostics", "/privacy"):
+            return False
+        if not self._host_local():
+            self._responder(403, {"status": "erro", "erro": "host_invalido"})
+            return True
+        if caminho == "/status":
+            self._responder(200, self._status_payload(store))
+        elif caminho == "/tasks":
+            if store is None:
+                self._responder(200, {"tasks": []})
+            else:
+                rows = store.tasks_list(dag_id=_query_param(self.path, "dag_id"),
+                                        state=_query_param(self.path, "state"))
+                self._responder(200, {"tasks": [self._redigir(self._task_view(t)) for t in rows]})
+        elif caminho == "/approvals":
+            aps = store.listar_aprovacoes(200) if store is not None else []
+            self._responder(200, {"approvals": [self._redigir(self._approval_view(a)) for a in aps]})
+        elif caminho == "/agents":
+            from .specialist_catalog import catalogo
+            self._responder(200, {"agents": [c.to_dict() for c in catalogo()],
+                                  "dev_only": ["code_agent"]})
+        elif caminho == "/skills":
+            self._responder(200, {"skills": self._skills_view()})
+        elif caminho == "/diagnostics":
+            self._responder(200, self._diagnostics_payload(store))
+        elif caminho == "/privacy":
+            self._responder(200, self._privacy_payload(store))
+        return True
+
+    def _sprint11_post(self, caminho: str) -> None:
+        import re as _re
+        # Anti-CSRF local proporcional: Host local + Origin local (se presente) + JSON.
+        if not (self._host_local() and self._origem_local()):
+            self._responder(403, {"status": "erro", "erro": "origem_invalida"})
+            return
+        ct = (self.headers.get("Content-Type") or "").lower()
+        if ct and not ct.startswith("application/json"):
+            self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
+            return
+        store = getattr(self.server, "jarvis_store", None)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        dados = parse_body(self.rfile.read(length)) if 0 < length <= MAX_BODY_BYTES else {}
+        if not isinstance(dados, dict):
+            dados = {}
+        lock = getattr(self.server, "jarvis_lock", None)
+        with (lock or nullcontext()):                     # single-writer
+            m = _re.match(r"^/approvals/([^/]+)/decision$", caminho)
+            if m and store is not None:
+                aid = m.group(1)
+                acao = (dados.get("action") or "").lower()
+                if acao not in ("approve", "reject"):
+                    self._responder(400, {"status": "erro", "erro": "acao_invalida"})
+                    return
+                decisao = "sim" if acao == "approve" else "nao"
+                try:
+                    ok = store.resolver_aprovacao(aid, decisao)   # AUTORIDADE: single-use, fail-closed
+                except PersistenceError:
+                    self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+                    return
+                self._responder(200 if ok else 409, {
+                    "status": "ok" if ok else "erro", "resolvido": bool(ok), "approval_id": aid,
+                    "erro": None if ok else "aprovacao_nao_pendente_ou_inexistente"})
+                return
+            m = _re.match(r"^/tasks/([^/]+)/(pause|resume|cancel|takeover)$", caminho)
+            if m and store is not None:
+                tid, acao = m.group(1), m.group(2)
+                from .orchestrator import Supervisor
+                sup = Supervisor(store, {})               # reusa a AUTORIDADE do Supervisor (Sprint 9)
+                try:
+                    if acao == "pause":
+                        sup.pausar(tid)
+                    elif acao == "resume":
+                        sup.retomar(tid)
+                    elif acao == "cancel":
+                        sup.cancelar(tid)
+                    else:
+                        sup.takeover(tid, actor="ui")
+                except Exception as exc:   # noqa: BLE001 — transição inválida/inexistente
+                    self._responder(409, {"status": "erro", "erro": "transicao_invalida",
+                                          "detalhe": type(exc).__name__})
+                    return
+                self._responder(200, {"status": "ok",
+                                      "task": self._task_view(store.task_get(tid))})
+                return
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
 
     def _memoria_post(self, caminho: str):
         """POST da Memory API (Sprint 4): criar/aceitar/rejeitar/corrigir/esquecer proposta.
@@ -675,6 +910,18 @@ class _Handler(BaseHTTPRequestHandler):
         d["status_efetivo"] = rel.status_efetivo()   # distingue observed/inferred/approved/official
         return d
 
+    @staticmethod
+    def _resolver_entidade_por_nome(gs, nome: str):
+        """Resolve um NOME amigável ao id de entidade existente (id determinístico por tipo).
+        'conceito' primeiro (consulta típica da UI). Devolve o id ou None."""
+        from .graph_contract import ENTITY_TYPES, novo_entity_id
+        ordem = ("conceito",) + tuple(t for t in ENTITY_TYPES if t != "conceito")
+        for tipo in ordem:
+            eid = novo_entity_id(tipo, nome)
+            if gs.get_entity(eid) is not None:
+                return eid
+        return None
+
     def _graph_neighbors(self):
         """GET /graph/neighbors?entity=&relation_type=&direction=out|in|both (read-only)."""
         gs = getattr(self.server, "jarvis_graph", None)
@@ -690,9 +937,14 @@ class _Handler(BaseHTTPRequestHandler):
         if direcao not in ("out", "in", "both"):
             self._responder(400, {"status": "erro", "erro": "direction_invalida"})
             return
+        # Sprint 11: aceita NOME amigável ("Andragogia") resolvendo ao id determinístico por
+        # tipo (novo_entity_id(tipo, nome)). Se já for um id existente, usa direto.
         if gs.get_entity(entity) is None:
-            self._responder(404, {"status": "erro", "erro": "entidade_nao_encontrada"})
-            return
+            resolvido = self._resolver_entidade_por_nome(gs, entity)
+            if resolvido is None:
+                self._responder(404, {"status": "erro", "erro": "entidade_nao_encontrada"})
+                return
+            entity = resolvido
         rels, vizinhos, vistos = [], [], set()
         if direcao in ("out", "both"):
             for r in gs.outgoing(entity, relation_type=rtype):

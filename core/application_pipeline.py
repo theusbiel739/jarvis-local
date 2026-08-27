@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from .candidate_facts import extrair_facts, validar_inventario, _sem_acento, detectar_tecnologias
 from .job_requirements import extrair_requisitos
 from .match_analysis import comparar
+from .match_categories import analisar_categorias
 from .resume_builder import montar_resume
 from .factual_validation import validar_pacote
 from .ollama import OllamaError
@@ -103,6 +104,7 @@ class ApplicationPackage:
     resumo_vaga: str
     requisitos: dict
     match: dict
+    match_categorias: dict
     compatibilidade: str
     pontos_fortes: list
     gaps: list
@@ -128,6 +130,7 @@ class ApplicationPackage:
             "resumo_vaga": self.resumo_vaga,
             "requisitos": self.requisitos,
             "match": self.match,
+            "match_categorias": self.match_categorias,
             "compatibilidade": self.compatibilidade,
             "pontos_fortes": self.pontos_fortes,
             "gaps": self.gaps,
@@ -141,6 +144,8 @@ class ApplicationPackage:
             "validacao": self.validacao,
             "tempos": self.tempos,
             "requer_aprovacao_humana": True,
+            "rascunho_incompleto": self.flags.get("rascunho_incompleto", False),
+            "qualidade_issues": self.flags.get("qualidade_issues", []),
             "aviso": aviso,
             "observacoes": [aviso] + list(self.observacoes),
             "tempo_geracao_s": self.tempo_geracao_s,
@@ -151,12 +156,18 @@ class ApplicationPackage:
         }
 
 
+# Rótulos vazios que a IA às vezes emite ("Pergunta 1:", "Questão 2 -"). Nunca são
+# perguntas: removidos no parse (Bloqueador QA Sprint 11, item 5).
+_PERGUNTA_PREFIXO_RE = re.compile(r"^\s*(?:pergunta|quest[aã]o|q)\s*\d*\s*[:.\-)]*\s*", re.IGNORECASE)
+
+
 def _perguntas_lista(texto: str) -> list:
     out = []
     for ln in (texto or "").splitlines():
         s = ln.strip().lstrip("-*•·").strip()
+        s = _PERGUNTA_PREFIXO_RE.sub("", s)                 # tira rótulo "Pergunta N:" se houver
         s = s.lstrip("0123456789).:- ").strip() if s[:1].isdigit() else s
-        if s:
+        if s and len(s) >= 8:                                # descarta rótulos vazios / fragmentos
             out.append(s)
     return out
 
@@ -228,21 +239,30 @@ def _perguntas_seguras(ausentes, comprovadas) -> list:
     return out
 
 
-def _sanitizar_perguntas(perguntas, match, minimo: int = 4):
-    """Remove perguntas que pressupõem posse/atuação numa tecnologia que o candidato
-    NÃO comprovou (as ausentes da vaga + qualquer tecnologia citada na pergunta que
-    não esteja entre as comprovadas) e completa com perguntas seguras até `minimo`.
+def _sanitizar_perguntas(perguntas, match, req_tecnologias=(), minimo: int = 4):
+    """Remove perguntas inválidas e completa com perguntas seguras até `minimo`.
+    Descarta (item 5 QA Sprint 11):
+      - rótulos vazios / fragmentos sem substância ("Pergunta 1:");
+      - perguntas OFF-TOPIC: citam uma tecnologia que NÃO está na vaga e o candidato
+        também não comprovou (ex.: React.js numa vaga de Helpdesk) — mesmo em
+        enquadramento de aprendizado;
+      - perguntas que pressupõem posse/atuação numa tecnologia AUSENTE da vaga.
     Devolve (perguntas, descartadas)."""
     ausentes = tuple(getattr(match, "tecnologias_ausentes", ()) or ())
     comprovadas = getattr(match, "tecnologias_comprovadas", ()) or ()
     comp = {_sem_acento(c) for c in comprovadas}
+    permitido = comp | {_sem_acento(t) for t in (req_tecnologias or [])}   # techs que a pergunta pode citar
     mantidas, descartadas = [], []
     for p in perguntas or []:
-        # tecnologias citadas na pergunta que o candidato não comprovou entram na
-        # guarda, mesmo que não sejam requisito da vaga (ex.: Next.js).
+        s = (p or "").strip()
+        if len(s) < 8 or _PERGUNTA_PREFIXO_RE.match(s) and len(_PERGUNTA_PREFIXO_RE.sub("", s)) < 8:
+            descartadas.append(p); continue                 # rótulo vazio / fragmento
+        techs_p = {_sem_acento(t) for t in detectar_tecnologias(p)}
+        if techs_p and not techs_p <= permitido:            # cita tech fora da vaga → off-topic
+            descartadas.append(p); continue
+        # tecnologias citadas que o candidato não comprovou entram na guarda de posse.
         extra = tuple(t for t in detectar_tecnologias(p) if _sem_acento(t) not in comp)
-        alvo = ausentes + extra
-        (descartadas if _pergunta_pressupoe_ausente(p, alvo) else mantidas).append(p)
+        (descartadas if _pergunta_pressupoe_ausente(p, ausentes + extra) else mantidas).append(p)
     if len(mantidas) < minimo:
         for s in _perguntas_seguras(ausentes, comprovadas):
             if s not in mantidas:
@@ -293,6 +313,10 @@ class ApplicationPipeline:
         # Etapas 6-8: comparação, aderências, lacunas (DET).
         t = time.perf_counter()
         match = comparar(facts, req)
+        # Sprint 11 (Fluxo B): análise por CATEGORIAS (6 categorias explícitas, status
+        # comprovado/parcial/nao_comprovado/nao_aplicavel, pesos uniformes documentados).
+        # Aditiva — não altera `match`/`compatibilidade` (aderência técnica) legados.
+        categorias = analisar_categorias(facts, req)
         tempos["match"] = round(time.perf_counter() - t, 2)
 
         gerador = _Gerador(self.ollama, self.limites)
@@ -309,25 +333,37 @@ class ApplicationPipeline:
         msg_bruta = gerador.obrigatorio(
             build_mensagem_prompt(nome, comps_top, req.cargo, ""),
             self.limites.np_mensagem, "mensagem")
-        from .factual_validation import validar_claims
-        if validar_claims(msg_bruta, facts, match.tecnologias_ausentes):
-            # a IA introduziu fato inexistente na mensagem → cai para modelo factual seguro
+        from .factual_validation import validar_claims, validar_experiencia_afirmada_texto
+        # Sanitização (item 3 QA Sprint 11): a mensagem cai para o modelo factual seguro
+        # se a IA introduziu fato inexistente (validar_claims) OU afirmou experiência/domínio
+        # em algo sem lastro no inventário (ex.: "experiência em análise de dados" num CV que
+        # não sustenta isso). Mesmo detector do gate de qualidade — não só sinaliza: substitui.
+        if validar_claims(msg_bruta, facts, match.tecnologias_ausentes) or \
+                validar_experiencia_afirmada_texto(msg_bruta, facts):
             mensagem = _mensagem_deterministica(nome, comps_top, req.cargo)
-            gerador.avisos.append("Mensagem da IA descartada por violar fatos; usada versão factual segura.")
+            gerador.avisos.append("Mensagem da IA descartada por afirmar fato/experiência sem "
+                                  "lastro na fonte; usada versão factual segura.")
         else:
             mensagem = msg_bruta
         tempos["mensagem"] = round(time.perf_counter() - t, 2)
 
         # Etapa 11: perguntas de entrevista (IA obrigatória; não são fatos do candidato).
         t = time.perf_counter()
+        # Requisitos para o prompt de perguntas. Vaga em prosa (sem "Requisitos:")
+        # tem req.todos() vazio → a IA alegava "você não forneceu os requisitos".
+        # Fallback determinístico: responsabilidades + tecnologias da vaga (o mesmo
+        # sinal que alimenta as categorias). Nunca fica vazio quando há descrição.
         reqs_txt = [r.texto for r in req.todos()][:8]
+        if not reqs_txt:
+            reqs_txt = (list(req.responsabilidades)[:6] + list(req.tecnologias_vaga))[:8]
         gaps_txt = [g.requisito for g in match.gaps if not g.presente_no_candidato][:6]
         perg_bruta = gerador.obrigatorio(
             build_perguntas_prompt(reqs_txt, gaps_txt), self.limites.np_perguntas, "perguntas")
         perguntas = _perguntas_lista(perg_bruta)
         # Bloqueador 5: descarta perguntas que pressupõem tecnologia ausente e
         # completa com perguntas seguras (aprendizado/transição). Determinístico.
-        perguntas, perg_descartadas = _sanitizar_perguntas(perguntas, match)
+        perguntas, perg_descartadas = _sanitizar_perguntas(
+            perguntas, match, req_tecnologias=list(req.tecnologias_vaga))
         if perg_descartadas:
             gerador.avisos.append(
                 f"{len(perg_descartadas)} pergunta(s) descartada(s) por pressupor tecnologia "
@@ -357,6 +393,21 @@ class ApplicationPipeline:
         # Bloqueador 2: relatório final registra os fallbacks aplicados (reescritas
         # descartadas) e os avisos da validação, sem expor raciocínio do modelo.
         observacoes = list(gerador.avisos) + list(getattr(resume, "avisos", [])) + list(rep.avisos)
+        # Sprint 11 (QA C): GATE de qualidade FINAL determinístico. Placeholders `[...]`,
+        # afirmações sem lastro, objetivo de candidatura anterior e perguntas off-topic →
+        # RASCUNHO INCOMPLETO (nunca "pronto"). Não bloqueia a geração; sinaliza o estado.
+        from .factual_validation import validar_qualidade_final
+        q_issues = validar_qualidade_final(resume.texto(), mensagem, perguntas, facts,
+                                           req_tecnologias=list(req.tecnologias_vaga),
+                                           vaga_texto=vaga_texto)
+        flags = dict(flags or {})
+        flags["rascunho_incompleto"] = bool(q_issues)
+        flags["qualidade_issues"] = [{"tipo": v.tipo, "campo": v.campo, "encontrado": v.encontrado}
+                                     for v in q_issues]
+        if q_issues:
+            observacoes = observacoes + [
+                "Qualidade final: " + ", ".join(sorted({v.tipo for v in q_issues}))
+                + " — RASCUNHO INCOMPLETO, requer revisão humana antes de qualquer uso."]
         tempo_total = round(time.perf_counter() - t_ini, 2)
 
         return ApplicationPackage(
@@ -366,6 +417,7 @@ class ApplicationPipeline:
                         "desejaveis": [r.texto for r in req.desejaveis],
                         "diferenciais": [r.texto for r in req.diferenciais]},
             match=match.to_dict(),
+            match_categorias=categorias.to_dict(),
             compatibilidade=f"{int(round(match.score * 100))}%",
             pontos_fortes=pontos_fortes,
             gaps=gaps,
@@ -395,8 +447,13 @@ def _mensagem_deterministica(nome: str, competencias_top: list, cargo: str = "")
     e o pacote INTEIRO era rejeitado. A referência à vaga passa a ser genérica, o
     que mantém o fallback 100% factual e sempre aprovado na validação. O parâmetro
     `cargo` é mantido por compatibilidade de assinatura (não é mais usado)."""
-    comps = ", ".join(competencias_top) if competencias_top else "minhas competências"
     quem = f"Sou {nome} e tenho" if nome else "Tenho"
-    return (f"{quem} grande interesse nesta vaga. "
-            f"Minhas principais competências comprovadas são: {comps}. "
+    # Sem competências comprovadas → NÃO emite a frase tautológica
+    # ("competências comprovadas são: minhas competências"). Mantém factual e neutro.
+    if competencias_top:
+        meio = f"Minhas principais competências comprovadas são: {', '.join(competencias_top)}. "
+    else:
+        meio = ("Coloco à disposição minha experiência e formação, conforme o currículo, "
+                "para os requisitos da vaga. ")
+    return (f"{quem} grande interesse nesta vaga. " + meio +
             "Fico à disposição para conversar sobre como posso contribuir.")

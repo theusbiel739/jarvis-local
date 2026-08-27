@@ -241,3 +241,123 @@ def _reconstruir(mensagem: str, assunto: str) -> str:
     corpo = base.rstrip(" .!")
     frase = corpo[0].upper() + corpo[1:] if corpo else corpo
     return frase + " " + assunto + "."
+
+
+# ===========================================================================
+# Resolução de ANÁFORA em follow-up de PESQUISA WEB (Sprint 11, item 7 QA).
+# Determinística e genérica (sem hardcode de entidade). Transforma
+#   "pesquise o jogador mais famoso desse país"
+# (após "capital da Holanda") em
+#   "pesquise o jogador mais famoso Holanda"
+# preservando a INTENÇÃO NOVA — nunca reexecuta a consulta anterior.
+# Fail-closed: 2+ antecedentes plausíveis → devolve ('ambiguo', ...) para o
+# chamador pedir esclarecimento (nunca escolhe por chute).
+# ===========================================================================
+# Genitivos que EXIGEM um tipo de entidade em seguida ("desse país", "dessa cidade").
+_REF_GENITIVO = {"desse", "dessa", "deste", "desta", "nesse", "nessa", "neste", "nesta",
+                 "daquele", "daquela", "esse", "essa", "este", "esta", "aquele", "aquela"}
+# Tipos de entidade que um genitivo pode referenciar.
+_REF_TIPOS = {"pais", "cidade", "estado", "clube", "time", "empresa", "lugar", "local",
+              "regiao", "selecao", "banda", "grupo", "jogador", "autor", "pessoa",
+              "assunto", "tema", "topico", "nacao", "instituicao", "organizacao"}
+# Pronomes/locativos que referenciam sozinhos ("ele", "dela", "lá", "isso").
+_REF_PRONOME = {"dele", "dela", "deles", "delas", "ele", "ela", "eles", "elas",
+                "la", "isso", "disso", "nisso", "aquilo"}
+# Preposições/artigos ignorados na extração da entidade do turno anterior.
+_ENT_PREPOS = {"da", "de", "do", "das", "dos", "na", "no", "nas", "nos", "em", "sobre",
+               "pra", "para", "a", "o", "ao", "aos"}
+_ENT_QUESTAO = {"qual", "quais", "quem", "quando", "onde", "quanto", "quantos", "quantas",
+                "como", "porque", "por", "que", "e", "fale", "me", "conte", "diga",
+                "explique", "pesquise", "pesquisa", "pesquisar", "busque", "buscar",
+                "quero", "saber", "sobre", "the", "of", "is", "um", "uma", "os", "as"}
+
+
+def _limpa_tok(t: str) -> str:
+    return (t or "").strip(".,;:?!\"'()[]—–-")
+
+
+def extrair_entidade_saliente(consulta: str) -> str:
+    """Entidade saliente de um enunciado (o 'assunto' nomeado). Determinística:
+    (1) sequência final de palavras Capitalizadas (nome próprio); senão
+    (2) o que vem após a ÚLTIMA preposição; senão
+    (3) últimas palavras de conteúdo. Devolve "" se não houver."""
+    toks = [_limpa_tok(t) for t in re.split(r"\s+", (consulta or "").strip())]
+    toks = [t for t in toks if t]
+    if not toks:
+        return ""
+    # (1) rabo de palavras capitalizadas (nome próprio) — funciona mesmo sem preposição.
+    cap = []
+    for t in reversed(toks):
+        base = _sem_acento(t.lower())
+        if t[:1].isupper() and base not in _ENT_QUESTAO:
+            cap.append(t)
+        elif cap:
+            break
+    if cap:
+        return " ".join(reversed(cap))
+    norm = [_sem_acento(t.lower()) for t in toks]
+    # (2) após a última preposição.
+    idx = None
+    for i, t in enumerate(norm):
+        if t in _ENT_PREPOS:
+            idx = i
+    if idx is not None and idx < len(toks) - 1:
+        cand = toks[idx + 1:]
+    else:
+        # (3) últimas palavras de conteúdo (remove interrogativos/preposições).
+        cand = [toks[i] for i in range(len(toks))
+                if norm[i] not in _ENT_QUESTAO and norm[i] not in _ENT_PREPOS]
+    cand = [c for c in cand if _sem_acento(c.lower()) not in (_ENT_QUESTAO | _ENT_PREPOS)]
+    return " ".join(cand[-3:]).strip()
+
+
+def _detectar_referencia(texto: str):
+    """Acha a 1ª referência anafórica no texto. Devolve (tipo, ini, fim) em índices de
+    token, onde tipo ∈ {'pronome','tipado'}. None se não houver referência."""
+    toks = [_limpa_tok(t) for t in re.split(r"\s+", (texto or "").strip())]
+    norm = [_sem_acento(t.lower()) for t in toks]
+    for i, t in enumerate(norm):
+        if t in _REF_PRONOME:
+            return ("pronome", i, i + 1)
+        if t in _REF_GENITIVO:
+            for k in range(i + 1, min(i + 3, len(norm))):
+                if norm[k] in _REF_TIPOS:
+                    return ("tipado", i, k + 1)
+    return None
+
+
+def _distintos(seq):
+    return [x for x in dict.fromkeys([s for s in (seq or []) if s])]
+
+
+def resolver_referencia_pesquisa(texto: str, ants_query=(), ants_resposta=()):
+    """Resolve anáfora numa nova consulta de pesquisa, usando os antecedentes do
+    histórico. `ants_query` = entidades salientes das consultas anteriores (mais
+    recente primeiro); `ants_resposta` = nomes próprios salientes das RESPOSTAS
+    anteriores (para pronomes que citam uma pessoa introduzida na resposta).
+
+    Devolve (status, texto_resolvido, opcoes):
+      - 'sem_referencia' → nada a resolver (comportamento anterior intacto);
+      - 'resolvido'      → texto com a referência substituída pela entidade;
+      - 'ambiguo'        → 2+ antecedentes plausíveis; `opcoes` lista candidatos
+                           (o chamador pergunta 'X ou Y?'). NUNCA escolhe por chute.
+    """
+    ref = _detectar_referencia(texto)
+    if ref is None:
+        return ("sem_referencia", texto, [])
+    tipo, ini, fim = ref
+    qs = _distintos(ants_query)
+    ans = _distintos(ants_resposta)
+    # pronome ('ele/ela/...') costuma referenciar entidade introduzida na RESPOSTA
+    # (ex.: o criador de algo); genitivo tipado ('desse país') referencia o assunto
+    # nomeado na CONSULTA anterior.
+    pref, alt = (ans, qs) if tipo == "pronome" else (qs, ans)
+    candidatos = pref or alt
+    if not candidatos:
+        return ("sem_referencia", texto, [])       # sem antecedente → mantém original
+    if len(candidatos) >= 2:
+        return ("ambiguo", texto, candidatos[:4])   # fail-closed
+    ent = candidatos[0]
+    toks = [t for t in re.split(r"\s+", (texto or "").strip()) if t]
+    novo = toks[:ini] + [ent] + toks[fim:]
+    return ("resolvido", " ".join(novo), [ent])

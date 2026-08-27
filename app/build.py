@@ -79,7 +79,9 @@ CLASSES_TESTE = (
     "TestSprint8Fallback", "TestSprint8EvalHarness",
     "TestSprint86ConversationState", "TestSprint862ReferenceResolver",
     "TestSprint86Fechamento", "TestSprint9Orchestrator", "TestSprint9IntegracaoViva",
-    "TestSprint10CodeAgent",
+    "TestSprint10CodeAgent", "TestSprint11Dashboard", "TestSprint11QAFixes", "TestSprint11QAFixes2",
+    "TestSprint11ConceitoGraph", "TestSprint11MatchCategorias", "TestSprint11QAFixes3",
+    "TestSprint11QAFixes4", "TestSprint11QAFixes5", "TestSprint11QAFixes6",
 )
 
 

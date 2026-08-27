@@ -515,6 +515,16 @@ class ResearchSpecialist:
         if not consulta:
             return self._erro(solicitacao, ["consulta_vazia"],
                               "Não identifiquei o tema da pesquisa. Diga o que pesquisar.")
+        # Item 7 (QA Sprint 11): resolve referência anafórica do follow-up ("desse país",
+        # "dele", "lá") usando a entidade saliente das pesquisas anteriores — preservando
+        # a INTENÇÃO NOVA. Ambiguidade (2+ antecedentes) → pergunta (fail-closed).
+        status_ref, consulta_res, opcoes = self._resolver_referencia(consulta)
+        if status_ref == "ambiguo":
+            lista = " ou ".join(opcoes)
+            return self._erro(solicitacao, ["referencia_ambigua"],
+                              "Sua pergunta usa uma referência que pode apontar para mais de um "
+                              f"assunto anterior. Você está se referindo a {lista}?")
+        consulta = consulta_res
         # Efeito colateral seguro (9.4): registra a última pesquisa no perfil, se o
         # MemoryEngine estiver injetado. Cobre todos os caminhos (inclusive erro/rede).
         if self.memory is not None:
@@ -548,6 +558,26 @@ class ResearchSpecialist:
                                            usou_mkb=bool(itens), usou_historico=bool(historico))
         return self._sucesso(solicitacao, consulta, conteudo, referencias,
                              usou_mkb=bool(itens), usou_historico=bool(historico))
+
+    def _resolver_referencia(self, consulta: str):
+        """Junta os antecedentes (entidades salientes das pesquisas anteriores, no
+        máximo os 2 turnos de research mais recentes) e resolve a anáfora. Sem
+        working memory → sem antecedente → consulta inalterada."""
+        from .conversation_memory import (resolver_referencia_pesquisa,
+                                           extrair_entidade_saliente)
+        ants, vistos_turnos = [], 0
+        if self.working:
+            for inter in reversed(self.working.turnos):          # mais recente primeiro
+                if getattr(inter.solicitacao, "modulo", "") != "research":
+                    continue
+                prev = (inter.resposta.resultado or {}).get("consulta")
+                ent = extrair_entidade_saliente(prev or "")
+                if ent:
+                    ants.append(ent)
+                vistos_turnos += 1
+                if vistos_turnos >= 2:                           # janela de referência recente
+                    break
+        return resolver_referencia_pesquisa(consulta, ants_query=ants)
 
     def _consulta(self, texto_usuario: str) -> str:
         t = (texto_usuario or "").strip()

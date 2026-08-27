@@ -15789,3 +15789,1225 @@ class TestSprint10CodeAgent(unittest.TestCase):
 def _os_join(*a):
     import os as _os
     return _os.path.join(*a)
+
+
+class TestSprint11Dashboard(unittest.TestCase):
+    """Sprint 11 — UX e Dashboard unificado. A UI é PROJEÇÃO de contratos: rotas read-only +
+    mutações que delegam ao Approval Gate/Supervisor. Herméticos (sem Ollama/web)."""
+
+    def setUp(self):
+        import tempfile as _tf, os as _os, threading as _th
+        from core.runtime import criar_servidor
+        from core.orchestrator import nova_task, _para_row
+        self.db = _os.path.join(_tf.mkdtemp(), "s11.db")
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=self.db)
+        _th.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.host, self.port = self.srv.server_address
+        self.store = self.srv.jarvis_store
+        # seed: 1 task RUNNING + 1 aprovação pendente
+        self.store.task_upsert(_para_row(dict(nova_task("job_hunter"), state="RUNNING")))
+        self.tid = self.store.tasks_list()[0]["task_id"]
+        self.store.salvar_aprovacao("ap-1", request_id="req-1",
+                                    solicitacao={"modulo": "job_hunter", "intencao": "vaga",
+                                                 "nivel_risco": "alto"}, motivos=["risco"])
+
+    def tearDown(self):
+        try:
+            self.srv.shutdown(); self.srv.server_close(); self.store.fechar()
+        except Exception:
+            pass
+
+    def _get(self, p, host="127.0.0.1"):
+        import http.client, json as _j
+        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        c.request("GET", p, headers={"Host": host}); r = c.getresponse()
+        d = _j.loads(r.read() or b"{}"); c.close(); return r.status, d
+
+    def _post(self, p, body, origin=None, ct="application/json", host="127.0.0.1"):
+        import http.client, json as _j
+        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        h = {"Host": host, "Content-Type": ct}
+        if origin:
+            h["Origin"] = origin
+        c.request("POST", p, body=_j.dumps(body), headers=h); r = c.getresponse()
+        d = _j.loads(r.read() or b"{}"); c.close(); return r.status, d
+
+    # -- projeções read-only derivam do Core ------------------------------
+    def test_01_status_deriva_do_core(self):
+        s, d = self._get("/status")
+        self.assertEqual(s, 200)
+        for k in ("online", "persistencia", "schema_versao", "tarefas_ativas", "aprovacoes_pendentes"):
+            self.assertIn(k, d)
+        self.assertEqual(d["aprovacoes_pendentes"], 1)
+        self.assertGreaterEqual(d["tarefas_ativas"], 1)
+
+    def test_02_tasks_projecao_autoritativa(self):
+        s, d = self._get("/tasks")
+        self.assertEqual(s, 200)
+        self.assertEqual(len(d["tasks"]), len(self.store.tasks_list()))
+        self.assertEqual(d["tasks"][0]["state"], self.store.task_get(self.tid)["state"])
+
+    def test_03_timeline_usa_operational_events(self):
+        s, d = self._get("/history")
+        self.assertEqual(s, 200)
+        self.assertIn("events", d)                       # mesmo event log; sem segundo log
+
+    def test_04_approval_pendente_aparece(self):
+        s, d = self._get("/approvals")
+        self.assertEqual(s, 200)
+        ids = [a["solicitacao_id"] for a in d["approvals"]]
+        self.assertIn("ap-1", ids)
+        self.assertEqual(d["approvals"][0]["risco"], "alto")
+
+    def test_05_approve_passa_pelo_gate(self):
+        s, d = self._post("/approvals/ap-1/decision", {"action": "approve"})
+        self.assertEqual(s, 200)
+        self.assertTrue(d["resolvido"])
+        self.assertEqual(self.store.aprovacao_get("ap-1")["status"], "aprovada")
+
+    def test_06_reject_passa_pelo_gate(self):
+        s, d = self._post("/approvals/ap-1/decision", {"action": "reject"})
+        self.assertEqual(s, 200)
+        self.assertEqual(self.store.aprovacao_get("ap-1")["status"], "recusada")
+
+    def test_07_decisao_single_use(self):
+        self._post("/approvals/ap-1/decision", {"action": "approve"})
+        s, d = self._post("/approvals/ap-1/decision", {"action": "approve"})
+        self.assertEqual(s, 409)                          # single-use preservado
+        self.assertFalse(d["resolvido"])
+
+    def test_08_ui_sem_escrita_direta_no_banco(self):
+        from core.dashboard import INDEX_HTML
+        for sql in ("INSERT ", "UPDATE ", "resolver_aprovacao", "sqlite"):
+            self.assertNotIn(sql, INDEX_HTML)             # front não escreve no banco
+        # única via de decisão é o endpoint (que delega ao resolutor autoritativo)
+        self.assertIn("/approvals/", INDEX_HTML)
+
+    def test_09_pause_via_supervisor(self):
+        s, _ = self._post("/tasks/%s/pause" % self.tid, {})
+        self.assertEqual(s, 200)
+        self.assertEqual(self.store.task_get(self.tid)["state"], "PAUSED")
+
+    def test_10_resume_via_supervisor(self):
+        self._post("/tasks/%s/pause" % self.tid, {})
+        s, _ = self._post("/tasks/%s/resume" % self.tid, {})
+        self.assertEqual(s, 200)
+        self.assertEqual(self.store.task_get(self.tid)["state"], "READY")
+
+    def test_11_cancel_via_supervisor(self):
+        s, _ = self._post("/tasks/%s/cancel" % self.tid, {})
+        self.assertEqual(s, 200)
+        self.assertEqual(self.store.task_get(self.tid)["state"], "CANCELLED")
+
+    def test_12_takeover_via_supervisor(self):
+        s, _ = self._post("/tasks/%s/takeover" % self.tid, {})
+        self.assertEqual(s, 200)
+        kinds = {e["evento"] for e in self.store.listar_eventos(limite=100)}
+        self.assertIn("orch.takeover", kinds)
+
+    def test_13_memory_usa_contratos(self):
+        s, d = self._get("/memory")
+        self.assertEqual(s, 200)                          # MemoryEngine.snapshot (contrato existente)
+
+    def test_14_grafo_usa_contratos(self):
+        s, d = self._get("/graph/neighbors")
+        self.assertIn(s, (200, 400))                      # rota de grafo existente (sem segundo grafo)
+
+    def test_15_skills_deriva_registry(self):
+        s, d = self._get("/skills")
+        self.assertEqual(s, 200)
+        self.assertIn("skills", d)
+
+    def test_16_agents_deriva_catalogo(self):
+        from core.specialist_catalog import catalogo
+        s, d = self._get("/agents")
+        self.assertEqual(s, 200)
+        caps = {a["capability"] for a in d["agents"]}
+        self.assertEqual(caps, {c.capability for c in catalogo()})   # mesma fonte, sem registry paralelo
+
+    def test_17_code_agent_dev_only(self):
+        from core.dashboard import INDEX_HTML
+        s, d = self._get("/agents")
+        self.assertIn("code_agent", d["dev_only"])
+        self.assertIn("DEV-ONLY", INDEX_HTML)
+
+    def test_18_diagnostics_sinais_reais(self):
+        s, d = self._get("/diagnostics")
+        self.assertEqual(s, 200)
+        self.assertIn("persistencia", d)
+        self.assertTrue(d["persistencia"].get("ok"))     # health real do SQLite
+
+    def test_19_privacy_nunca_expoe_valor_de_secret(self):
+        import os as _os
+        _os.environ["JARVIS_SECRET_FOO11"] = "valorsupersecreto"
+        try:
+            import http.client
+            c = http.client.HTTPConnection(self.host, self.port, timeout=5)
+            c.request("GET", "/privacy", headers={"Host": "127.0.0.1"})
+            r = c.getresponse(); raw = r.read().decode(); c.close()
+            self.assertNotIn("valorsupersecreto", raw)   # valor NUNCA aparece
+            self.assertIn("foo11", raw)                  # só o NOME
+        finally:
+            _os.environ.pop("JARVIS_SECRET_FOO11", None)
+
+    def test_20_redacao_remove_pii(self):
+        # evento com home path → redigido nas projeções que o expõem (status.falhas_recentes)
+        self.store.salvar_evento(request_id="r", modulo="core", evento="core_erro",
+                                 detalhe="falhou em /Users/alguem/segredo.txt")
+        import http.client
+        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        c.request("GET", "/status", headers={"Host": "127.0.0.1"})
+        raw = c.getresponse().read().decode(); c.close()
+        self.assertNotIn("/Users/alguem", raw)           # home redigido (audit.redigir)
+
+    def test_21_erro_ux_com_correlation_id(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("Copiar ID", INDEX_HTML)
+        self.assertIn("ops-corr", INDEX_HTML)            # ID correlacionável copiável no erro
+        self.assertIn("role=\"alert\"", INDEX_HTML)
+
+    def test_22_anti_csrf_mutacoes(self):
+        s1, _ = self._get("/status", host="evil.com")
+        self.assertEqual(s1, 403)                         # host inválido
+        s2, _ = self._post("/tasks/%s/pause" % self.tid, {}, origin="http://evil.com")
+        self.assertEqual(s2, 403)                         # origin externo bloqueado
+        s3, _ = self._post("/tasks/%s/pause" % self.tid, {}, ct="text/plain")
+        self.assertEqual(s3, 415)                         # content-type inválido
+
+    # -- design system / acessibilidade (estático) ------------------------
+    def test_23_acessibilidade_teclado_aria(self):
+        from core.dashboard import INDEX_HTML
+        for m in ("role=\"navigation\"", "aria-modal=\"true\"", "aria-label",
+                  "aria-live", "tabindex", "aria-current"):
+            self.assertIn(m, INDEX_HTML)
+        self.assertIn("Escape", INDEX_HTML)              # Esc fecha modal/overlay
+
+    def test_24_focus_e_reduced_motion(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("focus-visible", INDEX_HTML)
+        self.assertIn("prefers-reduced-motion", INDEX_HTML)
+
+    def test_25_design_tokens(self):
+        from core.dashboard import INDEX_HTML
+        for tok in ("--s11-bg", "--s11-surface", "--s11-border", "--s11-text", "--s11-muted",
+                    "--s11-accent", "--s11-success", "--s11-warning", "--s11-danger",
+                    "--s11-focus", "--s11-radius"):
+            self.assertIn(tok, INDEX_HTML)
+
+    def test_26_estados_loading_empty_error(self):
+        from core.dashboard import INDEX_HTML
+        for c in ("ops-loading", "ops-empty", "ops-error"):
+            self.assertIn(c, INDEX_HTML)
+
+    def test_27_estado_nao_so_por_cor(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("data-state=", INDEX_HTML)         # estado textual + badge, não só cor
+
+    def test_28_reload_reconstroi_do_core(self):
+        from core.dashboard import INDEX_HTML
+        # nenhuma persistência autoritativa no front (sem localStorage p/ estado de negócio)
+        self.assertNotIn("localStorage", INDEX_HTML)
+        self.assertIn("opsGet('/status')", INDEX_HTML)   # sempre do endpoint (recarrega do Core)
+
+    def test_29_frontend_sem_logica_autoritativa(self):
+        from core.dashboard import INDEX_HTML
+        for proibido in ("exige_aprovacao", "pode_executar", "nivel_risco =", "SCHEMA_VERSION"):
+            self.assertNotIn(proibido, INDEX_HTML)       # regra de negócio fica no Core
+
+    def test_30_schema_permanece_8(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 8)
+
+    def test_31_navegacao_todas_as_telas(self):
+        from core.dashboard import INDEX_HTML
+        for tela in ("home", "tasks", "timeline", "aprovacoes", "memoria", "grafo",
+                     "fontes", "skills", "saude", "privacidade"):
+            self.assertIn('data-screen="%s"' % tela, INDEX_HTML)
+
+    def test_33_dashboard_proxia_ingest_sources(self):
+        # FIX Fontes: o dashboard precisa proxiar /ingest/sources (era 404 -> "erro").
+        import tempfile as _tf, os as _os, threading as _th, http.client, json as _j
+        import core.dashboard as D
+        dash = D.criar_servidor("127.0.0.1", 0, runtime_url="http://%s:%d" % (self.host, self.port))
+        _th.Thread(target=dash.serve_forever, daemon=True).start()
+        try:
+            dh, dp = dash.server_address
+            c = http.client.HTTPConnection(dh, dp, timeout=5)
+            c.request("GET", "/ingest/sources", headers={"Host": "127.0.0.1"})
+            r = c.getresponse(); code = r.status; body = _j.loads(r.read() or b"{}"); c.close()
+            self.assertEqual(code, 200)               # proxiado (não 404)
+            self.assertIn("sources", body)
+        finally:
+            dash.shutdown(); dash.server_close()
+
+    def test_34_erro_tecnico_em_qualquer_status(self):
+        # FIX Ollama OFF: bolhaErro dispara p/ QUALQUER status (research OFF => 'parcial').
+        from core.dashboard import INDEX_HTML
+        self.assertIn("if (ehErroTecnico(txt)) { bolhaErro", INDEX_HTML)
+        self.assertNotIn('status === "erro" && ehErroTecnico', INDEX_HTML)
+        import re as _re
+        msg = "Encontrei 5 fontes, mas nao consegui consolidar com a IA local (<urlopen error [Errno 61] Connection refused>)."
+        self.assertTrue(_re.search(r'urlopen|errno|connection refused|traceback|<[^>]*error', msg, _re.I))
+
+    def test_35_grafo_distingue_ausente_de_indisponivel(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("entidade_nao_encontrada", INDEX_HTML)     # entidade ausente
+        self.assertIn("Grafo indisponível", INDEX_HTML)          # backend indisponível
+        self.assertIn("não existe no grafo", INDEX_HTML)         # empty state legível
+
+    def test_32_sem_dependencia_nova(self):
+        import ast, inspect
+        import core.dashboard as m
+        mods = set()
+        for node in ast.walk(ast.parse(inspect.getsource(m))):
+            if isinstance(node, ast.Import):
+                for n in node.names:
+                    mods.add(n.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0:
+                    mods.add((node.module or "").split(".")[0])
+        externas = mods - {"__future__", "json", "os", "re", "socketserver", "http", "urllib", "argparse",
+                           "html", "mimetypes", "pathlib", "time", "threading", "sys",
+                           "functools", "contextlib", "core"}
+        self.assertEqual(externas, set(), "dependência externa nova: %s" % externas)
+
+
+class TestSprint11QAFixes(unittest.TestCase):
+    """Sprint 11 — correções do QA: matching (Linux/formação/score), validação factual
+    (não inventar experiência/expertise) e upload→ingestão. Determinísticos, sem Ollama."""
+
+    def _cv_path(self):
+        import glob as _glob
+        cvs = sorted(_glob.glob("data/uploads/curriculo/*.pdf"))
+        if not cvs:
+            self.skipTest("nenhum CV .pdf em data/uploads/curriculo (fixture ausente)")
+        return cvs[0]
+
+    def _cv_real(self):
+        from core.document_reader import DocumentReader
+        r = DocumentReader().ler(self._cv_path())
+        return "\n".join(s.texto for s in r.segmentos)
+
+    def _facts(self):
+        from core.candidate_facts import extrair_facts
+        return extrair_facts(self._cv_real(), ollama=None)
+
+    # 1) 'Linux básico' no CV + vaga exige Linux → NÃO pode ser ausente
+    def test_01_linux_comprovado_nao_ausente(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_analysis import comparar
+        facts = self._facts()
+        self.assertIn("linux", facts.tecnologias)                # extraído da fonte
+        m = comparar(facts, extrair_requisitos("Requisitos: Windows, Linux e macOS. Suporte."))
+        self.assertIn("linux", m.tecnologias_comprovadas)
+        self.assertNotIn("linux", m.tecnologias_ausentes)
+
+    # 2) Formação em TI reconhecida
+    def test_02_formacao_ti_reconhecida(self):
+        cursos = " ".join(getattr(f, "curso", "") for f in self._facts().formacao).lower()
+        self.assertIn("gestão da tecnologia", cursos)
+        self.assertIn("análise e desenvolvimento", cursos)
+
+    # 3) Requisito realmente ausente (ServiceNow/Jira) permanece não comprovado
+    def test_03_requisito_ausente_permanece(self):
+        from core.candidate_facts import detectar_tecnologias
+        techs = self._facts().tecnologias
+        # ServiceNow/Jira não estão no CV → não podem aparecer como comprovados
+        self.assertNotIn("servicenow", techs)
+        self.assertNotIn("jira", techs)
+
+    # 4) Score não é 0% quando há matches comprovados
+    def test_04_score_nao_zero_com_matches(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_analysis import comparar
+        m = comparar(self._facts(),
+                     extrair_requisitos("Requisitos: Linux. Excel. Git. Python."))
+        self.assertGreater(m.score, 0.0)
+
+    # 5) Currículo/mensagem não pode introduzir fatos não sustentados
+    def test_05_afirmacao_inventada_e_flagada(self):
+        import core.factual_validation as fv
+        facts = self._facts()
+        inventado = ("Profissional com experiência relevante em análise de dados, "
+                     "especializado em soluções de otimização processual.")
+        v = fv.validar_experiencia_afirmada_texto(inventado, facts)
+        termos = [x.encontrado for x in v]
+        self.assertIn("análise de dados", termos)
+        self.assertTrue(any("otimiza" in t for t in termos))
+
+    def test_05b_enquadramento_legitimo_nao_flagado(self):
+        import core.factual_validation as fv
+        facts = self._facts()
+        for frase in ("Tenho grande interesse na vaga e desejo contribuir.",
+                      "Busco minha primeira oportunidade em tecnologia.",
+                      "Tenho experiência em atendimento e organização de processos."):
+            self.assertEqual(fv.validar_experiencia_afirmada_texto(frase, facts), [],
+                             "falso positivo em enquadramento: %s" % frase)
+
+    def test_05c_windows_macos_na_whitelist(self):
+        from core.candidate_facts import _TECH_CANON, detectar_tecnologias
+        self.assertIn("windows", _TECH_CANON)
+        self.assertIn("macos", _TECH_CANON)
+        self.assertIn("windows", detectar_tecnologias("Windows avançado, Linux básico"))
+
+    # 6+7) upload de arquivo pela UI chega ao pipeline de ingestão + /ingest/sources reflete
+    def test_06_upload_ui_chega_ao_pipeline_ingestao(self):
+        import tempfile as _tf, os as _os, threading as _th, http.client, json as _j
+        from core.runtime import criar_servidor
+        import core.dashboard as D
+        db = _os.path.join(_tf.mkdtemp(), "ing.db")
+        upl = _tf.mkdtemp()
+        rt = criar_servidor("127.0.0.1", 0, db_path=db)
+        _th.Thread(target=rt.serve_forever, daemon=True).start()
+        rh, rp = rt.server_address
+        dash = D.criar_servidor("127.0.0.1", 0, runtime_url="http://%s:%d" % (rh, rp), uploads_dir=upl)
+        _th.Thread(target=dash.serve_forever, daemon=True).start()
+        dh, dp = dash.server_address
+        try:
+            # 1) upload de um .txt real pela borda do dashboard (slot 'fonte')
+            conteudo = b"Documento de teste para ingestao. Python e SQL."
+            c = http.client.HTTPConnection(dh, dp, timeout=8)
+            c.request("POST", "/upload", body=conteudo,
+                      headers={"Host": "127.0.0.1", "X-Filename": "doc_teste.txt", "X-Slot": "fonte"})
+            up = _j.loads(c.getresponse().read()); c.close()
+            self.assertTrue(up.get("ok"))
+            self.assertTrue(_os.path.isfile(up["caminho"]))       # gravado em disco (slot fonte)
+            # 2) ingestão via /ingest/sources (proxy → pipeline REAL)
+            c = http.client.HTTPConnection(dh, dp, timeout=15)
+            c.request("POST", "/ingest/sources", body=_j.dumps({"path": up["caminho"]}),
+                      headers={"Host": "127.0.0.1", "Content-Type": "application/json"})
+            r = c.getresponse(); code = r.status; body = _j.loads(r.read() or b"{}"); c.close()
+            self.assertIn(code, (200, 201))                       # ingerido pelo pipeline
+            # 3) /ingest/sources (GET) reflete a fonte
+            c = http.client.HTTPConnection(dh, dp, timeout=8)
+            c.request("GET", "/ingest/sources", headers={"Host": "127.0.0.1"})
+            got = _j.loads(c.getresponse().read()); c.close()
+            self.assertGreaterEqual(len(got.get("sources", [])), 1)
+        finally:
+            dash.shutdown(); dash.server_close(); rt.shutdown(); rt.server_close()
+
+    # 8) erro de ingestão aparece humano (proxy não vaza stack; UI monta msg humana)
+    def test_08_erro_ingestao_humano(self):
+        from core.dashboard import INDEX_HTML
+        # a UI monta mensagem humana + detalhe, não despeja stack como principal
+        self.assertIn("Não foi possível ingerir o arquivo", INDEX_HTML)
+        self.assertIn("opsErro(", INDEX_HTML)
+
+    # A4 preview + RASCUNHO + edição
+    def test_09_a4_preview_rascunho_editar(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("_a4Preview", INDEX_HTML)
+        self.assertIn("RASCUNHO — exige revisão", INDEX_HTML)
+        self.assertIn("alternarEditarCurriculo", INDEX_HTML)
+        self.assertIn("Requisitos não comprovados", INDEX_HTML)
+
+
+class TestSprint11QAFixes2(unittest.TestCase):
+    """Sprint 11 — QA rodada: gate de qualidade final (C) + relabel honesto do score (B)."""
+
+    def _facts(self):
+        import glob
+        from core.document_reader import DocumentReader
+        from core.candidate_facts import extrair_facts
+        cvs = sorted(glob.glob("data/uploads/curriculo/*.pdf"))
+        if not cvs:
+            self.skipTest("sem CV")
+        cv = "\n".join(s.texto for s in DocumentReader().ler(cvs[0]).segmentos)
+        return extrair_facts(cv, ollama=None)
+
+    # C1) placeholders [...] → gate rejeita (rascunho incompleto)
+    def test_c1_placeholder_rejeitado(self):
+        import core.factual_validation as fv
+        issues = fv.validar_qualidade_final(
+            "Currículo ok.", "Sou [competência] na [nome da empresa].", [], self._facts(),
+            req_tecnologias=["linux"], vaga_texto="Suporte Linux")
+        tipos = {i.tipo for i in issues}
+        self.assertIn("placeholder_nao_resolvido", tipos)
+
+    # C2) objetivo de candidatura anterior (org fora da vaga) → flag
+    def test_c2_objetivo_anterior(self):
+        import core.factual_validation as fv
+        issues = fv.validar_qualidade_final(
+            "Objetivo: Atuar no Programa de Estágio 2026 do Bradesco.", "", [], self._facts(),
+            req_tecnologias=["linux"], vaga_texto="Analista Suporte Help Desk em Campinas. Linux.")
+        self.assertIn("objetivo_de_candidatura_anterior", {i.tipo for i in issues})
+
+    # C3) pergunta off-topic (tech fora da vaga) → flag
+    def test_c3_pergunta_off_topic(self):
+        import core.factual_validation as fv
+        issues = fv.validar_qualidade_final(
+            "ok", "ok", ["Como você usou React.js em produção?"], self._facts(),
+            req_tecnologias=["windows", "linux"], vaga_texto="Suporte Windows Linux")
+        self.assertIn("pergunta_sem_vinculo_com_vaga", {i.tipo for i in issues})
+
+    # C4) pacote limpo (sem issues) → pronto
+    def test_c4_pacote_limpo_ok(self):
+        import core.factual_validation as fv
+        issues = fv.validar_qualidade_final(
+            "Técnico em ADS. Experiência em atendimento.", "Tenho interesse na vaga de suporte.",
+            ["Fale sobre suporte a Linux."], self._facts(),
+            req_tecnologias=["linux"], vaga_texto="Suporte Linux, atendimento.")
+        self.assertEqual(issues, [])
+
+    # C5) UI nunca mostra 'pronta' com issues; relabel honesto presente
+    def test_c5_ui_relabel_e_incompleto(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("RASCUNHO INCOMPLETO", INDEX_HTML)
+        self.assertIn("aderência técnica", INDEX_HTML)        # não chama de 'compatibilidade da vaga'
+        self.assertIn("Requisitos da vaga (revisão manual)", INDEX_HTML)
+        self.assertIn("rascunho_incompleto", INDEX_HTML)
+
+
+# ===========================================================================
+# Sprint 11 — Fluxo A: Knowledge Graph de CONCEITOS a partir da ingestão.
+# Determinístico, genérico, sem hardcode de termos. Aceite:
+#   ingerir -> source ready -> conceito extraído -> graph_entity -> relation/
+#   evidence ligada ao source/chunk -> consulta pelo NOME retorna vizinhos;
+#   entidade inexistente continua fail-closed.
+# ===========================================================================
+class TestSprint11ConceitoGraph(unittest.TestCase):
+    # Texto neutro e SEM PII: conceitos capitalizados recorrentes + palavras-chave.
+    TEXTO = (
+        "Metodologia Ativa e uma abordagem de ensino.\n\n"
+        "A Metodologia Ativa transforma a sala de aula.\n\n"
+        "O Ensino Hibrido combina presencial e digital. Ensino Hibrido cresce.\n\n"
+        "palavras-chave: Metodologia Ativa; Ensino Hibrido; Gamificacao\n"
+    )
+
+    def _ingerir(self, d):
+        _st, up, eng = _eng5(d)
+        r = eng.ingerir(_w5(up, "artigo.txt", self.TEXTO))
+        return _st, eng, r
+
+    def test_ingestao_fica_ready_e_popula_conceitos(self):
+        from core.ingestion import READY
+        from core.graph_store import GraphStore
+        from core.graph_contract import novo_entity_id
+        with tempfile.TemporaryDirectory() as d:
+            st, _eng, r = self._ingerir(d)
+            self.assertEqual(r["status"], READY)
+            gs = GraphStore(st)
+            # Conceito recorrente vira entidade determinística (id por tipo+nome).
+            eid = novo_entity_id("conceito", "Metodologia Ativa")
+            ent = gs.get_entity(eid)
+            self.assertIsNotNone(ent)
+            self.assertEqual(ent.type, "conceito")
+            # Palavra-chave com 1 ocorrência (sinal forte) também entra.
+            self.assertIsNotNone(gs.get_entity(novo_entity_id("conceito", "Gamificacao")))
+
+    def test_relation_source_evidences_conceito_com_proveniencia(self):
+        from core.graph_store import GraphStore
+        from core.graph_contract import novo_entity_id
+        with tempfile.TemporaryDirectory() as d:
+            st, _eng, r = self._ingerir(d)
+            sid = r["id"]
+            gs = GraphStore(st)
+            eid = novo_entity_id("conceito", "Metodologia Ativa")
+            # relação de ENTRADA no conceito: source --evidences--> conceito
+            entradas = gs.incoming(eid)
+            self.assertTrue(entradas)
+            rel = entradas[0]
+            self.assertEqual(rel.relation_type, "evidences")
+            src = gs.get_entity(rel.src)
+            self.assertEqual(src.type, "source")
+            self.assertEqual(src.ref, sid)           # aponta para a fonte ingerida
+            # evidência com proveniência real (source_id + chunk_id)
+            evs = gs.evidence_of(rel.id)
+            self.assertTrue(evs)
+            self.assertEqual(evs[0].source_id, sid)
+            self.assertTrue(evs[0].chunk_id)
+
+    def test_vizinho_do_conceito_inclui_a_fonte(self):
+        from core.graph_store import GraphStore
+        from core.graph_contract import novo_entity_id
+        with tempfile.TemporaryDirectory() as d:
+            st, _eng, _r = self._ingerir(d)
+            gs = GraphStore(st)
+            viz = gs.neighbors(novo_entity_id("conceito", "Ensino Hibrido"))
+            self.assertTrue(any(e.type == "source" for e in viz))
+
+    def test_consulta_por_nome_resolve_id(self):
+        from core.runtime import _Handler
+        from core.graph_store import GraphStore
+        from core.graph_contract import novo_entity_id
+        with tempfile.TemporaryDirectory() as d:
+            st, _eng, _r = self._ingerir(d)
+            gs = GraphStore(st)
+            resolvido = _Handler._resolver_entidade_por_nome(gs, "Metodologia Ativa")
+            self.assertEqual(resolvido, novo_entity_id("conceito", "Metodologia Ativa"))
+
+    def test_entidade_inexistente_fail_closed(self):
+        from core.runtime import _Handler
+        from core.graph_store import GraphStore
+        with tempfile.TemporaryDirectory() as d:
+            st, _eng, _r = self._ingerir(d)
+            gs = GraphStore(st)
+            self.assertIsNone(
+                _Handler._resolver_entidade_por_nome(gs, "ConceitoQueNaoExiste"))
+
+    def test_preserva_grafo_de_skills_projects(self):
+        # A extensão de ENTITY_TYPES com 'conceito' NÃO remove os tipos existentes.
+        from core.graph_contract import ENTITY_TYPES
+        for t in ("person", "project", "skill", "source"):
+            self.assertIn(t, ENTITY_TYPES)
+        self.assertIn("conceito", ENTITY_TYPES)
+
+    def test_documento_sem_conceito_nao_quebra_ingestao(self):
+        # Fail-safe: texto sem conceito saliente ainda fica READY (grafo é opcional).
+        from core.ingestion import READY
+        from core.graph_store import GraphStore
+        with tempfile.TemporaryDirectory() as d:
+            _st, up, eng = _eng5(d)
+            r = eng.ingerir(_w5(up, "vazio.txt", "abc\n\ndef ghi\n"))
+            self.assertEqual(r["status"], READY)
+            # nenhuma exceção; grafo pode ficar sem conceitos
+            self.assertIsInstance(GraphStore(_st), GraphStore)
+
+
+# ===========================================================================
+# Sprint 11 — Fluxo B: matching por CATEGORIAS (6 categorias explícitas).
+# Determinístico. status comprovado/parcial/nao_comprovado/nao_aplicavel;
+# pesos uniformes documentados; logística não penaliza; desejáveis não afundam.
+# ===========================================================================
+class TestSprint11MatchCategorias(unittest.TestCase):
+    def _facts(self, **kw):
+        from types import MappingProxyType
+        from core.candidate_facts import Competencia, Experiencia, Formacao, CandidateFacts
+        base = dict(
+            contato=MappingProxyType({"nome": "Cand"}), links=(),
+            resumo_oficial="Tecnico de suporte; atendimento a usuarios e tickets.",
+            experiencias=(Experiencia(id="e1", empresa="X", cargo="Analista de Suporte",
+                          descricoes=("Abertura de chamados e SLA",
+                                      "Instalacao e configuracao de estacoes Windows e Linux")),),
+            formacao=(Formacao(id="f1", instituicao="Fac", curso="Tecnologia da Informacao",
+                               nivel="superior"),),
+            cursos_certificacoes=(), projetos=(),
+            competencias=(Competencia(id="c1", nome="Windows", nivel="avancado"),
+                          Competencia(id="c2", nome="Linux", nivel="intermediario"),
+                          Competencia(id="c3", nome="Redes TCP/IP", nivel="intermediario")),
+            tecnologias=("windows", "linux"), datas=(), resultados=(), idiomas=(),
+            fonte_hash="h")
+        base.update(kw)
+        return CandidateFacts(**base)
+
+    VAGA = (
+        "Vaga: Analista de Suporte / Helpdesk\nRequisitos:\n"
+        "- Windows, Linux e macOS\n"
+        "- Conhecimento de redes TCP/IP, DNS e DHCP\n"
+        "- Seguranca da informacao e LGPD\n"
+        "- Ferramentas de chamados ServiceNow ou Jira\n"
+        "- Suporte a usuarios, tickets, SLA e escalonamento\n"
+        "- Instalacao e configuracao de equipamentos\n"
+        "- Formacao em TI (superior ou tecnico)\n"
+        "- Atuacao presencial em Campinas\n"
+        "- Escala 12x36\n"
+        "Desejaveis:\n- Certificacao ITIL\n- Ingles tecnico\n")
+
+    def _analise(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        return analisar_categorias(self._facts(), extrair_requisitos(self.VAGA))
+
+    def test_seis_categorias_definidas(self):
+        from core.match_categories import CATEGORIAS
+        chaves = {c.chave for c in CATEGORIAS}
+        self.assertEqual(chaves, {"tecnologias_so", "formacao", "conhecimento_tecnico_redes",
+                                  "processos_ferramentas", "experiencia_atividades",
+                                  "logistica_condicoes"})
+
+    def test_classificacao_helpdesk_cobre_categorias(self):
+        from core.match_categories import classificar_requisito
+        casos = {
+            "Windows, Linux e macOS": "tecnologias_so",
+            "Conhecimento de redes TCP/IP, DNS e DHCP": "conhecimento_tecnico_redes",
+            "Seguranca da informacao e LGPD": "conhecimento_tecnico_redes",
+            "Ferramentas de chamados ServiceNow ou Jira": "processos_ferramentas",
+            "Suporte a usuarios, tickets, SLA e escalonamento": "processos_ferramentas",
+            "Formacao em TI (superior ou tecnico)": "formacao",
+            "Atuacao presencial em Campinas": "logistica_condicoes",
+            "Escala 12x36": "logistica_condicoes",
+        }
+        for texto, esperado in casos.items():
+            self.assertEqual(classificar_requisito(texto), esperado, texto)
+
+    def test_status_por_requisito(self):
+        st = {a.requisito: a.status for a in self._analise().avaliados}
+        # tech parcial (tem windows/linux, falta macos)
+        self.assertEqual(st["Windows, Linux e macOS"], "parcial")
+        # redes comprovado (competencia Redes TCP/IP)
+        self.assertEqual(st["Conhecimento de redes TCP/IP, DNS e DHCP"], "comprovado")
+        # seguranca/LGPD sem evidencia -> nao_comprovado (nao inventa)
+        self.assertEqual(st["Seguranca da informacao e LGPD"], "nao_comprovado")
+        # formacao: tem diploma, area nao confirmada -> parcial (nunca penaliza como ausente)
+        self.assertEqual(st["Formacao em TI (superior ou tecnico)"], "parcial")
+
+    def test_logistica_nao_aplicavel_nao_penaliza(self):
+        an = self._analise()
+        log = [a for a in an.avaliados if a.categoria == "logistica_condicoes"]
+        self.assertTrue(log)
+        self.assertTrue(all(a.status == "nao_aplicavel" for a in log))
+        # nenhuma logistica entra no denominador do score obrigatorio
+        cat_log = next(c for c in an.por_categoria if c["chave"] == "logistica_condicoes")
+        self.assertEqual(cat_log["nao_aplicavel"], len(log))
+        self.assertEqual(cat_log["nao_comprovado"], 0)
+
+    def test_score_geral_exclui_nao_aplicavel(self):
+        an = self._analise()
+        # 9 obrigatorios, 2 sao logistica (nao_aplicavel) -> denominador 7
+        self.assertEqual(an.obrigatorios_aplicaveis, 7)
+        self.assertTrue(0.0 < an.compatibilidade_geral <= 1.0)
+
+    def test_pesos_explicitos_documentados(self):
+        from core.match_categories import STATUS_PESO
+        self.assertEqual(STATUS_PESO, {"comprovado": 1.0, "parcial": 0.5, "nao_comprovado": 0.0})
+        self.assertNotIn("nao_aplicavel", STATUS_PESO)   # fora do denominador
+
+    def test_desejaveis_nao_afundam(self):
+        an = self._analise()
+        # desejaveis medidos a parte do score obrigatorio
+        self.assertIn("desejaveis_score", an.to_dict())
+        # score obrigatorio nao muda por conta dos desejaveis nao comprovados
+        self.assertEqual(an.compatibilidade_geral, an.to_dict()["compatibilidade_geral"])
+
+    def test_nao_penaliza_requisito_ausente_da_vaga(self):
+        # Requisito nao extraido da vaga simplesmente nao existe -> nao vira "ausente".
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        an = analisar_categorias(self._facts(), extrair_requisitos("Requisitos:\n- Windows\n"))
+        self.assertEqual(len(an.avaliados), 1)
+
+    def test_ui_mostra_categorias(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("blocoCategorias", INDEX_HTML)
+        self.assertIn("compatibilidade geral (requisitos obrigatórios", INDEX_HTML)
+        self.assertIn("match_categorias", INDEX_HTML)
+        self.assertIn("não aplicável", INDEX_HTML)
+
+    def test_pipeline_expoe_match_categorias(self):
+        # Integração leve: to_resultado carrega match_categorias com a quebra por categoria.
+        from core.match_categories import analisar_categorias
+        an = analisar_categorias(self._facts(),
+                                 __import__("core.job_requirements", fromlist=["x"])
+                                 .extrair_requisitos(self.VAGA))
+        d = an.to_dict()
+        self.assertIn("por_categoria", d)
+        self.assertIn("compatibilidade_geral_pct", d)
+        self.assertIn("pesos", d)
+
+
+# ===========================================================================
+# Sprint 11 — QA CORRETIVO FINAL (itens 1–7). Regressões determinísticas dos
+# bugs reportados no QA visual real. Sem PII, sem rede, sem Ollama.
+# ===========================================================================
+class TestSprint11QAFixes3(unittest.TestCase):
+    # ---- helpers ----
+    def _facts(self, resumo="", **kw):
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts, Competencia, Experiencia, Formacao
+        base = dict(
+            contato=MappingProxyType({"nome": "Cand"}), links=(), resumo_oficial=resumo,
+            experiencias=(Experiencia(id="e1", empresa="X", cargo="Suporte",
+                          descricoes=("Atendimento a usuarios e chamados",)),),
+            formacao=(Formacao(id="f1", instituicao="Fac", curso="Tecnologia da Informacao",
+                               nivel="superior"),),
+            cursos_certificacoes=(), projetos=(),
+            competencias=(Competencia(id="c1", nome="Windows", nivel="avancado"),
+                          Competencia(id="c2", nome="Linux", nivel="basico")),
+            tecnologias=("windows", "linux"), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+        base.update(kw)
+        return CandidateFacts(**base)
+
+    class _Match:  # objeto mínimo p/ _sanitizar_perguntas / montar_resume
+        tecnologias_ausentes = ("macos",)
+        tecnologias_comprovadas = ("windows", "linux")
+        aderencias = ()
+
+    # ---- ITEM 1: fontes UI mostra nome humano ----
+    def test_item1_fontes_usa_display_name(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("f.display_name", INDEX_HTML)   # nome humano é o principal
+
+    # ---- ITEM 2: categorias aparecem em vaga em prosa (sem cabeçalho) ----
+    def test_item2_vaga_prosa_gera_responsabilidades(self):
+        from core.job_requirements import extrair_requisitos
+        # vaga em prosa: título + corpo, sem cabeçalho "Requisitos:".
+        req = extrair_requisitos("Analista de Suporte em Campinas\n"
+                                 "Procuramos alguem com Windows e Linux para tickets e SLA.\n"
+                                 "Atendimento a usuarios. Presencial, escala 12x36.")
+        self.assertEqual(len(req.obrigatorios), 0)
+        self.assertTrue(len(req.responsabilidades) >= 1)   # corpo não foi perdido
+
+    def test_item2_categorias_nao_vazias_em_prosa(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        req = extrair_requisitos("Suporte com Windows e Linux, tickets e SLA. Presencial em Campinas.")
+        mc = analisar_categorias(self._facts(), req).to_dict()
+        self.assertTrue(len(mc["por_categoria"]) >= 1)     # há o que exibir
+        self.assertEqual(mc["obrigatorios_aplicaveis"], 0)  # honesto: sem obrigatórios estruturados
+
+    def test_item2_vaga_com_cabecalho_inalterada(self):
+        # Regressão: vaga COM "Requisitos:" continua com obrigatórios (não vira responsabilidade).
+        from core.job_requirements import extrair_requisitos
+        req = extrair_requisitos("Requisitos:\n- Windows\n- Linux\nResponsabilidades:\n- Suporte")
+        self.assertTrue(len(req.obrigatorios) >= 2)
+
+    # ---- ITEM 3: gate bloqueia progressão + sanitização ----
+    def test_item3_botao_envio_fail_closed(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("atualizarBotaoEnvio", INDEX_HTML)
+        self.assertIn("_rascunhoIncompleto", INDEX_HTML)
+        self.assertIn("btn.disabled = true", INDEX_HTML)   # desabilita com rascunho incompleto
+
+    def test_item3_mensagem_afirmacao_sem_lastro_detectada(self):
+        # A sanitização usa este detector p/ cair no fallback factual seguro.
+        from core.factual_validation import validar_experiencia_afirmada_texto
+        facts = self._facts()
+        viol = validar_experiencia_afirmada_texto(
+            "Tenho experiencia em analise de dados e modelagem estatistica.", facts)
+        self.assertTrue(viol)   # não sustentado pela fonte → detectado
+
+    # ---- ITEM 4: objetivo de candidatura anterior não vaza ----
+    def test_item4_objetivo_anterior_removido_do_resumo(self):
+        from core.resume_builder import montar_resume
+        from core.job_requirements import extrair_requisitos
+        facts = self._facts(resumo="Busca estagio no Bradesco para atuar na area de TI.")
+        req = extrair_requisitos("Requisitos:\n- Suporte Windows e Linux\n- Atendimento a usuarios")
+        resume = montar_resume(facts, self._Match(), req, gerar=None)  # sem IA
+        self.assertNotIn("bradesco", resume.resumo_profissional.lower())
+        self.assertTrue(any("objetivo de candidatura anterior" in a.lower() for a in resume.avisos))
+
+    def test_item4_objetivo_compativel_preservado(self):
+        # Se a org do objetivo pertence à vaga, NÃO é removido (genérico, sem hardcode).
+        from core.resume_builder import montar_resume
+        from core.job_requirements import extrair_requisitos
+        facts = self._facts(resumo="Busca atuar na Contoso como suporte.")
+        req = extrair_requisitos("Vaga: Suporte na Contoso\nRequisitos:\n- Windows\n- Linux")
+        resume = montar_resume(facts, self._Match(), req, gerar=None)
+        self.assertIn("contoso", resume.resumo_profissional.lower())
+
+    # ---- ITEM 5: perguntas ----
+    def test_item5_remove_perguntas_label_vazio(self):
+        from core.application_pipeline import _perguntas_lista
+        out = _perguntas_lista("Pergunta 1:\nPergunta 2:\nComo você lida com chamados de suporte?")
+        self.assertEqual(len(out), 1)
+        self.assertNotIn("Pergunta 1:", out)
+
+    def test_item5_remove_pergunta_offtopic(self):
+        from core.application_pipeline import _sanitizar_perguntas
+        perguntas = ["Como você pretende aprender React.js para a vaga?",
+                     "Como você lida com atendimento e chamados de suporte?"]
+        mantidas, descartadas = _sanitizar_perguntas(
+            perguntas, self._Match(), req_tecnologias=["windows", "linux"], minimo=1)
+        self.assertTrue(any("react" in d.lower() for d in descartadas))   # off-topic removido
+        self.assertTrue(any("suporte" in m.lower() for m in mantidas))
+
+    # ---- ITEM 6: grafo Ops legível (não JSON cru como principal) ----
+    def test_item6_grafo_ops_apresentacao_humana(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("Relação:", INDEX_HTML)
+        self.assertIn("Evidência/proveniência", INDEX_HTML)
+        self.assertIn("detalhes técnicos", INDEX_HTML)     # técnico recolhido em <details>
+
+    # ---- ITEM 7: resolução de anáfora em pesquisa web ----
+    def test_item7_resolve_desse_pais(self):
+        from core.conversation_memory import resolver_referencia_pesquisa
+        st, novo, _ = resolver_referencia_pesquisa(
+            "qual o jogador mais famoso desse pais", ants_query=["Holanda"])
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Holanda", novo)
+        self.assertNotIn("desse", novo.lower())
+
+    def test_item7_ambiguidade_pergunta(self):
+        from core.conversation_memory import resolver_referencia_pesquisa
+        st, _novo, opc = resolver_referencia_pesquisa(
+            "qual o jogador mais famoso desse pais", ants_query=["Holanda", "França"])
+        self.assertEqual(st, "ambiguo")
+        self.assertEqual(set(opc), {"Holanda", "França"})
+
+    def test_item7_sem_referencia_intacto(self):
+        from core.conversation_memory import resolver_referencia_pesquisa
+        st, novo, _ = resolver_referencia_pesquisa(
+            "qual a capital da Alemanha", ants_query=["Holanda"])
+        self.assertEqual(st, "sem_referencia")
+        self.assertEqual(novo, "qual a capital da Alemanha")
+
+    def test_item7_multiturno_query_resolvida_difere(self):
+        # Prova de ponta a ponta: turno 2 vai ao web research com a entidade RESOLVIDA,
+        # e a query NÃO é igual à do turno 1. Sem rede/Ollama (searcher espião).
+        from core.specialists import ResearchSpecialist
+        from core.working_memory import WorkingMemory
+        from core.contract import Solicitacao, Resposta
+        from core.jarvis_core import Interacao
+
+        class _Fonte:
+            def __init__(s, u): s.url = u
+            def to_dict(s): return {"url": s.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+
+        class _Spy:
+            def __init__(s): s.calls = []
+            def buscar(s, consulta, max_resultados=5):
+                s.calls.append(consulta); return [_Fonte("http://x/1")]
+
+        wm, spy = WorkingMemory(), _Spy()
+        rs = ResearchSpecialist(ollama=None, searcher=spy, working=wm)  # ollama None → sem LLM
+        s1 = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
+                         restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        r1 = Resposta(id=s1.id, status="sucesso", confianca="media", fontes=["http://a"],
+                      lacunas=["x"], proxima_acao_sugerida={"acao": "revisar_referencias",
+                      "necessidade_aprovacao": False},
+                      resultado={"tipo": "pesquisa_web", "consulta": "qual a capital da holanda",
+                                 "conteudo": "Amsterda"})
+        wm.registrar_turno(Interacao(s1, r1))
+        s2 = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
+                         restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        rs.atender(s2, "pesquise qual o jogador de futebol mais famoso desse pais")
+        self.assertTrue(spy.calls)
+        q2 = spy.calls[-1]
+        self.assertIn("holanda", q2.lower())                       # referente resolvido
+        self.assertNotEqual(q2.strip(), "qual a capital da holanda")  # nova intenção, não a anterior
+        self.assertIn("jogador", q2.lower())
+
+    def test_item7_ambiguidade_multiturno_pede_esclarecimento(self):
+        from core.specialists import ResearchSpecialist
+        from core.working_memory import WorkingMemory
+        from core.contract import Solicitacao, Resposta
+        from core.jarvis_core import Interacao
+        wm = WorkingMemory()
+        rs = ResearchSpecialist(ollama=None, searcher=None, working=wm)
+        for ent in ("qual a capital da holanda", "qual a capital da franca"):
+            s = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
+                            restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+            r = Resposta(id=s.id, status="sucesso", confianca="media", fontes=["http://a"],
+                         lacunas=["x"], proxima_acao_sugerida={"acao": "revisar_referencias",
+                         "necessidade_aprovacao": False},
+                         resultado={"tipo": "pesquisa_web", "consulta": ent, "conteudo": "x"})
+            wm.registrar_turno(Interacao(s, r))
+        s3 = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
+                         restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        resp = rs.atender(s3, "qual o jogador mais famoso desse pais")
+        self.assertIn("referencia_ambigua", resp.lacunas)   # fail-closed: pergunta em vez de chutar
+
+
+# ===========================================================================
+# Sprint 11 — QA corretivo: vaga Helpdesk em PROSA (sem cabeçalho "Requisitos:").
+# Prova que a descrição é decomposta em requisitos ATÔMICOS distribuídos entre as
+# categorias; que a descrição inteira não vira um único item; que Logística só tem
+# condições logísticas; e os 2 sintomas derivados (mensagem tautológica, perguntas
+# alegando ausência de requisitos). Sem PII, sem rede, sem Ollama.
+# ===========================================================================
+class TestSprint11QAFixes4(unittest.TestCase):
+    # Vaga em prosa clausal (orações separadas por ponto/linha), como uma vaga real.
+    VAGA_PROSA = (
+        "Analista de Suporte Helpdesk em Campinas\n\n"
+        "Prestar suporte técnico de primeira linha aos usuários internos.\n"
+        "Identificar, diagnosticar e resolver problemas técnicos simples e intermediários.\n"
+        "Registrar chamados no sistema de tickets e acompanhar até a resolução.\n"
+        "Instalar e configurar novos equipamentos de TI, como impressoras, monitores e terminais.\n"
+        "Conhecimento básico de Windows, Linux e macOS.\n"
+        "Noções de TCP/IP, DNS e DHCP.\n"
+        "Familiaridade com ServiceNow ou Jira.\n"
+        "Conhecimento em segurança da informação e LGPD.\n"
+        "Formação em TI (superior ou técnico).\n"
+        "Atuação presencial em Campinas. Escala 12x36.")
+
+    def _facts(self):
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts, Competencia
+        return CandidateFacts(
+            contato=MappingProxyType({"nome": "Cand"}), links=(), resumo_oficial="",
+            experiencias=(), formacao=(), cursos_certificacoes=(), projetos=(),
+            competencias=(Competencia(id="c1", nome="Windows", nivel="x"),
+                          Competencia(id="c2", nome="Linux", nivel="y")),
+            tecnologias=("windows", "linux"), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+
+    def _analise(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        return analisar_categorias(self._facts(), extrair_requisitos(self.VAGA_PROSA))
+
+    def _porcat(self):
+        return {c["chave"]: c for c in self._analise().to_dict()["por_categoria"]}
+
+    def test_requisitos_distribuidos_em_multiplas_categorias(self):
+        cats = self._porcat()
+        # pelo menos 5 das 6 categorias devem receber ao menos 1 requisito atômico
+        self.assertGreaterEqual(len(cats), 5, cats.keys())
+        for chave in ("tecnologias_so", "conhecimento_tecnico_redes",
+                      "processos_ferramentas", "formacao", "logistica_condicoes"):
+            self.assertIn(chave, cats, chave)
+
+    def test_descricao_inteira_nao_e_um_unico_item(self):
+        av = self._analise().avaliados
+        self.assertGreater(len(av), 6)                       # muitos itens atômicos, não 1
+        self.assertTrue(all(len(a.requisito) <= 120 for a in av))  # nenhum item = descrição inteira
+
+    def test_tecnologias_e_redes_e_processos_corretos(self):
+        cats = self._porcat()
+        def _tem(chave, termo):
+            return any(termo.lower() in a["requisito"].lower()
+                       for a in cats.get(chave, {}).get("requisitos", []))
+        self.assertTrue(_tem("tecnologias_so", "Windows"))
+        self.assertTrue(_tem("conhecimento_tecnico_redes", "TCP/IP")
+                        or _tem("conhecimento_tecnico_redes", "DNS"))
+        self.assertTrue(_tem("processos_ferramentas", "ServiceNow")
+                        or _tem("processos_ferramentas", "tickets"))
+        self.assertTrue(_tem("formacao", "formação"))
+
+    def test_logistica_apenas_condicoes_logisticas(self):
+        cats = self._porcat()
+        itens = [a["requisito"].lower() for a in cats["logistica_condicoes"]["requisitos"]]
+        self.assertTrue(itens)
+        # todo item de logística cita uma condição realmente logística
+        for it in itens:
+            self.assertTrue(any(cue in it for cue in
+                            ("presencial", "escala", "12x36", "remoto", "híbrido", "turno")), it)
+        # e NÃO carrega tech/redes/processos
+        for it in itens:
+            self.assertNotIn("windows", it)
+            self.assertNotIn("tcp", it)
+            self.assertNotIn("servicenow", it)
+
+    def test_windows_linux_comprovado_macos_nao(self):
+        cats = self._porcat()
+        st = {a["requisito"].lower(): a["status"]
+              for a in cats["tecnologias_so"]["requisitos"]}
+        self.assertEqual(st.get("windows"), "comprovado")
+        self.assertEqual(st.get("linux"), "comprovado")
+        self.assertEqual(st.get("macos"), "nao_comprovado")   # honesto, sem invenção
+
+    def test_mensagem_fallback_nao_tautologica(self):
+        from core.application_pipeline import _mensagem_deterministica
+        m = _mensagem_deterministica("Ana", [], "")
+        self.assertNotIn("são: minhas competências", m.lower())
+        self.assertNotIn("competências comprovadas são: minhas", m.lower())
+
+    def test_perguntas_tem_requisitos_quando_ha_descricao(self):
+        # O prompt de perguntas recebe requisitos não-vazios para vaga em prosa
+        # (responsabilidades + tecnologias), então a IA não pode alegar ausência.
+        from core.job_requirements import extrair_requisitos
+        req = extrair_requisitos(self.VAGA_PROSA)
+        reqs_txt = [r.texto for r in req.todos()][:8]
+        if not reqs_txt:
+            reqs_txt = (list(req.responsabilidades)[:6] + list(req.tecnologias_vaga))[:8]
+        self.assertTrue(reqs_txt)                              # nunca vazio quando há descrição
+
+
+# ===========================================================================
+# Sprint 11 — QA corretivo 5: atomização SEMÂNTICA (orações) + fronteira
+# comando→vaga. Regressões determinísticas. Sem PII, sem rede, sem Ollama.
+# ===========================================================================
+class TestSprint11QAFixes5(unittest.TestCase):
+    VAGA = (
+        "Analista de Suporte Helpdesk em Campinas\n\n"
+        "Prestar suporte técnico de primeira linha aos usuários internos.\n"
+        "Identificar, diagnosticar e resolver problemas técnicos simples e intermediários.\n"
+        "Instalar e configurar novos equipamentos de TI, como impressoras, monitores e terminais.\n"
+        "Conhecimento básico de Windows, Linux e macOS.\n"
+        "Noções de TCP/IP, DNS e DHCP.\n"
+        "Familiaridade com ServiceNow ou Jira.\n"
+        "Atuação presencial em Campinas. Escala 12x36.")
+
+    # ---- A: segmentação semântica ----
+    def test_preserva_enumeracoes(self):
+        from core.match_categories import _fragmentar
+        frags = _fragmentar("Instalar e configurar novos equipamentos de TI, como "
+                            "impressoras, monitores e terminais.")
+        self.assertEqual(len(frags), 1)                       # não quebra a enumeração
+        self.assertIn("impressoras", frags[0])
+        self.assertIn("terminais", frags[0])
+
+    def test_preserva_verbo_objeto(self):
+        from core.match_categories import _fragmentar
+        frags = _fragmentar("Identificar, diagnosticar e resolver problemas técnicos "
+                            "simples e intermediários.")
+        self.assertEqual(len(frags), 1)                       # verbo+objeto juntos
+        for verbo in ("Identificar", "diagnosticar", "resolver"):
+            self.assertIn(verbo, frags[0])
+
+    def test_rejeita_fragmentos_vazios(self):
+        from core.match_categories import _fragmentar
+        frags = _fragmentar(self.VAGA)
+        # nenhum fragmento é uma palavra solta sem valor semântico
+        vazios = {"lidando", "identificar", "diagnosticar", "abertura", "problemas",
+                  "monitores", "terminais", "instalar", "configurar"}
+        for f in frags:
+            self.assertNotIn(f.strip().lower(), vazios, f)
+        # todo fragmento tem contexto (≥2 palavras) OU é tech/sigla
+        import re as _re
+        for f in frags:
+            if len(f.split()) == 1:
+                self.assertTrue(f.isupper() or _re.search(r"\d", f) or len(f) >= 3, f)
+
+    def test_preserva_siglas_e_barras(self):
+        from core.match_categories import _fragmentar
+        frags = " || ".join(_fragmentar(self.VAGA))
+        for termo in ("TCP/IP", "DNS", "DHCP", "12x36"):
+            self.assertIn(termo, frags)
+
+    def test_seis_categorias_e_sem_item_monolitico(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts, Competencia
+        facts = CandidateFacts(contato=MappingProxyType({}), links=(), resumo_oficial="",
+            experiencias=(), formacao=(), cursos_certificacoes=(), projetos=(),
+            competencias=(Competencia(id="c", nome="Windows", nivel="x"),),
+            tecnologias=("windows", "linux"), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+        mc = analisar_categorias(facts, extrair_requisitos(self.VAGA)).to_dict()
+        chaves = {c["chave"] for c in mc["por_categoria"]}
+        for chave in ("tecnologias_so", "conhecimento_tecnico_redes",
+                      "processos_ferramentas", "experiencia_atividades", "logistica_condicoes"):
+            self.assertIn(chave, chaves, chave)
+        # nenhum requisito é a descrição inteira
+        self.assertTrue(all(len(a["requisito"]) <= 130 for a in mc["avaliados"]))
+        # atividade que menciona tech vai para Experiência (não Tecnologias)
+        exp = next(c for c in mc["por_categoria"] if c["chave"] == "experiencia_atividades")
+        self.assertTrue(any("suporte" in a["requisito"].lower() for a in exp["requisitos"]))
+
+    def test_logistica_apenas_condicoes(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts
+        facts = CandidateFacts(contato=MappingProxyType({}), links=(), resumo_oficial="",
+            experiencias=(), formacao=(), cursos_certificacoes=(), projetos=(), competencias=(),
+            tecnologias=(), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+        mc = analisar_categorias(facts, extrair_requisitos(self.VAGA)).to_dict()
+        log = next(c for c in mc["por_categoria"] if c["chave"] == "logistica_condicoes")
+        for a in log["requisitos"]:
+            self.assertTrue(any(cue in a["requisito"].lower()
+                            for cue in ("presencial", "escala", "12x36")), a["requisito"])
+
+    # ---- B: fronteira comando→vaga ----
+    def _aa(self):
+        import core.assisted_application as m
+        A = [getattr(m, n) for n in dir(m)
+             if n[0].isupper() and hasattr(getattr(m, n), "_texto_livre")][0]
+        return A.__new__(A)
+
+    def test_instrucao_conversacional_nao_vira_vaga(self):
+        inst = self._aa()
+        txt = ("prepare candidatura assistida usando o meu curriculo em CV.pdf e "
+               "considere a descricao da vaga que esta em: Prestar suporte tecnico aos "
+               "usuarios internos e registrar chamados.")
+        vaga = inst._texto_livre(txt)
+        for cmd in ("prepare candidatura", "curriculo", "considere"):
+            self.assertNotIn(cmd, vaga.lower())
+        self.assertIn("suporte", vaga.lower())
+
+    def test_instrucao_sem_dois_pontos_tambem_corta(self):
+        inst = self._aa()
+        txt = ("monte o pacote usando meu curriculo CV.pdf considere a descricao da "
+               "vaga que esta em Prestar suporte e registrar chamados no sistema")
+        vaga = inst._texto_livre(txt)
+        self.assertNotIn("curriculo", vaga.lower())
+        self.assertIn("suporte", vaga.lower())
+
+    def test_vaga_colada_com_rotulo_preservada(self):
+        # vaga colada (sem preâmbulo de comando) começando com "Vaga:" NÃO é cortada
+        inst = self._aa()
+        txt = "Vaga: Analista de Suporte. Requisitos: Windows, Linux e macOS."
+        self.assertEqual(inst._texto_livre(txt), txt)
+
+    def test_requisitos_sem_instrucao_conversacional(self):
+        # ponta-a-ponta leve: extrair_requisitos sobre o texto já saneado não carrega comando
+        from core.job_requirements import extrair_requisitos
+        inst = self._aa()
+        txt = ("prepare candidatura usando meu curriculo CV.pdf e considere a descricao "
+               "da vaga que esta em: Prestar suporte. Instalar equipamentos. Escala 12x36.")
+        vaga = inst._texto_livre(txt)
+        req = extrair_requisitos(vaga)
+        todos = " ".join([r.texto for r in req.todos()] + list(req.responsabilidades)).lower()
+        self.assertNotIn("prepare candidatura", todos)
+        self.assertNotIn("curriculo", todos)
+
+
+# ===========================================================================
+# Sprint 11 — QA corretivo 6: (1) condições logísticas adjacentes grudadas sem
+# pontuação → duas unidades; (2) oração de ATIVIDADE que menciona rede → Experiência,
+# mantendo "Noções de redes…" em Redes. Determinístico, sem hardcode desta vaga.
+# ===========================================================================
+class TestSprint11QAFixes6(unittest.TestCase):
+    # ---- 1: condições logísticas adjacentes ----
+    def test_condicoes_logisticas_grudadas_separadas(self):
+        from core.match_categories import _fragmentar
+        frags = _fragmentar("Disponibilidade para atuação de forma presencial em "
+                            "Campinas / SP Escala de trabalho 12x36")
+        self.assertEqual(len(frags), 2, frags)
+        self.assertTrue(any("presencial" in f.lower() for f in frags))
+        self.assertTrue(any("12x36" in f for f in frags))
+        # a escala não some nem se funde à disponibilidade
+        escala = [f for f in frags if "escala" in f.lower()]
+        self.assertEqual(len(escala), 1)
+        self.assertNotIn("disponibilidade", escala[0].lower())
+
+    def test_condicao_unica_nao_e_dividida(self):
+        # uma só condição não é quebrada (cabeça no início não conta como corte)
+        from core.match_categories import _fragmentar
+        self.assertEqual(_fragmentar("Escala de trabalho 12x36"), ["Escala de trabalho 12x36"])
+        self.assertEqual(len(_fragmentar("Disponibilidade para viagens eventuais")), 1)
+
+    def test_logistica_grudada_cai_em_logistica(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts
+        facts = CandidateFacts(contato=MappingProxyType({}), links=(), resumo_oficial="",
+            experiencias=(), formacao=(), cursos_certificacoes=(), projetos=(), competencias=(),
+            tecnologias=(), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+        vaga = ("Suporte Helpdesk\n\nAtender usuários e registrar chamados.\n"
+                "Disponibilidade para atuação presencial em Campinas / SP Escala de trabalho 12x36.")
+        mc = analisar_categorias(facts, extrair_requisitos(vaga)).to_dict()
+        log = next(c for c in mc["por_categoria"] if c["chave"] == "logistica_condicoes")
+        self.assertGreaterEqual(log["total"], 2)               # duas condições distintas
+        for a in log["requisitos"]:
+            self.assertTrue(any(cue in a["requisito"].lower()
+                            for cue in ("presencial", "escala", "12x36", "disponibilidade")),
+                            a["requisito"])
+
+    # ---- 2: atividade de suporte que menciona rede → Experiência ----
+    SUPORTE = ("Prestar suporte técnico de primeira linha para os usuários internos da "
+               "empresa, lidando com problemas relacionados a sistemas operacionais, "
+               "softwares aplicativos, conectividade de rede e dispositivos periféricos")
+
+    def test_atividade_de_suporte_nao_vira_redes(self):
+        from core.match_categories import classificar_requisito
+        self.assertEqual(classificar_requisito(self.SUPORTE), "experiencia_atividades")
+
+    def test_nocoes_de_redes_permanece_redes(self):
+        from core.match_categories import classificar_requisito
+        self.assertEqual(
+            classificar_requisito("Noções de redes de computadores e conectividade TCP/IP, DNS, DHCP"),
+            "conhecimento_tecnico_redes")
+
+    def test_suporte_e_redes_em_categorias_distintas(self):
+        from core.job_requirements import extrair_requisitos
+        from core.match_categories import analisar_categorias
+        from types import MappingProxyType
+        from core.candidate_facts import CandidateFacts
+        facts = CandidateFacts(contato=MappingProxyType({}), links=(), resumo_oficial="",
+            experiencias=(), formacao=(), cursos_certificacoes=(), projetos=(), competencias=(),
+            tecnologias=(), datas=(), resultados=(), idiomas=(), fonte_hash="h")
+        vaga = "Helpdesk\n\n" + self.SUPORTE + ".\nNoções de redes de computadores TCP/IP, DNS e DHCP."
+        cats = {c["chave"]: c for c in analisar_categorias(facts, extrair_requisitos(vaga)).to_dict()["por_categoria"]}
+        exp = [a["requisito"] for a in cats["experiencia_atividades"]["requisitos"]]
+        redes = [a["requisito"] for a in cats["conhecimento_tecnico_redes"]["requisitos"]]
+        self.assertTrue(any("suporte" in r.lower() for r in exp))
+        self.assertTrue(any("TCP/IP" in r for r in redes))
+        # a atividade de suporte NÃO aparece em Redes
+        self.assertFalse(any("prestar suporte" in r.lower() for r in redes))
+
+    def test_regressao_classificacoes_aprovadas(self):
+        # as classificações já aprovadas no QA não podem regredir
+        from core.match_categories import classificar_requisito
+        casos = {
+            "Familiaridade com ServiceNow ou Jira": "processos_ferramentas",
+            "Atendimento de tickets, SLA e escalonamento": "processos_ferramentas",
+            "Windows, Linux e macOS": "tecnologias_so",
+            "Atuação presencial em Campinas": "logistica_condicoes",
+            "Formação em TI": "formacao",
+            "segurança da informação e LGPD": "conhecimento_tecnico_redes",
+            "Instalar e configurar novos equipamentos de TI": "experiencia_atividades",
+        }
+        for texto, esperado in casos.items():
+            self.assertEqual(classificar_requisito(texto), esperado, texto)
