@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
+import re
 import unicodedata
 
 
@@ -113,6 +114,10 @@ _INTENCAO_LABEL = {
 
 # Códigos de motivo do roteamento (explicabilidade — Sprint 8.2). Determinísticos, estáveis.
 REASON_KEYWORD_MATCH = "keyword_match"              # casou palavra-chave de especialista
+# Comando de pesquisa explícito no INÍCIO da mensagem (o verbo do usuário manda).
+_COMANDO_PESQUISA_RE = re.compile(r"^\s*(?:pesquis\w*|busque|buscar|investig\w*)\b")
+# ...exceto quando o alvo é claramente vaga/emprego (segue o roteamento normal).
+_ALVO_VAGA_RE = re.compile(r"\b(?:vaga|vagas|emprego|empregos)\b")
 REASON_GENERAL_CONVERSATION = "general_conversation"  # saudação/conversa geral (fallback)
 REASON_NO_SPECIALIST_MATCH = "no_specialist_match"  # nenhuma regra suficiente (fallback)
 
@@ -126,6 +131,20 @@ class RuleBasedIntentClassifier:
     def _avaliar(self, norm: str) -> dict:
         """Decisão + sinais brutos do roteamento (fonte única). Mesma lógica homologada;
         `classificar` e `pontuar` consomem daqui para não divergirem."""
+        # 0) COMANDO EXPLÍCITO DE PESQUISA no início ("pesquise…", "pesquise e responda…",
+        #    "busque…") força RESEARCH — mesmo que a QUESTÃO cite palavras de outro domínio
+        #    ("Explique…", "analise…"). O verbo do usuário manda sobre o conteúdo citado.
+        #    Não captura pedidos de vaga ("pesquise vagas") — esses seguem o placar normal.
+        if _COMANDO_PESQUISA_RE.match(norm) and not _ALVO_VAGA_RE.search(norm):
+            # Sinais = keywords REAIS de research presentes (mantém a coerência dos sinais).
+            reais = [t.strip() for t in self._regras.get("research", ()) if t in norm]
+            if not reais:
+                reais = ["pesquis"]
+            return {"categoria": "especialista",
+                    "intencao": _INTENCAO_LABEL.get("research", "research"),
+                    "modulo": "research", "confianca": "alta", "termos": reais,
+                    "placar": {"research": reais}, "ordenado": [("research", reais)],
+                    "reason_code": REASON_KEYWORD_MATCH}
         # 1) Especialistas primeiro: pontua cada módulo pelos termos presentes.
         placar = {}
         for modulo, termos in self._regras.items():

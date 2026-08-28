@@ -19,6 +19,7 @@ class WorkingMemory:
         self.ultima_solicitacao = None
         self.ultima_resposta = None
         self.solicitacao_pendente = None  # Solicitação aguardando aprovação (ou None)
+        self.clarificacao = None          # {"consulta": str, "opcoes": [str]} ou None
 
     # -- turnos -----------------------------------------------------------
     def registrar_turno(self, interacao) -> None:
@@ -43,6 +44,16 @@ class WorkingMemory:
 
     def tem_pendencia(self) -> bool:
         return self.solicitacao_pendente is not None
+
+    # -- clarificação pendente (referência ambígua numa pesquisa) --------
+    def definir_clarificacao(self, consulta: str, opcoes) -> None:
+        self.clarificacao = {"consulta": consulta, "opcoes": list(opcoes)}
+
+    def limpar_clarificacao(self) -> None:
+        self.clarificacao = None
+
+    def tem_clarificacao(self) -> bool:
+        return bool(self.clarificacao)
 
     # -- inspeção ---------------------------------------------------------
     def snapshot(self) -> dict:

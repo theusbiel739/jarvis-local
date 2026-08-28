@@ -82,6 +82,11 @@ CLASSES_TESTE = (
     "TestSprint10CodeAgent", "TestSprint11Dashboard", "TestSprint11QAFixes", "TestSprint11QAFixes2",
     "TestSprint11ConceitoGraph", "TestSprint11MatchCategorias", "TestSprint11QAFixes3",
     "TestSprint11QAFixes4", "TestSprint11QAFixes5", "TestSprint11QAFixes6",
+    "TestPosSprint11QuestaoAcademica", "TestPosSprint11MultiTurno",
+    "TestPosSprint11SinteseResponde", "TestPosSprint11Lifecycle",
+    "TestPosSprint11MultiTurno2", "TestPosSprint11Research2", "TestPosSprint11Conversas",
+    "TestConversationMode", "TestConversationIsolation", "TestCareerJobSearchLinks",
+    "TestCurriculoCabecalhoFormacao",
 )
 
 

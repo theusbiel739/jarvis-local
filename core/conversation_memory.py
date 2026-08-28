@@ -263,6 +263,16 @@ _REF_TIPOS = {"pais", "cidade", "estado", "clube", "time", "empresa", "lugar", "
 # Pronomes/locativos que referenciam sozinhos ("ele", "dela", "lá", "isso").
 _REF_PRONOME = {"dele", "dela", "deles", "delas", "ele", "ela", "eles", "elas",
                 "la", "isso", "disso", "nisso", "aquilo"}
+# Descrições DEFINIDAS ("o criador", "o autor", "a fundadora") que referenciam uma
+# entidade (tipicamente PESSOA) introduzida na RESPOSTA anterior. Genérico.
+_ARTIGOS = {"o", "a", "os", "as"}
+_REF_PAPEL = {"criador", "criadora", "autor", "autora", "fundador", "fundadora",
+              "inventor", "inventora", "desenvolvedor", "desenvolvedora", "descobridor",
+              "escritor", "escritora", "presidente", "diretor", "diretora", "ceo",
+              "cientista", "pesquisador", "pesquisadora", "artista", "cantor", "cantora",
+              "atleta", "jogador", "jogadora", "personagem", "responsavel"}
+# Partículas internas de nomes próprios ("Guido van Rossum", "Leonardo da Vinci").
+_PARTICULAS = {"de", "da", "do", "das", "dos", "van", "von", "del", "della", "di", "du", "e"}
 # Preposições/artigos ignorados na extração da entidade do turno anterior.
 _ENT_PREPOS = {"da", "de", "do", "das", "dos", "na", "no", "nas", "nos", "em", "sobre",
                "pra", "para", "a", "o", "ao", "aos"}
@@ -286,13 +296,22 @@ def extrair_entidade_saliente(consulta: str) -> str:
     if not toks:
         return ""
     # (1) rabo de palavras capitalizadas (nome próprio) — funciona mesmo sem preposição.
+    # Inclui PARTÍCULAS internas ("Guido van Rossum", "Leonardo da Vinci"): uma partícula
+    # minúscula entre capitalizadas NÃO encerra o nome (evita truncar "Rossum").
     cap = []
     for t in reversed(toks):
         base = _sem_acento(t.lower())
         if t[:1].isupper() and base not in _ENT_QUESTAO:
             cap.append(t)
+        elif cap and base in _PARTICULAS:
+            cap.append(t)                          # partícula interna continua o nome
         elif cap:
             break
+    # remove partículas nas bordas ("van Rossum" ok; "de" solto não)
+    while cap and _sem_acento(cap[-1].lower()) in _PARTICULAS:
+        cap.pop()                                   # borda final (início do nome, pós-reverse)
+    while cap and _sem_acento(cap[0].lower()) in _PARTICULAS:
+        cap.pop(0)                                  # borda inicial (fim do nome)
     if cap:
         return " ".join(reversed(cap))
     norm = [_sem_acento(t.lower()) for t in toks]
@@ -311,11 +330,120 @@ def extrair_entidade_saliente(consulta: str) -> str:
     return " ".join(cand[-3:]).strip()
 
 
+# Rótulos estruturais que a IA emite na resposta (cabeçalhos de seção) — NUNCA são
+# entidades. Genérico (não são o assunto/tema).
+_ROTULOS_ESTRUTURA = {"resposta", "direta", "justificativa", "comparacao", "divergencias",
+                      "divergencia", "veredito", "observacao", "conclusao", "secao",
+                      "alternativa", "alternativas", "fonte", "fontes", "conteudo", "todas"}
+
+
+def _eh_rotulo(tok: str) -> bool:
+    """True para rótulo estrutural: TOKEN TODO EM MAIÚSCULAS (RESPOSTA/JUSTIFICATIVA) ou
+    palavra de cabeçalho conhecida. Não é nome próprio."""
+    base = _sem_acento(tok.lower())
+    if base in _ROTULOS_ESTRUTURA:
+        return True
+    letras = [c for c in tok if c.isalpha()]
+    return len(letras) >= 3 and all(c.isupper() for c in letras)   # ALL-CAPS = rótulo
+
+
+def _nomes_proprios(texto: str) -> list:
+    """Nomes próprios (com partículas internas, ex.: 'Guido van Rossum') presentes num
+    texto. Ignora rótulos estruturais (RESPOSTA/JUSTIFICATIVA…). Determinístico."""
+    out, atual = [], []
+
+    def _flush():
+        if atual:
+            ws = list(atual)
+            while ws and _sem_acento(ws[0].lower()) in _PARTICULAS:
+                ws = ws[1:]
+            while ws and _sem_acento(ws[-1].lower()) in _PARTICULAS:
+                ws = ws[:-1]
+            if ws:
+                out.append(" ".join(ws))
+        atual.clear()
+
+    for raw in re.split(r"\s+", texto or ""):
+        t = _limpa_tok(raw)
+        base = _sem_acento(t.lower())
+        if _eh_rotulo(t):                          # rótulo estrutural quebra/ignora o nome
+            _flush(); continue
+        if t[:1].isupper() and len(t) >= 2 and base not in _ENT_QUESTAO and base not in _ARTIGOS:
+            atual.append(t)
+        elif atual and base in _PARTICULAS:
+            atual.append(t)                        # partícula interna continua o nome
+        else:
+            _flush()
+    _flush()
+    return _distintos(out)
+
+
+def entidades_da_resposta(conteudo: str, consulta: str = "") -> list:
+    """Entidades introduzidas na RESPOSTA anterior, ranqueadas por RELEVÂNCIA (frequência
+    no texto). Descarta rótulos estruturais e o assunto já conhecido da pergunta. Se houver
+    um vencedor claro (mais citado), devolve só ele → resolução inequívoca; se houver empate
+    no topo, devolve os empatados → o chamador trata como AMBÍGUO (fail-closed). Não é
+    'toda palavra capitalizada': prioriza a entidade que a resposta de fato destaca."""
+    corpo = _sem_acento(conteudo or "")
+    qn = _sem_acento(consulta or "")
+    freq = {}
+    for nome in _nomes_proprios(conteudo):
+        nn = _sem_acento(nome)
+        if not nn or nn in qn:
+            continue                               # assunto já conhecido da pergunta
+        if any(w in _ROTULOS_ESTRUTURA for w in nn.split()):
+            continue
+        freq[nome] = corpo.count(nn)
+    if not freq:
+        return []
+    ordenados = sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))
+    topo = ordenados[0][1]
+    if len(ordenados) == 1 or ordenados[0][1] > ordenados[1][1]:
+        return [ordenados[0][0]]                   # vencedor claro
+    return [n for n, c in ordenados if c == topo]  # empate → ambíguo
+
+
+# Ordinais para resolver clarificação por posição ("o primeiro", "opção 2").
+_ORDINAIS = {"primeiro": 0, "primeira": 0, "1": 0, "um": 0, "1o": 0, "1a": 0,
+             "segundo": 1, "segunda": 1, "2": 1, "dois": 1, "duas": 1, "2o": 1, "2a": 1,
+             "terceiro": 2, "terceira": 2, "3": 2, "tres": 2, "3o": 2, "3a": 2,
+             "quarto": 3, "quarta": 3, "4": 3, "quatro": 3}
+
+
+def casar_opcao(texto: str, opcoes):
+    """Casa a resposta do usuário a UMA opção de clarificação. Aceita ordinal
+    ("o primeiro", "opção 2"), nome completo citado, ou nome parcial INEQUÍVOCO
+    ("Guido" → "Guido van Rossum" quando só uma opção contém "Guido"). Devolve a opção
+    escolhida ou None (nada casou ou ficou ambíguo → o chamador re-pergunta, fail-closed)."""
+    if not opcoes:
+        return None
+    t = _sem_acento((texto or "").strip())
+    toks = [w for w in re.split(r"[^a-z0-9]+", t) if w]
+    for tok in toks:                                     # ordinal por posição
+        if tok in _ORDINAIS and _ORDINAIS[tok] < len(opcoes):
+            return opcoes[_ORDINAIS[tok]]
+    palavras_t = [w for w in toks if len(w) >= 3 and w not in _ARTIGOS]
+    casados = []
+    for op in opcoes:
+        opn = _sem_acento(op)
+        if opn and opn in t:                             # nome completo citado no texto
+            casados.append(op)
+        elif palavras_t and all(w in opn for w in palavras_t):
+            casados.append(op)                           # texto ⊂ nome ("guido" ⊂ "guido van rossum")
+    casados = _distintos(casados)
+    return casados[0] if len(casados) == 1 else None     # inequívoco, senão fail-closed
+
+
 def _detectar_referencia(texto: str):
     """Acha a 1ª referência anafórica no texto. Devolve (tipo, ini, fim) em índices de
-    token, onde tipo ∈ {'pronome','tipado'}. None se não houver referência."""
+    token, onde tipo ∈ {'pronome','tipado'}. Reconhece pronomes ('ele/dela'), genitivos
+    tipados ('desse país') e descrições definidas de papel ('o criador', 'a fundadora')
+    — estas tratadas como 'pronome' (referem entidade da RESPOSTA). None se não houver."""
     toks = [_limpa_tok(t) for t in re.split(r"\s+", (texto or "").strip())]
     norm = [_sem_acento(t.lower()) for t in toks]
+    # 1ª passada: pronome ou genitivo tipado ("ele", "desse país") têm precedência —
+    # são referências inequívocas mesmo quando a frase também tem um substantivo de papel
+    # como SUJEITO ("o jogador mais famoso desse país" → referência é 'desse país').
     for i, t in enumerate(norm):
         if t in _REF_PRONOME:
             return ("pronome", i, i + 1)
@@ -323,6 +451,14 @@ def _detectar_referencia(texto: str):
             for k in range(i + 1, min(i + 3, len(norm))):
                 if norm[k] in _REF_TIPOS:
                     return ("tipado", i, k + 1)
+    # 2ª passada (só se não houve pronome/genitivo): descrição definida de papel
+    # "o/a <papel>" (+ complemento "da linguagem") → entidade (pessoa) da RESPOSTA.
+    for i, t in enumerate(norm):
+        if t in _ARTIGOS and i + 1 < len(norm) and norm[i + 1] in _REF_PAPEL:
+            fim = i + 2
+            if fim < len(norm) and norm[fim] in _ENT_PREPOS:
+                fim = min(fim + 2, len(norm))
+            return ("pronome", i, fim)
     return None
 
 

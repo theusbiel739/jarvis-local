@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 8   # v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 9   # v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -85,7 +85,8 @@ _SCHEMA = (
         origem           TEXT,
         status           TEXT,
         criado_em        TEXT,
-        atualizado_em    TEXT
+        atualizado_em    TEXT,
+        mode             TEXT DEFAULT 'automatic'
     )""",
     # 9.1.1 (Bloqueadores 1 e 2): FK real p/ conversations e SEM blobs — a mensagem
     # guarda só o histórico textual; os detalhes são reconstruídos pela execution
@@ -380,6 +381,14 @@ class PersistenceStore:
                         _migrar_messages(conn)
                     conn.execute("PRAGMA foreign_keys = ON")
                     conn.execute("UPDATE schema_info SET versao = ?", (SCHEMA_VERSION,))
+                # v9 — conversation modes: coluna `mode` ADITIVA. Bases antigas (v8-)
+                # recebem a coluna via ALTER; linhas existentes ficam com NULL e são
+                # lidas como 'automatic'. Idempotente e não destrutivo.
+                cols_conv = [r[1] for r in conn.execute("PRAGMA table_info(conversations)")]
+                if "mode" not in cols_conv:
+                    with conn:
+                        conn.execute("ALTER TABLE conversations ADD COLUMN mode TEXT "
+                                     "DEFAULT 'automatic'")
                 # Sprint 5 — índice FTS5 do conteúdo ingerido. É OPCIONAL: se a build do
                 # SQLite não tiver FTS5, degradamos para busca LIKE (o app NUNCA deixa de
                 # iniciar por isso). Feito FORA da transação de schema para isolar a falha.
@@ -545,33 +554,80 @@ class PersistenceStore:
 
     # -- conversas (Sprint 9.1) -------------------------------------------
     def criar_conversa(self, conversation_id, titulo="", origem="dashboard",
-                       status="ativa") -> dict:
-        """Cria uma conversa vazia e devolve seus dados. Idempotente por id."""
+                       status="ativa", mode="automatic") -> dict:
+        """Cria uma conversa vazia e devolve seus dados. Idempotente por id.
+        `mode` é o conversation mode inicial (default 'automatic')."""
         agora = _agora()
 
         def _op(conn):
             conn.execute(
                 """INSERT INTO conversations
-                     (conversation_id, titulo, origem, status, criado_em, atualizado_em)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                     (conversation_id, titulo, origem, status, criado_em, atualizado_em, mode)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(conversation_id) DO NOTHING""",
                 (conversation_id, titulo or "", origem or "dashboard",
-                 status or "ativa", agora, agora))
+                 status or "ativa", agora, agora, mode or "automatic"))
         self._transacao(_op)
         return self.buscar_conversa(conversation_id, com_mensagens=False)
 
+    def conversa_definir_modo(self, conversation_id, mode) -> bool:
+        """Persiste o conversation mode. Devolve True se a conversa existe. O valor deve
+        vir já validado pelo chamador (runtime) — aqui é só gravação."""
+        existe = self._consultar_um(
+            "SELECT 1 FROM conversations WHERE conversation_id = ?", (conversation_id,))
+        if not existe:
+            return False
+        agora = _agora()
+
+        def _op(conn):
+            conn.execute(
+                "UPDATE conversations SET mode = ?, atualizado_em = ? WHERE conversation_id = ?",
+                (mode, agora, conversation_id))
+        self._transacao(_op)
+        return True
+
+    def conversa_modo(self, conversation_id) -> str:
+        """Modo persistido da conversa, normalizado ('automatic' se ausente/NULL/inválido)."""
+        from .conversation_mode import normalizar
+        row = self._consultar_um(
+            "SELECT mode FROM conversations WHERE conversation_id = ?", (conversation_id,))
+        return normalizar(row["mode"] if row else None)
+
+    def excluir_conversa(self, conversation_id) -> bool:
+        """Exclui uma conversa e SUAS mensagens (numa transação). NÃO toca em `executions`
+        (histórico operacional é independente — reconstruível pela Biblioteca via request_id).
+        Devolve True se a conversa existia."""
+        existe = self._consultar_um(
+            "SELECT 1 FROM conversations WHERE conversation_id = ?", (conversation_id,))
+        if not existe:
+            return False
+
+        def _op(conn):
+            conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
+            conn.execute("DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,))
+        self._transacao(_op)
+        return True
+
     def listar_conversas(self, limite: int = 100) -> list:
+        from .conversation_mode import normalizar
         rows = self._consultar(
             "SELECT * FROM conversations ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
             (int(limite),))
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            c = dict(r)
+            c["mode"] = normalizar(c.get("mode"))     # NULL (base antiga) → 'automatic'
+            out.append(c)
+        return out
 
     def buscar_conversa(self, conversation_id, com_mensagens: bool = True) -> dict:
+        from .conversation_mode import normalizar
         row = self._consultar_um(
             "SELECT * FROM conversations WHERE conversation_id = ?", (conversation_id,))
         if not row:
             return None
         conv = dict(row)
+        conv["mode"] = normalizar(conv.get("mode"))   # NULL (base antiga) → 'automatic'
         if com_mensagens:
             msgs = self._consultar(
                 "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC",

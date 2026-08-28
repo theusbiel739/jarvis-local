@@ -28,6 +28,7 @@ from .prompts import (
 )
 from .document_reader import DocumentReader
 from .web_search import WebSearcher, WebSearchError
+from .candidate_facts import _sem_acento
 
 
 class Specialist(Protocol):
@@ -46,6 +47,31 @@ def _normalizar(texto: str) -> str:
 
 
 # -- helpers compartilhados entre especialistas (reuso, sem framework) --------
+# Tipo de pergunta de pesquisa → resposta proporcional + teto de tokens (latência).
+_MC_ALT_RE = re.compile(r"(?im)^\s*[a-eA-E][)\.\-]\s+\S")     # linhas de alternativa "A) ..."
+_MC_CUES = ("assinale", "alternativa correta", "opcao correta", "afirmacoes",
+            "verdadeiro ou falso", "julgue os itens")
+_DISC_CUES = ("explique", "explicar", "disserte", "discorra", "descreva", "analise",
+              "comente", "compare", "disserta", "elabore")
+# Tetos calibrados por medição no modelo local (qwen2.5:7b ~9 tok/s): mantêm a síntese
+# folgadamente abaixo do timeout do Ollama (120s), com margem p/ máquina mais lenta.
+# factual≈14s, mc≈35s, discursiva≈55s medidos; NÃO é "aumentar timeout" — é limitar a geração.
+_NUM_PREDICT_TIPO = {"factual": 256, "mc": 384, "discursiva": 512}
+
+
+def _tipo_pergunta(texto: str) -> str:
+    """Classifica a pergunta de pesquisa: 'mc' (múltipla escolha/afirmações), 'discursiva'
+    (explique/analise/longa) ou 'factual' (curta e direta). Determinístico."""
+    t = texto or ""
+    n = _sem_acento(t.lower())
+    alts = len(_MC_ALT_RE.findall(t))
+    if alts >= 2 or (alts >= 1 and any(c in n for c in _MC_CUES)) or "assinale" in n:
+        return "mc"
+    if len(t) > 220 or any(c in n for c in _DISC_CUES):
+        return "discursiva"
+    return "factual"
+
+
 def _contexto_mkb(sol: Solicitacao) -> list:
     ctx = sol.contexto_autorizado if isinstance(sol.contexto_autorizado, dict) else {}
     itens = ctx.get("contexto_disponivel", [])
@@ -520,6 +546,11 @@ class ResearchSpecialist:
         # a INTENÇÃO NOVA. Ambiguidade (2+ antecedentes) → pergunta (fail-closed).
         status_ref, consulta_res, opcoes = self._resolver_referencia(consulta)
         if status_ref == "ambiguo":
+            # Registra CLARIFICAÇÃO PENDENTE: a próxima mensagem do usuário ("Guido",
+            # "o primeiro"…) será interpretada como a escolha e a pergunta original
+            # continua automaticamente (resolvida no JarvisCore). Fail-closed até resolver.
+            if self.working is not None:
+                self.working.definir_clarificacao(consulta, opcoes)
             lista = " ou ".join(opcoes)
             return self._erro(solicitacao, ["referencia_ambigua"],
                               "Sua pergunta usa uma referência que pode apontar para mais de um "
@@ -529,8 +560,13 @@ class ResearchSpecialist:
         # MemoryEngine estiver injetado. Cobre todos os caminhos (inclusive erro/rede).
         if self.memory is not None:
             self.memory.registrar_pesquisa(consulta)
+        # Fix QA pós-Sprint-11: a query da BUSCA é derivada dos conceitos da pergunta,
+        # não o enunciado inteiro. Perguntas acadêmicas longas (aspas, quebras de linha,
+        # afirmações I/II, alternativas A–E) não casam num buscador; a `consulta` completa
+        # continua sendo o TÓPICO da síntese (o LLM raciocina sobre a questão inteira).
+        termo_busca = self._termo_busca(consulta)
         try:
-            fontes = self.searcher.buscar(consulta, self.max_fontes)
+            fontes = self.searcher.buscar(termo_busca, self.max_fontes)
         except WebSearchError as e:
             return self._erro(solicitacao, ["pesquisa_web_falhou"], f"Falha na busca web: {e}")
         if not fontes:
@@ -544,11 +580,22 @@ class ResearchSpecialist:
         itens = _contexto_mkb(solicitacao)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         historico = _historico_recente(self.working, "research")
-        prompt = build_research_prompt(consulta, referencias, trechos, historico)
+        # Resposta PROPORCIONAL ao tipo da pergunta + TETO de tokens (limita a latência da
+        # geração — causa do timeout do Ollama em questões longas). Factual é curto/rápido.
+        tipo = _tipo_pergunta(consulta)
+        prompt = build_research_prompt(consulta, referencias, trechos, historico, tipo=tipo)
         try:
-            conteudo = self.ollama.generate(prompt)
+            try:
+                conteudo = self.ollama.generate(prompt, num_predict=_NUM_PREDICT_TIPO.get(tipo))
+            except TypeError:
+                conteudo = self.ollama.generate(prompt)   # compat: cliente sem `num_predict`
         except OllamaError as e:
             return self._sem_consolidacao(solicitacao, consulta, referencias, "ia_local_indisponivel", str(e))
+        # Síntese vazia (modelo não produziu texto) → trata como não-consolidada (mensagem
+        # humana), nunca como sucesso com conteúdo vazio (que virava fallback opaco na UI).
+        if not conteudo or not conteudo.strip():
+            return self._sem_consolidacao(solicitacao, consulta, referencias, "sintese_vazia",
+                                          "a IA local retornou resposta vazia")
         # Sprint 9.3.2 — integridade temporal: se a síntese contradiz as datas/o tempo
         # verbal das fontes (ex.: trata um lançamento passado como futuro), DESCARTA a
         # síntese da IA e usa o fallback ancorado diretamente nos trechos.
@@ -560,32 +607,77 @@ class ResearchSpecialist:
                              usou_mkb=bool(itens), usou_historico=bool(historico))
 
     def _resolver_referencia(self, consulta: str):
-        """Junta os antecedentes (entidades salientes das pesquisas anteriores, no
-        máximo os 2 turnos de research mais recentes) e resolve a anáfora. Sem
-        working memory → sem antecedente → consulta inalterada."""
+        """Resolve a anáfora usando o antecedente do turno de research MAIS RECENTE
+        (janela = 1). Acumular vários turnos gerava falsa ambiguidade (ex.: 'Guido van
+        Rossum' vs assunto antigo 'Python'); o antecedente relevante de um follow-up é
+        o do último turno. Sem working memory → consulta inalterada."""
         from .conversation_memory import (resolver_referencia_pesquisa,
-                                           extrair_entidade_saliente)
-        ants, vistos_turnos = [], 0
+                                           extrair_entidade_saliente, entidades_da_resposta)
+        ants, ants_resp = [], []
         if self.working:
             for inter in reversed(self.working.turnos):          # mais recente primeiro
                 if getattr(inter.solicitacao, "modulo", "") != "research":
                     continue
-                prev = (inter.resposta.resultado or {}).get("consulta")
-                ent = extrair_entidade_saliente(prev or "")
+                res = inter.resposta.resultado or {}
+                prev = res.get("consulta") or ""
+                ent = extrair_entidade_saliente(prev)
                 if ent:
                     ants.append(ent)
-                vistos_turnos += 1
-                if vistos_turnos >= 2:                           # janela de referência recente
-                    break
-        return resolver_referencia_pesquisa(consulta, ants_query=ants)
+                # Entidades DESCOBERTAS na RESPOSTA anterior (para "o criador", "ele"…),
+                # ranqueadas por relevância (mais citada vence).
+                ants_resp = entidades_da_resposta(res.get("conteudo") or "", prev)
+                break                                             # só o turno de research recente
+        return resolver_referencia_pesquisa(consulta, ants_query=ants, ants_resposta=ants_resp)
+
+    # "pesquise e responda", "pesquise e explique", "busque e me diga" → a instrução de
+    # RESPONDER cola no verbo de busca. Removida do tópico (não é o assunto da pergunta).
+    _RESP_INFIX_RE = re.compile(
+        r"(?i)^e?\s*(?:me\s+)?(?:responda|responder|explique|explicar|diga|dizer|analise|"
+        r"analisar|resolva|resolver|comente|comentar|avalie|avaliar)\b\s*[:,]?\s*")
+    # Verbos/rótulos de INSTRUÇÃO de questão (não são conceitos a buscar). Genérico —
+    # não são as alternativas nem o tema específico.
+    _INSTRUCAO_STOP = frozenset(
+        "assinale considerando analise analisar marque escolha avalie julgue responda "
+        "indique identifique explique descreva comente discorra leia observe afirmacoes "
+        "afirmacao opcao opcoes alternativa alternativas correta correto incorreta questao "
+        "enunciado sobre segundo conforme portanto sendo assim".split())
+    _MAX_BUSCA = 160          # acima disto a query vira derivação por conceitos
 
     def _consulta(self, texto_usuario: str) -> str:
         t = (texto_usuario or "").strip()
         low = t.lower()
         for p in sorted(self._PREFIXOS, key=len, reverse=True):
             if low.startswith(p):
-                return t[len(p):].strip(" :?.-")
+                t = t[len(p):].strip(" :?.-")
+                break
+        # remove a instrução "e responda/explique/…" colada após o verbo de busca
+        t = self._RESP_INFIX_RE.sub("", t).strip(" :?.-“”\"'")
         return t
+
+    def _termo_busca(self, consulta: str) -> str:
+        """Deriva a QUERY de busca a partir da pergunta. Curtas passam intactas; longas/
+        estruturadas (aspas, quebras de linha, alternativas) viram os CONCEITOS salientes
+        (acrônimos entre parênteses + termos capitalizados), sem verbos de instrução.
+        Reusa o extrator de conceitos canônico. Determinístico, sem hardcode de prova."""
+        t = " ".join(consulta.replace('"', " ").replace("“", " ")
+                     .replace("”", " ").split()).strip()
+        if len(t) <= self._MAX_BUSCA and "\n" not in (consulta or ""):
+            return t
+        termos = []
+        for m in re.findall(r"\(([A-Za-zÀ-ÿ]{2,6})\)", t):     # acrônimos: (PC), (ROI)
+            if m not in termos:
+                termos.append(m)
+        from .concept_extractor import extrair_conceitos
+        for c in extrair_conceitos(t, min_freq=1, limite=10):
+            primeira = _sem_acento(c.split()[0].lower())
+            if primeira in self._INSTRUCAO_STOP:
+                continue
+            if c not in termos:
+                termos.append(c)
+        if termos:
+            return " ".join(termos)[:self._MAX_BUSCA].strip()
+        corte = t[:self._MAX_BUSCA]
+        return corte.rsplit(" ", 1)[0] if " " in corte else corte
 
     @staticmethod
     def _fontes_contrato(referencias: list, extra=None) -> list:

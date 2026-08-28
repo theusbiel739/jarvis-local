@@ -98,6 +98,49 @@ class JarvisCore:
             especialistas if especialistas is not None
             else self._especialistas_padrao()
         )
+        # ISOLAMENTO POR CONVERSA (QA pós-Conversation Modes): o estado TRANSITÓRIO
+        # (clarificação, anáfora, aprovação, turnos) é uma WorkingMemory por conversation_id.
+        # O runtime chama `ativar_conversa(conv_id)` antes de cada turno; a memória
+        # persistente/MKB continua global (na persistência), como deve ser.
+        self._workings = {"__sem_conversa__": self.working}
+        self._max_conversas_ram = 200
+
+    def usar_working(self, wm) -> None:
+        """Aponta o Core E todos os especialistas (inclusive research/assistente aninhados)
+        para a WorkingMemory `wm`. Troca atômica do estado transitório da conversa ativa."""
+        self.working = wm
+        vistos = set()
+
+        def _apontar(obj):
+            if obj is None or id(obj) in vistos:
+                return
+            vistos.add(id(obj))
+            if hasattr(obj, "working"):
+                obj.working = wm
+            for attr in ("research", "assistente"):
+                _apontar(getattr(obj, attr, None))
+        for sp in self.especialistas.values():
+            _apontar(sp)
+
+    def ativar_conversa(self, conversation_id) -> None:
+        """Seleciona (criando se preciso) a WorkingMemory da conversa e a ativa. Sem
+        conversation_id → memória de trabalho padrão (compat com chamadas diretas)."""
+        chave = conversation_id or "__sem_conversa__"
+        wm = self._workings.get(chave)
+        if wm is None:
+            if len(self._workings) >= self._max_conversas_ram:      # cap de RAM (LRU simples)
+                for k in list(self._workings):
+                    if k != "__sem_conversa__":
+                        self._workings.pop(k); break
+            wm = WorkingMemory()
+            self._workings[chave] = wm
+        self.usar_working(wm)
+
+    def esquecer_conversa(self, conversation_id) -> None:
+        """Descarta o estado transitório de uma conversa (ex.: ao excluí-la). Não afeta
+        outras conversas nem a memória persistente."""
+        if conversation_id and conversation_id in self._workings:
+            self._workings.pop(conversation_id, None)
 
     def _especialistas_padrao(self) -> dict:
         searcher = WebSearcher()  # compartilhado entre research e job_hunter
@@ -117,9 +160,9 @@ class JarvisCore:
         }
 
     # -- entrada principal ------------------------------------------------
-    def processar(self, texto_usuario: str) -> Interacao:
+    def processar(self, texto_usuario: str, mode: str = "automatic") -> Interacao:
         try:
-            inter = self._processar_interno(texto_usuario)
+            inter = self._processar_interno(texto_usuario, mode)
         except Exception as e:
             # Falha inesperada: registra o erro e devolve resposta segura.
             self.history.registrar(CORE_ERRO, None, "core", f"erro interno: {e}")
@@ -141,28 +184,56 @@ class JarvisCore:
         except Exception:   # noqa: BLE001 — auditoria indisponível não pode explodir o turno
             return False
 
-    def _processar_interno(self, texto_usuario: str) -> Interacao:
+    def _processar_interno(self, texto_usuario: str, mode: str = "automatic") -> Interacao:
         # Turno de decisão: se há pendência na working memory, o texto é sim/não.
         if self.working.tem_pendencia():
             return self._resolver_aprovacao(texto_usuario)
+
+        # CLARIFICAÇÃO PENDENTE (referência ambígua numa pesquisa): a mensagem é a ESCOLHA.
+        # Resolve e CONTINUA a pergunta original automaticamente — nunca cai no DomainRouter.
+        if self.working.tem_clarificacao() and texto_usuario and texto_usuario.strip():
+            return self._resolver_clarificacao(texto_usuario)
 
         if not texto_usuario or not texto_usuario.strip():
             return self._interacao_entrada_vazia()
 
         intent = self.classificador.classificar(texto_usuario)
-        risco = self.risco.avaliar(texto_usuario, intent.modulo)
 
-        # Core assume a responsabilidade quando não há especialista (modulo="core").
-        modulo = intent.modulo or "core"
+        # CONVERSATION MODE: o DOMÍNIO da conversa tem PRECEDÊNCIA sobre palavras ambíguas
+        # da mensagem. Em modo≠automatic, o módulo é TRAVADO (research/study/career/
+        # documents→study); 'general' → conversa livre; 'automatic' → classificador atual.
+        # Não é bypass: o intent segue classificado (label/MKB), só o domínio é fixado.
+        from .conversation_mode import (normalizar as _norm_modo, modulo_do_modo,
+                                         capabilities_do_modo)
+        from .intent import _INTENCAO_LABEL
+        modo = _norm_modo(mode)
+        mod_travado = modulo_do_modo(modo)
+        if mod_travado and mod_travado in self.especialistas:
+            # O modo trava o DOMÍNIO, mas admite CAPABILITIES internas: se a intenção da
+            # mensagem casar uma capability permitida do modo (ex.: career + buscar vagas →
+            # job_hunter), usa-a; senão, o especialista PRIMÁRIO do domínio.
+            caps = capabilities_do_modo(modo)
+            escolhido = (intent.modulo if intent.modulo in caps
+                         and intent.modulo in self.especialistas else mod_travado)
+            categoria_ef, modulo, intencao_ef = "especialista", escolhido, \
+                _INTENCAO_LABEL.get(escolhido, escolhido)
+        elif modo == "general":
+            categoria_ef, modulo, intencao_ef = "geral", "core", "conversa_geral"
+        else:  # automatic
+            categoria_ef = intent.categoria
+            modulo = intent.modulo or "core"
+            intencao_ef = intent.intencao
+        risco = self.risco.avaliar(texto_usuario, modulo)
+
         # Consulta a MKB só quando a intenção é de um especialista (quando permite).
-        if intent.categoria == "especialista":
-            contexto = self.memoria.contexto_para(intent.intencao, intent.modulo, texto_usuario)
+        if categoria_ef == "especialista":
+            contexto = self.memoria.contexto_para(intencao_ef, modulo, texto_usuario)
         else:
             contexto = {}
-        restricoes = self._montar_restricoes(intent.modulo, risco.necessidade_aprovacao)
+        restricoes = self._montar_restricoes(modulo, risco.necessidade_aprovacao)
 
         solicitacao = Solicitacao(
-            intencao=intent.intencao,
+            intencao=intencao_ef,
             contexto_autorizado=contexto,
             modulo=modulo,
             restricoes=restricoes,
@@ -180,14 +251,26 @@ class JarvisCore:
             self._auditar(solicitacao, PENDENTE_APROVACAO, "pendente_aprovacao")
             return Interacao(solicitacao, self._resposta_pendente(solicitacao, reg))
 
-        if intent.categoria == "geral":
+        if categoria_ef == "geral":
             resposta = self._resposta_geral(solicitacao)
             decisao = PERMITIDO
-        elif intent.categoria == "desconhecida":
+        elif categoria_ef == "desconhecida":
+            # Follow-up de PESQUISA sem verbo explícito ("quando ele nasceu?", "e o criador?"):
+            # se o último turno foi research e a mensagem tem referência anafórica, continua a
+            # pesquisa (o ResearchSpecialist resolve o antecedente). Evita o DomainRouter.
+            if self._eh_followup_pesquisa(texto_usuario):
+                sol_r = Solicitacao("pesquisa e sintese", {}, "research", [], "baixo", False)
+                esp = self.especialistas.get("research")
+                try:
+                    resposta = esp.atender(sol_r, texto_usuario)
+                except Exception as exc:   # noqa: BLE001
+                    resposta = self._resposta_falha_especialista(sol_r, exc)
+                self._auditar(sol_r, PERMITIDO, resposta.status)
+                return Interacao(sol_r, resposta)
             resposta = self._resposta_desconhecida(solicitacao)
             decisao = NEGADO           # capability não reconhecida → nunca executa
         else:  # especialista
-            especialista = self.especialistas.get(intent.modulo)
+            especialista = self.especialistas.get(modulo)
             if especialista is not None:
                 # Despacha pela interface Specialist. O especialista analisa o
                 # pedido e devolve uma Resposta compatível com o CORE_CONTRACT.
@@ -207,11 +290,53 @@ class JarvisCore:
                     decisao = PERMITIDO
             else:
                 # Nenhum especialista conectado a este módulo ainda.
-                resposta = self._resposta_indisponivel(solicitacao, self.registro.get(intent.modulo))
+                resposta = self._resposta_indisponivel(solicitacao, self.registro.get(modulo))
                 decisao = NEGADO       # módulo/capability indisponível
 
         self._auditar(solicitacao, decisao, resposta.status)
         return Interacao(solicitacao, resposta)
+
+    def _eh_followup_pesquisa(self, texto: str) -> bool:
+        """True se o último turno foi uma PESQUISA e a mensagem atual é um follow-up
+        anafórico ("quando ele nasceu?", "o criador…", "dessa cidade…"). Determinístico."""
+        ult = self.working.ultima_solicitacao
+        if not ult or getattr(ult, "modulo", "") != "research":
+            return False
+        from .conversation_memory import _detectar_referencia
+        return _detectar_referencia(texto or "") is not None
+
+    def _resolver_clarificacao(self, texto_usuario: str) -> "Interacao":
+        """A conversa tinha uma referência AMBÍGUA aguardando escolha. Interpreta a
+        mensagem como a resposta, resolve a entidade e RE-EXECUTA a pergunta original
+        (pesquisa) com o antecedente escolhido. Escolha inválida → re-pergunta (fail-closed)."""
+        from .conversation_memory import casar_opcao, resolver_referencia_pesquisa
+        clar = self.working.clarificacao or {}
+        opcoes = list(clar.get("opcoes") or [])
+        consulta = clar.get("consulta") or ""
+        escolhido = casar_opcao(texto_usuario, opcoes)
+        sol = Solicitacao("pesquisa e sintese", {}, "research", [], "baixo", False)
+        if not escolhido:
+            lista = " ou ".join(opcoes)
+            resp = Resposta(
+                id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+                lacunas=["clarificacao_nao_resolvida"],
+                resultado={"tipo": "pesquisa_web",
+                           "mensagem": f"Ainda não consegui identificar. Você pode responder "
+                                       f"exatamente com uma das opções: {lista}?"},
+                proxima_acao_sugerida={"acao": "esclarecer", "necessidade_aprovacao": False})
+            return Interacao(sol, resp)      # mantém a clarificação pendente
+        self.working.limpar_clarificacao()
+        st, resolvida, _ = resolver_referencia_pesquisa(consulta, ants_resposta=[escolhido])
+        if st != "resolvido":
+            resolvida = (consulta + " " + escolhido).strip()
+        esp = self.especialistas.get("research")
+        if esp is None:
+            return Interacao(sol, self._resposta_indisponivel(sol, self.registro.get("research")))
+        try:
+            resp = esp.atender(sol, resolvida)
+        except Exception as exc:   # noqa: BLE001
+            resp = self._resposta_falha_especialista(sol, exc)
+        return Interacao(sol, resp)
 
     def _registrar_eventos_estudo(self, sol: Solicitacao, resposta: Resposta) -> None:
         # Detecta, a partir da Resposta do especialista, uso de PDF e do Ollama.

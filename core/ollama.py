@@ -57,12 +57,15 @@ class OllamaClient:
         env_np = os.environ.get("OLLAMA_NUM_PREDICT")
         self.num_predict = int(env_np) if env_np else num_predict
 
-    def generate(self, prompt: str) -> str:
+    def generate(self, prompt: str, num_predict: int = None) -> str:
         payload = {"model": self.modelo, "prompt": prompt, "stream": False}
         if not self.think:
             payload["think"] = False  # desativa o modo de raciocínio (qwen3 etc.)
-        if self.num_predict:
-            payload["options"] = {"num_predict": int(self.num_predict)}
+        # Teto de tokens: override por-chamada (proporcional ao tipo de pergunta) tem
+        # precedência sobre o padrão do cliente. Limita a latência da geração.
+        np = num_predict if num_predict is not None else self.num_predict
+        if np:
+            payload["options"] = {"num_predict": int(np)}
 
         try:
             bruto = self._post(payload)

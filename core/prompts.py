@@ -46,14 +46,25 @@ def build_quiz_prompt(texto: str, contexto=None, historico=None, documento=None)
     return _montar(base, historico, contexto, documento)
 
 
-def build_research_prompt(consulta: str, fontes, contexto=None, historico=None) -> str:
+def build_research_prompt(consulta: str, fontes, contexto=None, historico=None,
+                          tipo: str = "factual") -> str:
+    # Resposta PROPORCIONAL ao tipo (reduz verbosidade e latência da geração).
+    if tipo == "mc":
+        instr = ("Comece indicando a ALTERNATIVA CORRETA (ex.: 'Alternativa C.') ou o "
+                 "veredito das afirmações I/II; depois uma JUSTIFICATIVA curta citando as "
+                 "fontes pelo domínio. Se as fontes forem insuficientes, diga isso em vez "
+                 "de inventar.")
+    elif tipo == "discursiva":
+        instr = ("Responda de forma direta e estruturada (o essencial primeiro), citando "
+                 "as fontes pelo domínio. Seja completo, porém objetivo. Não invente.")
+    else:  # factual
+        instr = ("Responda em 1–2 frases, direto ao ponto (ex.: 'Python foi criado por "
+                 "Guido van Rossum.'). Cite a fonte pelo domínio se útil. Não invente.")
     base = (
-        "Você é um pesquisador. Responda em português sobre: "
-        + (consulta or "").strip()
-        + "\n\nBaseie-se APENAS nas fontes abaixo. Produza: (1) um resumo objetivo; "
-        "(2) uma comparação entre as fontes; (3) as divergências, se houver. "
-        "Cite as fontes pelo domínio. Não invente informações nem fontes."
-        "\n\nINTEGRIDADE TEMPORAL (obrigatória): preserve exatamente o tempo verbal e as "
+        "Você é um assistente de pesquisa. RESPONDA à pergunta do usuário usando as "
+        "fontes — não apenas resuma.\n\nPergunta:\n" + (consulta or "").strip()
+        + "\n\nBaseie-se APENAS nas fontes abaixo. " + instr
+        + "\n\nINTEGRIDADE TEMPORAL (obrigatória): preserve exatamente o tempo verbal e as "
         "datas das fontes. NÃO transforme um fato passado em previsão. NÃO altere nenhuma "
         "data. Se a fonte diz que algo FOI lançado/aconteceu, NÃO escreva que 'será "
         "lançado' nem 'está previsto'. Distinga claramente 'lançado', 'anunciado', "

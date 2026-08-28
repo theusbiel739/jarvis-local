@@ -619,17 +619,45 @@ def _parse_experiencias(bloco: list) -> list:
 
 
 # -- formação ----------------------------------------------------------------
+# Palavras que iniciam um CURSO (para desambiguar "instituição - curso" de "curso -
+# instituição") e rótulos de período (linhas só-de-data não são uma nova formação).
+_CURSO_INI = frozenset((
+    "graduacao", "graduando", "bacharel", "bacharelado", "licenciatura", "tecnologo",
+    "tecnologia", "tecnico", "curso", "pos", "pos-graduacao", "mba", "mestrado",
+    "doutorado", "especializacao", "ensino", "superior", "formacao"))
+_DATA_LABEL_RE = re.compile(
+    r"(?i)\b(in[ií]cio|fim|per[ií]odo|conclus\w*|previs\w*|status|data)\b\s*[:|\-]?")
+
+
+def _eh_curso_txt(txt: str) -> bool:
+    palavras = _sem_acento((txt or "").strip().lower()).split()
+    return bool(palavras) and palavras[0] in _CURSO_INI
+
+
 def _parse_formacao_bullets(bloco: list) -> list:
+    from dataclasses import replace
     out = []
     for ln in _itens_de_bloco(bloco):
         datas = extrair_datas(ln)
         base = re.sub(r'\(?\b(19|20)\d{2}\b.*$', "", ln).strip(" -–—|")
+        # Linha SÓ de período ("Início: 2020 | Fim: 2023"): NÃO é uma nova formação —
+        # anexa as datas à formação anterior (corrige a entrada bogus 'curso=Início:').
+        conteudo = _DATA_LABEL_RE.sub("", base).strip(" -–—|:")
+        if len(re.sub(r"[^A-Za-zÀ-ÿ]", "", conteudo)) < 3:
+            if out and datas:
+                ult = out[-1]
+                out[-1] = replace(ult, inicio=ult.inicio or datas[0],
+                                  fim=ult.fim or (datas[1] if len(datas) > 1 else ult.fim))
+            continue
         inst, curso = "não informado", base
         for sep in (" — ", " – ", " - ", " @ ", " | ", ", "):
             if sep in base:
                 curso, inst = base.split(sep, 1)
                 curso, inst = curso.strip(), inst.strip()
                 break
+        # "Instituição - Curso" (2º campo parece curso e 1º não) → desfaz a inversão.
+        if _eh_curso_txt(inst) and not _eh_curso_txt(curso):
+            curso, inst = inst, curso
         out.append(Formacao(id=f"form{len(out) + 1}", instituicao=inst, curso=curso,
                             inicio=datas[0] if datas else "",
                             fim=datas[1] if len(datas) > 1 else ""))

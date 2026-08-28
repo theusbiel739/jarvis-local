@@ -275,10 +275,14 @@ def _fail_closed(op: str, lacunas: list, mensagem: str, acao: str = "descrever_t
 # -- builders por operação (cada um só LÊ o Artifact; nunca busca) -----------
 def _projecao_links(artifact: Artifact) -> Interacao:
     links = [l for l in artifact.links() if l]
+    # As URLs devem aparecer NO TEXTO exibido (o dashboard mostra `mensagem`); antes só
+    # dizia "Aqui estão os N links" sem concatená-los. Nunca inventa link: usa os reais.
+    corpo = "\n".join(links)
+    mensagem = (f"Aqui estão os {len(links)} link(s) das vagas anteriores:\n{corpo}"
+                if links else "Não há links nas vagas anteriores.")
     return _sucesso("links", {
         "tipo": "reuso_links", "origem_artifact": artifact.artifact_id,
-        "quantidade": len(links), "links": links,
-        "mensagem": f"Aqui estão os {len(links)} link(s) das vagas anteriores."}, links)
+        "quantidade": len(links), "links": links, "mensagem": mensagem}, links)
 
 
 def _ordinal_reuse(artifact: Artifact, ordinal: int) -> Interacao:
@@ -308,10 +312,11 @@ def _transform_por_site(artifact: Artifact) -> Interacao:
         escolhidas.append(it.to_dict())
         sites.append(dom)
     links = [v.get("link") for v in escolhidas if v.get("link")]
+    corpo = ("\n" + "\n".join(links)) if links else ""
     return _sucesso("por_site", {
         "tipo": TIPO_REUSO_POR_SITE, "origem_artifact": artifact.artifact_id,
         "quantidade": len(escolhidas), "vagas": escolhidas, "sites": sites,
-        "mensagem": f"Selecionei 1 vaga por site: {len(escolhidas)} no total."}, links)
+        "mensagem": f"Selecionei 1 vaga por site: {len(escolhidas)} no total.{corpo}"}, links)
 
 
 def _comparacao(artifact: Artifact, perfil_tecnologias) -> Interacao:

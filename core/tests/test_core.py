@@ -9131,8 +9131,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
-        self.assertEqual(self._store().health()["schema_versao"], 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(self._store().health()["schema_versao"], 9)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9358,8 +9358,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(st2.health()["schema_versao"], 9)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9368,7 +9368,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(st2.health()["schema_versao"], 9)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -9595,13 +9595,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(st2.health()["schema_versao"], 9)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(st2.health()["schema_versao"], 9)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10195,8 +10195,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(st.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(st.health()["schema_versao"], 9)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10221,15 +10221,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(st2.health()["schema_versao"], 9)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 8)
+            self.assertEqual(st2.health()["schema_versao"], 9)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -10834,8 +10834,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(store.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(store.health()["schema_versao"], 9)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11150,8 +11150,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(st.health()["schema_versao"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(st.health()["schema_versao"], 9)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11388,7 +11388,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11524,7 +11524,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12034,7 +12034,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12315,7 +12315,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -12719,7 +12719,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13046,7 +13046,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13396,7 +13396,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -13576,7 +13576,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -13717,7 +13717,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -13918,7 +13918,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14135,7 +14135,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14391,7 +14391,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -14887,7 +14887,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15078,7 +15078,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
 
 class _RelogioFake:
@@ -15378,22 +15378,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 8)
-        self.assertEqual(st2.health()["schema_versao"], 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(st2.health()["schema_versao"], 9)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 8)
+        self.assertEqual(st2.health()["schema_versao"], 9)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 8)
-        self.assertEqual(st.health()["schema_versao"], 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(st.health()["schema_versao"], 9)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -15771,7 +15771,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 8)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 9)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -16016,7 +16016,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -16667,14 +16667,24 @@ class TestSprint11QAFixes3(unittest.TestCase):
         self.assertNotEqual(q2.strip(), "qual a capital da holanda")  # nova intenção, não a anterior
         self.assertIn("jogador", q2.lower())
 
-    def test_item7_ambiguidade_multiturno_pede_esclarecimento(self):
+    def test_item7_multiturno_resolve_mais_recente(self):
+        # Janela de antecedente = turno de research MAIS RECENTE (evita falsa ambiguidade
+        # por acúmulo). Após Holanda→França, "desse país" resolve p/ França (o mais recente).
+        class Spy:
+            def __init__(s): s.calls = []
+            def buscar(s, q, max_resultados=5):
+                s.calls.append(q)
+                class F:
+                    def __init__(s2, u): s2.url = u
+                    def to_dict(s2): return {"url": s2.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+                return [F("http://a")]
         from core.specialists import ResearchSpecialist
         from core.working_memory import WorkingMemory
         from core.contract import Solicitacao, Resposta
         from core.jarvis_core import Interacao
         wm = WorkingMemory()
-        rs = ResearchSpecialist(ollama=None, searcher=None, working=wm)
-        for ent in ("qual a capital da holanda", "qual a capital da franca"):
+        rs = ResearchSpecialist(ollama=None, searcher=Spy(), working=wm)
+        for ent in ("qual a capital da Holanda", "qual a capital da Franca"):
             s = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
                             restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
             r = Resposta(id=s.id, status="sucesso", confianca="media", fontes=["http://a"],
@@ -16684,8 +16694,9 @@ class TestSprint11QAFixes3(unittest.TestCase):
             wm.registrar_turno(Interacao(s, r))
         s3 = Solicitacao(intencao="pesquisa", contexto_autorizado={}, modulo="research",
                          restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
-        resp = rs.atender(s3, "qual o jogador mais famoso desse pais")
-        self.assertIn("referencia_ambigua", resp.lacunas)   # fail-closed: pergunta em vez de chutar
+        rs.atender(s3, "qual o jogador mais famoso desse pais")
+        self.assertIn("Franca", rs.searcher.calls[-1])      # resolve o mais recente, não pergunta
+        self.assertNotIn("desse", rs.searcher.calls[-1].lower())
 
 
 # ===========================================================================
@@ -17011,3 +17022,1019 @@ class TestSprint11QAFixes6(unittest.TestCase):
         }
         for texto, esperado in casos.items():
             self.assertEqual(classificar_requisito(texto), esperado, texto)
+
+
+# ===========================================================================
+# QA pós-Sprint 11: questões acadêmicas longas na pesquisa. A query de BUSCA é
+# derivada dos conceitos; o TÓPICO da síntese preserva a questão inteira. Sem
+# hardcode de prova/alternativas/tema. Sem rede/Ollama (searcher espião).
+# ===========================================================================
+class TestPosSprint11QuestaoAcademica(unittest.TestCase):
+    Q = ('pesquise e responda "Considerando a aplicação do Pensamento Computacional (PC) '
+         'para estruturar o plano de TI e mensurar seu retorno financeiro (ROI), analise '
+         'as duas afirmações a seguir:\n\nI - A primeira afirmação.\nII - A segunda '
+         'afirmação.\n\nAssinale a opção correta:\nA) alfa\nB) beta\nC) gama\nD) delta\n'
+         'E) épsilon."')
+
+    class _Fonte:
+        def __init__(s, u): s.url = u
+        def to_dict(s): return {"url": s.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+
+    class _Spy:
+        def __init__(s): s.calls = []
+        def buscar(s, consulta, max_resultados=5):
+            s.calls.append(consulta)
+            return [TestPosSprint11QuestaoAcademica._Fonte("http://x/1")]
+
+    def _rs(self, searcher=None):
+        from core.specialists import ResearchSpecialist
+        return ResearchSpecialist(ollama=None, searcher=searcher, working=None)
+
+    def _sol(self):
+        from core.contract import Solicitacao
+        return Solicitacao(intencao="pesquisa e sintese", contexto_autorizado={},
+                           modulo="research", restricoes=[], nivel_risco="baixo",
+                           necessidade_aprovacao=False)
+
+    # 1) pesquisa curta continua funcionando (query intacta)
+    def test_pesquisa_curta_intacta(self):
+        rs = self._rs()
+        self.assertEqual(rs._termo_busca(rs._consulta("pesquise quem criou Java")), "quem criou Java")
+        self.assertEqual(rs._termo_busca(rs._consulta("qual a capital da França")), "qual a capital da França")
+
+    # 2) questão longa NÃO resulta em erro: a busca é chamada com query derivada
+    def test_questao_longa_nao_da_erro(self):
+        spy = self._Spy()
+        r = self._rs(spy).atender(self._sol(), self.Q)
+        self.assertNotEqual(r.status, "erro")
+        self.assertTrue(spy.calls)
+        q = spy.calls[-1]
+        self.assertLessEqual(len(q), 160)                  # query concisa, buscável
+        self.assertNotIn("\n", q)                          # sem quebras de linha
+        self.assertNotIn('"', q)                           # sem aspas
+        self.assertIn("Pensamento Computacional", q)       # conceito preservado (não hardcode)
+
+    # 3) multiline preservado no TÓPICO da síntese (não na busca)
+    def test_multiline_preservado_no_topico(self):
+        rs = self._rs()
+        topico = rs._consulta(self.Q)
+        self.assertIn("afirma", topico.lower())
+        self.assertIn("A) alfa", topico)                   # alternativas preservadas no tópico
+        self.assertIn("I -", topico)                        # afirmações I/II preservadas
+
+    # 4) aspas não quebram o fluxo
+    def test_aspas_nao_quebram(self):
+        rs = self._rs()
+        self.assertEqual(rs._termo_busca(rs._consulta('pesquise "algo entre aspas"')), "algo entre aspas")
+
+    # 5) alternativas A–E preservadas no tópico e ausentes da busca
+    def test_alternativas_preservadas_no_topico_nao_na_busca(self):
+        spy = self._Spy()
+        self._rs(spy).atender(self._sol(), self.Q)
+        busca = spy.calls[-1]
+        for alt in ("A) alfa", "B) beta", "E) épsilon"):
+            self.assertNotIn(alt, busca)                   # alternativas não poluem a busca
+
+    # 6) afirmações I/II preservadas no tópico
+    def test_afirmacoes_preservadas(self):
+        topico = self._rs()._consulta(self.Q)
+        self.assertIn("I -", topico)
+        self.assertIn("II -", topico)
+
+    # 7) questão discursiva longa funciona (deriva conceitos, sem erro)
+    def test_questao_discursiva(self):
+        spy = self._Spy()
+        disc = ("pesquise e responda: Explique detalhadamente o conceito de Governança de TI "
+                "e sua relação com a Gestão de Riscos Corporativos, abordando frameworks como "
+                "COBIT e ITIL, e discorra sobre os principais benefícios organizacionais.")
+        r = self._rs(spy).atender(self._sol(), disc)
+        self.assertNotEqual(r.status, "erro")
+        self.assertTrue(len(spy.calls[-1]) <= 160)
+
+    # 8) 'pesquise e responda' chega ao research com a instrução removida do tópico
+    def test_pesquise_e_responda_limpa_instrucao(self):
+        rs = self._rs()
+        c = rs._consulta('pesquise e responda "Considerando o tema X analise Y"')
+        self.assertFalse(c.lower().startswith("e responda"))
+        self.assertFalse(c.lower().startswith("responda"))
+        self.assertIn("Considerando o tema X", c)
+
+    # 9) falha real do provider → fail-closed com MENSAGEM HUMANA (não exceção crua)
+    def test_provider_falha_mensagem_humana(self):
+        from core.web_search import WebSearchError
+        class SpyFail:
+            def buscar(self, c, max_resultados=5): raise WebSearchError("bloqueio no provedor")
+        r = self._rs(SpyFail()).atender(self._sol(), self.Q)
+        self.assertEqual(r.status, "erro")
+        msg = (r.resultado or {}).get("mensagem", "")
+        self.assertTrue(msg)                               # mensagem humana presente
+        self.assertNotIn("Traceback", msg)                 # não vaza exceção crua
+        self.assertIn("busca web", msg.lower())
+
+
+# ===========================================================================
+# QA pós-Sprint 11: multi-turno com entidade da RESPOSTA, síntese que responde,
+# e robustez do lifecycle HTTP/UX. Determinístico, sem rede/Ollama.
+# ===========================================================================
+class TestPosSprint11MultiTurno(unittest.TestCase):
+    def _wm_com_turno(self, consulta, conteudo):
+        from core.working_memory import WorkingMemory
+        from core.contract import Solicitacao, Resposta
+        from core.jarvis_core import Interacao
+        wm = WorkingMemory()
+        s = Solicitacao(intencao="p", contexto_autorizado={}, modulo="research",
+                        restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+        r = Resposta(id=s.id, status="sucesso", confianca="media", fontes=["u"], lacunas=["x"],
+                     proxima_acao_sugerida={"acao": "revisar_referencias", "necessidade_aprovacao": False},
+                     resultado={"tipo": "pesquisa_web", "consulta": consulta, "conteudo": conteudo})
+        wm.registrar_turno(Interacao(s, r))
+        return wm
+
+    def _rs(self, wm):
+        from core.specialists import ResearchSpecialist
+        return ResearchSpecialist(ollama=None, searcher=None, working=wm)
+
+    def _resolve(self, wm, followup):
+        return self._rs(wm)._resolver_referencia(self._rs(wm)._consulta(followup))
+
+    # 1) entidade da PERGUNTA anterior continua funcionando (país→cidade)
+    def test_entidade_da_pergunta_pais(self):
+        wm = self._wm_com_turno("qual é a capital da Holanda", "A capital da Holanda é Amsterdã.")
+        st, novo, _ = self._resolve(wm, "qual a população dessa cidade")
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Holanda", novo)
+
+    # 2) entidade DESCOBERTA na resposta alimenta o follow-up (pronome)
+    def test_entidade_da_resposta_pronome(self):
+        wm = self._wm_com_turno("quem criou a linguagem python",
+                                "A linguagem Python foi criada por Guido van Rossum, em 1991.")
+        st, novo, _ = self._resolve(wm, "quando ele nasceu")
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Guido van Rossum", novo)
+        self.assertNotIn("ele", novo.split()[:2])
+
+    # 3) "o criador" resolve a pessoa correta (descrição definida)
+    def test_o_criador_resolve_pessoa(self):
+        wm = self._wm_com_turno("quem criou a linguagem python",
+                                "Python foi criada por Guido van Rossum.")
+        st, novo, _ = self._resolve(wm, "pesquise em que ano o criador da linguagem nasceu")
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Guido van Rossum", novo)
+
+    # 4) pronome resolve antecedente inequívoco (um fundador nomeado)
+    def test_pronome_antecedente_inequivoco(self):
+        wm = self._wm_com_turno("pesquise quem fundou a Tesla",
+                                "A Tesla foi fundada por Martin Eberhard.")
+        st, novo, _ = self._resolve(wm, "quando ele nasceu")
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Martin Eberhard", novo)
+
+    # 5) DUAS pessoas possíveis → fail-closed (clarificação), não escolhe arbitrariamente
+    def test_duas_pessoas_fail_closed(self):
+        wm = self._wm_com_turno("quem criou Java",
+                                "Java foi criada por James Gosling na Sun Microsystems.")
+        st, _novo, opc = self._resolve(wm, "quando ele nasceu")
+        self.assertEqual(st, "ambiguo")
+        self.assertGreaterEqual(len(opc), 2)
+
+    # 6) país/cidade permanece com sujeito de papel na frase (não sequestra "o jogador")
+    def test_sujeito_papel_nao_sequestra(self):
+        wm = self._wm_com_turno("qual é a capital da Holanda", "A capital é Amsterdã.")
+        st, novo, _ = self._resolve(wm, "qual o jogador mais famoso desse pais")
+        self.assertEqual(st, "resolvido")
+        self.assertIn("Holanda", novo)
+        self.assertIn("jogador", novo.lower())
+
+
+class TestPosSprint11SinteseResponde(unittest.TestCase):
+    # 15/16) o prompt de síntese instrui RESPONDER (proporcional ao tipo), não só resumir
+    def test_prompt_mc_instrui_alternativa(self):
+        from core.prompts import build_research_prompt
+        p = build_research_prompt("Assinale a alternativa correta: ...", [{"dominio": "d",
+            "titulo": "t", "trecho": "x", "url": "u"}], tipo="mc")
+        self.assertIn("ALTERNATIVA CORRETA", p)
+        self.assertNotIn("(1) um resumo objetivo", p)          # não é mais só resumo
+
+    def test_prompt_pergunta_factual_curto(self):
+        from core.prompts import build_research_prompt
+        p = build_research_prompt("quem criou Python", [{"dominio": "d", "titulo": "t",
+            "trecho": "x", "url": "u"}], tipo="factual")
+        self.assertIn("1–2 frases", p)                          # resposta curta/proporcional
+
+    def test_prompt_discursiva_estruturada(self):
+        from core.prompts import build_research_prompt
+        p = build_research_prompt("Explique X", [{"dominio": "d", "titulo": "t",
+            "trecho": "x", "url": "u"}], tipo="discursiva")
+        self.assertIn("estruturada", p.lower())
+
+
+class TestPosSprint11Lifecycle(unittest.TestCase):
+    # 18-24) UX no Dashboard: loader, aria-busy, reconciliação, fallback humano
+    def test_ux_loader_e_reconciliacao_presentes(self):
+        from core.dashboard import INDEX_HTML
+        for s in ("criarLoader", "removerLoader", "reconciliarConversa",
+                  "aria-busy", "Jarvis está"):
+            self.assertIn(s, INDEX_HTML, s)
+
+    def test_ux_sem_fallback_cru_de_status(self):
+        from core.dashboard import INDEX_HTML
+        # o fallback antigo '[' + env.status + ']' foi substituído por mensagem humana
+        self.assertNotIn('"[" + env.status + "]"', INDEX_HTML)
+        self.assertIn("Não recebi uma resposta legível", INDEX_HTML)
+
+    # 25) desconexão do cliente não derruba/polui o servidor (write em socket morto é silencioso)
+    def test_runtime_responder_engole_desconexao(self):
+        from core.runtime import _Handler
+        h = _Handler.__new__(_Handler)
+        h.close_connection = False
+        class _WF:
+            def write(self, *a): raise BrokenPipeError(32, "broken pipe")
+        h.wfile = _WF()
+        h.send_response = lambda *a, **k: None
+        h.send_header = lambda *a, **k: None
+        h.end_headers = lambda *a, **k: None
+        try:
+            h._responder(200, {"ok": True})       # não pode propagar exceção
+        except Exception as e:                      # noqa: BLE001
+            self.fail(f"_responder propagou {type(e).__name__}: {e}")
+        self.assertTrue(h.close_connection)
+
+    def test_dashboard_responder_engole_desconexao(self):
+        from core.dashboard import _Handler as _DH
+        h = _DH.__new__(_DH)
+        h.close_connection = False
+        class _WF:
+            def write(self, *a): raise ConnectionResetError(54, "reset by peer")
+        h.wfile = _WF()
+        h.send_response = lambda *a, **k: None
+        h.send_header = lambda *a, **k: None
+        h.end_headers = lambda *a, **k: None
+        try:
+            h._responder(200, {"ok": True})
+        except Exception as e:                      # noqa: BLE001
+            self.fail(f"_responder propagou {type(e).__name__}: {e}")
+        self.assertTrue(h.close_connection)
+
+    # timeout do proxy > teto do Ollama (corrige a inversão que causava [erro]/F5)
+    def test_proxy_timeout_maior_que_ollama(self):
+        from core.dashboard import _TIMEOUT_PROCESS
+        from core.ollama import OllamaClient
+        teto_ollama = OllamaClient().timeout
+        self.assertGreater(_TIMEOUT_PROCESS, teto_ollama)
+
+    # 26) persiste apesar da desconexão do cliente → resposta recuperável (base do "sem F5")
+    def test_persiste_apesar_de_desconexao(self):
+        import socket, threading, time, json, tempfile, os, sqlite3
+        from core.runtime import criar_servidor
+        d = tempfile.mkdtemp(); db = os.path.join(d, "r.db")
+        srv = criar_servidor("127.0.0.1", 0, db_path=db)
+        real = srv.jarvis_core
+        class Slow:
+            def processar(self, texto, mode="automatic"): time.sleep(0.6); return real.processar(texto, mode)
+        srv.jarvis_core = Slow()
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        body = json.dumps({"texto": "oi", "origem": "dashboard"}).encode()
+        c = socket.create_connection((host, port))
+        c.sendall(b"POST /process HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                  b"Content-Type: application/json\r\nContent-Length: "
+                  + str(len(body)).encode() + b"\r\n\r\n" + body)
+        time.sleep(0.15); c.close()               # desconecta antes da resposta
+        time.sleep(1.2)
+        srv.shutdown()
+        n = sqlite3.connect(db).execute("SELECT COUNT(*) FROM executions").fetchone()[0]
+        self.assertGreaterEqual(n, 1)             # persistiu mesmo com o cliente desconectado
+
+
+# ===========================================================================
+# QA corretivo pós-Sprint 11 (rodada 2): multi-turno com entidade da resposta,
+# clarificação pendente, roteamento de pesquisa, resposta proporcional/timeout e
+# exclusão de conversas. Determinístico, sem rede/Ollama (spies).
+# ===========================================================================
+class _SpySearcher:
+    def __init__(self): self.calls = []
+    def buscar(self, consulta, max_resultados=5):
+        self.calls.append(consulta)
+        class F:
+            def __init__(s, u): s.url = u
+            def to_dict(s): return {"url": s.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+        return [F("http://x/1")]
+
+
+def _stub_ollama(resposta):
+    class O:
+        num_predict = None; timeout = 120.0; modelo = "q"
+        def generate(self, p, num_predict=None): return resposta
+    return O()
+
+
+class TestPosSprint11MultiTurno2(unittest.TestCase):
+    def _core(self, resposta_pesquisa):
+        from core.jarvis_core import JarvisCore
+        core = JarvisCore()
+        rs = core.especialistas["research"]
+        rs.searcher = _SpySearcher()
+        rs.ollama = _stub_ollama(resposta_pesquisa)
+        return core, rs
+
+    # 1) Python → "quando ele nasceu?" resolve Guido
+    def test_pronome_resolve_pessoa_da_resposta(self):
+        core, rs = self._core("Python foi criada por Guido van Rossum em 1991.")
+        core.processar("pesquise quem criou a linguagem python")
+        i = core.processar("quando ele nasceu?")           # sem "pesquise": follow-up
+        self.assertEqual(i.resposta.status, "sucesso")
+        self.assertIn("Guido van Rossum", rs.searcher.calls[-1])
+
+    # 2) Python → "o criador da linguagem" resolve Guido
+    def test_o_criador_resolve_pessoa(self):
+        core, rs = self._core("Python foi criada por Guido van Rossum.")
+        core.processar("pesquise quem criou a linguagem python")
+        core.processar("em que ano o criador da linguagem nasceu?")
+        self.assertIn("Guido van Rossum", rs.searcher.calls[-1])
+
+    # 3) ambiguidade → clarificação → nome resolve e CONTINUA a pergunta original
+    def test_ambiguidade_clarificacao_continua(self):
+        core, rs = self._core("Java foi criada por James Gosling na Sun Microsystems.")
+        core.processar("pesquise quem criou Java")
+        i2 = core.processar("quando ele nasceu?")
+        self.assertTrue(core.working.tem_clarificacao())
+        self.assertIn("referencia_ambigua", i2.resposta.lacunas)
+        i3 = core.processar("James Gosling")               # escolha
+        self.assertEqual(i3.resposta.status, "sucesso")
+        self.assertIn("James Gosling", rs.searcher.calls[-1])
+        self.assertFalse(core.working.tem_clarificacao())
+
+    # 4) clarificação por nome parcial inequívoco
+    def test_clarificacao_nome_parcial(self):
+        core, rs = self._core("Java foi criada por James Gosling na Sun Microsystems.")
+        core.processar("pesquise quem criou Java"); core.processar("quando ele nasceu?")
+        core.processar("Gosling")                          # parcial, só uma opção casa
+        self.assertIn("James Gosling", rs.searcher.calls[-1])
+
+    # 5) clarificação por ordinal
+    def test_clarificacao_ordinal(self):
+        core, rs = self._core("Java foi criada por James Gosling na Sun Microsystems.")
+        core.processar("pesquise quem criou Java"); core.processar("quando ele nasceu?")
+        core.processar("o primeiro")
+        self.assertIn("James Gosling", rs.searcher.calls[-1])
+
+    # 6) clarificação inválida → fail-closed (mantém pendência)
+    def test_clarificacao_invalida_fail_closed(self):
+        core, _rs = self._core("Java foi criada por James Gosling na Sun Microsystems.")
+        core.processar("pesquise quem criou Java"); core.processar("quando ele nasceu?")
+        i = core.processar("sei lá")
+        self.assertEqual(i.resposta.status, "erro")
+        self.assertTrue(core.working.tem_clarificacao())   # continua pendente
+
+    # 7) cabeçalhos/fontes NÃO viram entidades
+    def test_headers_e_fontes_nao_sao_entidades(self):
+        from core.conversation_memory import entidades_da_resposta
+        ans = ("(1) RESPOSTA DIRETA: Guido van Rossum criou Python.\n"
+               "(2) JUSTIFICATIVA: A Wikipédia e o Portal do Desenvolvedor confirmam "
+               "Guido van Rossum. (3) COMPARAÇÃO/DIVERGÊNCIAS: nenhuma.")
+        ents = entidades_da_resposta(ans, "quem criou a linguagem python")
+        self.assertEqual(ents, ["Guido van Rossum"])       # vencedor claro, sem lixo
+        for lixo in ("RESPOSTA", "JUSTIFICATIVA", "Wikipédia", "Portal do Desenvolvedor",
+                     "COMPARAÇÃO", "DIVERGÊNCIAS"):
+            self.assertNotIn(lixo, " ".join(ents))
+
+    # 8) país/cidade continua funcionando
+    def test_pais_cidade_intacto(self):
+        core, rs = self._core("A capital da Holanda é Amsterdã.")
+        core.processar("pesquise qual a capital da Holanda")
+        core.processar("qual a população dessa cidade?")
+        self.assertIn("Holanda", rs.searcher.calls[-1])
+
+
+class TestPosSprint11Research2(unittest.TestCase):
+    def _core(self, resposta):
+        from core.jarvis_core import JarvisCore
+        core = JarvisCore()
+        rs = core.especialistas["research"]
+        rs.searcher = _SpySearcher(); rs.ollama = _stub_ollama(resposta)
+        return core, rs
+
+    # 9/10) comando explícito de pesquisa força research mesmo com "analise"/"explique"
+    def test_roteamento_forca_research(self):
+        from core.intent import RuleBasedIntentClassifier
+        ic = RuleBasedIntentClassifier()
+        self.assertEqual(ic.classificar("pesquise e responda: Explique COBIT e ITIL").modulo, "research")
+        self.assertEqual(ic.classificar('pesquise e responda "analise e assinale A-E"').modulo, "research")
+        self.assertEqual(ic.classificar("pesquise vagas de python").modulo, "job_hunter")  # vaga preservada
+        self.assertEqual(ic.classificar("explique recursividade").modulo, "study")          # sem pesquise
+
+    # 11) factual chega ao research e responde
+    def test_factual_responde(self):
+        core, rs = self._core("Python foi criado por Guido van Rossum.")
+        i = core.processar("pesquise quem criou python")
+        self.assertEqual(i.resposta.status, "sucesso")
+        self.assertIn("Guido van Rossum", (i.resposta.resultado or {}).get("conteudo", ""))
+
+    # tipo de pergunta é classificado corretamente (proporcional)
+    def test_tipo_pergunta(self):
+        from core.specialists import _tipo_pergunta
+        self.assertEqual(_tipo_pergunta("quem criou python"), "factual")
+        self.assertEqual(_tipo_pergunta("Explique Governança de TI e Gestão de Riscos"), "discursiva")
+        self.assertEqual(_tipo_pergunta("assinale:\nA) x\nB) y\nC) z\nD) w\nE) v"), "mc")
+
+    # tetos de num_predict existem e são folgadamente < timeout
+    def test_num_predict_tetos(self):
+        from core.specialists import _NUM_PREDICT_TIPO
+        self.assertTrue(all(_NUM_PREDICT_TIPO[t] > 0 for t in ("factual", "mc", "discursiva")))
+        self.assertLessEqual(_NUM_PREDICT_TIPO["discursiva"], 640)
+
+    # 12) timeout do provider → mensagem humana (não quebra)
+    def test_provider_timeout_humano(self):
+        from core.ollama import OllamaError
+        core = self._core("x")[0]
+        rs = core.especialistas["research"]
+        class OTimeout:
+            num_predict = None; timeout = 120.0; modelo = "q"
+            def generate(self, p, num_predict=None): raise OllamaError("timed out")
+        rs.ollama = OTimeout()
+        i = core.processar("pesquise e responda: Explique COBIT e ITIL abordando riscos")
+        self.assertIn("não consegui consolidar", (i.resposta.resultado or {}).get("mensagem", "").lower())
+
+    # 13) síntese vazia → mensagem humana (não vira sucesso opaco)
+    def test_sintese_vazia_humana(self):
+        core, _rs = self._core("   ")   # Ollama devolve vazio
+        i = core.processar("pesquise quem criou python")
+        self.assertEqual(i.resposta.status, "parcial")
+        self.assertIn("vazia", (i.resposta.resultado or {}).get("mensagem", "").lower())
+
+
+class TestPosSprint11Conversas(unittest.TestCase):
+    def _store(self):
+        import tempfile, os
+        from core.persistence import PersistenceStore
+        return PersistenceStore(os.path.join(tempfile.mkdtemp(), "c.db")).inicializar()
+
+    # 14) exclusão individual
+    def test_excluir_individual(self):
+        st = self._store()
+        st.criar_conversa("c1", "Um"); st.adicionar_mensagem("c1", "user", "oi")
+        st.criar_conversa("c2", "Dois")
+        self.assertTrue(st.excluir_conversa("c1"))
+        ids = [c["conversation_id"] for c in st.listar_conversas()]
+        self.assertEqual(ids, ["c2"])
+        self.assertIsNone(st.buscar_conversa("c1"))        # mensagens também sumiram
+
+    # 16) persistência após "reload" (reabrir o MESMO banco): não reaparece
+    def test_nao_reaparece_apos_reload(self):
+        from core.persistence import PersistenceStore
+        st = self._store()
+        st.criar_conversa("c1", "Um"); st.criar_conversa("c2", "Dois")
+        st.excluir_conversa("c1")
+        st2 = PersistenceStore(st.caminho).inicializar()     # "reload": reabre o mesmo arquivo
+        ids = [c["conversation_id"] for c in st2.listar_conversas()]
+        self.assertNotIn("c1", ids)
+        self.assertIn("c2", ids)
+
+    # 17) integridade: executions NÃO são apagadas ao excluir conversa
+    def test_executions_preservadas(self):
+        st = self._store()
+        st.criar_conversa("c1", "Um")
+        st.registrar_processamento(request_id="r1", solicitacao={"id": "s1"},
+                                   resposta={"status": "sucesso"}, origem="dashboard",
+                                   texto="oi", metadados={}, eventos=[])
+        st.excluir_conversa("c1")
+        self.assertIsNotNone(st.buscar_execucao("r1"))       # histórico operacional preservado
+
+    # excluir inexistente → False (sem erro)
+    def test_excluir_inexistente(self):
+        st = self._store()
+        self.assertFalse(st.excluir_conversa("nao-existe"))
+
+    # UI: botão de excluir + confirmação presentes no HTML (acessível)
+    def test_ui_excluir_presente(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("excluirConversa", INDEX_HTML)
+        self.assertIn("item-del", INDEX_HTML)
+        self.assertIn("aria-label", INDEX_HTML)
+
+
+
+# ===========================================================================
+# Conversation Modes (evolução pós-Sprint 11): o DOMÍNIO da conversa tem
+# precedência sobre palavras ambíguas. Determinístico, sem rede/Ollama.
+# Especialistas são STUBADOS (roteamento instantâneo — inspeciona o módulo escolhido).
+# ===========================================================================
+def _core_roteamento_stub():
+    """JarvisCore com todos os especialistas stubados (atender trivial) — o roteamento
+    real acontece ANTES do especialista, então `solicitacao.modulo` é fiel, sem rede."""
+    from core.jarvis_core import JarvisCore
+    from core.contract import Resposta
+    core = JarvisCore()
+
+    def _fake(sol, texto=""):
+        return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={"acao": "x", "necessidade_aprovacao": False},
+                        resultado={"tipo": "stub", "conteudo": "ok"})
+    for m in list(core.especialistas):
+        core.especialistas[m].atender = _fake
+    return core
+
+
+def _core_research_stub():
+    from core.jarvis_core import JarvisCore
+    core = JarvisCore()
+    rs = core.especialistas["research"]
+    class Spy:
+        def __init__(s): s.calls = []
+        def buscar(s, q, max_resultados=5):
+            s.calls.append(q)
+            class F:
+                def __init__(s2, u): s2.url = u
+                def to_dict(s2): return {"url": s2.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+            return [F("http://x/1")]
+    rs.searcher = Spy()
+    rs.ollama = type("O", (), {"num_predict": None, "timeout": 120.0, "modelo": "q",
+                               "generate": lambda s, p, num_predict=None: "Python foi criado por Guido van Rossum."})()
+    return core, rs
+
+
+class TestConversationMode(unittest.TestCase):
+    def _store(self):
+        import tempfile, os
+        from core.persistence import PersistenceStore
+        return PersistenceStore(os.path.join(tempfile.mkdtemp(), "c.db")).inicializar()
+
+    # ---- contrato ----
+    def test_contrato_valores(self):
+        from core.conversation_mode import MODES, MODE_DEFAULT, normalizar, valido, modulo_do_modo
+        self.assertEqual(MODE_DEFAULT, "automatic")
+        self.assertEqual(set(MODES), {"automatic", "research", "study", "career", "documents", "general"})
+        self.assertEqual(normalizar("RESEARCH"), "research")
+        self.assertEqual(normalizar("xyz"), "automatic")
+        self.assertEqual(normalizar(None), "automatic")
+        self.assertFalse(valido("xyz")); self.assertTrue(valido("career"))
+        self.assertEqual(modulo_do_modo("research"), "research")
+        self.assertEqual(modulo_do_modo("documents"), "study")
+        self.assertEqual(modulo_do_modo("automatic"), "")
+
+    # 1) default automatic
+    def test_default_automatic(self):
+        st = self._store(); st.criar_conversa("c1", "Um")
+        self.assertEqual(st.conversa_modo("c1"), "automatic")
+
+    # 2/3/4) persistência + reload/restart
+    def test_persistencia_reload(self):
+        from core.persistence import PersistenceStore
+        st = self._store(); st.criar_conversa("c1")
+        self.assertTrue(st.conversa_definir_modo("c1", "research"))
+        st2 = PersistenceStore(st.caminho).inicializar()
+        self.assertEqual(st2.conversa_modo("c1"), "research")
+
+    # 6) set inexistente → False
+    def test_set_inexistente(self):
+        self.assertFalse(self._store().conversa_definir_modo("nao-existe", "study"))
+
+    # 7) research bloqueia desvio por "emprego"
+    def test_research_bloqueia_emprego(self):
+        core, _rs = _core_research_stub()
+        core.processar("pesquise quem criou a linguagem python", mode="research")
+        i = core.processar("qual foi o primeiro emprego dele?", mode="research")
+        self.assertEqual(i.solicitacao.modulo, "research")
+
+    # 8/9/10/11/12) roteamento por modo (stub de especialistas)
+    def test_career_mantem_dominio(self):
+        # domínio career admite job_hunter (busca de vagas) como capability interna
+        i = _core_roteamento_stub().processar("pesquise vagas Java em São Paulo", mode="career")
+        self.assertEqual(i.solicitacao.modulo, "job_hunter")
+        # análise (sem vaga) permanece no CareerSpecialist
+        i2 = _core_roteamento_stub().processar("analise meu perfil profissional", mode="career")
+        self.assertEqual(i2.solicitacao.modulo, "career")
+
+    def test_study_mantem_dominio(self):
+        i = _core_roteamento_stub().processar("pesquise e responda esta questão A-E", mode="study")
+        self.assertEqual(i.solicitacao.modulo, "study")
+
+    def test_documents_dominio(self):
+        i = _core_roteamento_stub().processar("explique usando os arquivos que importei", mode="documents")
+        self.assertEqual(i.solicitacao.modulo, "study")
+
+    def test_automatic_roteamento_atual(self):
+        c = _core_roteamento_stub()
+        self.assertEqual(c.processar("explique recursividade", mode="automatic").solicitacao.modulo, "study")
+        self.assertEqual(c.processar("pesquise vagas de python", mode="automatic").solicitacao.modulo, "job_hunter")
+
+    def test_troca_altera_roteamento(self):
+        c = _core_roteamento_stub()
+        i1 = c.processar("quero procurar vagas Java", mode="research")   # travado research
+        i2 = c.processar("quero procurar vagas Java", mode="career")     # career admite job_hunter
+        self.assertEqual(i1.solicitacao.modulo, "research")
+        self.assertEqual(i2.solicitacao.modulo, "job_hunter")
+
+    # 13) multi-turno Guido em research
+    def test_multiturno_guido_research(self):
+        core, rs = _core_research_stub()
+        core.processar("pesquise quem criou a linguagem python", mode="research")
+        i2 = core.processar("quando ele nasceu?", mode="research")
+        i3 = core.processar("qual foi o primeiro emprego dele?", mode="research")
+        self.assertEqual(i2.solicitacao.modulo, "research")
+        self.assertEqual(i3.solicitacao.modulo, "research")
+        self.assertIn("Guido van Rossum", rs.searcher.calls[1])
+
+    # 14) clarificação dentro do modo
+    def test_clarificacao_dentro_do_modo(self):
+        from core.jarvis_core import JarvisCore
+        core = JarvisCore(); rs = core.especialistas["research"]
+        class Spy:
+            def __init__(s): s.calls = []
+            def buscar(s, q, max_resultados=5):
+                s.calls.append(q)
+                class F:
+                    def __init__(s2, u): s2.url = u
+                    def to_dict(s2): return {"url": s2.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+                return [F("http://x/1")]
+        rs.searcher = Spy()
+        rs.ollama = type("O", (), {"num_predict": None, "timeout": 120.0, "modelo": "q",
+                                   "generate": lambda s, p, num_predict=None: "Java foi criada por James Gosling na Sun Microsystems."})()
+        core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        self.assertTrue(core.working.tem_clarificacao())
+        core.processar("James Gosling", mode="research")
+        self.assertIn("James Gosling", rs.searcher.calls[-1])
+
+    # 15) nova conversa começa automatic
+    def test_nova_conversa_automatic(self):
+        self.assertEqual(self._store().criar_conversa("c1").get("mode"), "automatic")
+
+    # migração v8→v9 aditiva e não-destrutiva
+    def test_migracao_v8_v9_preserva(self):
+        import tempfile, os, sqlite3
+        from core.persistence import PersistenceStore
+        db = os.path.join(tempfile.mkdtemp(), "old.db")
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY, titulo TEXT, "
+                     "origem TEXT, status TEXT, criado_em TEXT, atualizado_em TEXT)")
+        conn.execute("CREATE TABLE schema_info (versao INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_info VALUES (8)")
+        conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
+        conn.commit(); conn.close()
+        st = PersistenceStore(db).inicializar()
+        self.assertEqual(st.health()["schema_versao"], 9)
+        self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
+        self.assertEqual(st.conversa_modo("old"), "automatic")
+
+    # API: PATCH válido/ inválido/ inexistente
+    def test_api_patch(self):
+        import tempfile, os, threading, json, http.client
+        from core.runtime import criar_servidor
+        db = os.path.join(tempfile.mkdtemp(), "r.db")
+        srv = criar_servidor("127.0.0.1", 0, db_path=db)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        h, p = srv.server_address
+        srv.jarvis_store.criar_conversa("c1", "Um")
+        def PATCH(cid, body):
+            c = http.client.HTTPConnection(h, p, timeout=10)
+            c.request("PATCH", "/conversations/" + cid, json.dumps(body),
+                      {"Host": "127.0.0.1", "Content-Type": "application/json"})
+            r = c.getresponse(); d = json.loads(r.read() or b"{}"); c.close(); return r.status, d
+        self.assertEqual(PATCH("c1", {"mode": "research"})[0], 200)
+        self.assertEqual(srv.jarvis_store.conversa_modo("c1"), "research")
+        self.assertEqual(PATCH("c1", {"mode": "xyz"})[0], 400)          # inválido
+        self.assertEqual(PATCH("nao-existe", {"mode": "study"})[0], 404)
+        srv.shutdown()
+
+    # 18/19) UI acessível + loader/exclusão preservados
+    def test_ui_seletor_e_preservacoes(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("modo-conversa", INDEX_HTML)
+        self.assertIn('aria-label="Modo da conversa"', INDEX_HTML)
+        self.assertIn("setModoSelect", INDEX_HTML)
+        self.assertIn("criarLoader", INDEX_HTML)
+        self.assertIn("excluirConversa", INDEX_HTML)
+
+
+# ===========================================================================
+# QA corretivo: ISOLAMENTO de estado transitório por conversa + matching de
+# clarificação contra as opções pendentes. Determinístico, sem rede/Ollama.
+# ===========================================================================
+def _core_isolamento():
+    """Core com research que cria clarificação (Java ambíguo) e demais especialistas
+    triviais (rápido). research resolve/pesquisa via stub que registra as queries."""
+    from core.jarvis_core import JarvisCore
+    from core.contract import Resposta
+    core = JarvisCore()
+    rs = core.especialistas["research"]
+    class Spy:
+        def __init__(s): s.calls = []
+        def buscar(s, q, max_resultados=5):
+            s.calls.append(q)
+            class F:
+                def __init__(s2, u): s2.url = u
+                def to_dict(s2): return {"url": s2.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+            return [F("http://x/1")]
+    rs.searcher = Spy()
+    rs.ollama = type("O", (), {"num_predict": None, "timeout": 120.0, "modelo": "q",
+                               "generate": lambda s, p, num_predict=None: "Java foi criada por James Gosling na Sun Microsystems."})()
+    def _trivial(sol, texto=""):
+        return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={"acao": "x", "necessidade_aprovacao": False},
+                        resultado={"tipo": "stub", "conteudo": "ok"})
+    core.especialistas["career"].atender = _trivial
+    core.especialistas["study"].atender = _trivial
+    return core, rs
+
+
+class TestConversationIsolation(unittest.TestCase):
+    # A) clarificação de A não é vista por B
+    def test_A_clarificacao_nao_vaza(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("A")
+        core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        self.assertTrue(core.working.tem_clarificacao())
+        core.ativar_conversa("B")
+        self.assertFalse(core.working.tem_clarificacao())        # B limpo
+
+    # B) A=research c/ clarificação → B=career executa career normalmente
+    def test_B_career_executa_normal(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("A"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        core.ativar_conversa("B")
+        i = core.processar("pesquise vagas Java junior em SP", mode="career")
+        self.assertEqual(i.solicitacao.modulo, "job_hunter")     # busca de vagas no domínio career
+        self.assertEqual(i.resposta.status, "sucesso")           # não caiu na clarificação de A
+
+    # C) A=research → C=study executa study normalmente
+    def test_C_study_executa_normal(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("A"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        core.ativar_conversa("C")
+        i = core.processar("pesquise o que é governança de TI", mode="study")
+        self.assertEqual(i.solicitacao.modulo, "study")
+
+    # D) voltar a A → clarificação de A continua lá
+    def test_D_volta_A_preserva(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("A"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        core.ativar_conversa("B")
+        core.ativar_conversa("A")
+        self.assertTrue(core.working.tem_clarificacao())
+
+    # E) resolver em A limpa só A
+    def test_E_resolve_em_A(self):
+        core, rs = _core_isolamento()
+        core.ativar_conversa("A"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        core.processar("James Gosling", mode="research")         # resolve
+        self.assertFalse(core.working.tem_clarificacao())
+        self.assertIn("James Gosling", rs.searcher.calls[-1])
+
+    # F) excluir A não deixa estado órfão em B
+    def test_F_esquecer_A(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("A"); core.working.definir_clarificacao("q", ["X"])
+        core.ativar_conversa("B"); core.working.definir_clarificacao("q2", ["Y"])
+        core.esquecer_conversa("A")
+        self.assertNotIn("A", core._workings)
+        self.assertIn("B", core._workings)
+        core.ativar_conversa("B")
+        self.assertTrue(core.working.tem_clarificacao())         # B intacta
+
+    # ---- matching contra opções pendentes ----
+    # G) opção "Guido van Rossum", resposta "Rossum" → Guido (nome não truncado)
+    def test_G_rossum_resolve_guido(self):
+        from core.conversation_memory import casar_opcao, extrair_entidade_saliente
+        self.assertEqual(extrair_entidade_saliente("quando Guido van Rossum nasceu"), "Guido van Rossum")
+        self.assertEqual(casar_opcao("Rossum", ["Guido van Rossum", "Python"]), "Guido van Rossum")
+
+    # H) duas opções com mesmo sobrenome → ambíguo (None)
+    def test_H_dois_rossum_ambiguo(self):
+        from core.conversation_memory import casar_opcao
+        self.assertIsNone(casar_opcao("Rossum", ["Emmy Rossum", "Guido van Rossum"]))
+
+    # I) resposta que não casa → None (re-pergunta)
+    def test_I_nao_casa(self):
+        from core.conversation_memory import casar_opcao
+        self.assertIsNone(casar_opcao("banana", ["Guido van Rossum", "Python"]))
+
+    # J) resolver a opção NÃO dispara pesquisa web intermediária por "Rossum"
+    def test_J_sem_pesquisa_intermediaria(self):
+        from core.jarvis_core import JarvisCore
+        core = JarvisCore(); rs = core.especialistas["research"]
+        class Spy:
+            def __init__(s): s.calls = []
+            def buscar(s, q, max_resultados=5):
+                s.calls.append(q)
+                class F:
+                    def __init__(s2, u): s2.url = u
+                    def to_dict(s2): return {"url": s2.url, "titulo": "t", "dominio": "d", "trecho": "x"}
+                return [F("http://x/1")]
+        rs.searcher = Spy()
+        respostas = {"criou": "Python foi criado por Guido van Rossum.",
+                     "nasceu": "Guido van Rossum nasceu em 1956.",
+                     "emprego": "Guido van Rossum trabalhou no CWI."}
+        def gen(s, p, num_predict=None):
+            low = p.lower()
+            return respostas["emprego"] if ("emprego" in low or "trabalh" in low) else \
+                (respostas["nasceu"] if "nasceu" in low else respostas["criou"])
+        rs.ollama = type("O", (), {"num_predict": None, "timeout": 120.0, "modelo": "q", "generate": gen})()
+        core.ativar_conversa("A")
+        core.processar("pesquise quem criou a linguagem python", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        i3 = core.processar("qual foi o primeiro emprego dele?", mode="research")
+        # janela=1 resolve direto p/ Guido; se pedir clarificação, "Rossum" resolve sem buscar "Rossum"
+        antes = list(rs.searcher.calls)
+        if core.working.tem_clarificacao():
+            core.processar("Rossum", mode="research")
+        # nenhuma query isolada de "Rossum"; a última busca é sobre Guido, não Emmy
+        self.assertTrue(all(c.strip().lower() != "rossum" for c in rs.searcher.calls))
+        self.assertIn("Guido van Rossum", rs.searcher.calls[-1])
+        self.assertNotIn("Emmy", rs.searcher.calls[-1])
+
+    # ---- modos após K (isolamento entre conversas de modos diferentes) ----
+    # K) research: Python → nasceu → primeiro emprego permanece research (janela=1 resolve)
+    def test_K_research_multiturno(self):
+        core, rs = _core_isolamento()
+        # research responde Guido (sobrepõe o stub Java só desta conversa)
+        rs.ollama = type("O", (), {"num_predict": None, "timeout": 120.0, "modelo": "q",
+                                   "generate": lambda s, p, num_predict=None: "Guido van Rossum criou Python e nasceu em 1956."})()
+        core.ativar_conversa("K")
+        i1 = core.processar("pesquise quem criou a linguagem python", mode="research")
+        i2 = core.processar("quando ele nasceu?", mode="research")
+        i3 = core.processar("qual foi o primeiro emprego dele?", mode="research")
+        for i in (i1, i2, i3):
+            self.assertEqual(i.solicitacao.modulo, "research")
+
+    # L) nova conversa Career após K não recebe clarificação de K
+    def test_L_career_apos_K(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("K"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")    # clarificação em K
+        core.ativar_conversa("L")
+        i = core.processar("pesquise vagas Java junior em São Paulo", mode="career")
+        self.assertEqual(i.solicitacao.modulo, "job_hunter")
+        self.assertEqual(i.resposta.status, "sucesso")
+
+    # M) nova conversa Study após K não recebe clarificação de K
+    def test_M_study_apos_K(self):
+        core, _rs = _core_isolamento()
+        core.ativar_conversa("K"); core.processar("pesquise quem criou Java", mode="research")
+        core.processar("quando ele nasceu?", mode="research")
+        core.ativar_conversa("M")
+        i = core.processar("pesquise o que é governança de TI e explique", mode="study")
+        self.assertEqual(i.solicitacao.modulo, "study")
+
+
+# ===========================================================================
+# QA corretivo: (FAIL 1) mode=career admite Job Hunter para buscar vagas;
+# (FAIL 2) follow-up de links devolve as URLs REAIS no texto. Sem rede/Ollama.
+# ===========================================================================
+class TestCareerJobSearchLinks(unittest.TestCase):
+    def _core_stub(self):
+        from core.jarvis_core import JarvisCore
+        from core.contract import Resposta
+        core = JarvisCore()
+        def _trivial(sol, texto=""):
+            return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                            proxima_acao_sugerida={"acao": "x", "necessidade_aprovacao": False},
+                            resultado={"tipo": "stub", "conteudo": "ok"})
+        for m in list(core.especialistas):
+            core.especialistas[m].atender = _trivial
+        return core
+
+    # FAIL 1 — career + buscar vagas → job_hunter (capability do domínio)
+    def test_career_vagas_vai_job_hunter(self):
+        core = self._core_stub(); core.ativar_conversa("A")
+        i = core.processar("pesquise vagas Java júnior em São Paulo", mode="career")
+        self.assertEqual(i.solicitacao.modulo, "job_hunter")
+
+    # career + análise (sem vaga) permanece CareerSpecialist
+    def test_career_analise_fica_career(self):
+        core = self._core_stub(); core.ativar_conversa("A")
+        i = core.processar("analise meu perfil profissional para a área", mode="career")
+        self.assertEqual(i.solicitacao.modulo, "career")
+
+    # research NÃO admite job_hunter (vaga não sai do domínio research)
+    def test_research_nao_vira_job_hunter(self):
+        core = self._core_stub(); core.ativar_conversa("A")
+        i = core.processar("pesquise vagas Java", mode="research")
+        self.assertEqual(i.solicitacao.modulo, "research")
+
+    # contrato de capabilities
+    def test_capabilities_do_modo(self):
+        from core.conversation_mode import capabilities_do_modo
+        self.assertEqual(capabilities_do_modo("career"), {"career", "job_hunter"})
+        self.assertEqual(capabilities_do_modo("research"), {"research"})
+        self.assertEqual(capabilities_do_modo("automatic"), set())
+
+    # FAIL 2 — projeção de links inclui as URLs REAIS no texto exibido
+    def test_projecao_links_inclui_urls(self):
+        from core.contract import Resposta
+        from core.conversation_state import artifact_de_resposta
+        from core.reference_resolver import _projecao_links
+        resp = Resposta(id="r", status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={"acao": "x", "necessidade_aprovacao": False},
+                        resultado={"tipo": "vagas", "quantidade": 2, "vagas": [
+                            {"titulo": "A", "empresa": "X", "link": "https://ex.com/1"},
+                            {"titulo": "B", "empresa": "Y", "link": "https://ex.com/2"}]})
+        res = _projecao_links(artifact_de_resposta(resp)).resposta.resultado
+        self.assertEqual(res["links"], ["https://ex.com/1", "https://ex.com/2"])
+        self.assertIn("https://ex.com/1", res["mensagem"])      # URL no texto exibido
+        self.assertIn("https://ex.com/2", res["mensagem"])
+
+    # nunca inventa link: sem links → mensagem honesta
+    def test_projecao_links_sem_links(self):
+        from core.contract import Resposta
+        from core.conversation_state import artifact_de_resposta
+        from core.reference_resolver import _projecao_links
+        resp = Resposta(id="r", status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={"acao": "x", "necessidade_aprovacao": False},
+                        resultado={"tipo": "vagas", "quantidade": 1,
+                                   "vagas": [{"titulo": "A", "empresa": "X"}]})  # sem link
+        art = artifact_de_resposta(resp)
+        res = _projecao_links(art).resposta.resultado
+        self.assertEqual(res["links"], [])
+        self.assertNotIn("http", res["mensagem"])              # não inventa URL
+
+
+# ===========================================================================
+# QA corretivo: cabeçalho profissional do currículo adaptado (nome/contato/links)
+# e parser de Formação. Dados FICTÍCIOS (sem PII real). Sem rede/Ollama.
+# ===========================================================================
+class TestCurriculoCabecalhoFormacao(unittest.TestCase):
+    CV = ("# Contato\nNome: Fulano de Tal\nEmail: fulano@exemplo.com\n"
+          "Telefone: (11) 90000-0000\nLinkedIn: https://linkedin.com/in/fulano\n"
+          "GitHub: https://github.com/fulano\n\n"
+          "# Resumo\nDesenvolvedor backend.\n\n"
+          "# Formacao\nInstituto Alfa - Graduação em Gestão da Tecnologia da Informação\n"
+          "Início: 2020 | Fim: 2023\nUniversidade Beta — Bacharelado em Ciência da Computação\n\n"
+          "# Experiencia\nEmpresa X — Desenvolvedor\n- Fez tarefas\n")
+
+    def _facts(self):
+        from core.candidate_facts import extrair_facts_markdown
+        return extrair_facts_markdown(self.CV)
+
+    def _resume(self):
+        from core.resume_builder import montar_resume
+        return montar_resume(self._facts(), None, None, gerar=None)
+
+    # 1) nome comprovado no cabeçalho (fonte de verdade: facts.contato → resume.cabecalho)
+    def test_nome_no_cabecalho(self):
+        d = self._resume().to_dict()
+        self.assertEqual(d["cabecalho"].get("nome"), "Fulano de Tal")
+
+    # 2/3) LinkedIn e GitHub comprovados aparecem (resume.links, sem duplicar)
+    def test_links_linkedin_github(self):
+        d = self._resume().to_dict()
+        self.assertIn("https://linkedin.com/in/fulano", d["links"])
+        self.assertIn("https://github.com/fulano", d["links"])
+
+    # 4) campo ausente NÃO é inventado
+    def test_campo_ausente_nao_inventado(self):
+        from core.candidate_facts import extrair_facts_markdown
+        from core.resume_builder import montar_resume
+        cv = "# Contato\nNome: Ciclano\nEmail: c@e.com\n\n# Resumo\nDev.\n"  # sem github/linkedin/tel
+        d = montar_resume(extrair_facts_markdown(cv), None, None, gerar=None).to_dict()
+        self.assertEqual(d["cabecalho"].get("nome"), "Ciclano")
+        self.assertFalse(any("github" in (l or "").lower() for l in d["links"]))
+        self.assertNotIn("telefone", d["cabecalho"])
+
+    # 5) contato não duplicado (nome uma vez no cabeçalho)
+    def test_contato_nao_duplicado(self):
+        cab = self._resume().to_dict()["cabecalho"]
+        self.assertEqual(list(cab).count("nome"), 1)
+
+    # 6) objetivo de candidatura anterior continua removido do resumo
+    def test_objetivo_anterior_removido(self):
+        from core.candidate_facts import extrair_facts_markdown
+        from core.resume_builder import montar_resume
+        from core.job_requirements import extrair_requisitos
+        cv = ("# Resumo\nBusca estagio no Bradesco para atuar em TI.\n\n"
+              "# Formacao\nUniversidade Beta — ADS\n")
+        facts = extrair_facts_markdown(cv)
+        req = extrair_requisitos("Requisitos:\n- Suporte Windows\n- Atendimento")
+        resume = montar_resume(facts, TestSprint11QAFixes3._Match(), req, gerar=None)
+        self.assertNotIn("bradesco", resume.resumo_profissional.lower())
+
+    # 7) Formação: linha só-de-período NÃO vira formação bogus; instituição/curso corretos
+    def test_formacao_parser_correto(self):
+        forms = self._facts().formacao
+        cursos = [f.curso for f in forms]
+        self.assertNotIn("Início:", cursos)                       # sem entrada bogus
+        f0 = forms[0]
+        self.assertIn("Graduação", f0.curso)                      # curso, não instituição
+        self.assertEqual(f0.instituicao, "Instituto Alfa")        # instituição, não trocada
+        self.assertEqual((f0.inicio, f0.fim), ("2020", "2023"))   # período anexado
+        self.assertTrue(any("Bacharelado" in f.curso for f in forms))
+
+    # 8) render omite placeholders "não informado" (helper _val no HTML) e lê cabecalho/links
+    def test_render_cabecalho_e_omissao(self):
+        from core.dashboard import INDEX_HTML
+        self.assertIn("e.cabecalho", INDEX_HTML)                  # lê o campo canônico
+        self.assertIn("_rotuloLink", INDEX_HTML)                  # rotula LinkedIn/GitHub
+        self.assertIn('!== "não informado"', INDEX_HTML)          # omite placeholder
+        self.assertIn("a4-contato", INDEX_HTML)                   # bloco de contato/links
+
+    # 9) conteúdo do currículo vem só das fontes (nada inventado no cabeçalho)
+    def test_cabecalho_so_das_fontes(self):
+        d = self._resume().to_dict()
+        # todo valor do cabeçalho existe no CV-fonte
+        for v in d["cabecalho"].values():
+            self.assertIn(str(v).split()[0], self.CV)

@@ -45,7 +45,11 @@ RUNTIME_PADRAO = "http://127.0.0.1:8765"
 MAX_BODY_BYTES = 256 * 1024          # limite do /process (só texto)
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # limite do /upload (arquivo em disco)
 _TIMEOUT_HEALTH = 5
-_TIMEOUT_PROCESS = 120
+# O proxy /process deve esperar MAIS que o pior caso do runtime, senão desiste antes
+# de a resposta ficar pronta (o browser fica sem retorno até F5). Pior caso do runtime:
+# busca web (~30s: 15s × 2 endpoints) + síntese do Ollama (client default 120s) + folga.
+# Corrige a inversão de timeout (proxy 120 = teto do Ollama) que causava `[erro]`.
+_TIMEOUT_PROCESS = 180
 _SLOTS = ("curriculo", "vaga", "fonte")   # 'fonte': ingestão genérica pela UI (Sprint 11)
 _EXT_OK = (".pdf", ".docx", ".txt", ".md")
 
@@ -79,11 +83,15 @@ INDEX_HTML = """<!DOCTYPE html>
   #sidebar-conteudo { flex: 1; overflow-y: auto; padding: 8px; }
   .grupo { font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
            color: #6b7280; padding: 12px 8px 4px; }
-  .item { padding: 8px 8px; border-radius: 8px; cursor: pointer; }
+  .item { padding: 8px 8px; border-radius: 8px; display: flex; align-items: center; gap: 6px; }
   .item:hover { background: #171a21; }
   .item.ativo { background: #1b2330; }
+  .item-info { flex: 1; min-width: 0; cursor: pointer; }
   .item-top { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item-sub { font-size: 11px; color: #8a9099; margin-top: 2px; }
+  .item-del { flex: 0 0 auto; background: transparent; border: 0; color: #8a9099; cursor: pointer;
+              font-size: 13px; padding: 4px 6px; border-radius: 6px; opacity: .55; }
+  .item-del:hover, .item-del:focus-visible { opacity: 1; background: #3a1d1d; color: #ff8a8a; }
   .item-acoes { margin-top: 6px; display: flex; gap: 6px; }
   .item-acoes button { border: 0; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
   .hint { color: #6b7280; font-size: 12px; padding: 12px 8px; }
@@ -92,6 +100,11 @@ INDEX_HTML = """<!DOCTYPE html>
   #main-abas .maba { background: none; border: 0; color: #8a9099; padding: 8px 12px;
                      font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent; }
   #main-abas .maba.ativa { color: #e6e6e6; border-bottom-color: #1f6feb; }
+  #modo-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px 0; }
+  .modo-label { font-size: 12px; color: #8a9099; }
+  #modo-conversa { background: #12141a; color: #e6e6e6; border: 1px solid #262a33;
+                   border-radius: 8px; padding: 5px 8px; font-size: 13px; cursor: pointer; }
+  #modo-conversa:focus-visible { outline: 2px solid #1f6feb; outline-offset: 1px; }
   .view { flex: 1; overflow-y: auto; min-height: 0; display: none; }
   .view.ativa { display: block; }
   #conversa { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -100,6 +113,15 @@ INDEX_HTML = """<!DOCTYPE html>
   .user { align-self: flex-end; background: #1f6feb; color: #fff; }
   .jarvis { align-self: flex-start; background: #1b1e26; border: 1px solid #262a33; }
   .sistema { align-self: center; color: #9aa0a6; font-size: 12px; }
+  /* Loader "Jarvis está pensando ● ● ●" durante o processamento (CSS nativo). */
+  .loader { align-self: flex-start; background: #1b1e26; border: 1px solid #262a33;
+            color: #9aa0a6; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .loader .dots { display: inline-flex; gap: 4px; }
+  .loader .dots i { width: 6px; height: 6px; border-radius: 50%; background: #6b7280;
+                    display: inline-block; animation: jd 1.2s infinite ease-in-out both; }
+  .loader .dots i:nth-child(2){ animation-delay: .18s; }
+  .loader .dots i:nth-child(3){ animation-delay: .36s; }
+  @keyframes jd { 0%,80%,100%{ transform: scale(.6); opacity:.4 } 40%{ transform: scale(1); opacity:1 } }
   .aprovacao { align-self: flex-start; max-width: 780px; background: #2a2410;
                border: 1px solid #6b5a12; border-radius: 10px; padding: 12px; }
   .aprovacao .titulo { font-weight: 600; margin-bottom: 8px; }
@@ -193,6 +215,17 @@ INDEX_HTML = """<!DOCTYPE html>
         <button class="maba" data-view="grafo">🕸 Grafo</button>
       </div>
       <div id="view-conversa" class="view ativa">
+        <div id="modo-bar">
+          <label for="modo-conversa" class="modo-label">Modo:</label>
+          <select id="modo-conversa" aria-label="Modo da conversa">
+            <option value="automatic">✨ Automático</option>
+            <option value="research">🌐 Pesquisa</option>
+            <option value="study">🎓 Estudos</option>
+            <option value="career">💼 Vagas &amp; Carreira</option>
+            <option value="documents">📚 Documentos</option>
+            <option value="general">💬 Geral</option>
+          </select>
+        </div>
         <div id="conversa" aria-live="polite"></div>
       </div>
       <div id="view-candidatura" class="view">
@@ -242,6 +275,26 @@ INDEX_HTML = """<!DOCTYPE html>
 const conversa = document.getElementById("conversa");
 const entrada = document.getElementById("entrada");
 const btnEnviar = document.getElementById("enviar");
+const modoSelect = document.getElementById("modo-conversa");
+
+// Conversation mode: reflete o modo da conversa ATIVA e persiste a troca (PATCH).
+function setModoSelect(mode){ if (modoSelect) modoSelect.value = mode || "automatic"; }
+if (modoSelect) modoSelect.addEventListener("change", async () => {
+  const mode = modoSelect.value;
+  if (!estado.conversationId) await novaConversa(false); // garante conversa p/ persistir o modo
+  const id = estado.conversationId;
+  if (!id) return;
+  setModoSelect(mode);                                   // novaConversa zera p/ automatic; restaura
+  try {
+    const r = await fetch("/conversations/" + encodeURIComponent(id), {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: mode }) });
+    if (!r.ok) { alert("Não foi possível mudar o modo agora."); return; }
+  } catch (e) { alert("Falha ao mudar o modo (Runtime offline?)."); return; }
+  // atualiza o estado local (sem reload) para a sidebar/reabertura refletirem
+  const c = (estado.conversas || []).find(x => x.conversation_id === id);
+  if (c) c.mode = mode;
+});
 const elStatus = document.getElementById("status");
 const sidebarConteudo = document.getElementById("sidebar-conteudo");
 let ocupado = false;
@@ -337,7 +390,10 @@ function textoDaResposta(env) {
     return "Rascunho de candidatura gerado (revisão humana). Aderência: " +
            (res.compatibilidade || "?") + ".";
   if (r.erro && !res.mensagem) return res_erro(r);
-  return res.conteudo || res.mensagem || prox.sugestao || ("[" + env.status + "]");
+  // Fallback humano — nunca exibir um cru "[erro]"/"[status]" ao usuário.
+  return res.conteudo || res.mensagem || prox.sugestao ||
+         (env.status === "sucesso" ? "Concluído." :
+          "Não recebi uma resposta legível do Runtime. Tente novamente.");
 }
 function res_erro(r) {
   return (r.mensagem) || (r.erro ? ("Erro: " + r.erro) : "Ocorreu um erro.");
@@ -404,23 +460,65 @@ async function processarTexto(texto) {
   return await resp.json();
 }
 
+// Loader "Jarvis está pensando/pesquisando ● ● ●" — feedback durante o processamento.
+// Some ao concluir/falhar; #conversa tem aria-live, então o texto é anunciado.
+function criarLoader(texto){
+  const ehBusca = /^(pesquis|busque|buscar|ache|encontr|investig)/i.test((texto||"").trim());
+  const div = document.createElement("div");
+  div.className = "msg loader";
+  div.setAttribute("role", "status");
+  div.innerHTML = "<span>Jarvis está " + (ehBusca ? "pesquisando" : "pensando") +
+    "</span><span class='dots'><i></i><i></i><i></i></span>";
+  conversa.appendChild(div); rolar();
+  return div;
+}
+function removerLoader(el){ if (el && el.parentNode) el.parentNode.removeChild(el); }
+
 async function enviar(texto) {
   if (ocupado || !texto.trim()) return;
   ocupado = true; btnEnviar.disabled = true;
+  conversa.setAttribute("aria-busy", "true");
   trocarView("conversa");
   addMsg(texto, "user");
+  const loader = criarLoader(texto);            // indicador enquanto o Jarvis trabalha
   try {
     const env = await processarTexto(texto);
-    mostrarResposta(env);
+    removerLoader(loader);                       // some ao concluir
+    mostrarResposta(env);                        // render automático + scroll (via rolar())
     if (env.status === "pendente_aprovacao")
       cardAprovacao(env.solicitacao && env.solicitacao.id);
   } catch (e) {
-    addMsg("Não foi possível falar com o Runtime. Ele está rodando?", "sistema");
+    removerLoader(loader);                        // some também em erro
+    addMsg("Não foi possível obter a resposta agora. O Runtime está rodando? " +
+           "Se a busca demorou, tente novamente.", "sistema");
+    // Reconciliação: se o processamento concluiu e PERSISTIU (ex.: conexão caiu no fim),
+    // recarrega a conversa da persistência para exibir a resposta SEM exigir F5.
+    reconciliarConversa();
   } finally {
-    ocupado = false; btnEnviar.disabled = false; entrada.focus();
+    ocupado = false; btnEnviar.disabled = false;
+    conversa.removeAttribute("aria-busy");
+    entrada.focus();
     atualizarSidebar();   // atualiza a aba ativa sem recarregar a página
     atualizarPainelPlano(estado.conversationId);   // 9.3: cria/atualiza o painel do plano
   }
+}
+
+// Recarrega a conversa ativa da persistência e renderiza o último turno do Jarvis, caso
+// o retorno HTTP tenha se perdido (proxy/socket) mas o Runtime já tenha persistido.
+async function reconciliarConversa(){
+  try {
+    if (!estado.conversationId) return;
+    const r = await fetch("/conversations/" + encodeURIComponent(estado.conversationId));
+    if (!r.ok) return;
+    const c = await r.json();
+    const msgs = (c && (c.mensagens || c.messages)) || [];
+    const ultima = msgs.length ? msgs[msgs.length - 1] : null;
+    const papel = ultima && (ultima.role || ultima.papel);         // coluna real: role
+    const conteudo = ultima && (ultima.texto || ultima.conteudo);  // coluna real: texto
+    if (ultima && papel && papel !== "user" && conteudo) {
+      addMsg(String(conteudo), "jarvis");        // exibe a resposta recuperada, sem F5
+    }
+  } catch (e) { /* silencioso: reconciliação é best-effort */ }
 }
 
 function enviarDaEntrada() {
@@ -559,15 +657,42 @@ function renderConversas(convs) {
   convs.forEach((c) => {
     const item = document.createElement("div");
     item.className = "item" + (c.conversation_id === estado.conversationId ? " ativo" : "");
+    const info = document.createElement("div");
+    info.className = "item-info";
     const top = document.createElement("div");
     top.className = "item-top";
-    top.textContent = "💬 " + ((c.titulo || "").trim() || "Nova conversa");
+    const titulo = (c.titulo || "").trim() || "Nova conversa";
+    top.textContent = "💬 " + titulo;
     const sub = document.createElement("div");
     sub.className = "item-sub"; sub.textContent = horaDe(c.atualizado_em);
-    item.appendChild(top); item.appendChild(sub);
-    item.onclick = () => abrirConversa(c.conversation_id);
+    info.appendChild(top); info.appendChild(sub);
+    info.onclick = () => abrirConversa(c.conversation_id);
+    // Botão de excluir: <button> real (acessível por teclado, não depende de hover).
+    const del = document.createElement("button");
+    del.className = "item-del"; del.type = "button";
+    del.textContent = "🗑"; del.title = "Excluir conversa";
+    del.setAttribute("aria-label", "Excluir conversa " + titulo);
+    del.onclick = (ev) => { ev.stopPropagation(); excluirConversa(c.conversation_id, titulo); };
+    item.appendChild(info); item.appendChild(del);
     sidebarConteudo.appendChild(item);
   });
+}
+
+async function excluirConversa(id, titulo) {
+  if (!confirm("Excluir a conversa \\"" + (titulo || "") + "\\"? Esta ação não pode ser desfeita."))
+    return;                                        // cancelar não apaga nada
+  try {
+    const r = await fetch("/conversations/" + encodeURIComponent(id), { method: "DELETE" });
+    if (!r.ok) { alert("Não foi possível excluir a conversa agora."); return; }
+  } catch (e) { alert("Falha ao excluir (Runtime offline?)."); return; }
+  // Remove do estado local e atualiza a sidebar imediatamente.
+  estado.conversas = (estado.conversas || []).filter((c) => c.conversation_id !== id);
+  if (estado.conversationId === id) {              // apagou a conversa ATIVA → estado limpo
+    estado.conversationId = null;
+    conversa.innerHTML = "";
+    trocarView("conversa");
+  }
+  renderConversas(estado.conversas);
 }
 
 async function novaConversa(focar) {
@@ -579,6 +704,7 @@ async function novaConversa(focar) {
     const c = await r.json();
     estado.conversationId = c.conversation_id;
   } catch (e) { return; }
+  setModoSelect("automatic");                            // Nova conversa começa em Automático
   conversa.innerHTML = "";
   if (focar) { trocarView("conversa"); entrada.focus(); }
   if (estado.aba === "conversas") carregarConversas();
@@ -657,6 +783,7 @@ async function abrirConversa(id) {
     if (!r.ok) { addMsg("Conversa não encontrada.", "sistema"); return; }
     const conv = await r.json();
     estado.conversationId = conv.conversation_id;
+    setModoSelect(conv.mode || "automatic");            // seletor reflete o modo da conversa
     trocarView("conversa");
     conversa.innerHTML = "";
     // A mensagem guarda apenas o texto exibido (9.1.1); os detalhes do turno
@@ -1021,20 +1148,51 @@ function renderErroAnalise(msg) {
   document.getElementById("gerar-area").classList.add("oculto");
 }
 
+// "não informado" e vazios NÃO são impressos no currículo (preserva o dado interno,
+// mas não polui o visual). Genérico — sem hardcode de dados pessoais.
+function _val(v){ return (v && String(v).trim() && v !== "não informado") ? String(v).trim() : ""; }
+function _rotuloLink(u){
+  const low = String(u || "").toLowerCase();
+  if (low.includes("linkedin")) return "LinkedIn";
+  if (low.includes("github")) return "GitHub";
+  if (low.includes("gitlab")) return "GitLab";
+  if (low.includes("behance")) return "Behance";
+  return "";
+}
 function _a4Preview(estr, textoCru) {
   // Preview visual (A4) do currículo adaptado a partir do dict estruturado do pipeline.
   const e = estr || {};
+  // Cabeçalho profissional: identidade/contato vêm do `cabecalho` (contato) e `links`
+  // do inventário factual. Só renderiza campos REAIS; nada é inventado.
+  const cab = e.cabecalho || e.contato || {};
+  const nome = _val(cab.nome) || "Currículo";
+  const contatoLinha = [cab.cidade, cab.uf, cab.telefone, cab.email].map(_val)
+    .filter(Boolean).join(" | ");
+  const linksLinha = (e.links || []).filter(Boolean).map(u => {
+    const r = _rotuloLink(u);
+    return r ? (r + ": " + esc(u)) : esc(u);
+  }).join(" | ");
   const comp = (e.competencias || []).map(c => esc(c.nome) + (c.nivel ? " (" + esc(c.nivel) + ")" : "")).join(" · ");
-  const exps = (e.experiencias || []).map(x =>
-    "<div class='a4-item'><b>" + esc(x.cargo || "") + (x.empresa ? " — " + esc(x.empresa) : "") + "</b>" +
-    ((x.descricoes || []).length ? "<ul>" + x.descricoes.map(d => "<li>" + esc(d) + "</li>").join("") + "</ul>" : "") +
-    "</div>").join("");
-  const form = (e.formacao || []).map(f =>
-    "<div class='a4-item'>" + esc(f.curso || "") + (f.instituicao ? " — " + esc(f.instituicao) : "") + "</div>").join("");
-  const proj = (e.projetos || []).map(p => "<div class='a4-item'>" + esc(p.nome || "") + "</div>").join("");
-  const nome = (e.contato && e.contato.nome) || e.nome || "Currículo";
+  const exps = (e.experiencias || []).map(x => {
+    const cargo = _val(x.cargo), empresa = _val(x.empresa);
+    const cab2 = [cargo, empresa].filter(Boolean).map(esc).join(" — ");
+    const per = (x.inicio || x.fim) ? " (" + esc([_val(x.inicio), _val(x.fim)].filter(Boolean).join("–")) + ")" : "";
+    return "<div class='a4-item'><b>" + (cab2 || "Experiência") + per + "</b>" +
+      ((x.descricoes || []).length ? "<ul>" + x.descricoes.map(d => "<li>" + esc(d) + "</li>").join("") + "</ul>" : "") +
+      "</div>";
+  }).join("");
+  const form = (e.formacao || []).map(f => {
+    const curso = _val(f.curso), inst = _val(f.instituicao);
+    const titulo = [curso, inst].filter(Boolean).map(esc).join(" — ");
+    const per = (f.inicio || f.fim) ? " (" + esc([_val(f.inicio), _val(f.fim)].filter(Boolean).join("–")) + ")" : "";
+    return titulo ? "<div class='a4-item'>" + titulo + per + "</div>" : "";
+  }).filter(Boolean).join("");
+  const proj = (e.projetos || []).map(p => "<div class='a4-item'>" + esc(_val(p.nome)) + "</div>").filter(x => x !== "<div class='a4-item'></div>").join("");
   return "<div class='a4'>" +
-    "<div class='a4-head'><h2>" + esc(nome) + "</h2></div>" +
+    "<div class='a4-head'><h2>" + esc(nome) + "</h2>" +
+      (contatoLinha ? "<div class='a4-contato'>" + contatoLinha + "</div>" : "") +
+      (linksLinha ? "<div class='a4-contato'>" + linksLinha + "</div>" : "") +
+    "</div>" +
     (e.resumo_profissional ? "<h4>Resumo</h4><p>" + esc(e.resumo_profissional) + "</p>" : "") +
     (exps ? "<h4>Experiência</h4>" + exps : "") +
     (form ? "<h4>Formação</h4>" + form : "") +
@@ -1298,6 +1456,8 @@ SPRINT11_HTML = """
 .a4{background:#fff;color:#1a1a1a;max-width:820px;margin:8px 0;padding:32px 40px;border-radius:6px;
     box-shadow:0 2px 12px rgba(0,0,0,.4);line-height:1.5}
 .a4 .a4-head h2{margin:0 0 4px;font-size:22px;color:#111}
+.a4 .a4-head{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #ddd}
+.a4 .a4-contato{font-size:12px;color:#333;margin-top:2px;word-break:break-word}
 .a4 h4{margin:14px 0 4px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#444;border-bottom:1px solid #ddd;padding-bottom:2px}
 .a4 .a4-item{margin:4px 0}
 .a4 ul{margin:4px 0 4px 18px}
@@ -1598,11 +1758,15 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(corpo, (dict, list)):
             corpo = json.dumps(corpo, ensure_ascii=False)
         dados = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
-        self.send_response(code)
-        self.send_header("Content-Type", tipo)
-        self.send_header("Content-Length", str(len(dados)))
-        self.end_headers()
-        self.wfile.write(dados)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(dados)))
+            self.end_headers()
+            self.wfile.write(dados)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Navegador desconectou antes da resposta; encerra em silêncio (sem traceback).
+            self.close_connection = True
 
     # -- GET: página + health + histórico/biblioteca/fila (proxy) --------
     def do_GET(self):   # noqa: N802
@@ -1751,6 +1915,56 @@ class _Handler(BaseHTTPRequestHandler):
             code, dados = self._proxy_process(body)
             self._responder(code, dados)
         except Exception:   # noqa: BLE001 — nunca vaza traceback
+            self._responder(500, {"status": "erro", "erro": "erro_dashboard"})
+
+    def do_PATCH(self):  # noqa: N802
+        """Conversation mode: PROXY PATCH ao Runtime (anti-CSRF local; runtime valida)."""
+        try:
+            caminho = self.path.split("?", 1)[0]
+            if not caminho.startswith("/conversations/"):
+                self._responder(404, {"erro": "nao_encontrado"})
+                return
+            if not self._origem_confiavel():
+                self._responder(403, {"status": "erro", "erro": "origem_invalida"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                length = 0
+            body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
+            req = urllib.request.Request(
+                self.server.jarvis_runtime + caminho, data=body, method="PATCH",
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=_TIMEOUT_HEALTH) as r:
+                    self._responder(r.status, r.read())
+            except urllib.error.HTTPError as e:
+                self._responder(e.code, e.read())
+            except (urllib.error.URLError, OSError):
+                self._responder(502, {"erro": "runtime_indisponivel"})
+        except Exception:   # noqa: BLE001
+            self._responder(500, {"status": "erro", "erro": "erro_dashboard"})
+
+    def do_DELETE(self):  # noqa: N802
+        """Exclusão de conversa: PROXY DELETE ao Runtime (anti-CSRF local na borda)."""
+        try:
+            caminho = self.path.split("?", 1)[0]
+            if not caminho.startswith("/conversations/"):
+                self._responder(404, {"erro": "nao_encontrado"})
+                return
+            if not self._origem_confiavel():
+                self._responder(403, {"status": "erro", "erro": "origem_invalida"})
+                return
+            req = urllib.request.Request(
+                self.server.jarvis_runtime + caminho, method="DELETE")
+            try:
+                with urllib.request.urlopen(req, timeout=_TIMEOUT_HEALTH) as r:
+                    self._responder(r.status, r.read())
+            except urllib.error.HTTPError as e:
+                self._responder(e.code, e.read())
+            except (urllib.error.URLError, OSError):
+                self._responder(502, {"erro": "runtime_indisponivel"})
+        except Exception:   # noqa: BLE001
             self._responder(500, {"status": "erro", "erro": "erro_dashboard"})
 
     def _upload(self):

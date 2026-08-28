@@ -224,7 +224,7 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
 _CAPS_ORQUESTRADAS = {"job_hunter"}
 
 
-def _executar_turno(core: JarvisCore, texto: str, store=None):
+def _executar_turno(core: JarvisCore, texto: str, store=None, mode: str = "automatic"):
     """Fiação viva da Sprint 9 (menor possível): quando o turno é uma EXECUÇÃO de ferramenta
     read-only (EXECUTE_TOOL → capability orquestrada), roteia-o por um `Supervisor` como
     Task/DAG cujo EXECUTOR é o próprio `core.processar` — reusando o MESMO router, o MESMO
@@ -232,19 +232,19 @@ def _executar_turno(core: JarvisCore, texto: str, store=None):
     executor/persistência/memória. Demais turnos (conversa, aprovação sim/não) seguem diretos.
     Fail-safe: qualquer falha de orquestração cai no caminho direto sem derrubar o turno."""
     if store is None:
-        return core.processar(texto)
+        return core.processar(texto, mode)
     try:
         intent = core.classificador.classificar(texto)
     except Exception:   # noqa: BLE001 — classificação nunca derruba o turno
-        return core.processar(texto)
+        return core.processar(texto, mode)
     if not (getattr(intent, "categoria", None) == "especialista"
             and getattr(intent, "modulo", None) in _CAPS_ORQUESTRADAS):
-        return core.processar(texto)                     # conversa/aprovação/outros → direto
+        return core.processar(texto, mode)                # conversa/aprovação/outros → direto
     from .orchestrator import Supervisor, Agent, AgentResult, nova_task
     holder = {}
 
     def _exec(task, ctx):
-        it = core.processar(task["input"]["texto"])      # o Core homologado É o executor
+        it = core.processar(task["input"]["texto"], mode) # o Core homologado É o executor
         holder["inter"] = it
         ok = it.resposta.status in ("sucesso", "parcial")
         return AgentResult(ok=ok, error=None if ok else it.resposta.status,
@@ -256,7 +256,7 @@ def _executar_turno(core: JarvisCore, texto: str, store=None):
         sup.rodar_dag(sup.submeter_dag([nova_task(intent.modulo, input={"texto": texto})]))
     except Exception:   # noqa: BLE001 — orquestração indisponível não pode derrubar o turno
         pass
-    return holder.get("inter") or core.processar(texto)
+    return holder.get("inter") or core.processar(texto, mode)
 
 
 def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
@@ -287,12 +287,17 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     t0 = perf_counter()
     try:
         with (lock or nullcontext()):
+            conv_id = campos.get("conversation_id")
+            # ISOLAMENTO POR CONVERSA: ativa a WorkingMemory DESTA conversa ANTES de ler
+            # qualquer estado transitório (pendência/clarificação/anáfora). Assim uma
+            # pendência da conversa A nunca é vista/executada num turno da conversa B.
+            if hasattr(core, "ativar_conversa"):
+                core.ativar_conversa(conv_id)
             wm = getattr(core, "working", None)
             tem_pendencia = bool(wm and wm.tem_pendencia())
             pend_antes = wm.solicitacao_pendente.id if tem_pendencia else None
             hist = getattr(core, "history", None)
             ev_antes = len(hist) if hist is not None else 0
-            conv_id = campos.get("conversation_id")
 
             # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
             # interface. O engine encapsula, sem mudar o comportamento, a memória
@@ -308,7 +313,11 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                 inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
 
             if inter is None:
-                inter = _executar_turno(core, texto_para_core, store)
+                # CONVERSATION MODE: lê o domínio persistido da conversa e o passa ao Core,
+                # que trava o roteamento (precedência sobre palavras ambíguas da mensagem).
+                modo_conv = (store.conversa_modo(conv_id)
+                             if (store is not None and conv_id) else "automatic")
+                inter = _executar_turno(core, texto_para_core, store, modo_conv)
                 if usou_engine:
                     engine.registrar_apos_core(conv_id, inter, origem)
             if store is not None:
@@ -402,11 +411,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _responder(self, code: int, obj: dict) -> None:
         corpo = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(corpo)))
-        self.end_headers()
-        self.wfile.write(corpo)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Cliente desconectou ANTES da resposta (ex.: proxy/navegador desistiu de uma
+            # requisição longa). O processamento já concluiu e FOI PERSISTIDO — a resposta
+            # é recuperável via histórico. Não há a quem escrever; encerra em silêncio
+            # (sem traceback, sem 2ª tentativa de write). NÃO mascara erros de lógica.
+            self.close_connection = True
 
     def do_GET(self):   # noqa: N802
         try:
@@ -571,6 +587,58 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
                 novo_id(), "erro_interno", "Falha interna no runtime."))
+
+    def do_PATCH(self):  # noqa: N802
+        """Atualização de conversa: define o CONVERSATION MODE. Só `/conversations/{id}`.
+        Valida o modo (400 se inválido) e a existência (404). Sem alteração silenciosa."""
+        try:
+            caminho = self.path.split("?", 1)[0]
+            store = getattr(self.server, "jarvis_store", None)
+            if caminho.startswith("/conversations/") and store is not None:
+                cid = caminho[len("/conversations/"):].strip("/")
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    length = 0
+                body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
+                dados = parse_body(body) or {}
+                from .conversation_mode import valido, normalizar
+                mode = dados.get("mode")
+                if not valido(mode):
+                    self._responder(400, {"status": "erro", "erro": "modo_invalido"})
+                    return
+                mode = normalizar(mode)
+                ok = store.conversa_definir_modo(cid, mode)
+                self._responder(200 if ok else 404,
+                                {"ok": bool(ok), "conversation_id": cid,
+                                 "mode": mode if ok else None,
+                                 "erro": None if ok else "conversa_nao_encontrada"})
+                return
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+        except Exception:   # noqa: BLE001
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
+
+    def do_DELETE(self):  # noqa: N802
+        """Exclusão de conversa (gestão do histórico de chat). Só `/conversations/{id}`."""
+        try:
+            caminho = self.path.split("?", 1)[0]
+            store = getattr(self.server, "jarvis_store", None)
+            if caminho.startswith("/conversations/") and store is not None:
+                cid = caminho[len("/conversations/"):].strip("/")
+                if not cid:
+                    self._responder(400, {"status": "erro", "erro": "conversation_id_ausente"})
+                    return
+                removida = store.excluir_conversa(cid)
+                core = getattr(self.server, "jarvis_core", None)
+                if removida and core is not None and hasattr(core, "esquecer_conversa"):
+                    core.esquecer_conversa(cid)     # descarta estado transitório órfão
+                self._responder(200 if removida else 404,
+                                {"ok": bool(removida), "conversation_id": cid,
+                                 "erro": None if removida else "conversa_nao_encontrada"})
+                return
+            self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
+        except Exception:   # noqa: BLE001
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
 
     # -- Sprint 11 (UX/Dashboard): projeções READ-ONLY e mutações via gate/Supervisor -----
     # A UI é PROJEÇÃO de contratos existentes; toda escrita passa por Approval Gate/Supervisor.
