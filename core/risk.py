@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
+import re
 import unicodedata
 
 
@@ -27,7 +28,15 @@ def _normalizar(texto: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
-# Termo -> motivo, alinhado aos gatilhos de aprovação do contrato.
+def _contem(termo: str, norm: str) -> bool:
+    """Casa `termo` no INÍCIO de uma palavra (fronteira \\b), não como substring solta.
+    Evita falsos positivos como 'pagar' dentro de 'apagar' — sem perder radicais/inflexões
+    ('submet'→'submeta', 'apag'→'apague'), que são sempre prefixos de palavra."""
+    return re.search(r"\b" + re.escape(termo), norm) is not None
+
+
+# Termo -> motivo, alinhado aos gatilhos de aprovação do contrato. Ações inerentemente
+# side-effect (enviam/publicam/geram custo): o simples pedido já é a intenção de executar.
 _ALTO_RISCO = {
     "enviar": "envia conteudo a terceiros",
     "mandar": "envia conteudo a terceiros",
@@ -44,10 +53,6 @@ _ALTO_RISCO = {
     "aplicar pra vaga": "envia candidatura para vaga",
     # radical cobre submeter / submeta / submeto / submetido.
     "submet": "submete candidatura",
-    "deletar": "remove dados",
-    "apagar": "remove dados",
-    "excluir": "remove dados",
-    "remover": "remove dados",
     "comprar": "gera custo",
     "pagar": "gera custo",
     "assinar": "gera custo",
@@ -55,6 +60,48 @@ _ALTO_RISCO = {
     "atualizar a mkb": "altera conhecimento oficial",
     "alterar a mkb": "altera conhecimento oficial",
 }
+
+# Alteração DESTRUTIVA de dados. Radicais cobrem infinitivo E imperativo (exclu →
+# excluir/exclua/excluído; apag → apagar/apague; delet → deletar/delete; remov →
+# remover/remova/removido). Ao contrário das ações acima, mencionar/estudar/perguntar
+# sobre excluir NÃO é executar: só viram ALTO RISCO quando há INTENÇÃO EXECUTÁVEL
+# (comando real). Corrige o falso positivo de governança em questões acadêmicas.
+_DESTRUTIVO_RADICAIS = {
+    "exclu": "remove dados", "apag": "remove dados",
+    "delet": "remove dados", "remov": "remove dados",
+}
+
+# Distinção-chave (governança): uma ação destrutiva só exige Approval Gate quando é uma
+# SOLICITAÇÃO DIRIGIDA AO JARVIS para executá-la — não quando é mencionada, explicada ou
+# perguntada de forma hipotética/impessoal/terceira. NÃO é "pergunta vs imperativo": um
+# pedido educado em forma de pergunta ("Pode excluir o registro 42?") É executável.
+#
+# MENÇÃO / explicação / hipótese / risco — nunca é execução (já normalizado, sem acento).
+_MENCAO_CUES = (
+    "explique", "explica", "explicar", "explicando", "como ", "o que e",
+    "o que acontece", "o que sao", "por que", "porque", "por quê", "diferenca",
+    "diferencie", "conceito", "exemplo", "significa", "para que serve", "defina",
+    "descreva", "suponha", "imagine", "hipotet", "se eu ", "caso eu ", "e se ",
+    "risco", "quais os cuidados", "considere", "serve para",
+)
+# Formas IMPERATIVAS destrutivas (2ª pessoa/comando). Radicais destrutivos no infinitivo
+# ("excluir") NÃO entram aqui — infinitivo costuma ser menção/explicação.
+_IMPERATIVOS_DESTRUTIVOS = frozenset((
+    "exclua", "exclui", "apague", "apaga", "delete", "deleta", "remova", "remove",
+))
+# Pedido dirigido a você (2ª pessoa) / cortesia / delegação explícita.
+_PEDIDO_CUES = ("voce", "vc", "por favor", "para mim", "pra mim",
+                "quero que", "preciso que", "gostaria que", "manda ", "faca ")
+_SEGUNDA_TOK = frozenset(("voce", "vc", "voces"))
+# Modais no INÍCIO da frase ("Pode excluir…?") → pedido dirigido (sujeito 'você' implícito).
+_MODAIS_INICIAIS = frozenset((
+    "pode", "podes", "poderia", "poderias", "consegue", "conseguiria", "podera",
+))
+# Modais que, precedidos por um SUJEITO de 3ª pessoa ("um administrador pode excluir"),
+# indicam CAPACIDADE de terceiro — menção, não pedido ao Jarvis.
+_MODAIS_TERCEIRO = frozenset((
+    "pode", "podem", "poderia", "poderiam", "consegue", "conseguem", "conseguiria",
+))
 
 # Ações que produzem artefato/alteração local, porém reversível.
 _MEDIO_RISCO = {
@@ -73,11 +120,55 @@ class KeywordRiskAssessor:
         from .policy import exige_aprovacao
         norm = _normalizar(texto)
 
-        motivos = [m for termo, m in _ALTO_RISCO.items() if termo in norm]
+        motivos = [m for termo, m in _ALTO_RISCO.items() if _contem(termo, norm)]
+        # Verbos destrutivos só contam como ALTO quando há intenção executável (comando),
+        # não em menção/pergunta/estudo — evita disparar aprovação em questões acadêmicas.
+        if self._intencao_executavel(norm):
+            motivos += [m for rad, m in _DESTRUTIVO_RADICAIS.items() if _contem(rad, norm)]
         if motivos:
             nivel = "alto"
-        elif [m for termo, m in _MEDIO_RISCO.items() if termo in norm]:
-            nivel, motivos = "medio", [m for termo, m in _MEDIO_RISCO.items() if termo in norm]
+        elif [m for termo, m in _MEDIO_RISCO.items() if _contem(termo, norm)]:
+            nivel, motivos = "medio", [m for termo, m in _MEDIO_RISCO.items() if _contem(termo, norm)]
         else:
             nivel, motivos = "baixo", []
         return RiskResult(nivel, exige_aprovacao(nivel), sorted(set(motivos)))
+
+    @staticmethod
+    def _intencao_executavel(norm: str) -> bool:
+        """True quando a ação destrutiva é uma SOLICITAÇÃO DIRIGIDA AO JARVIS para executá-la
+        (imperativo, ou pedido a 'você'/cortesia, ou modal no início: 'Pode excluir…?'), e NÃO
+        uma menção/explicação/hipótese/capacidade de terceiro. Determinístico e fail-safe:
+        na dúvida entre pedido dirigido e menção, o pedido dirigido vence (gate)."""
+        return (KeywordRiskAssessor._eh_solicitacao_dirigida(norm)
+                and not KeywordRiskAssessor._eh_mencao(norm))
+
+    @staticmethod
+    def _eh_mencao(norm: str) -> bool:
+        """Menção/explicação/hipótese/risco, ou CAPACIDADE de terceiro ('um administrador
+        pode excluir') — nunca é execução dirigida ao Jarvis."""
+        if any(cue in norm for cue in _MENCAO_CUES):
+            return True
+        return KeywordRiskAssessor._capacidade_de_terceiro(norm)
+
+    @staticmethod
+    def _eh_solicitacao_dirigida(norm: str) -> bool:
+        """True quando a destruição é pedida ao assistente: verbo no imperativo, 2ª pessoa/
+        cortesia/delegação, ou modal iniciando a frase ('Pode apagar…?')."""
+        toks = norm.split()
+        if any(t in _IMPERATIVOS_DESTRUTIVOS for t in toks):
+            return True
+        if any(cue in norm for cue in _PEDIDO_CUES):
+            return True
+        return bool(toks) and toks[0] in _MODAIS_INICIAIS
+
+    @staticmethod
+    def _capacidade_de_terceiro(norm: str) -> bool:
+        """True quando um modal ('pode'/'consegue') é regido por um SUJEITO de 3ª pessoa
+        ('um administrador pode excluir'), e não por 'você' ou pelo início da frase."""
+        toks = norm.split()
+        for i, t in enumerate(toks):
+            if t in _MODAIS_TERCEIRO:
+                if i == 0 or toks[i - 1] in _SEGUNDA_TOK:
+                    return False          # início da frase ou 'você pode' → dirigido
+                return True               # sujeito de 3ª pessoa antes do modal
+        return False

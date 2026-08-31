@@ -24,7 +24,7 @@ from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, L
 from .ollama import OllamaError
 from .prompts import (
     build_explanation_prompt, build_summary_prompt, build_quiz_prompt,
-    build_research_prompt, build_career_prompt,
+    build_research_prompt, build_career_prompt, build_study_answer_prompt,
 )
 from .document_reader import DocumentReader
 from .web_search import WebSearcher, WebSearchError
@@ -53,6 +53,17 @@ _MC_CUES = ("assinale", "alternativa correta", "opcao correta", "afirmacoes",
             "verdadeiro ou falso", "julgue os itens")
 _DISC_CUES = ("explique", "explicar", "disserte", "discorra", "descreva", "analise",
               "comente", "compare", "disserta", "elabore")
+# Sinais de CONTINUAÇÃO/follow-up: a mensagem depende do turno ANTERIOR (o histórico da
+# conversa ajuda). Uma pergunta NOVA e autossuficiente NÃO traz esses sinais — e não pode
+# herdar o assunto anterior (senão a resposta é contaminada pelo tópico prévio). Sem acento.
+_CONTINUACAO_CUES = (
+    "explique melhor", "explica melhor", "explique de novo", "explique novamente",
+    "resuma novamente", "resuma isso", "resuma de novo", "de novo", "novamente",
+    "detalhe isso", "detalhe mais", "mais detalhes", "mais sobre isso", "fale mais",
+    "aprofunde", "aprofundar", "elabore", "continue", "continua", "sobre isso",
+    "nesse caso", "nesse ponto", "esse ponto", "esse conceito", "e quanto a",
+    "e a respeito", "como assim", "e sobre isso", "disso",
+)
 # Tetos calibrados por medição no modelo local (qwen2.5:7b ~9 tok/s): mantêm a síntese
 # folgadamente abaixo do timeout do Ollama (120s), com margem p/ máquina mais lenta.
 # factual≈14s, mc≈35s, discursiva≈55s medidos; NÃO é "aumentar timeout" — é limitar a geração.
@@ -250,6 +261,13 @@ class StudySpecialist:
         if caminho_doc:
             # Documento citado sem ação clara: por padrão, resume.
             return self._via_ollama(solicitacao, "resumo", texto_usuario, caminho_doc)
+        # Nenhuma OPERAÇÃO especializada foi pedida (plano/resumo/explicação/questionário/
+        # PDF). Se a mensagem já é uma PERGUNTA acadêmica respondível (múltipla escolha,
+        # V/F, discursiva, estudo de caso, definição, comparação, código/SQL...), responde
+        # diretamente — o modo Estudos não pode ser mais limitado que o Automático. Só pede
+        # detalhamento quando o pedido é realmente vago/incompleto ("me ajuda a estudar").
+        if self._eh_pergunta_academica(texto_usuario):
+            return self._responder_academico(solicitacao, texto_usuario)
         return self._indefinido(solicitacao)
 
     # -- identificação ----------------------------------------------------
@@ -258,6 +276,57 @@ class StudySpecialist:
             if any(t in norm for t in termos):
                 return acao
         return "indefinido"
+
+    # Sinais de que a mensagem já É uma pergunta acadêmica respondível (não um pedido
+    # vago de "me ajuda a estudar"). Sem acento — o texto é normalizado por `_sem_acento`.
+    _INTERROGATIVAS = (
+        "qual", "quais", "o que", "por que", "porque", "por quê", "como", "quando",
+        "onde", "quem", "diferenca", "compare", "comparar", "analise", "analisar",
+        "defina", "definir", "resolva", "resolver", "responda", "verdadeiro ou falso",
+        "certo ou errado", "assinale", "alternativa", "cite", "descreva", "discorra",
+        "comente", "justifique", "calcule", "demonstre", "prove", "quantos", "quantas",
+    )
+
+    def _eh_pergunta_academica(self, texto: str) -> bool:
+        """True quando a mensagem já traz uma pergunta/tarefa acadêmica concreta (com
+        substância para responder). False para pedidos genuinamente vagos ("me ajuda a
+        estudar", "quero estudar") — esses seguem para clarificação. Determinístico."""
+        t = (texto or "").strip()
+        if not t:
+            return False
+        if _MC_ALT_RE.search(t):               # alternativas "A) ... B) ..." → questão objetiva
+            return True
+        if "?" in t:                           # pergunta explícita
+            return True
+        n = _sem_acento(t.lower())
+        if any(c in n for c in self._INTERROGATIVAS):
+            return True
+        return len(t) >= 80                    # enunciado longo (estudo de caso) tem conteúdo
+
+    def _eh_continuacao(self, texto: str) -> bool:
+        """True quando a mensagem CONTINUA o turno anterior (follow-up: 'explique melhor',
+        'resuma novamente', 'detalhe isso') e o histórico da conversa é relevante. Uma
+        pergunta NOVA e autossuficiente devolve False — não herda o assunto anterior.
+        Determinístico: cue de continuação, ou mensagem curta com referência anafórica."""
+        t = (texto or "").strip()
+        if not t:
+            return False
+        n = _sem_acento(t.lower())
+        if any(c in n for c in _CONTINUACAO_CUES):
+            return True
+        if len(t) <= 80:                       # curta + referência anafórica ('ele', 'isso')
+            from .conversation_memory import _detectar_referencia
+            if _detectar_referencia(t) is not None:
+                return True
+        return False
+
+    def _historico_conversa(self, texto: str) -> list:
+        """Histórico recente do domínio study — apenas quando a mensagem é uma CONTINUAÇÃO.
+        Para uma pergunta nova e independente, retorna [] (evita contaminar a resposta com
+        o assunto do turno anterior)."""
+        if self._eh_continuacao(texto):
+            return _historico_recente(self.working, "study")
+        return []
 
     @classmethod
     def _detectar_documento(cls, texto: str):
@@ -318,7 +387,8 @@ class StudySpecialist:
             },
         )
 
-    _ROTULO = {"resumo": "resumo", "explicacao": "explicação", "questionario": "questionário"}
+    _ROTULO = {"resumo": "resumo", "explicacao": "explicação", "questionario": "questionário",
+               "resposta_academica": "resposta"}
 
     def _plano_documento(self, sol: Solicitacao, caminho: str, tipo: str, total: int) -> Resposta:
         # Plano determinístico (sem IA) baseado no documento.
@@ -370,7 +440,7 @@ class StudySpecialist:
         itens = _contexto_mkb(sol)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
-        historico = _historico_recente(self.working, "study")
+        historico = self._historico_conversa(texto_usuario)
 
         doc_texto, doc_meta = None, None
         if caminho_doc:
@@ -389,6 +459,57 @@ class StudySpecialist:
             return self._ia_indisponivel(sol, tipo, str(e))
         return self._ia_sucesso(sol, tipo, conteudo, usou_mkb=bool(itens), fontes=fontes,
                                 usou_historico=bool(historico), usou_doc=bool(doc_texto), doc_meta=doc_meta)
+
+    def _responder_academico(self, sol: Solicitacao, texto_usuario: str) -> Resposta:
+        """Default acadêmico: responde diretamente a pergunta, com a IA local, quando
+        nenhuma operação especializada (plano/resumo/questionário/PDF) foi pedida. A
+        resposta é PROPORCIONAL ao tipo da pergunta (mc/discursiva/factual), com o mesmo
+        teto de tokens do research. Reutiliza MKB e histórico do domínio study."""
+        if self.ollama is None:
+            return self._ia_nao_conectada(sol, "resposta_academica")
+        itens = _contexto_mkb(sol)
+        trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
+        fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
+        historico = self._historico_conversa(texto_usuario)
+        tipo_q = _tipo_pergunta(texto_usuario)
+        prompt = build_study_answer_prompt(texto_usuario, tipo_q, trechos, historico)
+        try:
+            try:
+                conteudo = self.ollama.generate(prompt, num_predict=_NUM_PREDICT_TIPO.get(tipo_q))
+            except TypeError:
+                conteudo = self.ollama.generate(prompt)   # compat: cliente sem `num_predict`
+        except OllamaError as e:
+            return self._ia_indisponivel(sol, "resposta_academica", str(e))
+        if not conteudo or not conteudo.strip():
+            return self._ia_indisponivel(sol, "resposta_academica",
+                                         "a IA local retornou resposta vazia")
+        usou_mkb, usou_hist = bool(itens), bool(historico)
+        extras = []
+        if usou_hist:
+            extras.append("contexto da conversa")
+        if usou_mkb:
+            extras.append("contexto da MKB")
+        sufixo = f" (com {' e '.join(extras)})" if extras else ""
+        return Resposta(
+            id=sol.id,
+            status="sucesso",
+            confianca="media",
+            fontes=fontes or [],
+            evidencias=[],
+            lacunas=["conteudo_gerado_por_ia_local_sem_validacao_mkb"],
+            resultado={
+                "tipo": "resposta_academica",
+                "formato": tipo_q,                 # mc | discursiva | factual (resposta proporcional)
+                "depende_ia": True,
+                "como_sera_tratado": "gerado pela IA local (Ollama)",
+                "mkb_utilizada": usou_mkb,
+                "historico_utilizado": usou_hist,
+                "documento_utilizado": False,
+                "conteudo": conteudo,
+                "mensagem": f"Resposta acadêmica gerada pela IA local (Ollama){sufixo}.",
+            },
+            proxima_acao_sugerida={"acao": "revisar_conteudo", "necessidade_aprovacao": False},
+        )
 
     def _ia_sucesso(self, sol: Solicitacao, tipo: str, conteudo: str,
                     usou_mkb: bool = False, fontes=None, usou_historico: bool = False,

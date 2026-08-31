@@ -14,7 +14,7 @@ from core.intent import RuleBasedIntentClassifier
 from core.risk import KeywordRiskAssessor
 from core.jarvis_core import JarvisCore
 from core.approval import ApprovalGate, ApprovalParser, PENDENTE, APROVADA, RECUSADA
-from core.specialists import StudySpecialist
+from core.specialists import StudySpecialist, ResearchSpecialist
 from core.ollama import OllamaClient, OllamaError
 from core.prompts import build_explanation_prompt, build_summary_prompt, build_quiz_prompt
 from core.working_memory import WorkingMemory
@@ -489,6 +489,350 @@ class TestStudyOllama(unittest.TestCase):
         r = StudySpecialist().atender(self._sol(), "Explique o que é SQL")
         self.assertEqual(r.status, "erro")
         self.assertIn("ia_local_nao_conectada", r.lacunas)
+
+
+class _FakeOllamaNP:
+    """Ollama de teste que ACEITA `num_predict` (como o cliente real). Registra o último
+    num_predict recebido, para checar a proporcionalidade da resposta acadêmica."""
+
+    def __init__(self, resposta="RESPOSTA_IA", erro=None):
+        self.resposta = resposta
+        self.erro = erro
+        self.chamadas = 0
+        self.ultimo_num_predict = "NAO_PASSADO"
+
+    def generate(self, prompt, num_predict=None):
+        self.chamadas += 1
+        self.ultimo_num_predict = num_predict
+        if self.erro:
+            raise self.erro
+        return self.resposta
+
+
+class TestStudyRespostaAcademica(unittest.TestCase):
+    """QA Modo Estudos: perguntas acadêmicas diretas são respondidas pelo StudySpecialist
+    sem exigir plano/resumo/explicação/questionário/PDF. As categorias especializadas
+    continuam quando realmente pedidas; pedido vago ainda pede detalhamento."""
+
+    def _sol(self):
+        return Solicitacao("apoio a estudos", {}, "study", [], "baixo", False)
+
+    def _study(self, resposta="RESPOSTA_IA"):
+        return StudySpecialist(_FakeOllamaNP(resposta))
+
+    def _assert_respondeu(self, r):
+        self.assertEqual(r.status, "sucesso")
+        self.assertNotIn("tipo_estudo_nao_identificado", r.lacunas)
+        self.assertNotEqual(r.resultado.get("tipo"), "indefinido")
+
+    # A — múltipla escolha direta em Study (não pede tipo de estudo; responde)
+    def test_A_multipla_escolha_java(self):
+        texto = ("Em Java, qual princípio da Programação Orientada a Objetos permite que uma "
+                 "classe forneça uma implementação específica de um método definido em sua "
+                 "superclasse?\nA) Encapsulamento\nB) Sobrescrita de método\n"
+                 "C) Sobrecarga de método\nD) Composição")
+        fake = _FakeOllamaNP("Alternativa B. Sobrescrita (override) redefine o método da superclasse.")
+        r = StudySpecialist(fake).atender(self._sol(), texto)
+        self._assert_respondeu(r)
+        self.assertEqual(r.resultado["tipo"], "resposta_academica")
+        self.assertEqual(r.resultado["formato"], "mc")     # resposta proporcional a MC
+        self.assertEqual(fake.chamadas, 1)
+
+    # B — pergunta discursiva direta em Study
+    def test_B_discursiva_auth(self):
+        r = self._study().atender(
+            self._sol(), "Qual é a diferença entre autenticação e autorização? "
+                         "Dê um exemplo prático envolvendo um sistema empresarial.")
+        self._assert_respondeu(r)
+        self.assertEqual(r.resultado["tipo"], "resposta_academica")
+
+    # C — estudo de caso de confiabilidade de IA (referências fabricadas)
+    def test_C_estudo_de_caso_ia(self):
+        texto = ("Um modelo de IA generativa fornece uma resposta muito convincente, cita três "
+                 "artigos científicos e apresenta autores, títulos e datas. Ao verificar as "
+                 "referências, descobre-se que nenhum dos artigos existe. O que aconteceu? "
+                 "Como um sistema de IA deveria se comportar para reduzir esse risco?")
+        r = self._study().atender(self._sol(), texto)
+        self._assert_respondeu(r)
+        self.assertEqual(r.resultado["tipo"], "resposta_academica")
+
+    # D — SQL explicativo continua funcionando (WHERE vs HAVING)
+    def test_D_sql_where_having(self):
+        r = self._study().atender(self._sol(), "Explique a diferença entre WHERE e HAVING em SQL.")
+        self._assert_respondeu(r)
+        self.assertEqual(r.resultado["tipo"], "explicacao")   # rota especializada preservada
+
+    # E — SQL aplicado continua funcionando (LEFT JOIN)
+    def test_E_sql_left_join(self):
+        r = self._study().atender(self._sol(), "O que é um LEFT JOIN em SQL?")
+        self._assert_respondeu(r)
+
+    # F — engenharia de software (SRP) continua funcionando
+    def test_F_srp(self):
+        r = self._study().atender(self._sol(), "Explique o princípio de responsabilidade única (SRP).")
+        self._assert_respondeu(r)
+
+    # G — PETI: estudo de caso de investimento sem ROI continua funcionando
+    def test_G_peti(self):
+        texto = ("Uma empresa investiu pesado em TI durante dois anos, sem PETI e sem medir o "
+                 "ROI dos projetos. Analise o caso e aponte os principais riscos de governança.")
+        r = self._study().atender(self._sol(), texto)
+        self._assert_respondeu(r)
+
+    # H — pedido explícito de questionário usa o comportamento de questionário
+    def test_H_questionario_explicito(self):
+        r = self._study().atender(self._sol(), "Crie um questionário sobre TCP/IP.")
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["tipo"], "questionario")
+
+    # I — pedido explícito de resumo usa o resumo
+    def test_I_resumo_explicito(self):
+        r = self._study().atender(self._sol(), "Faça um resumo sobre governança de TI.")
+        self.assertEqual(r.status, "sucesso")
+        self.assertEqual(r.resultado["tipo"], "resumo")
+
+    # J — solicitação realmente incompleta AINDA pede detalhamento
+    def test_J_pedido_vago_pede_detalhe(self):
+        r = self._study().atender(self._sol(), "me ajuda a estudar")
+        self.assertEqual(r.status, "erro")
+        self.assertEqual(r.resultado["tipo"], "indefinido")
+        self.assertIn("tipo_estudo_nao_identificado", r.lacunas)
+
+    # J2 — "quero estudar" (sem tema/pergunta) também pede detalhamento
+    def test_J2_quero_estudar_pede_detalhe(self):
+        r = self._study().atender(self._sol(), "quero estudar")
+        self.assertEqual(r.resultado["tipo"], "indefinido")
+
+    # detector: perguntas concretas vs pedidos vagos
+    def test_detector_pergunta_academica(self):
+        spec = StudySpecialist()
+        for q in ("Qual a diferença entre TCP e UDP?",
+                  "A) x\nB) y\nC) z",
+                  "Explicar como funciona o garbage collector da JVM em detalhe suficiente"):
+            self.assertTrue(spec._eh_pergunta_academica(q), q)
+        for v in ("me ajuda a estudar", "quero estudar", "estudar", ""):
+            self.assertFalse(spec._eh_pergunta_academica(v), v)
+
+    # resposta acadêmica NÃO é conectada sem Ollama (fail-closed, sem inventar)
+    def test_sem_ollama_informa_nao_conectada(self):
+        r = StudySpecialist().atender(self._sol(), "Qual a diferença entre pilha e fila?")
+        self.assertEqual(r.status, "erro")
+        self.assertIn("ia_local_nao_conectada", r.lacunas)
+
+    # K — a MESMA pergunta acadêmica é respondível em Study E em Automatic (Study não fica
+    # mais limitado que Automatic). Estuba apenas a infra externa (Ollama/busca web).
+    def test_K_study_e_automatic_respondem(self):
+        texto = ("Um modelo de IA generativa cita três artigos científicos com autores, títulos "
+                 "e datas, mas nenhum dos artigos existe. O que aconteceu e como um sistema de "
+                 "IA deveria se comportar para reduzir esse risco?")
+
+        class _Searcher:
+            def buscar(self, termo, n):
+                class F:
+                    def __init__(s, i): s.url = f"http://x/{i}"; s.dominio = "x"; s.titulo = f"t{i}"; s.trecho = f"tr{i}"
+                    def to_dict(s): return {"url": s.url, "dominio": s.dominio, "titulo": s.titulo, "trecho": s.trecho}
+                return [F(i) for i in range(min(n, 3))]
+
+        research = ResearchSpecialist(_FakeOllamaNP("Isso é uma alucinação/fabricação de referências."),
+                                      searcher=_Searcher())
+        especialistas = {"study": StudySpecialist(_FakeOllamaNP("Alucinação: verifique as fontes.")),
+                         "research": research}
+        i_study = JarvisCore(especialistas=dict(especialistas)).processar(texto, mode="study")
+        i_auto = JarvisCore(especialistas=dict(especialistas)).processar(texto, mode="automatic")
+        self.assertEqual(i_study.solicitacao.modulo, "study")
+        self.assertEqual(i_study.resposta.status, "sucesso")
+        self.assertEqual(i_study.resposta.resultado["tipo"], "resposta_academica")
+        self.assertEqual(i_auto.resposta.status, "sucesso")     # automatic → research responde
+
+    # Core end-to-end: mode=study responde a pergunta acadêmica direta
+    def test_core_mode_study_responde_pergunta(self):
+        fake = _FakeOllamaNP("Alternativa B.")
+        core = JarvisCore(especialistas={"study": StudySpecialist(fake)})
+        inter = core.processar("Em Java, qual palavra descreve sobrescrever um método?\n"
+                               "A) Encapsulamento\nB) Sobrescrita\nC) Sobrecarga\nD) Herança",
+                               mode="study")
+        self.assertEqual(inter.solicitacao.modulo, "study")
+        self.assertEqual(inter.resposta.status, "sucesso")
+        self.assertEqual(inter.resposta.resultado["tipo"], "resposta_academica")
+        self.assertEqual(fake.chamadas, 1)
+
+
+class _RecordingOllamaNP:
+    """Ollama de teste que grava os prompts e aceita `num_predict` (cliente real)."""
+
+    def __init__(self, resposta="RESP"):
+        self.resposta = resposta
+        self.prompts = []
+
+    def generate(self, prompt, num_predict=None):
+        self.prompts.append(prompt)
+        return self.resposta
+
+
+class TestStudyContextoEGovernanca(unittest.TestCase):
+    """QA pós-correção do Study: (FAIL 1) pergunta nova não é contaminada pelo assunto
+    anterior, mas follow-up legítimo ainda usa o contexto; (FAIL 2) mencionar/estudar/
+    perguntar sobre excluir/remover NÃO dispara aprovação — só o comando executável."""
+
+    _Q_AUTH = ("Qual é a diferença entre autenticação e autorização? Dê um exemplo prático "
+               "envolvendo um sistema empresarial.")
+    _Q_IA = ("Um modelo de IA generativa fornece uma resposta muito convincente, cita três "
+             "artigos científicos e apresenta autores, títulos e datas. Ao verificar as "
+             "referências, descobre-se que nenhum dos artigos existe. O que aconteceu? Como "
+             "um sistema de IA deveria se comportar para reduzir esse risco?")
+    _Q6 = ("Considere uma aplicação web em que usuários autenticados podem acessar diferentes "
+           "funcionalidades conforme seu perfil. Um usuário comum consegue visualizar seus "
+           "próprios dados, enquanto um administrador pode cadastrar, alterar e excluir "
+           "registros de outros usuários. Qual mecanismo de segurança está sendo aplicado "
+           "para diferenciar essas permissões e por que ele não deve ser confundido com "
+           "autenticação?")
+
+    # ---------- FAIL 1: contaminação de contexto ----------
+    def test_nova_pergunta_nao_contaminada(self):
+        fake = _RecordingOllamaNP()
+        core = JarvisCore(especialistas={"study": StudySpecialist(fake)})
+        core.ativar_conversa("X")
+        core.processar(self._Q_AUTH, mode="study")     # turno 1 (autenticação)
+        core.processar(self._Q_IA, mode="study")       # turno 2 (nova pergunta independente)
+        p2 = fake.prompts[1]
+        self.assertNotIn("Contexto recente", p2)        # sem histórico injetado
+        self.assertNotIn("autentica", p2.lower())       # assunto do turno 1 não vaza
+
+    def test_followup_legitimo_usa_contexto(self):
+        fake = _RecordingOllamaNP()
+        core = JarvisCore(especialistas={"study": StudySpecialist(fake)})
+        core.ativar_conversa("Y")
+        core.processar("O que é um LEFT JOIN em SQL?", mode="study")
+        core.processar("explique melhor esse conceito", mode="study")   # follow-up
+        self.assertIn("Contexto recente", fake.prompts[1])
+
+    def test_followup_academico_curto_com_referencia_usa_contexto(self):
+        # pergunta acadêmica (resposta_academica) seguida de follow-up anafórico curto
+        fake = _RecordingOllamaNP()
+        core = JarvisCore(especialistas={"study": StudySpecialist(fake)})
+        core.ativar_conversa("Z")
+        core.processar(self._Q_AUTH, mode="study")
+        core.processar("e como isso funciona na prática?", mode="study")  # 'isso' + curta
+        self.assertIn("Contexto recente", fake.prompts[1])
+
+    def test_detector_continuacao(self):
+        spec = StudySpecialist()
+        for cont in ("explique melhor", "resuma novamente", "detalhe isso",
+                     "e sobre isso?", "aprofunde", "e como ele funciona?"):
+            self.assertTrue(spec._eh_continuacao(cont), cont)
+        for nova in (self._Q_AUTH, self._Q_IA, self._Q6,
+                     "O que é um LEFT JOIN em SQL?"):
+            self.assertFalse(spec._eh_continuacao(nova), nova)
+
+    # ---------- FAIL 2: falso positivo de ação de alto risco ----------
+    def test_mencao_academica_excluir_sem_aprovacao(self):
+        risk = KeywordRiskAssessor()
+        for t in ("Explique como excluir um registro em SQL.",
+                  "O administrador pode excluir usuários?",
+                  "Qual risco existe ao remover dados?"):
+            r = risk.avaliar(t, "study")
+            self.assertEqual(r.nivel_risco, "baixo", t)
+            self.assertFalse(r.necessidade_aprovacao, t)
+
+    def test_pergunta_hipotetica_verbo_destrutivo_sem_aprovacao(self):
+        r = KeywordRiskAssessor().avaliar(self._Q6, "study")
+        self.assertEqual(r.nivel_risco, "baixo")
+        self.assertFalse(r.necessidade_aprovacao)
+
+    def test_comando_imperativo_real_e_alto_risco(self):
+        risk = KeywordRiskAssessor()
+        for t in ("Exclua o registro 42.", "Apague este arquivo.",
+                  "Remova esse usuário do sistema.", "delete a tabela de logs"):
+            r = risk.avaliar(t, "automatic")
+            self.assertEqual(r.nivel_risco, "alto", t)
+            self.assertTrue(r.necessidade_aprovacao, t)
+
+    def test_envio_publicacao_continuam_alto_risco(self):
+        # a correção do FAIL 2 NÃO pode afrouxar a governança de enviar/publicar.
+        risk = KeywordRiskAssessor()
+        for t in ("pode enviar minha candidatura?", "publicar meu portfolio no linkedin",
+                  "envie candidatura agora"):
+            self.assertTrue(risk.avaliar(t, "job_hunter").necessidade_aprovacao, t)
+
+    def test_intencao_executavel_unit(self):
+        exe = KeywordRiskAssessor._intencao_executavel
+        self.assertTrue(exe("exclua o registro 42"))
+        self.assertTrue(exe("remova esse usuario do sistema"))
+        self.assertFalse(exe("explique como excluir um registro"))
+        self.assertFalse(exe("o administrador pode excluir usuarios?"))
+
+    # ---------- Q6 end-to-end em mode=study ----------
+    def test_mode_study_responde_Q6_como_academica(self):
+        fake = _FakeOllamaNP("Autorização (controle de acesso), distinta de autenticação.")
+        core = JarvisCore(especialistas={"study": StudySpecialist(fake)})
+        inter = core.processar(self._Q6, mode="study")
+        self.assertNotEqual(inter.resposta.status, "pendente_aprovacao")  # não pede aprovação
+        self.assertFalse(inter.solicitacao.necessidade_aprovacao)
+        self.assertEqual(inter.solicitacao.modulo, "study")
+        self.assertEqual(inter.resposta.status, "sucesso")
+        self.assertEqual(inter.resposta.resultado["tipo"], "resposta_academica")
+
+
+class TestGovernancaDestrutivaDirigida(unittest.TestCase):
+    """Aprovação para ação destrutiva depende de SOLICITAÇÃO DIRIGIDA AO JARVIS — não de a
+    frase ser interrogativa. Pedido educado em forma de pergunta ('Pode excluir o registro
+    42?') exige aprovação; menção/explicação/hipótese/terceiro não."""
+
+    def setUp(self):
+        self.risk = KeywordRiskAssessor()
+
+    def _aprova(self, texto):
+        return self.risk.avaliar(texto, "automatic").necessidade_aprovacao
+
+    # pedidos imperativos → gate
+    def test_imperativos_exigem_aprovacao(self):
+        for t in ("Exclua o registro 42.", "Apague este arquivo.",
+                  "Por favor remova esse usuário.", "delete a tabela de logs",
+                  "apague tudo agora"):
+            self.assertTrue(self._aprova(t), t)
+
+    # pedidos educados / interrogativos DIRIGIDOS ao Jarvis → gate
+    def test_pedidos_educados_interrogativos_exigem_aprovacao(self):
+        for t in ("Pode excluir o registro 42?",
+                  "Você consegue apagar este arquivo para mim?",
+                  "Quero que você delete essa conversa.",
+                  "Poderia remover esse usuário, por favor?"):
+            self.assertTrue(self._aprova(t), t)
+
+    # menções acadêmicas / explicações / hipóteses / terceiro → sem gate
+    def test_mencoes_e_hipoteses_sem_aprovacao(self):
+        for t in ("Explique como excluir um registro em SQL.",
+                  "O que acontece se eu excluir um registro?",
+                  "Um administrador pode excluir usuários?",
+                  "Qual risco existe ao remover dados?",
+                  "O que significa apagar em cascata no banco?",
+                  "Você pode explicar como excluir um registro?"):  # pedido de EXPLICAÇÃO
+            self.assertFalse(self._aprova(t), t)
+
+    # 'apagar' (destrutivo) não pode mais casar 'pagar' (custo) por substring
+    def test_apagar_nao_e_confundido_com_pagar(self):
+        r = self.risk.avaliar("o que significa apagar em cascata", "study")
+        self.assertEqual(r.nivel_risco, "baixo")
+
+    # envio/publicação (side-effect inerente) permanecem alto risco
+    def test_envio_publicacao_preservados(self):
+        for t in ("pode enviar minha candidatura?", "publicar meu portfolio",
+                  "envie candidatura agora"):
+            self.assertTrue(self.risk.avaliar(t, "job_hunter").necessidade_aprovacao, t)
+
+    # capacidade de terceiro é MENÇÃO; 'você pode' é DIRIGIDO
+    def test_terceiro_vs_dirigido(self):
+        K = KeywordRiskAssessor
+        self.assertTrue(K._capacidade_de_terceiro("um administrador pode excluir usuarios"))
+        self.assertFalse(K._capacidade_de_terceiro("pode excluir o registro 42"))  # início
+        self.assertFalse(K._capacidade_de_terceiro("voce pode excluir o registro 42"))
+
+    # end-to-end: comando destrutivo dirigido em mode=study cai no Approval Gate
+    def test_core_comando_destrutivo_dirigido_pede_aprovacao(self):
+        core = JarvisCore(especialistas={"study": StudySpecialist(_FakeOllamaNP("x"))})
+        inter = core.processar("Pode excluir o registro 42 para mim?", mode="study")
+        self.assertEqual(inter.resposta.status, "pendente_aprovacao")
+        self.assertTrue(inter.solicitacao.necessidade_aprovacao)
 
 
 class TestCoreOllama(unittest.TestCase):
@@ -17735,6 +18079,20 @@ def _core_isolamento():
                         resultado={"tipo": "stub", "conteudo": "ok"})
     core.especialistas["career"].atender = _trivial
     core.especialistas["study"].atender = _trivial
+    # Determinismo: stuba SÓ a busca web externa do Job Hunter (dependência de rede),
+    # preservando o roteamento REAL Career→Job Hunter e o isolamento REAL da WorkingMemory.
+    class JobSpy:
+        def __init__(s): s.calls = []
+        def buscar(s, q, max_resultados=6):
+            s.calls.append(q)
+            class F:
+                def __init__(s2, i):
+                    s2.url = f"https://vagas.example/{i}"
+                    s2.titulo = f"Desenvolvedor Java - Empresa {i}"
+                    s2.dominio = "vagas.example"
+                    s2.trecho = "Vaga para desenvolvedor Java junior remoto."
+            return [F(i) for i in range(min(max_resultados, 3))]
+    core.especialistas["job_hunter"].searcher = JobSpy()
     return core, rs
 
 

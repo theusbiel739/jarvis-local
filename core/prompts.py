@@ -46,6 +46,31 @@ def build_quiz_prompt(texto: str, contexto=None, historico=None, documento=None)
     return _montar(base, historico, contexto, documento)
 
 
+def build_study_answer_prompt(texto: str, tipo: str = "discursiva", contexto=None,
+                              historico=None, documento=None) -> str:
+    """Default acadêmico do StudySpecialist: RESPONDE diretamente uma pergunta acadêmica
+    (múltipla escolha, V/F, discursiva, estudo de caso, definição, comparação, código/SQL...)
+    sem exigir que o usuário escolha plano/resumo/explicação/questionário. Resposta
+    PROPORCIONAL ao tipo (mesmos tetos de token do research: mc/discursiva/factual)."""
+    if tipo == "mc":
+        instr = ("Comece indicando a ALTERNATIVA CORRETA (ex.: 'Alternativa B.') ou o veredito "
+                 "verdadeiro/falso; em seguida uma JUSTIFICATIVA curta. Não reescreva todas as "
+                 "alternativas.")
+    elif tipo == "factual":
+        instr = "Responda de forma objetiva, em 1 a 3 frases, direto ao ponto."
+    else:  # discursiva
+        instr = ("Responda de forma direta e estruturada (o essencial primeiro), com um exemplo "
+                 "prático quando ajudar a entender. Seja completo, porém objetivo.")
+    base = (
+        "Você é um tutor de estudos. RESPONDA à pergunta acadêmica do usuário em português. "
+        + instr + " Não invente fatos, dados nem referências; se algo for citado como fonte e "
+        "você não puder verificá-lo, sinalize a incerteza em vez de afirmar. NÃO peça ao "
+        "usuário para escolher entre plano de estudos, resumo, explicação ou questionário — "
+        "apenas responda ao que foi perguntado.\n\nPergunta:\n" + (texto or "").strip()
+    )
+    return _montar(base, historico, contexto, documento)
+
+
 def build_research_prompt(consulta: str, fontes, contexto=None, historico=None,
                           tipo: str = "factual") -> str:
     # Resposta PROPORCIONAL ao tipo (reduz verbosidade e latência da geração).

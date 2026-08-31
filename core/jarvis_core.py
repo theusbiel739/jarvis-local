@@ -397,7 +397,7 @@ class JarvisCore:
             return
 
         # Eventos de Ollama (tarefas de estudo).
-        if res.get("tipo") not in ("explicacao", "resumo", "questionario"):
+        if res.get("tipo") not in ("explicacao", "resumo", "questionario", "resposta_academica"):
             return
         if resposta.status == "sucesso":
             self.history.registrar(OLLAMA_CHAMADA, sol.id, sol.modulo,
