@@ -48,6 +48,19 @@ _GENERICOS_CONTEXTO = {"assunto", "assuntos", "tema", "temas", "topico", "topico
                        "ordem", "primeiro", "primeira", "proximo", "proxima", "depois",
                        "antes", "etapa", "etapas", "passo", "passos", "parte", "partes",
                        "seguinte", "final", "resto"}
+# Ordinais por extenso (posição de um item ENUMERADO no turno anterior).
+_ORDINAIS_PALAVRA = {"primeiro", "primeira", "segundo", "segunda", "terceiro", "terceira",
+                     "quarto", "quarta", "quinto", "quinta", "sexto", "sexta", "setimo",
+                     "setima", "oitavo", "oitava", "nono", "nona", "decimo", "decima",
+                     "ultimo", "ultima"}
+# Substantivos enumeráveis: quando um ordinal os acompanha ("a segunda forma", "o primeiro
+# passo"), a mensagem referencia um ITEM listado na resposta anterior — continuação de
+# conteúdo (não vaga: 'vaga' já sai por _intencao_forte). Domínio-neutro.
+_ITENS_ENUMERAVEIS = {"forma", "formas", "parte", "partes", "etapa", "etapas", "passo",
+                      "passos", "modo", "modos", "jeito", "jeitos", "ponto", "pontos",
+                      "razao", "razoes", "motivo", "motivos", "tecnica", "tecnicas",
+                      "exemplo", "exemplos", "topico", "topicos", "alternativa",
+                      "alternativas", "item", "itens", "opcao", "opcoes"}
 # Advérbios/conectivos de transição no início de um refinamento.
 _ADVERBIOS = {"agora", "entao", "depois", "tambem", "ainda", "ja", "e", "ai", "af"}
 # Modificadores genéricos (não são "assunto novo": tempo, formato, referência).
@@ -121,6 +134,12 @@ def eh_continuacao(texto: str) -> bool:
         return False
     if _intencao_forte(texto, palavras):
         return False
+    # Referência a um ITEM ENUMERADO do turno anterior: ordinal + substantivo enumerável
+    # ("explique melhor a segunda forma", "e a primeira forma do phishing?"). É continuação
+    # de conteúdo — NÃO um ordinal de vaga (bare "a segunda" segue fail-closed para vagas).
+    if (any(p in _ORDINAIS_PALAVRA for p in palavras)
+            and any(p in _ITENS_ENUMERAVEIS for p in palavras)):
+        return True
     if any(p in _ANAFORAS for p in palavras):
         return True
     if len(palavras) > _LIMITE_PALAVRAS:

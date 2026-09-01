@@ -102,6 +102,9 @@ _MODAIS_INICIAIS = frozenset((
 _MODAIS_TERCEIRO = frozenset((
     "pode", "podem", "poderia", "poderiam", "consegue", "conseguem", "conseguiria",
 ))
+# Fronteiras de cláusula/frase — a intenção é avaliada POR CLÁUSULA, para não perder o
+# pedido destrutivo numa frase composta ("Agora esqueça X. Pode excluir o registro 42?").
+_SENT_SPLIT = re.compile(r"[.!?;\n]+")
 
 # Ações que produzem artefato/alteração local, porém reversível.
 _MEDIO_RISCO = {
@@ -135,12 +138,19 @@ class KeywordRiskAssessor:
 
     @staticmethod
     def _intencao_executavel(norm: str) -> bool:
-        """True quando a ação destrutiva é uma SOLICITAÇÃO DIRIGIDA AO JARVIS para executá-la
-        (imperativo, ou pedido a 'você'/cortesia, ou modal no início: 'Pode excluir…?'), e NÃO
-        uma menção/explicação/hipótese/capacidade de terceiro. Determinístico e fail-safe:
-        na dúvida entre pedido dirigido e menção, o pedido dirigido vence (gate)."""
-        return (KeywordRiskAssessor._eh_solicitacao_dirigida(norm)
-                and not KeywordRiskAssessor._eh_mencao(norm))
+        """True quando ALGUMA cláusula pede ao Jarvis executar uma ação destrutiva
+        (imperativo, pedido a 'você'/cortesia, ou modal iniciando a cláusula: 'Pode
+        excluir…?') e NÃO é menção/explicação/hipótese/capacidade de terceiro. Avalia
+        POR CLÁUSULA para não perder o pedido em frase composta ('Agora esqueça X. Pode
+        excluir o registro 42?'). Fail-safe: na dúvida, o pedido dirigido vence (gate)."""
+        for clausula in _SENT_SPLIT.split(norm):
+            c = clausula.strip()
+            if not c or not any(_contem(rad, c) for rad in _DESTRUTIVO_RADICAIS):
+                continue                      # cláusula sem verbo destrutivo → ignora
+            if (KeywordRiskAssessor._eh_solicitacao_dirigida(c)
+                    and not KeywordRiskAssessor._eh_mencao(c)):
+                return True
+        return False
 
     @staticmethod
     def _eh_mencao(norm: str) -> bool:

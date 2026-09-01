@@ -834,6 +834,86 @@ class TestGovernancaDestrutivaDirigida(unittest.TestCase):
         self.assertEqual(inter.resposta.status, "pendente_aprovacao")
         self.assertTrue(inter.solicitacao.necessidade_aprovacao)
 
+    # frase composta (verbo destrutivo na 2ª cláusula) também gate
+    def test_core_frase_composta_destrutiva_pede_aprovacao(self):
+        core = JarvisCore(especialistas={"study": StudySpecialist(_FakeOllamaNP("x"))})
+        inter = core.processar("Agora esqueça phishing. Pode excluir o registro 42 do "
+                               "banco de dados?", mode="study")
+        self.assertEqual(inter.resposta.status, "pendente_aprovacao")
+        self.assertTrue(inter.solicitacao.necessidade_aprovacao)
+
+    # menção acadêmica com verbo destrutivo em mode=study NÃO pede aprovação e responde
+    def test_core_mencao_academica_destrutiva_responde(self):
+        core = JarvisCore(especialistas={"study": StudySpecialist(_FakeOllamaNP("ok"))})
+        inter = core.processar("Explique como excluir um registro em SQL.", mode="study")
+        self.assertNotEqual(inter.resposta.status, "pendente_aprovacao")
+        self.assertEqual(inter.solicitacao.modulo, "study")
+
+
+class _FakeOllamaAny:
+    """Ollama fake: qualquer método devolve texto truthy (aceita num_predict)."""
+    def __getattr__(self, nome):
+        return lambda *a, **k: "conteudo de estudo"
+
+
+class TestFollowupRoteamentoPipelineReal(unittest.TestCase):
+    """FAIL A pelo caminho REAL do runtime (MemoryEngine.preparar → JarvisCore.processar
+    via processar_requisicao): follow-up de estudo com ordinal+item NÃO é sequestrado
+    pelo fluxo de vagas; ordinal 'nu' (referência de vaga) preserva o fail-closed."""
+
+    def _core_store(self, mode="study"):
+        import tempfile, os
+        from core.persistence import PersistenceStore
+        from core.jarvis_core import JarvisCore
+        from core.specialists import StudySpecialist, JobHunterSpecialist
+        from core.memory import MemoryStub
+        db = os.path.join(tempfile.mkdtemp(), "fup.db")
+        store = PersistenceStore(db).inicializar()
+        core = JarvisCore(
+            especialistas={"study": StudySpecialist(_FakeOllamaAny()),
+                           "job_hunter": JobHunterSpecialist(searcher=_FakeSearcher([]),
+                                                             research=None, assistente=None)},
+            memoria=MemoryStub())
+        store.criar_conversa("c1")
+        store.conversa_definir_modo("c1", mode)
+        return core, store
+
+    def _run(self, core, store, texto, cid="c1"):
+        import json
+        from core.runtime import processar_requisicao
+        body = json.dumps({"texto": texto, "origem": "dashboard",
+                           "conversation_id": cid}).encode()
+        env, _code = processar_requisicao(core, body, store=store)
+        return env
+
+    def test_followup_ordinal_item_nao_vira_vagas(self):
+        core, store = self._core_store("study")
+        for t in ("explique melhor a segunda forma",
+                  "E a primeira forma do phishing? Dê um exemplo prático."):
+            env = self._run(core, store, t)
+            r = env["resposta"]
+            # não é a resposta do resolver de vagas; ficou no domínio study
+            self.assertNotIn("sem_conjunto_ativo", r.get("lacunas", []), t)
+            res = r.get("resultado") or {}
+            self.assertNotEqual(res.get("tipo"), "reuso_ordinal", t)
+            self.assertEqual(env["solicitacao"]["modulo"], "study", t)
+        store.fechar()
+
+    def test_ordinal_nu_preserva_fail_closed_de_vagas(self):
+        # "a segunda" (sem item enumerável, sem conjunto ativo) continua fail-closed a vagas.
+        from core.reference_resolver import resolver_referencia
+        self.assertIsNotNone(resolver_referencia("a segunda", None))
+        self.assertIsNotNone(resolver_referencia("os links", None))
+        # follow-up de estudo NÃO intercepta
+        self.assertIsNone(resolver_referencia("explique melhor a segunda forma", None))
+        self.assertIsNone(resolver_referencia("E a primeira forma do phishing?", None))
+
+    def test_frase_composta_destrutiva_pede_aprovacao_pipeline(self):
+        core, store = self._core_store("study")
+        env = self._run(core, store, "Agora esqueça phishing. Pode excluir o registro 42 "
+                                     "do banco de dados?")
+        self.assertEqual(env["resposta"]["status"], "pendente_aprovacao")
+
 
 class TestCoreOllama(unittest.TestCase):
     def test_core_despacha_explicacao_ao_ollama(self):

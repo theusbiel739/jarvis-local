@@ -321,11 +321,12 @@ class StudySpecialist:
         return False
 
     def _historico_conversa(self, texto: str) -> list:
-        """Histórico recente do domínio study — apenas quando a mensagem é uma CONTINUAÇÃO.
-        Para uma pergunta nova e independente, retorna [] (evita contaminar a resposta com
-        o assunto do turno anterior)."""
+        """Histórico do domínio study — apenas quando a mensagem é uma CONTINUAÇÃO, e SÓ o
+        turno IMEDIATAMENTE anterior. Um follow-up ('explique melhor a segunda forma')
+        refere-se ao último turno; puxar 3 turnos arrastava assuntos antigos não relacionados
+        (contaminação). Pergunta nova e independente → [] (sem contaminação)."""
         if self._eh_continuacao(texto):
-            return _historico_recente(self.working, "study")
+            return _historico_recente(self.working, "study", limite_itens=1)
         return []
 
     @classmethod
