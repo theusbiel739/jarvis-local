@@ -1,0 +1,136 @@
+"""Runner de testes — separação explícita OFFLINE x LIVE (Pré-Sprint 12, dívida P2-1).
+
+NÃO altera nenhum teste nem código de produção. Apenas ORGANIZA a execução da suíte
+oficial `core/tests/test_core.py`, classificando as classes por dependência:
+
+  unit        - offline/determinístico puro (sem servidor HTTP nem subprocesso);
+  integracao  - offline/determinístico que sobe servidor HTTP local ou subprocesso real
+                (categoria "integração LOCAL determinística": mais lento, mas SEM internet);
+  offline/all - unit + integracao = SUÍTE OFFLINE COMPLETA (default; roda sem internet);
+  live        - testes que exigem integração EXTERNA real (rede/serviço). Uma classe entra
+                aqui marcando o atributo de classe `live_externo = True`. Só executam quando
+                a variável de ambiente JARVIS_LIVE_TESTS=1 estiver definida.
+
+Evidência (medição em 2026-09-01): TODAS as dependências externas (WebSearcher/OllamaClient)
+já são stubadas/mockadas nos testes. Hoje NENHUMA classe é `live_externo`, logo o bucket
+`live` está vazio POR EVIDÊNCIA — a suíte inteira é offline e determinística (0 falhas).
+
+A lista INTEGRACAO_LOCAL foi derivada de forma ESTRUTURAL (sinais no código do teste:
+serve_forever/HTTPConnection/ThreadingHTTPServer/processar_requisicao/DiagnosticoSpawn/
+spawn). `all` sempre DESCOBRE todas as classes em tempo de execução, então a completude da
+suíte offline nunca depende desta lista — ela só afeta a divisão unit x integracao.
+
+Uso:
+  python3 -m core.tests.suite              # offline completa (default)
+  python3 -m core.tests.suite unit         # só unit (feedback rápido)
+  python3 -m core.tests.suite integracao   # só integração local (HTTP/subprocesso)
+  python3 -m core.tests.suite offline      # == all (explícito)
+  python3 -m core.tests.suite live         # live externo (requer JARVIS_LIVE_TESTS=1)
+
+Somente biblioteca padrão. Não instala nada, não toca rede, não altera produção.
+"""
+from __future__ import annotations
+
+import inspect
+import os
+import sys
+import time
+import unittest
+
+from core.tests import test_core as _T
+
+# Classes que sobem servidor HTTP local ou subprocesso real (integração LOCAL determinística).
+# Derivadas por sinais estruturais no arquivo de teste (não por nome/heurística de tempo).
+INTEGRACAO_LOCAL = frozenset({
+    "TestConversationMode", "TestFollowupRoteamentoPipelineReal", "TestPosSprint11Lifecycle",
+    "TestSprint11Dashboard", "TestSprint11QAFixes", "TestSprint4RuntimeMemoryAPI",
+    "TestSprint533Truncamento", "TestSprint61Runtime", "TestSprint62N8NIntegracao",
+    "TestSprint63GraphHTTP", "TestSprint63PersistenceStore", "TestSprint6VizGrafo",
+    "TestSprint71Dashboard", "TestSprint72AprovacaoStatus", "TestSprint72Historico",
+    "TestSprint811SyncDados", "TestSprint812Reabertura", "TestSprint81Fila",
+    "TestSprint862ReferenceResolver", "TestSprint86Fechamento", "TestSprint8Dashboard",
+    "TestSprint911Memoria", "TestSprint91Conversas", "TestSprint92Runtime",
+    "TestSprint93Dashboard", "TestSprint93Runtime", "TestSprint94Especialistas",
+    "TestSprint94Runtime", "TestSprint95RuntimeManager", "TestSprint965Diagnostico",
+    "TestSprint9IntegracaoViva",
+})
+
+LIVE_ENV = "JARVIS_LIVE_TESTS"
+
+# Buckets que PROMETEM execução offline/determinística (o `live` fica de fora).
+_BUCKETS_OFFLINE = frozenset({"unit", "integracao", "offline", "all"})
+
+# Endereço local SEM serviço: recusa de conexão IMEDIATA (a porta 1 é privilegiada e
+# nunca hospeda um serviço de usuário). Torna os buckets offline genuinamente herméticos.
+_OLLAMA_OFFLINE = "http://127.0.0.1:1"
+
+
+def _forcar_offline(bucket: str) -> None:
+    """Aplica (não mascara) o contrato offline: sem servidor Ollama EXTERNO.
+
+    Evidência (medição 2026-09-01, Mac com Ollama ATIVO em :11434, modelo qwen2.5:7b):
+    sem isto, `criar_servidor()` monta um `OllamaClient` REAL; cada POST /process que
+    roteia para um especialista vira uma geração LLM de ~10s. Testes que ENCADEIAM duas
+    chamadas passam de 20s (timeout do cliente HTTP dos próprios testes) e viram
+    `socket.timeout` — 5 ERROR intermitentes. NÃO é bug do Runtime: chamar o Ollama real
+    é o comportamento correto de PRODUÇÃO. É falta de hermeticidade da suíte: o caminho
+    offline só existe quando o Ollama está ausente.
+
+    Apontando o Ollama para uma porta que RECUSA na hora, cada especialista assume seu
+    FALLBACK determinístico — exatamente o caminho que estes testes afirmam (todos passam,
+    e ~2x mais rápido). NÃO infla timeout, NÃO adiciona retry, NÃO altera produção. Só o
+    bucket `live` (JARVIS_LIVE_TESTS=1) é preservado para integração externa real.
+    """
+    if bucket in _BUCKETS_OFFLINE:
+        os.environ["OLLAMA_HOST"] = _OLLAMA_OFFLINE
+
+
+def _todas_classes():
+    return [o for _, o in inspect.getmembers(_T, inspect.isclass)
+            if issubclass(o, unittest.TestCase) and o.__module__ == _T.__name__
+            and o.__name__.startswith("Test")]
+
+
+def _eh_live(cls) -> bool:
+    return bool(getattr(cls, "live_externo", False))
+
+
+def selecionar(bucket: str):
+    classes = _todas_classes()
+    live = [c for c in classes if _eh_live(c)]
+    nao_live = [c for c in classes if not _eh_live(c)]
+    integ = [c for c in nao_live if c.__name__ in INTEGRACAO_LOCAL]
+    unit = [c for c in nao_live if c.__name__ not in INTEGRACAO_LOCAL]
+    return {
+        "unit": unit,
+        "integracao": integ,
+        "offline": nao_live,
+        "all": nao_live,
+        "live": live,
+    }.get(bucket)
+
+
+def main(argv):
+    bucket = (argv[1] if len(argv) > 1 else "offline").lower()
+    sel = selecionar(bucket)
+    if sel is None:
+        print(f"bucket desconhecido: {bucket!r} (use unit|integracao|offline|all|live)")
+        return 2
+    if bucket == "live" and os.environ.get(LIVE_ENV) != "1":
+        print(f"bucket 'live' requer {LIVE_ENV}=1 (integração externa real). Pulando.")
+        return 0
+    if not sel:
+        print(f"bucket {bucket!r}: nenhuma classe (por evidência, não há testes live hoje).")
+        return 0
+    _forcar_offline(bucket)
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in sel)
+    print(f"[suite:{bucket}] {len(sel)} classes, {suite.countTestCases()} testes")
+    t0 = time.perf_counter()
+    res = unittest.TextTestRunner(verbosity=1).run(suite)
+    print(f"[suite:{bucket}] duração {time.perf_counter()-t0:.1f}s")
+    return 0 if res.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
