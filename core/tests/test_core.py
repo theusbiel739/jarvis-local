@@ -16215,6 +16215,436 @@ def _os_join(*a):
     return _os.path.join(*a)
 
 
+class TestDeveloperContractPhase0(unittest.TestCase):
+    """Fase 0 Developer — contratos sintéticos, herméticos e sem I/O operacional."""
+
+    def _task(self, capabilities, state="INVESTIGAR", audit=None):
+        from core.developer_contract import DeveloperScope, DeveloperTask, DeveloperPolicy
+        allow = {cap: ("src/a.py",) for cap in capabilities}
+        allow["process.execute"] = ("python3 -m unittest tests.test_a",)
+        allow["git.commit"] = ("commit:fix-a",)
+        allow["git.push"] = ("origin/main",)
+        task = DeveloperTask("task-dev", DeveloperScope(allow), state=state)
+        return task, DeveloperPolicy(capabilities, audit=audit)
+
+    def _plan(self, task, operations):
+        from core.developer_contract import PROPOR, DeveloperPlan
+        if task.state != PROPOR:
+            task.transicionar(PROPOR)
+        plan = DeveloperPlan(task.task_id, tuple(operations), plan_id="plan-current")
+        task.definir_plano(plan)
+        return plan
+
+    def _approve(self, gate, plan, operation):
+        approval_id = gate.solicitar(plan, operation)
+        gate.decidir(approval_id, True)
+        return gate.autorizar(approval_id, plan, operation)
+
+    def test_01_fluxo_valido_completo(self):
+        from core.developer_contract import (APROVAR, EXECUTAR, VALIDAR, RELATAR, CONCLUIDA,
+                                             DeveloperOperation)
+        task, policy = self._task(("read",))
+        operation = DeveloperOperation("read", "src/a.py", "op-read")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        decision = policy.avaliar(task, operation)
+        self.assertTrue(decision.permitido)
+        task.transicionar(EXECUTAR, [decision])
+        task.registrar_execucao(operation)
+        task.transicionar(VALIDAR)
+        task.transicionar(RELATAR)
+        task.transicionar(CONCLUIDA)
+        self.assertEqual(task.state, CONCLUIDA)
+        self.assertEqual(plan.task_id, task.task_id)
+
+    def test_02_transicao_invalida_negada_e_auditada(self):
+        from core.audit import AuditTrail
+        from core.developer_contract import EXECUTAR, DeveloperContractError
+        audit = AuditTrail()
+        task, _ = self._task(("read",), audit=audit)
+        with self.assertRaises(DeveloperContractError):
+            task.transicionar(EXECUTAR, audit=audit)
+        self.assertEqual(audit.eventos[-1].decision, "negado")
+        self.assertIn("transicao_invalida", audit.eventos[-1].error)
+
+    def test_03_executar_sem_aprovacao_negado(self):
+        from core.developer_contract import APROVAR, WRITE, DeveloperOperation
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        decision = policy.avaliar(task, operation)
+        self.assertFalse(decision.permitido)
+        self.assertEqual(decision.motivo, "aprovacao_ausente_ou_invalida")
+
+    def test_04_investigar_sem_alterar(self):
+        from core.developer_contract import READ, WRITE, DeveloperOperation
+        task, policy = self._task((READ, WRITE))
+        self.assertTrue(policy.avaliar(task, DeveloperOperation(READ, "src/a.py")).permitido)
+        decision = policy.avaliar(task, DeveloperOperation(WRITE, "src/a.py"))
+        self.assertFalse(decision.permitido)
+        self.assertEqual(decision.motivo, "capability_invalida_no_estado")
+
+    def test_05_aprovacao_vinculada_ao_escopo_exato(self):
+        from core.developer_contract import (APROVAR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        task, _ = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        gate = DeveloperApprovalGate(clock=lambda: 10)
+        approval_id = gate.solicitar(plan, operation)
+        gate.decidir(approval_id, True)
+        different_scope = DeveloperOperation(WRITE, "src/b.py", "op-write")
+        self.assertIsNone(gate.autorizar(approval_id, plan, different_scope))
+
+    def test_06_aprovacao_expirada(self):
+        from core.developer_contract import WRITE, DeveloperApprovalGate, DeveloperOperation
+        now = [10]
+        task, _ = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py")
+        plan = self._plan(task, [operation])
+        gate = DeveloperApprovalGate(clock=lambda: now[0], default_ttl=5)
+        approval_id = gate.solicitar(plan, operation)
+        gate.decidir(approval_id, True)
+        now[0] = 16
+        self.assertIsNone(gate.autorizar(approval_id, plan, operation))
+
+    def test_07_aprovacao_e_de_uso_unico(self):
+        from core.developer_contract import WRITE, DeveloperApprovalGate, DeveloperOperation
+        task, _ = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py")
+        plan = self._plan(task, [operation])
+        gate = DeveloperApprovalGate(clock=lambda: 10)
+        approval_id = gate.solicitar(plan, operation)
+        gate.decidir(approval_id, True)
+        self.assertIsNotNone(gate.autorizar(approval_id, plan, operation))
+        self.assertIsNone(gate.autorizar(approval_id, plan, operation))
+
+    def test_08_rede_nao_autorizada(self):
+        from core.developer_contract import APROVAR, NETWORK, DeveloperOperation
+        task, policy = self._task(())
+        operation = DeveloperOperation(NETWORK, "https://example.invalid")
+        self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        self.assertEqual(policy.avaliar(task, operation).motivo, "capability_desabilitada")
+
+    def test_09_instalacao_nao_autorizada(self):
+        from core.developer_contract import APROVAR, INSTALL, DeveloperOperation
+        task, policy = self._task(())
+        operation = DeveloperOperation(INSTALL, "package-x")
+        self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        self.assertFalse(policy.avaliar(task, operation).permitido)
+
+    def test_10_git_mutavel_nao_autorizado(self):
+        from core.developer_contract import APROVAR, GIT_WRITE, DeveloperOperation
+        task, policy = self._task(())
+        operation = DeveloperOperation(GIT_WRITE, "index:add-src-a")
+        self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        self.assertFalse(policy.avaliar(task, operation).permitido)
+
+    def test_11_commit_sem_push(self):
+        from core.developer_contract import (APROVAR, GIT_COMMIT, GIT_PUSH,
+                                             DeveloperApprovalGate, DeveloperOperation)
+        task, policy = self._task((GIT_COMMIT, GIT_PUSH))
+        commit = DeveloperOperation(GIT_COMMIT, "commit:fix-a", "op-commit")
+        plan = self._plan(task, [commit])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, commit)
+        self.assertTrue(policy.avaliar(task, commit, proof).permitido)
+        push = DeveloperOperation(GIT_PUSH, "origin/main", "op-push")
+        self.assertFalse(policy.avaliar(task, push, proof).permitido)
+
+    def test_12_aprovacao_commit_nao_vira_push(self):
+        from core.developer_contract import (APROVAR, GIT_COMMIT, GIT_PUSH,
+                                             DeveloperApprovalGate, DeveloperOperation)
+        task, policy = self._task((GIT_COMMIT, GIT_PUSH))
+        commit = DeveloperOperation(GIT_COMMIT, "commit:fix-a", "op-same")
+        plan = self._plan(task, [commit])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, commit)
+        push = DeveloperOperation(GIT_PUSH, "origin/main", "op-same")
+        self.assertEqual(policy.avaliar(task, push, proof).motivo, "operacao_fora_do_plano")
+
+    def test_13_fora_da_allowlist(self):
+        from core.developer_contract import READ, DeveloperOperation
+        task, policy = self._task((READ,))
+        decision = policy.avaliar(task, DeveloperOperation(READ, "src/b.py"))
+        self.assertEqual(decision.motivo, "fora_da_allowlist")
+
+    def test_14_cancelamento_antes_de_execucao(self):
+        from core.developer_contract import CANCELADA
+        task, _ = self._task(("read",))
+        task.cancelar()
+        self.assertEqual(task.state, CANCELADA)
+        self.assertFalse(task.rollback_required)
+
+    def test_15_cancelamento_depois_de_mutacao_exige_recovery(self):
+        from core.developer_contract import (APROVAR, EXECUTAR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        decision = policy.avaliar(task, operation, proof)
+        task.transicionar(EXECUTAR, [decision])
+        task.registrar_execucao(operation)
+        task.cancelar()
+        self.assertTrue(task.rollback_required)
+        task.registrar_rollback(True)
+        self.assertEqual(task.recovery_status, "recuperado")
+
+    def test_16_negacao_de_policy_e_auditavel(self):
+        from core.audit import AuditTrail
+        from core.developer_contract import WRITE, DeveloperOperation
+        audit = AuditTrail()
+        task, policy = self._task((WRITE,), audit=audit)
+        policy.avaliar(task, DeveloperOperation(WRITE, "src/a.py"))
+        self.assertEqual(audit.eventos[-1].decision, "negado")
+        self.assertEqual(audit.eventos[-1].error, "capability_invalida_no_estado")
+
+    def test_17_ausencia_de_capability_default_deny(self):
+        from core.developer_contract import READ, DeveloperOperation, DeveloperPolicy
+        task, _ = self._task((READ,))
+        decision = DeveloperPolicy().avaliar(task, DeveloperOperation(READ, "src/a.py"))
+        self.assertFalse(decision.permitido)
+        self.assertEqual(decision.motivo, "capability_desabilitada")
+
+    def test_18_testes_somente_comando_autorizado(self):
+        from core.developer_contract import (APROVAR, PROCESS_EXEC, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        task, policy = self._task((PROCESS_EXEC,))
+        operation = DeveloperOperation(
+            PROCESS_EXEC, "python3 -m unittest tests.test_a", "op-test")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        self.assertTrue(policy.avaliar(task, operation, proof).permitido)
+        other = DeveloperOperation(
+            PROCESS_EXEC, "python3 -m unittest tests.test_b", "op-test")
+        self.assertFalse(policy.avaliar(task, other, proof).permitido)
+
+    def test_19_capabilities_sensiveis_sao_distintas(self):
+        from core.developer_contract import CAPABILITY_MATRIX
+        expected = {"read", "write", "network", "install", "process.execute", "git.read",
+                    "git.write", "git.commit", "git.push", "publish", "secrets"}
+        self.assertEqual(set(CAPABILITY_MATRIX), expected)
+
+    def test_20_modulo_nao_executa_io(self):
+        import ast, inspect
+        import core.developer_contract as module
+        tree = ast.parse(inspect.getsource(module))
+        imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        self.assertNotIn("subprocess", imported)
+        self.assertNotIn("socket", imported)
+
+    def test_21_todas_as_transicoes_nao_declaradas_sao_negadas(self):
+        from core.developer_contract import (ESTADOS, TRANSICOES, DeveloperContractError,
+                                             DeveloperScope, DeveloperTask)
+        for origem in ESTADOS:
+            for destino in ESTADOS:
+                if destino not in TRANSICOES[origem]:
+                    task = DeveloperTask("task-%s-%s" % (origem, destino),
+                                         DeveloperScope({}), state=origem)
+                    with self.assertRaises(DeveloperContractError,
+                                           msg="%s -> %s" % (origem, destino)):
+                        task.transicionar(destino)
+
+    def test_22_aprovacao_de_plano_anterior_nao_e_reutilizavel(self):
+        from core.developer_contract import WRITE, DeveloperApprovalGate, DeveloperOperation
+        task, _ = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py")
+        old_plan = self._plan(task, [operation])
+        gate = DeveloperApprovalGate(clock=lambda: 10)
+        approval_id = gate.solicitar(old_plan, operation)
+        gate.decidir(approval_id, True)
+        from core.developer_contract import DeveloperPlan
+        new_plan = DeveloperPlan(task.task_id, (operation,), plan_id="plan-new")
+        self.assertIsNone(gate.autorizar(approval_id, new_plan, operation))
+
+    def test_23_prova_nao_pode_gerar_duas_decisoes(self):
+        from core.developer_contract import (APROVAR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        self.assertTrue(policy.avaliar(task, operation, proof).permitido)
+        self.assertFalse(policy.avaliar(task, operation, proof).permitido)
+
+    def test_24_decisao_forjada_nao_libera_execucao(self):
+        from core.developer_contract import (APROVAR, EXECUTAR, READ, DeveloperContractError,
+                                             DeveloperOperation, PolicyDecision)
+        task, _ = self._task((READ,))
+        operation = DeveloperOperation(READ, "src/a.py", "op-read")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        forged = PolicyDecision(operation.operation_id, READ, "baixo", True, False, "fake",
+                                plan.assinatura(), operation.assinatura())
+        with self.assertRaises(DeveloperContractError):
+            task.transicionar(EXECUTAR, [forged])
+
+    def test_25_autorizacao_parcial_do_plano_nao_libera_execucao(self):
+        from core.developer_contract import (APROVAR, EXECUTAR, READ, DeveloperContractError,
+                                             DeveloperOperation)
+        task, policy = self._task((READ,))
+        first = DeveloperOperation(READ, "src/a.py", "op-1")
+        second = DeveloperOperation(READ, "src/a.py", "op-2")
+        self._plan(task, [first, second])
+        task.transicionar(APROVAR)
+        with self.assertRaises(DeveloperContractError):
+            task.transicionar(EXECUTAR, [policy.avaliar(task, first)])
+
+    # -- Regressões do P1/T08b: autenticidade/origem da ApprovalProof --------
+    # Uma prova legítima nasce carimbada com a autoridade privada do gate
+    # (_APPROVAL_AUTHORITY). Uma prova construída fora do gate — mesmo com todos
+    # os campos e assinaturas corretos — não a possui e é negada fail-closed,
+    # antes de qualquer ALLOW. As demais garantias (TTL, uso único, vínculo com
+    # plano/operação/target) permanecem intactas.
+
+    def test_26_proof_forjada_manual_e_negada(self):
+        from core.developer_contract import (APROVAR, WRITE, ApprovalProof,
+                                             DeveloperApprovalGate, DeveloperOperation)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        forjada = ApprovalProof(
+            approval_id="forjada", plan_signature=plan.assinatura(),
+            operation_signature=operation.assinatura(),
+            operation_id=operation.operation_id,
+            expires_at=float("inf"), used_by_policy=False)
+        decision = policy.avaliar(task, operation, forjada)
+        self.assertFalse(decision.permitido)
+        self.assertEqual(decision.motivo, "aprovacao_ausente_ou_invalida")
+        # contraste: prova legítima do gate sobre a MESMA operação → ALLOW
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        self.assertTrue(policy.avaliar(task, operation, proof).permitido)
+
+    def test_27_copia_de_proof_sem_autoridade_e_negada(self):
+        from core.developer_contract import (APROVAR, WRITE, ApprovalProof,
+                                             DeveloperApprovalGate, DeveloperOperation)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        legit = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        # recria a prova campo-a-campo, sem a autoridade privada de origem
+        copia = ApprovalProof(legit.approval_id, legit.plan_signature,
+                              legit.operation_signature, legit.operation_id,
+                              legit.expires_at)
+        self.assertFalse(policy.avaliar(task, operation, copia).permitido)
+
+    def test_28_proof_legitima_nao_vale_para_outro_target(self):
+        from core.developer_contract import (APROVAR, PROPOR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation, DeveloperPlan, DeveloperPolicy,
+                                             DeveloperScope, DeveloperTask)
+        scope = DeveloperScope({WRITE: ("src/a.py", "src/b.py")})
+        task = DeveloperTask("task-dev", scope)
+        op_a = DeveloperOperation(WRITE, "src/a.py", "op-a")
+        op_b = DeveloperOperation(WRITE, "src/b.py", "op-b")
+        task.transicionar(PROPOR)
+        plan = DeveloperPlan(task.task_id, (op_a, op_b), plan_id="plan-current")
+        task.definir_plano(plan)
+        task.transicionar(APROVAR)
+        policy = DeveloperPolicy((WRITE,))
+        gate = DeveloperApprovalGate(clock=lambda: 10)
+        aid = gate.solicitar(plan, op_a)
+        gate.decidir(aid, True)
+        proof_a = gate.autorizar(aid, plan, op_a)
+        self.assertFalse(policy.avaliar(task, op_b, proof_a).permitido)
+        self.assertTrue(policy.avaliar(task, op_a, proof_a).permitido)
+
+    def test_29_proof_legitima_nao_vale_para_outra_operacao(self):
+        from core.developer_contract import (APROVAR, PROPOR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation, DeveloperPlan, DeveloperPolicy,
+                                             DeveloperScope, DeveloperTask)
+        scope = DeveloperScope({WRITE: ("src/a.py",)})
+        task = DeveloperTask("task-dev", scope)
+        op1 = DeveloperOperation(WRITE, "src/a.py", "op-1")
+        op2 = DeveloperOperation(WRITE, "src/a.py", "op-2")  # mesmo cap+target, id diferente
+        task.transicionar(PROPOR)
+        plan = DeveloperPlan(task.task_id, (op1, op2), plan_id="plan-current")
+        task.definir_plano(plan)
+        task.transicionar(APROVAR)
+        policy = DeveloperPolicy((WRITE,))
+        gate = DeveloperApprovalGate(clock=lambda: 10)
+        aid = gate.solicitar(plan, op1)
+        gate.decidir(aid, True)
+        proof1 = gate.autorizar(aid, plan, op1)
+        self.assertFalse(policy.avaliar(task, op2, proof1).permitido)
+
+    def test_30_proof_legitima_nao_vale_para_outro_plano(self):
+        from core.developer_contract import (APROVAR, PROPOR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation, DeveloperPlan)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan_a = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan_a, operation)
+        extra = DeveloperOperation(WRITE, "src/a.py", "op-extra")
+        task.transicionar(PROPOR)
+        plan_b = DeveloperPlan(task.task_id, (operation, extra), plan_id="plan-b")
+        task.definir_plano(plan_b)
+        task.transicionar(APROVAR)
+        self.assertFalse(policy.avaliar(task, operation, proof).permitido)
+
+    def test_31_proof_expirada_negada_na_policy(self):
+        from core.developer_contract import (APROVAR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        now = [10]
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        gate = DeveloperApprovalGate(clock=lambda: now[0], default_ttl=5)
+        aid = gate.solicitar(plan, operation)
+        gate.decidir(aid, True)
+        now[0] = 100  # ultrapassa o TTL
+        self.assertIsNone(gate.autorizar(aid, plan, operation))
+        self.assertFalse(policy.avaliar(task, operation, None).permitido)
+
+    def test_32_proof_consumida_nao_pode_ser_reutilizada(self):
+        from core.developer_contract import (APROVAR, WRITE, DeveloperApprovalGate,
+                                             DeveloperOperation)
+        task, policy = self._task((WRITE,))
+        operation = DeveloperOperation(WRITE, "src/a.py", "op-write")
+        plan = self._plan(task, [operation])
+        task.transicionar(APROVAR)
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, operation)
+        self.assertTrue(policy.avaliar(task, operation, proof).permitido)
+        self.assertFalse(policy.avaliar(task, operation, proof).permitido)
+
+    def test_33_composicao_perigosa_apenas_write_autorizado(self):
+        from core.developer_contract import (APROVAR, PROPOR, WRITE, NETWORK, INSTALL, SECRETS,
+                                             GIT_COMMIT, GIT_PUSH, PUBLISH,
+                                             DeveloperApprovalGate, DeveloperOperation,
+                                             DeveloperPlan, DeveloperPolicy, DeveloperScope,
+                                             DeveloperTask)
+        caps = [WRITE, NETWORK, INSTALL, SECRETS, GIT_COMMIT, GIT_PUSH, PUBLISH]
+        ops = {c: DeveloperOperation(c, "src/a.py", "op-%s" % c.replace(".", "-")) for c in caps}
+        scope = DeveloperScope({c: ("src/a.py",) for c in caps})
+        task = DeveloperTask("task-dev", scope)
+        task.transicionar(PROPOR)
+        plan = DeveloperPlan(task.task_id, tuple(ops.values()), plan_id="plan-current")
+        task.definir_plano(plan)
+        task.transicionar(APROVAR)
+        # nada habilitado → todas as capabilities sensíveis DENY
+        deny_all = DeveloperPolicy(())
+        self.assertFalse(any(deny_all.avaliar(task, ops[c]).permitido for c in caps))
+        # habilita e aprova SOMENTE write
+        policy = DeveloperPolicy((WRITE,))
+        proof = self._approve(DeveloperApprovalGate(clock=lambda: 10), plan, ops[WRITE])
+        self.assertTrue(policy.avaliar(task, ops[WRITE], proof).permitido)
+        for c in caps:
+            if c != WRITE:
+                self.assertFalse(policy.avaliar(task, ops[c]).permitido, c)
+
+
 class TestSprint11Dashboard(unittest.TestCase):
     """Sprint 11 — UX e Dashboard unificado. A UI é PROJEÇÃO de contratos: rotas read-only +
     mutações que delegam ao Approval Gate/Supervisor. Herméticos (sem Ollama/web)."""

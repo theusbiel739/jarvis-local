@@ -120,6 +120,17 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Consequência:** o Core e os especialistas conversam com o módulo Memory; a diferença entre consultar a MKB, usar contexto de sessão e ler o histórico operacional é interna ao Memory. `ARCHITECTURE.md` e `MODULES.md` descrevem essa relação explicitamente. Esta decisão esclarece e complementa a DEC-010, sem substituí-la.
 
+## JARVIS-DEC-014 — O Jarvis Developer nasce com contrato e default deny
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a trilha Jarvis Developer / Autonomous Workspace usa o ciclo explícito INVESTIGAR → PROPOR → APROVAR → EXECUTAR → VALIDAR → RELATAR. Capabilities mutáveis ou externas permanecem desabilitadas por padrão e cada autorização é vinculada, temporária e de uso único para uma operação do plano e escopo atuais.
+
+**Motivo:** aprovação genérica ou inferida de linguagem natural permitiria escalada acidental de leitura para escrita, de commit para push ou de uma correção limitada para ações externas não autorizadas.
+
+**Consequência:** a policy determinística é a autoridade de permissão; modelo/LLM apenas interpreta intenção. Leitura, escrita, rede, instalação, processos, Git mutável, commit, push, publicação e segredos são capabilities distintas. A Fase 0 não conecta nenhuma delas a executores reais.
+
+**Alternativas rejeitadas:** ampliar diretamente o contrato genérico do Core criaria risco de regressão nos especialistas atuais; confiar apenas no classificador de comandos não vincularia aprovação ao plano/operação; criar novo Approval Gate, auditoria ou orquestrador duplicaria componentes existentes.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
