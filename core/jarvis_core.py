@@ -73,6 +73,7 @@ class JarvisCore:
         working: Optional[WorkingMemory] = None,
         history: Optional[OperationalHistory] = None,
         auditoria: Optional[AuditTrail] = None,
+        developer=None,
         actor: str = "usuario_local",
     ) -> None:
         self.classificador = classificador or RuleBasedIntentClassifier()
@@ -91,6 +92,11 @@ class JarvisCore:
         # `is not None` (não `or`): AuditTrail tem __len__, logo uma trilha VAZIA injetada é
         # falsy e `or` a descartaria — honramos a instância injetada.
         self.auditoria = auditoria if auditoria is not None else AuditTrail()
+        # Fase 4.5 — Developer read-only runtime. Adaptador determinístico que liga o chat ao
+        # fluxo Workspace→Codebase→Investigation→Planning (Fases 1-4), SEM capability mutável.
+        from .developer_runtime import DeveloperRuntime
+        self.developer = developer if developer is not None else DeveloperRuntime(
+            audit=self.auditoria)
         self.actor = actor
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).
@@ -141,6 +147,11 @@ class JarvisCore:
         outras conversas nem a memória persistente."""
         if conversation_id and conversation_id in self._workings:
             self._workings.pop(conversation_id, None)
+
+    def autorizar_projeto_developer(self, nome: str, caminho: str):
+        """Fase 4.5 — autoriza (em memória/runtime) um projeto para o fluxo Developer
+        read-only. Fail-closed: caminho inexistente/inacessível levanta WorkspaceError."""
+        return self.developer.autorizar(nome, caminho)
 
     def _especialistas_padrao(self) -> dict:
         searcher = WebSearcher()  # compartilhado entre research e job_hunter
@@ -220,6 +231,23 @@ class JarvisCore:
         elif modo == "general":
             categoria_ef, modulo, intencao_ef = "geral", "core", "conversa_geral"
         else:  # automatic
+            # FASE 4.5 — Developer read-only tem PRECEDÊNCIA sobre o risco genérico QUANDO há
+            # sinal estrutural forte (nome de projeto autorizado, ou cue projeto/workspace/
+            # codebase + verbo read-only). `workspace.read` é BAIXO risco e não passa pelo
+            # Approval Gate. Capabilities mutáveis continuam gated dentro do adaptador.
+            di = self.developer.detectar(texto_usuario)
+            if di.is_dev:
+                # read-only → baixo risco (sem gate); mutação dirigida → adaptador responde
+                # gated/não-conectada (Fase 5). Nunca fabrica aprovação nem executa.
+                sol_dev = Solicitacao(
+                    intencao="developer.readonly" if di.readonly else "developer.mutacao_gated",
+                    contexto_autorizado={}, modulo="developer",
+                    restricoes=["somente_leitura"] if di.readonly else ["capability_mutavel_gated"],
+                    nivel_risco="baixo" if di.readonly else "alto", necessidade_aprovacao=False)
+                resposta = self.developer.atender(sol_dev, texto_usuario)
+                decisao = PERMITIDO if resposta.status in ("sucesso", "parcial") else NEGADO
+                self._auditar(sol_dev, decisao, resposta.status)
+                return Interacao(sol_dev, resposta)
             categoria_ef = intent.categoria
             modulo = intent.modulo or "core"
             intencao_ef = intent.intencao

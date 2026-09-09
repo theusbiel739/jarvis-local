@@ -59,6 +59,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperCodebasePhase2Git",
     # Fase 3 Developer — prova de não-mutação da investigação com repo Git real.
     "TestDeveloperInvestigationPhase3Git",
+    # Fase 4 Developer — prova de não-mutação do planning com repo Git real.
+    "TestDeveloperPlanningPhase4Git",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

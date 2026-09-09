@@ -164,6 +164,28 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** usar LLM como autoridade da camada estrutural quebraria o determinismo/testabilidade e o princípio "modelo não decide sobre o filesystem"; permitir findings causais ou execução de próximos passos violaria somente-leitura; conceder privilégio de self-inspection abriria bypass de boundary; refatorar o ranking da Fase 2 estava fora do escopo desta tarefa.
 
+## JARVIS-DEC-018 — Planning (Fase 4) propõe mudança sem aplicar, executar ou aprovar
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 4 do Jarvis Developer (`core/planning.py`) produz um `ChangePlan` — proposta estruturada de mudança — a partir de `ProjectIdentity` + `CodebaseIndex` + `InvestigationReport`. O fluxo permanece `INVESTIGAR → PROPOR` e termina na proposta; não entra em `APROVAR → EXECUTAR`. Nenhuma capability mutável é ativada: não edita, não aplica patch, não executa, não roda build/testes de projeto, não instala, não faz Git mutável/commit/push, não acessa secrets.
+
+**Motivo:** planejar uma correção não pode ter efeito colateral nem antecipar aprovação. Propostas devem ser mínimas, sustentadas por evidência, com capabilities futuras declaradas (não concedidas), freshness/TOCTOU vinculados por hash e rollback nunca afirmado como garantido. Conteúdo do projeto é dado, nunca instrução (prompt injection não amplia escopo).
+
+**Consequência:** reutiliza `CAPABILITY_MATRIX`/`NIVEIS_RISCO`/assinatura da Fase 0 (write≠network/install/git/publish/secrets; git.commit≠git.push), a investigação da Fase 3, o índice/freshness da Fase 2 e o boundary da Fase 1 — sem sistema paralelo e sem reutilizar o fluxo mutável do `code_agent`. Operações são estruturadas (`ADD_FILE`/`MODIFY_FILE`/`DELETE_FILE`/`ADD_TEST`/`MODIFY_TEST`/`UPDATE_DOC`), cada uma com capability futura e reversibilidade. O plano distingue OBSERVADO/INFERIDO/ASSUMIDO/NAO_CONFIRMADO; sem evidência suficiente → `needs_more_investigation`. Índice STALE/PARTIAL → não `ready_for_approval`. A assinatura determinística (project + hashes + operações + targets + capabilities + validações) vinculará plano↔aprovação na fase seguinte. Self-planning do próprio Jarvis não recebe privilégio. Preserva Fases 0-3.
+
+**Alternativas rejeitadas:** reutilizar `code_agent` traria escrita em sandbox e execução de testes (fora do escopo read-only); gerar diff/patch aplicável anteciparia a Fase 5; conceder capability ou emitir ApprovalProof/PolicyDecision no planner quebraria a separação PROPOR≠APROVAR≠EXECUTAR; propor refatoração ampla sem evidência violaria minimal change.
+
+## JARVIS-DEC-019 — Developer read-only entra no runtime sem cair no Approval Gate mutável
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 4.5 liga o chat/dashboard ao fluxo Developer somente leitura via `core/developer_runtime.py` (`DeveloperRuntime`), roteado em `JarvisCore` no modo automático, ANTES do risco genérico. Um pedido read-only sobre projeto autorizado ("investigue/liste/proponha, sem editar") encadeia snapshot→codebase→investigation→planning com proveniência real e capability `workspace.read` (baixo risco), sem passar pelo Approval Gate genérico e sem inventar arquivos (fail-closed).
+
+**Motivo:** o `KeywordRiskAssessor` marcava "editar"/"modificar" (mesmo negados) como risco médio e o Core criava pendência de aprovação antes de qualquer roteamento; as Fases 0-4 não tinham wiring ao runtime, então o pedido nunca chegava ao Workspace e o modelo chegava a alucinar arquivos. Read-only não pode exigir aprovação de escrita, e "propor" ≠ "aplicar".
+
+**Consequência:** projeto é autorizado explicitamente em memória (`autorizar_projeto_developer(nome, caminho)`), resolvido por nome→`project_id` sobre o `WorkspaceRegistry`; sem autorização, resposta fail-closed explícita. Capabilities mutáveis (editar/commit/push) retornam `developer_mutacao_gated` — declaradas, não executadas, aprovação nunca fabricada; git.commit≠git.push, write≠network/install/publish/secrets. `core/risk.py` NÃO foi alterado (semântica de WRITE intacta); a correção é de roteamento. Modos Research/Study/Career não são sequestrados (detecção exige sinal estrutural forte). Não conecta execução/edição (Fase 5). Preserva Fases 0-4.
+
+**Alternativas rejeitadas:** afrouxar `risk.py`/semântica de WRITE para "passar" quebraria governança; criar novo modo obrigatório no seletor contraria "automático detecta Developer"; um segundo registry/autorização duplicaria a Fase 1; descoberta automática de projetos violaria registro explícito e fail-closed; conectar execução seria a Fase 5.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
