@@ -131,6 +131,17 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** ampliar diretamente o contrato genérico do Core criaria risco de regressão nos especialistas atuais; confiar apenas no classificador de comandos não vincularia aprovação ao plano/operação; criar novo Approval Gate, auditoria ou orquestrador duplicaria componentes existentes.
 
+## JARVIS-DEC-015 — O Workspace da Fase 1 é somente leitura e não muta o projeto
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 1 do Jarvis Developer representa e inspeciona um projeto **explicitamente autorizado** apenas em modo somente leitura (`core/workspace.py`). Registrar, abrir e fazer snapshot de um projeto não altera arquivos, Git index/HEAD/branch/worktree, dependências, lockfiles, configuração, caches ou processos. Nenhum comando mutável é necessário para descobrir um workspace; o estado Git é lido só por subcomandos read-only (garantidos pelo classificador de `core/code_policy.py`).
+
+**Motivo:** abrir um projeto para "ver onde paramos" não pode ter efeito colateral. Descoberta irrestrita de disco, symlink escape ou `..` permitiriam vazar/alterar recursos fora do boundary; inferir histórico sem evidência produziria falso estado.
+
+**Consequência:** cada projeto é contido por `PathPolicy` (realpath + commonpath), tem `project_id` estável por caminho canônico e é isolado de outros. O snapshot é evidência datada do momento (com proveniência) e não se apresenta como atual sem checagem de frescor. Não há Project Memory nesta fase: "onde paramos?" separa estado observável de histórico/inferência e assume honestamente a ausência de evidência. Reutiliza Approval Gate/auditoria/PathPolicy existentes; não cria sistema paralelo. Preserva integralmente o contrato da Fase 0 (DEC-014).
+
+**Alternativas rejeitadas:** varrer o disco automaticamente quebraria o registro explícito; usar `GitPython`/rede adicionaria dependência e superfície mutável; carregar conteúdo de instruções agora invadiria o escopo semântico da Fase 2; um indexador completo seria a Fase 2, não a Fase 1.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

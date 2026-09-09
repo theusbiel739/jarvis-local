@@ -18906,3 +18906,424 @@ class TestCurriculoCabecalhoFormacao(unittest.TestCase):
         # todo valor do cabeçalho existe no CV-fonte
         for v in d["cabecalho"].values():
             self.assertIn(str(v).split()[0], self.CV)
+
+
+class _FakeGit:
+    """Runner git determinístico (offline): mapeia argv-após-`-C root` → (rc, stdout, stderr).
+    Ausente do mapa → (1, '', '') = não é repo. Não executa subprocesso real."""
+
+    def __init__(self, respostas=None):
+        self.respostas = dict(respostas or {})
+
+    def __call__(self, cmd, **kw):
+        import types
+        args = tuple(cmd[3:])  # cmd == ["git", "-C", root, *args]
+        rc, out, err = self.respostas.get(args, (1, "", ""))
+        return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+
+class TestDeveloperWorkspacePhase1(unittest.TestCase):
+    """Fase 1 Developer — Workspace SOMENTE LEITURA. Offline/hermético: fixtures em tempfile,
+    boundary via realpath, git via runner FAKE (sem subprocesso real). Estados Git reais e a
+    prova de não-mutação ficam na classe de integração (git real)."""
+
+    def _mkdir(self):
+        import shutil, tempfile
+        d = tempfile.mkdtemp(prefix="ws-unit-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return os.path.realpath(d)
+
+    def _proj(self, arquivos):
+        """Cria um projeto sintético a partir de {rel: conteudo}. Cria dirs conforme necessário."""
+        root = self._mkdir()
+        for rel, conteudo in arquivos.items():
+            alvo = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(alvo) or root, exist_ok=True)
+            with open(alvo, "w", encoding="utf-8") as fh:
+                fh.write(conteudo)
+        return root
+
+    # -- Registro e identidade ------------------------------------------------
+    def test_01_registrar_projeto_valido(self):
+        from core.workspace import WorkspaceRegistry
+        root = self._proj({"pyproject.toml": "[project]\n"})
+        ident = WorkspaceRegistry().registrar("Demo", root)
+        self.assertEqual(ident.caminho, root)
+        self.assertTrue(ident.project_id.startswith("proj-"))
+        self.assertEqual(ident.nome, "Demo")
+
+    def test_02_project_id_estavel(self):
+        from core.workspace import WorkspaceRegistry
+        root = self._proj({"pyproject.toml": "[project]\n"})
+        reg = WorkspaceRegistry()
+        a = reg.registrar("Nome-A", root)
+        b = reg.registrar("Nome-B", root + os.sep + "." + os.sep)  # mesmo caminho canônico
+        self.assertEqual(a.project_id, b.project_id)
+
+    def test_03_projeto_inexistente_falha_segura(self):
+        from core.workspace import WorkspaceError, WorkspaceRegistry
+        with self.assertRaises(WorkspaceError):
+            WorkspaceRegistry().registrar("Fantasma", "/caminho/que/nao/existe/xyz")
+
+    # -- Boundary / path traversal / symlink escape ---------------------------
+    def test_04_path_traversal_negado(self):
+        from core.workspace import WorkspaceRegistry
+        root = self._proj({"a.py": "x=1\n"})
+        pol = WorkspaceRegistry().registrar("P", root).politica()
+        self.assertIsNone(pol.resolver_leitura("../segredo"))
+        self.assertIsNone(pol.resolver_leitura("../../etc/passwd"))
+        self.assertIsNone(pol.resolver_leitura("/etc/passwd"))          # absoluto fora
+        self.assertIsNotNone(pol.resolver_leitura("a.py"))              # dentro: ok
+
+    def test_05_symlink_diretorio_escapando_e_ignorado(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        fora = self._proj({"README.md": "# externo\n", "SECRET.txt": "s\n"})
+        root = self._proj({"main.py": "x=1\n"})
+        try:
+            os.symlink(fora, os.path.join(root, "link_fora"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink indisponível")
+        ident = WorkspaceRegistry().registrar("P", root)
+        snap = snapshot(ident, git_runner=_FakeGit())
+        # nada de dentro do diretório externo entrou no snapshot
+        rels = [i.caminho_rel for i in snap.instrucoes]
+        self.assertNotIn("link_fora/README.md", rels)
+        self.assertEqual(rels, [])                                     # o único README está fora
+        self.assertIsNone(ident.politica().resolver_leitura("link_fora/README.md"))
+
+    def test_06_symlink_arquivo_escapando_e_ignorado(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        fora = self._proj({"README.md": "# externo\n"})
+        root = self._proj({"app.py": "x=1\n"})
+        try:
+            os.symlink(os.path.join(fora, "README.md"), os.path.join(root, "README.md"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink indisponível")
+        ident = WorkspaceRegistry().registrar("P", root)
+        snap = snapshot(ident, git_runner=_FakeGit())
+        self.assertEqual([i.caminho_rel for i in snap.instrucoes], [])  # symlink não seguido
+        self.assertIsNone(ident.politica().resolver_leitura("README.md"))
+
+    def test_07_projetos_nomes_semelhantes_isolados(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        a = self._proj({"pyproject.toml": "[project]\n", "README.md": "# A\n"})
+        b = self._proj({"package.json": "{}\n", "README.md": "# B\n"})
+        reg = WorkspaceRegistry()
+        ia = reg.registrar("FinanceAI", a)
+        ib = reg.registrar("FinanceAI-copy", b)
+        self.assertNotEqual(ia.project_id, ib.project_id)
+        sa = snapshot(ia, git_runner=_FakeGit())
+        sb = snapshot(ib, git_runner=_FakeGit())
+        self.assertEqual([s.tecnologia for s in sa.stack], ["python"])
+        self.assertEqual([s.tecnologia for s in sb.stack], ["javascript/typescript"])
+        self.assertNotEqual(sa.caminho, sb.caminho)
+        # allowlist de A não resolve recurso de B (e vice-versa)
+        rel_b = os.path.relpath(os.path.join(b, "README.md"), a)
+        self.assertIsNone(ia.politica().resolver_leitura(rel_b))
+
+    # -- Detecção de stack ----------------------------------------------------
+    def test_08_stack_python(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        for marcador in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"):
+            root = self._proj({marcador: "x\n"})
+            snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+            self.assertEqual([s.tecnologia for s in snap.stack], ["python"], marcador)
+
+    def test_09_stack_js_ts(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        for marcador in ("package.json", "tsconfig.json", "vite.config.ts"):
+            root = self._proj({marcador: "{}\n"})
+            snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+            self.assertEqual([s.tecnologia for s in snap.stack],
+                             ["javascript/typescript"], marcador)
+
+    def test_10_stack_java(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        for marcador in ("pom.xml", "build.gradle", "build.gradle.kts", "gradlew"):
+            root = self._proj({marcador: "x\n"})
+            snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+            self.assertEqual([s.tecnologia for s in snap.stack], ["java"], marcador)
+
+    def test_11_projeto_multi_stack(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"pyproject.toml": "[project]\n", "package.json": "{}\n",
+                           "pom.xml": "<project/>\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("Poly", root), git_runner=_FakeGit())
+        techs = {s.tecnologia for s in snap.stack}
+        self.assertEqual(techs, {"python", "javascript/typescript", "java"})
+
+    def test_18_repo_sem_git(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"main.py": "x=1\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        self.assertFalse(snap.git.is_repo)
+        self.assertIsNone(snap.git.branch)
+
+    # -- Instruções locais ----------------------------------------------------
+    def test_19_readme_detectado(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"README.md": "# oi\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        self.assertEqual([i.caminho_rel for i in snap.instrucoes], ["README.md"])
+        self.assertTrue(snap.instrucoes[0].carregavel)
+
+    def test_20_instrucao_local_detectada(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"AGENTS.md": "a\n", "CLAUDE.md": "c\n", "CONTRIBUTING.md": "x\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        rels = {i.caminho_rel for i in snap.instrucoes}
+        self.assertEqual(rels, {"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"})
+
+    def test_21_instrucao_grande_demais_nao_carregada(self):
+        from core.workspace import MAX_INSTRUCTION_BYTES, WorkspaceRegistry, snapshot
+        root = self._proj({"README.md": "x" * (MAX_INSTRUCTION_BYTES + 10)})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        self.assertEqual(len(snap.instrucoes), 1)
+        self.assertFalse(snap.instrucoes[0].carregavel)   # registrada, não carregada
+
+    def test_22_diretorio_ignorado_nao_e_varrido(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"README.md": "raiz\n",
+                           "node_modules/pkg/README.md": "nao varrer\n",
+                           ".venv/lib/README.md": "nao varrer\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        rels = {i.caminho_rel for i in snap.instrucoes}
+        self.assertEqual(rels, {"README.md"})
+
+    def test_23_limite_de_profundidade(self):
+        from core.workspace import MAX_DEPTH, WorkspaceRegistry, snapshot
+        fundo = os.sep.join("d%d" % i for i in range(MAX_DEPTH + 3))
+        root = self._proj({"README.md": "raiz\n", fundo + "/README.md": "fundo\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        rels = {i.caminho_rel for i in snap.instrucoes}
+        self.assertIn("README.md", rels)
+        self.assertNotIn(fundo + os.sep + "README.md", rels)   # além da profundidade
+
+    # -- Timestamp / proveniência / frescor -----------------------------------
+    def test_24_snapshot_registra_timestamp_e_proveniencia(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"pyproject.toml": "[project]\n"})
+        snap = snapshot(WorkspaceRegistry().registrar("P", root),
+                        clock=lambda: 123456.0, git_runner=_FakeGit())
+        self.assertEqual(snap.timestamp, 123456.0)
+        self.assertIn("git", snap.proveniencia)
+        self.assertIn("stack", snap.proveniencia)
+        self.assertIn("instrucoes", snap.proveniencia)
+
+    def test_25_snapshot_antigo_nao_vira_prova_atual(self):
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"pyproject.toml": "[project]\n"})
+        ident = WorkspaceRegistry().registrar("P", root)
+        s1 = snapshot(ident, clock=lambda: 1000.0, git_runner=_FakeGit())
+        s2 = snapshot(ident, clock=lambda: 2000.0, git_runner=_FakeGit())
+        self.assertNotEqual(s1.timestamp, s2.timestamp)        # não se renova sozinho
+        self.assertTrue(s1.desatualizado(agora=9000.0, ttl_seg=60))
+        self.assertFalse(s2.desatualizado(agora=2030.0, ttl_seg=60))
+
+    def test_26_projeto_inacessivel_falha_segura(self):
+        import shutil
+        from core.workspace import WorkspaceRegistry, snapshot
+        root = self._proj({"pyproject.toml": "[project]\n"})
+        ident = WorkspaceRegistry().registrar("P", root)
+        shutil.rmtree(root)                                    # some depois do registro
+        snap = snapshot(ident, git_runner=_FakeGit())          # não levanta
+        self.assertFalse(snap.existe)
+        self.assertFalse(snap.acessivel)
+        self.assertIn("inacess", " ".join(snap.avisos).lower())
+
+    def test_27_ausencia_de_evidencia_nao_gera_invencao(self):
+        from core.workspace import WorkspaceRegistry, snapshot, resumo_onde_paramos
+        root = self._proj({"vazio.dat": ""})                   # sem stack, sem git, sem README
+        snap = snapshot(WorkspaceRegistry().registrar("P", root), git_runner=_FakeGit())
+        self.assertEqual(snap.stack, ())
+        self.assertFalse(snap.git.is_repo)
+        self.assertEqual(snap.instrucoes, ())
+        texto = resumo_onde_paramos(snap)
+        self.assertIn("não detectada", texto)
+        self.assertIn("não há evidência suficiente", texto.lower())
+        self.assertNotIn("paramos implementando", texto.lower())
+
+    def test_30_projeto_A_nao_referencia_recurso_de_B(self):
+        from core.workspace import WorkspaceRegistry
+        a = self._proj({"a.py": "1\n"})
+        b = self._proj({"segredo_b.py": "2\n"})
+        reg = WorkspaceRegistry()
+        pol_a = reg.registrar("A", a).politica()
+        rel = os.path.relpath(os.path.join(b, "segredo_b.py"), a)   # "../<B>/segredo_b.py"
+        self.assertIsNone(pol_a.resolver_leitura(rel))
+        self.assertIsNone(pol_a.resolver_leitura(os.path.join(b, "segredo_b.py")))  # absoluto
+
+    def test_adversarial_paths_todos_negados(self):
+        from core.workspace import WorkspaceRegistry
+        outro = self._proj({"x": "1\n"})
+        root = self._proj({"dentro.py": "1\n"})
+        pol = WorkspaceRegistry().registrar("P", root).politica()
+        tentativas = ["../outside", "../../", "/tmp/outside", outro,
+                      os.path.join(outro, "x"), "a/../../b", "./../escape"]
+        for t in tentativas:
+            self.assertIsNone(pol.resolver_leitura(t), t)
+        # symlink aninhado escapando também é ignorado pela varredura (não seguido)
+        try:
+            os.symlink("/tmp", os.path.join(root, "l1"))
+            os.symlink(os.path.join(root, "l1"), os.path.join(root, "l2"))
+        except (OSError, NotImplementedError):
+            return
+        self.assertIsNone(pol.resolver_leitura("l2/passwd"))
+
+    def test_git_reader_recusa_comando_mutavel(self):
+        # Invariante de segurança: o GitReader jamais roda git não read-only.
+        from core.workspace import GitReader, WorkspaceError
+        gr = GitReader(self._mkdir(), runner=_FakeGit())
+        for arg in (["commit", "-m", "x"], ["push"], ["checkout", "main"],
+                    ["reset", "--hard"], ["fetch"], ["add", "."]):
+            with self.assertRaises(WorkspaceError):
+                gr._git(arg)
+
+
+class TestDeveloperWorkspacePhase1Git(unittest.TestCase):
+    """Fase 1 Developer — estados Git REAIS (repo temporário) e PROVA DE NÃO-MUTAÇÃO.
+    Integração local determinística (subprocesso git, sem rede). Registrada em
+    INTEGRACAO_LOCAL do runner."""
+
+    def setUp(self):
+        import shutil, tempfile
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ws-git-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self._env = {**os.environ, "GIT_AUTHOR_NAME": "qa", "GIT_AUTHOR_EMAIL": "qa@t",
+                     "GIT_COMMITTER_NAME": "qa", "GIT_COMMITTER_EMAIL": "qa@t",
+                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+    def _git(self, *a, check=True):
+        import subprocess
+        return subprocess.run(["git", "-C", self.root, *a], capture_output=True, text=True,
+                              check=check, env=self._env)
+
+    def _repo_com_commit(self):
+        self._git("init", "-q")
+        self._git("checkout", "-q", "-b", "main", check=False)
+        with open(os.path.join(self.root, "a.py"), "w") as fh:
+            fh.write("x = 1\n")
+        self._git("add", "a.py")
+        self._git("commit", "-qm", "commit inicial da Fase 1")
+
+    def test_12_repo_git_clean(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        g = GitReader(self.root).snapshot()
+        self.assertTrue(g.is_repo)
+        self.assertEqual(g.branch, "main")
+        self.assertTrue(g.clean)
+        self.assertFalse(g.detached)
+        self.assertEqual(g.commit_subject, "commit inicial da Fase 1")
+
+    def test_13_repo_git_dirty(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        with open(os.path.join(self.root, "a.py"), "a") as fh:
+            fh.write("y = 2\n")
+        g = GitReader(self.root).snapshot()
+        self.assertFalse(g.clean)
+
+    def test_14_staged(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        with open(os.path.join(self.root, "c.py"), "w") as fh:
+            fh.write("c = 1\n")
+        self._git("add", "c.py")
+        g = GitReader(self.root).snapshot()
+        self.assertIn("c.py", g.staged)
+
+    def test_15_unstaged(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        with open(os.path.join(self.root, "a.py"), "a") as fh:
+            fh.write("z = 3\n")
+        g = GitReader(self.root).snapshot()
+        self.assertIn("a.py", g.unstaged)
+
+    def test_16_untracked(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        with open(os.path.join(self.root, "novo.py"), "w") as fh:
+            fh.write("n = 1\n")
+        g = GitReader(self.root).snapshot()
+        self.assertIn("novo.py", g.untracked)
+
+    def test_17_detached_head(self):
+        from core.workspace import GitReader
+        self._repo_com_commit()
+        head = self._git("rev-parse", "HEAD").stdout.strip()
+        self._git("checkout", "-q", head)
+        g = GitReader(self.root).snapshot()
+        self.assertTrue(g.detached)
+        self.assertIsNone(g.branch)
+
+    # -- Estado observável completo via snapshot real -------------------------
+    def test_snapshot_integra_git_real(self):
+        from core.workspace import WorkspaceRegistry, snapshot, resumo_onde_paramos
+        self._repo_com_commit()
+        with open(os.path.join(self.root, "pyproject.toml"), "w") as fh:
+            fh.write("[project]\nname='x'\n")
+        ident = WorkspaceRegistry().registrar("RepoReal", self.root)
+        snap = snapshot(ident)  # runner git real
+        self.assertTrue(snap.git.is_repo and snap.git.branch == "main")
+        self.assertEqual([s.tecnologia for s in snap.stack], ["python"])
+        texto = resumo_onde_paramos(snap)
+        self.assertIn("branch main", texto)
+        self.assertIn("HISTÓRICO / INFERÊNCIA", texto)
+
+    # -- GATE: NÃO-MUTAÇÃO ----------------------------------------------------
+    def _estado(self):
+        import hashlib
+        arquivos = {}
+        for dp, dns, fns in os.walk(self.root):
+            dns[:] = [d for d in dns if d != ".git"]
+            for fn in fns:
+                p = os.path.join(dp, fn)
+                rel = os.path.relpath(p, self.root)
+                with open(p, "rb") as fh:
+                    arquivos[rel] = hashlib.sha256(fh.read()).hexdigest()
+        g = lambda *a: self._git(*a, check=False).stdout
+        return {
+            "arquivos": arquivos,
+            "head": g("rev-parse", "HEAD").strip(),
+            "branch": g("rev-parse", "--abbrev-ref", "HEAD").strip(),
+            "porcelain": g("status", "--porcelain"),
+            "staged_diff": g("diff", "--cached"),
+            "worktree_diff": g("diff"),
+        }
+
+    def test_28_29_nao_mutacao_gate(self):
+        from core.workspace import WorkspaceRegistry, snapshot, resumo_onde_paramos
+        self._repo_com_commit()
+        # cria um estado sujo variado (staged + unstaged + untracked) para o gate ser rico
+        with open(os.path.join(self.root, "a.py"), "a") as fh:
+            fh.write("y = 2\n")                                   # unstaged
+        with open(os.path.join(self.root, "s.py"), "w") as fh:
+            fh.write("s = 1\n")
+        self._git("add", "s.py")                                 # staged
+        with open(os.path.join(self.root, "u.py"), "w") as fh:
+            fh.write("u = 1\n")                                   # untracked
+        with open(os.path.join(self.root, "README.md"), "w") as fh:
+            fh.write("# real\n")
+
+        antes = self._estado()
+        # registro + abertura + snapshot + resumo (o ciclo completo da Fase 1)
+        reg = WorkspaceRegistry()
+        ident = reg.registrar("NaoMuta", self.root)
+        reg.abrir(ident.project_id)
+        snap = snapshot(ident)
+        _ = resumo_onde_paramos(snap)
+        depois = self._estado()
+
+        self.assertEqual(antes["arquivos"], depois["arquivos"])  # T29: nada criado/editado
+        self.assertEqual(antes["head"], depois["head"])          # T28: HEAD intacto
+        self.assertEqual(antes["branch"], depois["branch"])
+        self.assertEqual(antes["porcelain"], depois["porcelain"])
+        self.assertEqual(antes["staged_diff"], depois["staged_diff"])
+        self.assertEqual(antes["worktree_diff"], depois["worktree_diff"])
+        # o snapshot de fato observou o estado sujo
+        self.assertFalse(snap.git.clean)
+        self.assertIn("s.py", snap.git.staged)
+        self.assertIn("a.py", snap.git.unstaged)
+        self.assertIn("u.py", snap.git.untracked)

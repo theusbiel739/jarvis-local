@@ -53,6 +53,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestSprint93Dashboard", "TestSprint93Runtime", "TestSprint94Especialistas",
     "TestSprint94Runtime", "TestSprint95RuntimeManager", "TestSprint965Diagnostico",
     "TestSprint9IntegracaoViva",
+    # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
+    "TestDeveloperWorkspacePhase1Git",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
