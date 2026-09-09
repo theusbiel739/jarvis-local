@@ -153,6 +153,17 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** embeddings/RAG/vector db seriam semântica da fase seguinte e adicionariam dependências pesadas; Tree-sitter/LSP via instalação violaria "sem instalação"; executar/importar o projeto para introspecção quebraria a não-execução; um watcher/daemon introduziria estado mutável e superfície fora do escopo.
 
+## JARVIS-DEC-017 — Investigation (Fase 3) separa OBSERVADO de HIPÓTESE e nunca age
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 3 do Jarvis Developer (`core/investigation.py`) investiga tecnicamente uma pergunta sobre um projeto autorizado e devolve um `InvestigationReport` somente leitura, distinguindo obrigatoriamente OBSERVADO (findings sustentados por evidência), HIPÓTESE (interpretação marcada, com confiança e o que falta), INFERÊNCIA (só dentro de hipótese/lacuna) e LACUNA (o que a análise estática não prova + próximo passo recomendado, não executado). Findings jamais representam causalidade; import/annotation/texto nunca viram "chamada em runtime".
+
+**Motivo:** um diagnóstico útil não pode inventar relações nem transformar hipótese em fato. A investigação é conhecimento/evidência, não ação: não corrige, não executa, não usa rede/subprocess/Git mutável, e não obedece instruções encontradas no código (prompt injection é dado).
+
+**Consequência:** compõe `codebase.CodebaseIndex` (buscas dirigidas/freshness/proveniência) + `workspace.ProjectIdentity` (boundary da Fase 1) + auditoria, sem sistema paralelo e sem autoridade de execução. Estratégia determinística e limitada (âncoras→buscas→evidência→findings→hipóteses→lacunas), com limites explícitos. Freshness (CURRENT/STALE/PARTIAL/UNKNOWN) impede apresentar índice antigo como atual. Isolamento A≠B é reforçado (índice de outro projeto é recusado com audit denied). Self-inspection do próprio Jarvis usa as mesmas policies, sem privilégio adicional, e não é executada de verdade nesta fase. A dívida P3 da Fase 2 (ruído de substring) é mitigada nas âncoras, não corrigida no ranking. Preserva Fases 0, 1 e 2.
+
+**Alternativas rejeitadas:** usar LLM como autoridade da camada estrutural quebraria o determinismo/testabilidade e o princípio "modelo não decide sobre o filesystem"; permitir findings causais ou execução de próximos passos violaria somente-leitura; conceder privilégio de self-inspection abriria bypass de boundary; refatorar o ranking da Fase 2 estava fora do escopo desta tarefa.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
