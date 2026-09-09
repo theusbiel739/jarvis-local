@@ -142,6 +142,17 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** varrer o disco automaticamente quebraria o registro explícito; usar `GitPython`/rede adicionaria dependência e superfície mutável; carregar conteúdo de instruções agora invadiria o escopo semântico da Fase 2; um indexador completo seria a Fase 2, não a Fase 1.
 
+## JARVIS-DEC-016 — Codebase Intelligence (Fase 2) é leitura estrutural, nunca execução
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 2 do Jarvis Developer (`core/codebase.py`) compreende a estrutura de um projeto já autorizado pela Fase 1 apenas por evidência e somente leitura. Python é analisado com `ast` da stdlib (evidência forte); Java/JS/TS por heurística textual conservadora (confiança marcada como `heuristica`). A indexação não executa, não importa código do projeto e não usa subprocess; o Git read-only da Fase 1 permanece separado.
+
+**Motivo:** entender um codebase para responder "quais controllers existem?" ou "onde está a integração com IA?" não pode ter efeito colateral nem confiar em runtime. Regex não pode fingir semântica completa, e conteúdo do projeto (comentários/README) é dado, nunca instrução (prompt injection não altera policy/boundary).
+
+**Consequência:** reutiliza `ProjectIdentity`/`PathPolicy`/`IGNORE_DIRS`/auditoria da Fase 1 (sem registry ou boundary paralelo). Cada símbolo/arquivo carrega proveniência e confiança; referências distinguem definição/import/textual/inferência. Busca, ranking determinístico e `build_context` têm limites explícitos e sinalizam truncamento. Freshness por `sha256` marca `atual`/`stale`/`indisponivel` — o índice nunca se apresenta como atual silenciosamente. Entrypoint Spring Boot é reconhecido por evidência (`@SpringBootApplication`/`main`) sem alterar a heurística da Fase 1. Preserva integralmente Fases 0 e 1.
+
+**Alternativas rejeitadas:** embeddings/RAG/vector db seriam semântica da fase seguinte e adicionariam dependências pesadas; Tree-sitter/LSP via instalação violaria "sem instalação"; executar/importar o projeto para introspecção quebraria a não-execução; um watcher/daemon introduziria estado mutável e superfície fora do escopo.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
