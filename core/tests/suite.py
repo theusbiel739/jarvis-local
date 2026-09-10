@@ -65,6 +65,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperPatchProposalPhase5Git",
     # Fase 5.1 Developer — autorização de workspace pelo runtime HTTP real.
     "TestDeveloperWorkspaceAuthPhase51",
+    # Fase 5.1 (chat) — autorizacao de workspace pelo /process real.
+    "TestDeveloperChatAuthPhase51",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

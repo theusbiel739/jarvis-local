@@ -148,6 +148,29 @@ class JarvisCore:
         if conversation_id and conversation_id in self._workings:
             self._workings.pop(conversation_id, None)
 
+    def _autorizar_developer(self, nome: str, caminho) -> "Interacao":
+        """Fase 5.1 — conduz a autorização explícita de workspace pelo chat, na MESMA instância.
+        Com caminho → autoriza (fail-closed via WorkspaceRegistry); sem caminho → pede o caminho
+        (nunca descobre/supõe). Read-only: nenhuma capability WRITE, nenhuma execução."""
+        from .workspace import WorkspaceError
+        sol = Solicitacao(intencao="developer.authorize", contexto_autorizado={},
+                          modulo="developer", restricoes=["autorizacao_explicita"],
+                          nivel_risco="baixo", necessidade_aprovacao=False)
+        if not caminho:
+            self.working.definir_autorizacao_pendente(nome)
+            resp = self.developer.resp_pedir_caminho(sol, nome)
+            self._auditar(sol, PERMITIDO, resp.status)
+            return Interacao(sol, resp)
+        try:
+            ident = self.autorizar_projeto_developer(nome, caminho)
+        except WorkspaceError as exc:
+            resp = self.developer.resp_falha_autorizacao(sol, nome, str(exc))
+            self._auditar(sol, NEGADO, resp.status)
+            return Interacao(sol, resp)
+        resp = self.developer.resp_autorizado(sol, ident)
+        self._auditar(sol, PERMITIDO, resp.status)
+        return Interacao(sol, resp)
+
     def autorizar_projeto_developer(self, nome: str, caminho: str):
         """Fase 4.5 — autoriza (em memória/runtime) um projeto para o fluxo Developer
         read-only. Fail-closed: caminho inexistente/inacessível levanta WorkspaceError."""
@@ -205,6 +228,15 @@ class JarvisCore:
         if self.working.tem_clarificacao() and texto_usuario and texto_usuario.strip():
             return self._resolver_clarificacao(texto_usuario)
 
+        # FASE 5.1 — autorização Developer aguardando o CAMINHO: a mensagem deve ser o path.
+        if self.working.tem_autorizacao_pendente() and texto_usuario and texto_usuario.strip():
+            nome = self.working.autorizacao_pendente
+            caminho = self.developer.extrair_caminho(texto_usuario)
+            self.working.limpar_autorizacao_pendente()      # não trava a conversa
+            if caminho:
+                return self._autorizar_developer(nome, caminho)
+            # sem caminho → não descobre; segue o processamento normal desta mensagem
+
         if not texto_usuario or not texto_usuario.strip():
             return self._interacao_entrada_vazia()
 
@@ -231,6 +263,12 @@ class JarvisCore:
         elif modo == "general":
             categoria_ef, modulo, intencao_ef = "geral", "core", "conversa_geral"
         else:  # automatic
+            # FASE 5.1 — AUTORIZAÇÃO explícita de workspace ("autorize o projeto X em /path").
+            # Precede o risco genérico (senão "gerar/criar" viraria 'produz artefato' → gate).
+            auth = self.developer.detectar_autorizacao(texto_usuario)
+            if auth is not None:
+                nome, caminho = auth
+                return self._autorizar_developer(nome, caminho)
             # FASE 4.5 — Developer read-only tem PRECEDÊNCIA sobre o risco genérico QUANDO há
             # sinal estrutural forte (nome de projeto autorizado, ou cue projeto/workspace/
             # codebase + verbo read-only). `workspace.read` é BAIXO risco e não passa pelo

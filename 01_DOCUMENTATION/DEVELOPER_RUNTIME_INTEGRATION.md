@@ -124,6 +124,30 @@ fallback sem aspas (`... o texto X ... trocar/substituir por Y`); rede de segura
 `propor_patch` só materializa o diff se `X` existir literalmente no arquivo real (senão
 NEEDS_MORE), e nunca aplica nada.
 
+## Fase 5.1 (fechamento) — Autorização de workspace pelo chat
+
+**Lacuna operacional:** o endpoint `POST /developer/workspaces` existia, mas não havia caminho
+natural no dashboard/chat. Uma frase como "Autorize o TechBridge e gere uma proposta" caía no
+risco genérico (`gerar`→"produz artefato") e abria o Approval Gate, sem nunca autorizar.
+
+**Causa-raiz:** (1) `DeveloperRuntime.detectar` não reconhecia intenção de **autorização**
+(só verbos read-only/patch); (2) `risk.py` casa `gerar/criar` por palavra-chave. Como a frase
+não era roteada ao Developer, caía no risco genérico antes de qualquer autorização.
+
+**Correção (roteamento, sem tocar `risk.py`):** `DeveloperRuntime.detectar_autorizacao`
+reconhece pedido EXPLÍCITO (`autorizar/registrar` + `projeto/workspace/runtime` ou um caminho)
+e extrai `nome` + `caminho` (via `extrair_caminho`). Em modo automático, `JarvisCore` roteia
+isso **antes** do risco:
+- com caminho → `autorizar_projeto_developer` na MESMA instância (fail-closed via
+  `WorkspaceRegistry`); resposta `developer_autorizado` (`persistente=false`);
+- sem caminho → pergunta o caminho (`developer_autorizacao_pendente`) e guarda o nome em
+  `WorkingMemory.autorizacao_pendente` (por-conversa). A **próxima** mensagem com um caminho
+  completa a autorização; sem caminho, não descobre nem supõe (não trava a conversa).
+
+Nunca autoriza só porque um nome apareceu (exige o verbo). Isolamento por conversa: uma
+autorização pendente em A não é completada por um caminho em B. O Approval Gate genérico
+permanece intacto (`gerar/criar` fora de autorização seguem médio/aprovação).
+
 ## Referências
 
 - `core/developer_runtime.py` — adaptador (Fase 4.5).

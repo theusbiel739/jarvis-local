@@ -21301,3 +21301,108 @@ class TestDeveloperWorkspaceAuthPhase51(unittest.TestCase):
         self.assertEqual(self._req("GET", "/nao_existe")[0], 404)
         s, _ = self._req("POST", "/process", {"texto": "olá", "mode": "general"})
         self.assertEqual(s, 200)
+
+
+class TestDeveloperChatAuthPhase51(unittest.TestCase):
+    """Fase 5.1 (fechamento) — autorização de workspace pelo CHAT (/process), na mesma instância
+    viva. Multi-turno (pede caminho), fail-closed, sem hijack, gate genérico preservado.
+    Integração local (HTTP server)."""
+
+    def setUp(self):
+        import tempfile, threading, os as _os
+        from core.runtime import criar_servidor
+        self.db = _os.path.join(tempfile.mkdtemp(), "chatauth.db")
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=self.db)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.host, self.port = self.srv.server_address
+        self.proj = _os.path.realpath(tempfile.mkdtemp(prefix="chatauth-"))
+        with open(_os.path.join(self.proj, "index.html"), "w") as fh:
+            fh.write("<title>Bem-vindo TechDemo</title>\n")
+        with open(_os.path.join(self.proj, "sobre.html"), "w") as fh:
+            fh.write("<html>s</html>\n")
+
+    def tearDown(self):
+        try:
+            self.srv.shutdown(); self.srv.server_close(); self.srv.jarvis_store.fechar()
+        except Exception:
+            pass
+
+    def _proc(self, texto, conv="c1"):
+        import http.client, json as _json
+        c = http.client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json.dumps(
+            {"texto": texto, "mode": "automatic", "conversation_id": conv}),
+            headers={"Content-Type": "application/json"})
+        r = c.getresponse(); data = _json.loads(r.read().decode()); c.close()
+        return data
+
+    def _res(self, data):
+        return data.get("resposta", {}).get("resultado", {}) or {}
+
+    def test_a_auth_nome_e_caminho(self):
+        d = self._proc("Autorize o projeto TechDemo em %s" % self.proj)
+        self.assertEqual(self._res(d)["tipo"], "developer_autorizado")
+        self.assertFalse(d["solicitacao"]["necessidade_aprovacao"])       # sem gate
+        self.assertIs(self._res(d)["persistente"], False)
+        # patch read-only na MESMA conversa/instância
+        d2 = self._proc('No projeto TechDemo proponha trocar "Bem-vindo TechDemo" por "Ola" '
+                        'no index.html. Nao aplique.')
+        self.assertEqual(self._res(d2)["patch_proposal"]["status"], "READY_FOR_REVIEW")
+        self.assertFalse(d2["solicitacao"]["necessidade_aprovacao"])
+
+    def test_b_nome_sem_caminho_pede_caminho(self):
+        d = self._proc("Autorize o TechDemo no runtime e gere uma proposta de patch")
+        self.assertEqual(self._res(d)["tipo"], "developer_autorizacao_pendente")   # pede caminho
+        self.assertFalse(d["solicitacao"]["necessidade_aprovacao"])       # NÃO virou 'produz artefato'
+        # responde com o caminho → autoriza (sem auto-discovery)
+        d2 = self._proc(self.proj)
+        self.assertEqual(self._res(d2)["tipo"], "developer_autorizado")
+
+    def test_c_caminho_inexistente_fail_closed(self):
+        d = self._proc("Autorize o projeto TechDemo em /nao/existe/zzz_chat")
+        self.assertEqual(self._res(d)["tipo"], "developer_fail_closed")
+
+    def test_d_A_nao_autoriza_B(self):
+        self._proc("Autorize o projeto TechDemo em %s" % self.proj)
+        d = self._proc("no projeto OutroInexistente investigue e liste os arquivos")
+        self.assertEqual(self._res(d)["tipo"], "developer_fail_closed")
+
+    def test_e_auth_nao_concede_write(self):
+        self._proc("Autorize o projeto TechDemo em %s" % self.proj)
+        d = self._proc("no projeto TechDemo proponha melhoria sem editar")
+        self.assertFalse(d["solicitacao"]["necessidade_aprovacao"])
+        self.assertEqual(d["solicitacao"]["nivel_risco"], "baixo")
+        plano = self._res(d).get("plano") or {}
+        self.assertNotIn("git.push", plano.get("capabilities_futuras", []))
+
+    def test_f_mutavel_gated(self):
+        self._proc("Autorize o projeto TechDemo em %s" % self.proj)
+        for verbo in ("edite o arquivo index.html", "faca commit", "faca push"):
+            d = self._proc("no projeto TechDemo %s" % verbo)
+            self.assertEqual(self._res(d)["tipo"], "developer_mutacao_gated", verbo)
+
+    def test_g_gate_generico_preservado(self):
+        d = self._proc("gerar um relatorio financeiro detalhado")
+        self.assertTrue(d["solicitacao"]["necessidade_aprovacao"])        # gate comum intacto
+        self.assertNotEqual(d["solicitacao"]["modulo"], "developer")
+
+    def test_h_isolamento_conversa(self):
+        # pendência de autorização em c1 não é completada por um caminho em c2
+        self._proc("Autorize o TechDemo no runtime", conv="c1")           # pende em c1
+        dB = self._proc(self.proj, conv="c2")                             # caminho em c2
+        self.assertNotEqual(self._res(dB).get("tipo"), "developer_autorizado")
+
+    def test_i_zero_mutation(self):
+        import hashlib, os as _os
+        def estado():
+            out = {}
+            for dp, dns, fns in _os.walk(self.proj):
+                for fn in fns:
+                    p = _os.path.join(dp, fn)
+                    with open(p, "rb") as fh:
+                        out[_os.path.relpath(p, self.proj)] = hashlib.sha256(fh.read()).hexdigest()
+            return out
+        antes = estado()
+        self._proc("Autorize o projeto TechDemo em %s" % self.proj)
+        self._proc('No projeto TechDemo proponha trocar "Bem-vindo TechDemo" por "X" no index.html. Nao aplique.')
+        self.assertEqual(antes, estado())                                 # projeto intacto

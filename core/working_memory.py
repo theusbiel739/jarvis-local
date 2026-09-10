@@ -20,6 +20,7 @@ class WorkingMemory:
         self.ultima_resposta = None
         self.solicitacao_pendente = None  # Solicitação aguardando aprovação (ou None)
         self.clarificacao = None          # {"consulta": str, "opcoes": [str]} ou None
+        self.autorizacao_pendente = None  # nome do projeto Developer aguardando CAMINHO (ou None)
 
     # -- turnos -----------------------------------------------------------
     def registrar_turno(self, interacao) -> None:
@@ -54,6 +55,16 @@ class WorkingMemory:
 
     def tem_clarificacao(self) -> bool:
         return bool(self.clarificacao)
+
+    # -- autorização Developer aguardando caminho (Fase 5.1) --------------
+    def definir_autorizacao_pendente(self, nome: str) -> None:
+        self.autorizacao_pendente = nome
+
+    def limpar_autorizacao_pendente(self) -> None:
+        self.autorizacao_pendente = None
+
+    def tem_autorizacao_pendente(self) -> bool:
+        return bool(self.autorizacao_pendente)
 
     # -- inspeção ---------------------------------------------------------
     def snapshot(self) -> dict:

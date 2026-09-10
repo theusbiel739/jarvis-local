@@ -208,6 +208,17 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** seeding por CLI/env no startup (menos interativo, exige reinício por projeto); persistir a autorização em DB/config (nova persistência sem decisão explícita — fica para decisão futura); expor autorização sem lock (corromperia o writer único); descoberta automática de projetos (viola registro explícito e fail-closed).
 
+## JARVIS-DEC-022 — Autorização de workspace Developer conduzível pelo chat (multi-turno)
+
+**Status:** Candidata a aprovação humana
+**Decisão:** fechar a lacuna operacional da Fase 5.1 permitindo que o usuário autorize um workspace Developer pelo próprio chat/dashboard. `DeveloperRuntime.detectar_autorizacao` reconhece um pedido EXPLÍCITO ("autorize/registre o projeto X [em /caminho]") e `JarvisCore` roteia isso, no modo automático e ANTES do risco genérico, para `autorizar_projeto_developer` na MESMA instância viva. Sem caminho, o Jarvis pergunta o caminho (estado `WorkingMemory.autorizacao_pendente`, por-conversa) e a próxima mensagem com um caminho completa; nunca descobre/supõe. Permanece read-only, in-memory, `persistente=false`.
+
+**Motivo:** o endpoint HTTP funcionava, mas frases naturais de autorização caíam no risco genérico ("gerar/criar" → "produz artefato" → Approval Gate) e nunca autorizavam — a autorização não era utilizável pelo usuário. A correção é de ROTEAMENTO (reconhecer a intenção explícita antes do risco), sem tocar `risk.py` nem enfraquecer o Approval Gate.
+
+**Consequência:** autorização explícita e humana (exige o verbo; nome sozinho nunca autoriza); sem descoberta automática de diretórios; caminho canonicalizado e validado fail-closed (`WorkspaceRegistry`/`PathPolicy`); isolamento por conversa (pendência de A não completa em B); nenhuma capability WRITE, nenhuma execução, nenhuma persistência nova; reinício apaga a autorização. Reusa `POST /developer/workspaces`/`autorizar_projeto_developer` (mesma instância, mesmo lock). Approval Gate genérico intacto. QA real (chat, runtime HTTP): TechBridge autorizado em 2 turnos → patch read-only com diff real, sem gate de escrita, ZERO MUTATION. Preserva Fases 0-5.1.
+
+**Alternativas rejeitadas:** afrouxar `risk.py`/semântica de WRITE para "passar" (quebraria governança); só endpoint HTTP sem caminho no chat (mantém a lacuna de usabilidade); autorizar por menção de nome sem verbo/caminho (autorização implícita — proibida); descoberta automática de projetos (viola registro explícito e fail-closed); persistir a autorização (decisão futura, fora do escopo).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

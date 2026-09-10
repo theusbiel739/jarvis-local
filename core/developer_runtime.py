@@ -134,6 +134,72 @@ class DeveloperRuntime:
             proj = m.group(1)
         return DevIntent(is_dev, readonly, proj, tuple(dict.fromkeys(caps_mut)), quer_plano)
 
+    # -- detecção de AUTORIZAÇÃO explícita de workspace (Fase 5.1) -------------
+    _AUTH_STOP = frozenset({"o", "a", "os", "as", "projeto", "projetos", "workspace", "runtime",
+                            "no", "na", "em", "um", "uma", "the", "reposit", "repo", "esse",
+                            "este", "local", "meu"})
+
+    def detectar_autorizacao(self, texto: str):
+        """Reconhece um pedido EXPLÍCITO de autorização de workspace Developer.
+        Exige verbo (autorizar/registrar) + contexto (projeto/workspace/runtime ou um caminho).
+        Retorna (nome, caminho|None) ou None. NUNCA autoriza só porque um nome apareceu."""
+        if not re.search(r"\b(autoriz\w*|registr\w*)\b", texto, re.I):
+            return None
+        caminho = self.extrair_caminho(texto)
+        if not (re.search(r"\b(projeto|projetos|workspace|reposit\w*|repo|runtime)\b", texto, re.I)
+                or caminho):
+            return None
+        nome = None
+        m = re.search(r"(?:projeto|projetos|workspace|reposit\w*|repo)\s+(?:local\s+)?"
+                      r"([A-Za-z][\w\-]{1,40})", texto, re.I)
+        if m and m.group(1).lower() not in self._AUTH_STOP:
+            nome = m.group(1)
+        if nome is None:
+            m2 = re.search(r"(?:autoriz\w*|registr\w*)\s+(?:o|a|os|as)?\s*([A-Za-z][\w\-]{1,40})",
+                           texto, re.I)
+            if m2 and m2.group(1).lower() not in self._AUTH_STOP:
+                nome = m2.group(1)
+        if nome is None:
+            return None
+        return nome, caminho
+
+    def extrair_caminho(self, texto: str):
+        """Extrai um caminho absoluto/home do texto (ou None). Não descobre nada."""
+        m = re.search(r"((?:/|~)[^\s\"'`]+)", texto or "")
+        return m.group(1) if m else None
+
+    def resp_autorizado(self, sol, ident) -> Resposta:
+        msg = ("Workspace autorizado (somente leitura, não persistente): %s → %s. "
+               "Agora você pode pedir para investigar/listar/propor patch nesse projeto."
+               % (ident.nome, ident.caminho))
+        return Resposta(id=sol.id, status="sucesso", confianca="alta",
+                        fontes=["workspace:%s" % redigir(ident.caminho)], evidencias=[],
+                        lacunas=[], proxima_acao_sugerida={"acao": "investigar_ou_propor",
+                                                           "necessidade_aprovacao": False},
+                        resultado={"tipo": "developer_autorizado", "project_id": ident.project_id,
+                                   "nome": ident.nome, "caminho_canonico": ident.caminho,
+                                   "persistente": False, "mensagem": msg})
+
+    def resp_pedir_caminho(self, sol, nome) -> Resposta:
+        msg = ("Para autorizar o projeto %r preciso do CAMINHO LOCAL ABSOLUTO (ex.: "
+               "/Users/voce/Projetos/%s). Não vou descobrir nem supor o caminho. "
+               "Responda com o caminho." % (nome, nome))
+        return Resposta(id=sol.id, status="parcial", confianca="alta", fontes=[], evidencias=[],
+                        lacunas=["caminho_ausente"],
+                        proxima_acao_sugerida={"acao": "informar_caminho",
+                                               "necessidade_aprovacao": False},
+                        resultado={"tipo": "developer_autorizacao_pendente", "nome": nome,
+                                   "mensagem": msg})
+
+    def resp_falha_autorizacao(self, sol, nome, motivo) -> Resposta:
+        return Resposta(id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+                        lacunas=["autorizacao_falhou"],
+                        proxima_acao_sugerida={"acao": "corrigir_caminho",
+                                               "necessidade_aprovacao": False},
+                        resultado={"tipo": "developer_fail_closed",
+                                   "mensagem": "Não autorizei %r: %s. Sem invenção de estrutura."
+                                   % (nome, redigir(motivo))})
+
     # -- parser determinístico de patch ---------------------------------------
     def _detectar_patch(self, texto: str):
         """Extrai (arquivo, de, para) de um pedido de PROPOSTA de troca literal.
