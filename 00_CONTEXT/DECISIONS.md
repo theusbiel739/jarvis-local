@@ -186,6 +186,28 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** afrouxar `risk.py`/semântica de WRITE para "passar" quebraria governança; criar novo modo obrigatório no seletor contraria "automático detecta Developer"; um segundo registry/autorização duplicaria a Fase 1; descoberta automática de projetos violaria registro explícito e fail-closed; conectar execução seria a Fase 5.
 
+## JARVIS-DEC-020 — Patch Proposal (Fase 5) mostra o diff real sem aplicar nada
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 5 (`core/patch_proposal.py`) transforma um `ChangePlan` + transformações determinísticas em uma `PatchProposal` com o diff unificado EXATO (via `difflib`, em memória) do conteúdo REAL dos arquivos do workspace autorizado. O ciclo termina em PROPOR PATCH e PARA: não escreve arquivo, não aplica patch, não cria worktree, não executa comando/subprocess/testes, não faz Git mutável/commit/push, não usa rede/secrets, não fabrica ApprovalProof/PolicyDecision — mesmo se o usuário disser "aplique/edite/commit/push".
+
+**Motivo:** revisar uma mudança exige ver exatamente como ela ficaria, mas gerar a proposta é read-only (`workspace.read`) e não pode virar execução nem antecipar aprovação. O alvo/transformação vêm de evidência estrutural/especificação determinística (nunca LLM como autoridade factual); sem texto-alvo real encontrado → NEEDS_MORE (nunca inventa); ADD_FILE só se declarado no plano.
+
+**Consequência:** reutiliza `planning`/`developer_contract`/`workspace`/`codebase`/`investigation`/`audit` + `difflib`, e deliberadamente NÃO reutiliza `code_agent`/`worktree` (trilha mutável da Sprint 10: escrita em sandbox, subprocess, aplicação de patch). Boundary da Fase 1 (fail-closed A≠B, traversal/symlink/absoluto externo negados). Freshness/TOCTOU por `source_sha256` vs hash esperado do plano → STALE bloqueia READY, sem recálculo silencioso. `capabilities_required` são declaradas, não concedidas (write≠network/install/git/publish/secrets; commit≠push). `proposal_signature` é determinística e exclui UUID/timestamp, para a futura aprovação referenciar a proposta exata. Limites explícitos (arquivos/diff/conteúdo) sinalizam truncamento sem parecer completo. Integrado ao `DeveloperRuntime` (parser determinístico de troca literal), sem Approval Gate de escrita. Preserva Fases 0-4.5.
+
+**Alternativas rejeitadas:** reutilizar `code_agent`/`worktree` traria escrita/sandbox/subprocess/execução de testes; gerar patch aplicável (git apply) seria execução (Fase 6+); usar LLM para localizar arquivo/símbolo ou inventar conteúdo violaria a proibição de invenção; recalcular o plano para esconder stale quebraria o TOCTOU.
+
+## JARVIS-DEC-021 — Autorização explícita de workspace Developer pelo runtime (in-memory)
+
+**Status:** Candidata a aprovação humana
+**Decisão:** a Fase 5.1 adiciona `POST /developer/workspaces` em `core/runtime.py`, que registra explicitamente um workspace Developer (nome→caminho) na MESMA instância `server.jarvis_core` que atende o chat, reusando `JarvisCore.autorizar_projeto_developer` → `DeveloperRuntime.autorizar` → `WorkspaceRegistry.registrar`. Somente leitura: nenhuma capability WRITE, nenhuma ApprovalProof, nenhuma execução. Autorização é **apenas em memória** — nada é gravado em DB/config/arquivo e o reinício do runtime apaga a autorização.
+
+**Motivo:** a autorização in-memory existia mas era inalcançável pelo dashboard/runtime, deixando o Developer read-only inutilizável (fail-closed permanente) na instância viva. Faltava um caminho operacional explícito, sem enfraquecer o fail-closed nem introduzir descoberta automática/persistência.
+
+**Consequência:** endpoint fail-closed (JSON inválido/nome/caminho vazios/diretório inexistente → 400; interno → 500 sem traceback), sob o mesmo `jarvis_lock` (writer único), auditado pela `AuditTrail` existente com caminho redigido. Reusa boundary/PathPolicy da Fase 1 (realpath + validação de diretório); nenhum segundo registry ou segunda instância de JarvisCore. Sem descoberta automática, sem projeto implícito, sem alteração da semântica commit/push/install/network/secrets, sem tocar `risk.py`. QA real: TechBridge autorizado via endpoint → patch proposal read-only com diff real do `<title>` verdadeiro, sem aprovação de escrita e com ZERO MUTATION. Preserva Fases 0-5.
+
+**Alternativas rejeitadas:** seeding por CLI/env no startup (menos interativo, exige reinício por projeto); persistir a autorização em DB/config (nova persistência sem decisão explícita — fica para decisão futura); expor autorização sem lock (corromperia o writer único); descoberta automática de projetos (viola registro explícito e fail-closed).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

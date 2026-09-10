@@ -38,6 +38,7 @@ from .contract import Resposta, Solicitacao
 from .developer_contract import GIT_COMMIT, GIT_PUSH, WRITE
 from .investigation import investigar
 from .planning import PLAN_NEEDS_INVESTIGATION, PLAN_READY, planejar
+from .patch_proposal import PATCH_READY, SubstituirTexto, propor_patch
 from .workspace import IGNORE_DIRS, WorkspaceError, WorkspaceRegistry, snapshot
 
 DEVELOPER_MODULE = "developer"
@@ -133,6 +134,34 @@ class DeveloperRuntime:
             proj = m.group(1)
         return DevIntent(is_dev, readonly, proj, tuple(dict.fromkeys(caps_mut)), quer_plano)
 
+    # -- parser determinístico de patch ---------------------------------------
+    def _detectar_patch(self, texto: str):
+        """Extrai (arquivo, de, para) de um pedido de PROPOSTA de troca literal.
+        Exige aspas para determinismo: trocar/substituir "X" por "Y" ... <arquivo.ext>.
+        Retorna None se não for um pedido de patch inequívoco."""
+        # 1) forma com aspas (preferida, mais robusta)
+        m = re.search(r"(?:trocar|troque|troca|substituir|substitua)\s+"
+                      r"[\"'“‘](.+?)[\"'”’]\s+por\s+"
+                      r"[\"'“‘](.+?)[\"'”’]", texto, re.I | re.S)
+        de = para = None
+        if m:
+            de, para = m.group(1), m.group(2)
+        else:
+            # 2) fallback sem aspas: "o texto <X> ... trocar/substituir por <Y>"
+            m2 = re.search(
+                r"texto\s+(.+?)\s+e?\s*(?:proponha\s+)?(?:trocar|troque|substituir|substitua)"
+                r"\s+por\s+(.+?)(?:[.\n]|\s+apenas\b|\s+n[aã]o\b|$)", texto, re.I | re.S)
+            if m2:
+                de, para = m2.group(1).strip(), m2.group(2).strip()
+        if not de:
+            return None
+        mf = re.search(r"\b([\w./\-]+\.(?:html?|py|jsx?|tsx?|java|css|md|txt|json))\b", texto, re.I)
+        if not mf:
+            return None
+        # Rede de segurança: se o alvo não existir literalmente no arquivo real, propor_patch
+        # devolve NEEDS_MORE (sem inventar); este parser nunca aplica nada.
+        return mf.group(1), de, para
+
     # -- listagem read-only contida -------------------------------------------
     def listar_arquivos(self, ident, limite: int = MAX_ARQUIVOS_RESPOSTA) -> list:
         pol = ident.politica()
@@ -198,6 +227,28 @@ class DeveloperRuntime:
                            "o_que_falta": h.o_que_falta} for h in rep.hipoteses],
             "lacunas": [g.descricao for g in rep.lacunas],
         }
+        # PATCH PROPOSAL (Fase 5): troca literal determinística sobre arquivo REAL.
+        patch_spec = self._detectar_patch(texto)
+        if patch_spec is not None:
+            arquivo, de, para = patch_spec
+            alvos = [arquivo] if arquivo in idx.arquivos else []
+            plan_p = planejar(ident, idx, rep, objetivo=texto, alvos=alvos, audit=self.audit)
+            prop = propor_patch(ident, idx, rep, plan_p, [SubstituirTexto(arquivo, de, para)],
+                                objetivo=texto, audit=self.audit)
+            resultado["patch_proposal"] = {
+                "proposal_signature": prop.proposal_signature(), "status": prop.status,
+                "freshness": prop.freshness, "confidence": prop.confidence,
+                "capabilities_futuras": list(prop.capabilities_required),
+                "files": [{"caminho_rel": f.caminho_rel, "operation": f.operation,
+                           "status": f.status, "source_sha256": f.source_sha256,
+                           "diff": f.diff, "warnings": list(f.warnings)} for f in prop.files],
+                "nota": "PROPOSTA — NÃO APLICADA; execução/aprovação indisponíveis nesta fase.",
+                "render": prop.render(),
+            }
+            resultado["avisos"] = resultado.get("avisos", []) + (
+                ["'aplicar' solicitado NÃO executado: Fase 5 só propõe (read-only)."]
+                if di.capabilities_mutaveis else [])
+
         plano = None
         if di.quer_plano:
             plano = planejar(ident, idx, rep, objetivo=texto, audit=self.audit)

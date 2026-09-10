@@ -566,6 +566,9 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho.startswith("/approvals/") or caminho.startswith("/tasks/"):
                 self._sprint11_post(caminho)                # Sprint 11 — mutações via gate/Supervisor
                 return
+            if caminho == "/developer/workspaces":
+                self._developer_autorizar()                 # Fase 5.1 — autorização read-only in-memory
+                return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
                 return
@@ -1051,6 +1054,56 @@ class _Handler(BaseHTTPRequestHandler):
                                   "detalhe": str(e)})
             return
         self._responder(200, resultado)
+
+    def _developer_autorizar(self):
+        """POST /developer/workspaces (Fase 5.1) — autoriza EXPLICITAMENTE um workspace Developer
+        (read-only) na MESMA instância `server.jarvis_core` que atende o chat. Somente em
+        memória: nada é gravado em DB/config/arquivo; reinício apaga a autorização. Reusa
+        `JarvisCore.autorizar_projeto_developer` → `WorkspaceRegistry.registrar` (realpath +
+        validação de diretório = fail-closed). Nenhuma capability WRITE, nenhuma execução."""
+        from .workspace import WorkspaceError
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        dados = parse_body(self.rfile.read(length)) if length > 0 else None
+        if not isinstance(dados, dict):
+            self._responder(400, {"status": "erro", "erro": "json_invalido"})
+            return
+        nome = dados.get("nome")
+        caminho = dados.get("caminho")
+        if not isinstance(nome, str) or not nome.strip():
+            self._responder(400, {"status": "erro", "erro": "nome_obrigatorio"})
+            return
+        if not isinstance(caminho, str) or not caminho.strip():
+            self._responder(400, {"status": "erro", "erro": "caminho_obrigatorio"})
+            return
+        core = getattr(self.server, "jarvis_core", None)
+        if core is None:
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
+            return
+        lock = getattr(self.server, "jarvis_lock", None)
+        try:
+            # Mesmo lock que serializa o Core (writer único) — sem locking paralelo novo.
+            if lock is not None:
+                with lock:
+                    ident = core.autorizar_projeto_developer(nome.strip(), caminho)
+            else:
+                ident = core.autorizar_projeto_developer(nome.strip(), caminho)
+        except WorkspaceError as exc:
+            # caminho inexistente/inválido/fora do boundary → fail-closed (sem invenção).
+            self._responder(400, {"status": "erro", "erro": "workspace_invalido",
+                                  "detalhe": self._redigir(str(exc))})
+            return
+        except Exception:   # noqa: BLE001 — resposta controlada, sem traceback ao cliente
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
+            return
+        self._responder(200, {"status": "ok", "project_id": ident.project_id,
+                              "nome": ident.nome, "caminho_canonico": ident.caminho,
+                              "persistente": False})
 
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""

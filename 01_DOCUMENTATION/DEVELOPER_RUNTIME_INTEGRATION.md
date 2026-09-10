@@ -96,6 +96,34 @@ Preserva Fases 0-4 e toda a governança. **Não** conecta edição/patch/termina
 instalação/Git mutável/commit/push/deploy/rede/secrets (Fase 5+). Não toca projetos reais na
 implementação; o QA real do TechBridge é somente leitura e autorizado à parte.
 
+## Fase 5.1 — Autorização de workspace pelo runtime real
+
+**Lacuna corrigida:** `autorizar_projeto_developer` existia apenas como método in-memory, sem
+nenhuma entrada HTTP/CLI/config — logo o dashboard caía (corretamente) em `developer_fail_closed`
+e não havia como autorizar um projeto na instância viva.
+
+**Endpoint:** `POST /developer/workspaces` (em `core/runtime.py`, `_developer_autorizar`).
+- Corpo: `{"nome": "<lógico>", "caminho": "<absoluto>"}`.
+- Fluxo: HTTP → **mesma** `server.jarvis_core` → `JarvisCore.autorizar_projeto_developer` →
+  `DeveloperRuntime.autorizar` → `WorkspaceRegistry.registrar` (realpath + validação de
+  diretório = fail-closed). Concorrência: sob o **mesmo** `server.jarvis_lock` que serializa o
+  Core (writer único), sem locking paralelo novo.
+- Sucesso (200): `{status:"ok", project_id, nome, caminho_canonico, persistente:false}`.
+- Erros (fail-closed): JSON inválido → 400 `json_invalido`; nome vazio → 400
+  `nome_obrigatorio`; caminho vazio → 400 `caminho_obrigatorio`; diretório inexistente/inválido
+  → 400 `workspace_invalido` (mensagem redigida); interno → 500 `erro_interno` (sem traceback).
+- **Somente em memória:** nada gravado em DB/config/arquivo; **reinício apaga** a autorização
+  (provado: nova instância no mesmo DB não conhece o projeto). Sem descoberta automática, sem
+  projeto implícito, sem capability WRITE, sem ApprovalProof, sem execução.
+- Auditoria: a autorização é registrada pela `AuditTrail` existente (via
+  `WorkspaceRegistry._audit`: ação/`project_id`/decisão, caminho redigido), sem conteúdo de
+  arquivo.
+
+**Parser de patch (runtime):** aceita troca literal com aspas (`trocar "X" por "Y"`) e um
+fallback sem aspas (`... o texto X ... trocar/substituir por Y`); rede de segurança:
+`propor_patch` só materializa o diff se `X` existir literalmente no arquivo real (senão
+NEEDS_MORE), e nunca aplica nada.
+
 ## Referências
 
 - `core/developer_runtime.py` — adaptador (Fase 4.5).
