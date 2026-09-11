@@ -306,7 +306,19 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             # passar pelo Core, enriquece a pesquisa com o tema e ancora continuações.
             # Quando há aprovação pendente, o texto é sim/não → memória não interfere.
             engine = MemoryEngine(store) if store is not None else None
-            usou_engine = engine is not None and bool(conv_id) and not tem_pendencia
+            # PRECEDÊNCIA DEVELOPER (Fase 5.2): um pedido explicitamente ancorado num projeto
+            # Developer autorizado (ou uma autorização) NÃO pode ser sequestrado pelo memory/
+            # follow-up (ex.: anáfora "dessa página" → contexto de vagas). Nesses casos, pula o
+            # engine e vai direto ao Core, que roteia o Developer read-only.
+            # GATE PRECISO: só há precedência sob EVIDÊNCIA FORTE — autorização explícita,
+            # nome/caminho de projeto JÁ AUTORIZADO, ou continuação Developer pendente
+            # (aguardando caminho) nesta MESMA conversa. Nunca por cue+verbo genérico: um
+            # "analise o projeto X" sem workspace autorizado NÃO sequestra vaga/carreira/estudo.
+            dev = getattr(core, "developer", None)
+            dev_pendente = bool(wm and wm.tem_autorizacao_pendente())
+            eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente))
+            usou_engine = (engine is not None and bool(conv_id) and not tem_pendencia
+                           and not eh_dev)
             texto_para_core = campos["texto"]
             inter = None
             if usou_engine:

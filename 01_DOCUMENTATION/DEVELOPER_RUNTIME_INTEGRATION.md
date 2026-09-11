@@ -148,6 +148,120 @@ Nunca autoriza só porque um nome apareceu (exige o verbo). Isolamento por conve
 autorização pendente em A não é completada por um caminho em B. O Approval Gate genérico
 permanece intacto (`gerar/criar` fora de autorização seguem médio/aprovação).
 
+## Fase 5.1 — Leitura de arquivo read-only + lição de runtime stale
+
+**QA real (pós-checkpoint):** no dashboard, "Autorize o projeto TechBridge no runtime" caiu em
+`_resposta_desconhecida` ("Reescreva mencionando o domínio…"). Duas causas foram provadas:
+
+1. **Runtime stale (causa primária do FAIL):** os processos `core.runtime`/`core.dashboard`
+   estavam rodando desde ANTES do commit que habilitou a autorização por chat. Python não faz
+   hot-reload: um commit só vale após **reiniciar** o runtime/dashboard. Num processo novo com
+   o mesmo código de disco, a frase roteia corretamente para `developer_autorizacao_pendente`.
+   → **Operacional:** reiniciar runtime/dashboard após cada checkpoint.
+2. **Capacidade de leitura ausente (código):** o fluxo read-only listava arquivos e investigava,
+   mas não LIA o conteúdo de um arquivo pedido. Adicionado `DeveloperRuntime._detectar_leitura`
+   + `ler_arquivo` (bounded, boundary da Fase 1 via `_ler_conteudo`): "leia o index.html e diga
+   o título" retorna o conteúdo REAL — título (`<title>`), elementos estruturais e um excerto —
+   com `source_sha256` e proveniência. Read-only (`workspace.read`), sem Approval Gate, sem
+   edição/execução; arquivo inexistente ou fora do boundary → fail-closed (não inventado).
+
+**Renderização no dashboard (bug de leitura "não legível"):** o runtime devolvia HTTP 200 com
+JSON válido, mas o dashboard (`textoDaResposta`) só extrai `resultado.conteudo|mensagem|
+proxima.sugestao`; a resposta de leitura punha o conteúdo em `resultado.arquivo_lido` (ignorado)
+e **não** tinha `mensagem` → o fallback exibia "Não recebi uma resposta legível". Agravado por
+"**Não** proponha/gere patch": o `quer_plano` casava `propon` mesmo negado → plano NEEDS_MORE →
+status "parcial" → ramo de erro do renderer. Correção mínima (backend): (1) `resultado.mensagem`
+humano em toda resposta Developer read-only, resumindo o conteúdo REAL (arquivo lido/título/
+elementos, ou arquivos, ou proposta de patch); (2) guarda de negação no `quer_plano` (respeita
+"não proponha"). O dashboard passa a renderar o título/elementos reais.
+
+## Composição read-only (multi-arquivo, busca, comparação, investigação)
+
+**Lacuna:** `atender` montava UM resultado e a `mensagem` colapsava num único campo dominante —
+lia só o PRIMEIRO arquivo citado (`re.search`), não tinha busca textual, e pedidos compostos
+degeneravam em leitura/lista. Não era intenção-dominante-com-early-return correta.
+
+**Correção generalizável (não if/elif por frase):** `atender` agora **compõe** as capacidades
+read-only que o pedido sinaliza, por cues genéricos, e resume honestamente:
+- **Multi-arquivo:** `_arquivos_citados` (findall) lê TODOS os arquivos citados (`arquivos_lidos`).
+- **Busca textual:** `buscar_texto_workspace` procura o termo SÓ nos arquivos do workspace
+  (bounded: nº de arquivos/ocorrências), retornando arquivo+linha+trecho REAL; termo inexistente
+  → 0 honesto; nunca varre fora do boundary.
+- **Comparação:** `_comparar` deriva diferenças (título/tamanho/elementos) do conteúdo REAL lido.
+- **Investigação:** quando pedida, a `mensagem` traz OBSERVADO/HIPÓTESE/LACUNA reais; sem
+  evidência de código indexável, diz isso (não inventa padrões nem lista arquivos como "análise").
+- **Composição:** investigar→propor→diff percorre leitura+investigação+plano sem a leitura
+  simples encerrar o turno; "proponha" sem transformação concreta → plano `needs_more` (não
+  fabrica diff).
+- **Negação:** `não proponha`/`sem plano` (guard em `quer_plano`) e `não gere patch` não disparam
+  plano/patch; leitura/investigação pedidas continuam.
+
+Tudo `workspace.read`, bounded, boundary da Fase 1, sem WRITE/execução/mutação.
+
+## Fase 5.2 — Precedência Developer + análise semântica grounded
+
+**FAIL A (sequestro por follow-up):** `processar_requisicao` roda `MemoryEngine.preparar` ANTES
+do Core; uma anáfora ("dessa página") era resolvida pelo memory/reference (contexto de vagas) e
+curto-circuitava o Core — o roteamento Developer nunca rodava. **Correção (precedência PRECISA):**
+em `runtime.py`, a mensagem só pula o memory-engine sob **evidência forte**, via
+`DeveloperRuntime.eh_pedido_developer(texto)` — (a) autorização explícita de workspace, (b) nome
+de um projeto **já autorizado**, (c) caminho canônico de um projeto já autorizado citado, ou
+(d) continuação Developer pendente na mesma conversa (`WorkingMemory.tem_autorizacao_pendente`).
+**Nunca** por `cue+verbo` genérico: um "analise o projeto X" **sem** workspace autorizado não
+sequestra os fluxos de vaga/carreira/estudo (que continuam passando pelo memory-engine).
+
+**FAIL B/C (comparação/UX sem interpretação):** a resposta trazia só metadados (título/tamanho/
+tags) ou o template OBSERVADO/HIPÓTESE. **Correção (análise semântica read-only):** quando o
+pedido é interpretativo, o runtime **coleta evidência REAL bounded** (arquivos citados ou amostra
+de fontes, via boundary da Fase 1) e a envia ao **LLM local (Ollama)** com um prompt grounded:
+"responda SÓ com estas evidências, separe OBSERVADO de INFERÊNCIA, não invente". A resposta
+natural vira `resultado.mensagem`. A intenção interpretativa é reconhecida por **marcadores
+linguísticos gerais** (`_detectar_semantica`) — verbos analíticos (explique/interprete/descreva/
+comente/resuma/aponte/compare/relacione/diferencie), construções reflexivas ("com suas palavras",
+"parece ser", "qual/quem/o que parece") e interrogativas de causa/propósito ("por que"/"para
+que") — **nunca** por frases/substantivos específicos de QA. A investigação de engenharia
+(investigar / pontos de melhoria → OBSERVADO/HIPÓTESE/LACUNA) e os comandos determinísticos
+(listar/buscar/ler título) seguem seus próprios caminhos.
+
+**Cliente semântico INJETÁVEL + suíte hermética:** `DeveloperRuntime(ollama=…)` é injetável.
+Em produção o `JarvisCore` injeta um `OllamaClient` real (QA-live usa Ollama de verdade). Quando
+**nenhum** cliente é injetado (`_ollama is None`), `analisar_semantica` **não abre rede**: cai no
+fallback determinístico ancorado na evidência. Assim a suíte oficial (`unit`/`integracao`) é
+hermética — não fala com `localhost:11434` e a presença/ausência do Ollama na máquina não muda o
+resultado; o caminho LLM injetável é provado com um fake determinístico.
+
+**FAIL A′ (review natural cai no template determinístico):** pedidos abertos de revisão em
+linguagem comum ("analise e veja o que dá pra melhorar", "o que você acha", "quais os pontos
+fracos") não casavam `_detectar_semantica` e, como disparavam `quer_plano`, devolviam
+`OBSERVADO/LACUNA/needs_more_investigation` como **resposta final**. **Correção:** um classificador
+GERAL de avaliação/revisão aberta (`_detectar_avaliacao_aberta`) por **campo léxico** —
+julgamento (avaliar/revisar/analisar/examinar/criticar), recomendação (recomendar/sugerir/
+priorizar), melhoria (melhorar/aprimorar/otimizar/corrigir), qualidade/defeitos (falha/problema/
+defeito/fraqueza/gargalo/pontos fortes-fracos) e opinião ("o que acha", "na sua visão") — **não**
+por frases do QA. Qualquer um desses, num projeto autorizado, coleta evidência real bounded e vai
+à síntese semântica grounded. O InvestigationReport **continua** rodando e permanece no resultado
+(`observado`/`hipoteses`/`lacunas`) como **evidência interna** — deixa de ser a resposta final.
+Comandos determinísticos simples (ler/buscar/comparar) seguem seu caminho, sem virar LLM.
+
+**FAIL B′ (follow-up muda a recomendação):** o `ConversationInterpreter` reconstrói o follow-up
+com a PERGUNTA anterior ("Sobre <pergunta>, <follow-up>"), mas nunca com a RESPOSTA — então
+`analisar_semantica` re-derivava uma recomendação nova a cada turno. **Correção (fidelidade):** o
+`JarvisCore` recupera a **última conclusão Developer** desta conversa (`WorkingMemory.turnos`) e a
+passa a `atender(..., contexto_anterior=…)`; o prompt inclui um bloco "SUA CONCLUSÃO ANTERIOR" que
+instrui o LLM a MANTER coerência em continuações ("por quê"/"e depois"/"qual o próximo") em vez de
+reinterpretar do zero. Só contexto conversacional read-only; nenhuma persistência nova.
+
+Tudo `workspace.read`, bounded, boundary da Fase 1, sem WRITE/execução/mutação; o LLM recebe
+SOMENTE evidências do workspace autorizado. `core/risk.py` inalterado; Approval Gate intacto.
+
+## Próxima melhoria (registrada, NÃO implementada) — Project Catalog
+
+Hoje a autorização exige o **caminho absoluto**. Próximo passo: um **Project Catalog** explícito
+(nome→caminho previamente cadastrado) para resolver "Autorize o TechBridge" por nome, **sem**
+filesystem discovery irrestrito, sem varrer Desktop/Home, com desambiguação por pergunta quando
+houver conflito, e projeto desconhecido → pedir localização/cadastro. Mantém boundary e
+autorização explícita. (Fora do escopo desta correção.)
+
 ## Referências
 
 - `core/developer_runtime.py` — adaptador (Fase 4.5).

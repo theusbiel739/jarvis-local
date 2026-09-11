@@ -87,10 +87,13 @@ class DeveloperRuntime:
     """Adaptador runtime→Developer. Detecta pedidos read-only, resolve projeto AUTORIZADO
     (em memória) e encadeia as Fases 1-4. Fail-closed e sem capability mutável conectada."""
 
-    def __init__(self, audit: Optional[AuditTrail] = None) -> None:
+    def __init__(self, audit: Optional[AuditTrail] = None, ollama=None) -> None:
         self.audit = audit if audit is not None else AuditTrail()
         self.registry = WorkspaceRegistry(audit=self.audit)
         self._nomes: dict = {}        # nome_lower -> project_id (autorização em memória)
+        # LLM local (Ollama) para análise semântica grounded. Injetável/lazy; indisponível →
+        # fallback determinístico ancorado na evidência real (nunca template sem evidência).
+        self._ollama = ollama
 
     # -- autorização explícita (em memória/runtime) ---------------------------
     def autorizar(self, nome: str, caminho: str):
@@ -103,6 +106,28 @@ class DeveloperRuntime:
 
     def projetos_autorizados(self) -> tuple:
         return tuple(sorted(self._nomes))
+
+    def eh_pedido_developer(self, texto: str) -> bool:
+        """Precedência PRECISA (Fase 5.2): pedido Developer que PODE pular o memory/follow-up
+        SOMENTE sob evidência forte — (a) autorização explícita de workspace, (b) nome de um
+        projeto JÁ AUTORIZADO, ou (c) caminho canônico de um projeto JÁ AUTORIZADO citado no
+        texto. Continuação Developer pendente (aguardando caminho) é tratada pelo runtime via
+        WorkingMemory. NÃO usa a heurística larga cue+verbo: um pedido genérico como
+        "analise o projeto X" SEM workspace autorizado não sequestra os fluxos existentes."""
+        if self.detectar_autorizacao(texto) is not None:
+            return True
+        norm = _norm(texto)
+        if self._resolver(norm) is not None:
+            return True
+        return self._cita_caminho_autorizado(texto)
+
+    def _cita_caminho_autorizado(self, texto: str) -> bool:
+        """True se o texto cita o caminho canônico de um projeto já autorizado (evidência forte)."""
+        for ident in self.registry.listar():
+            caminho = getattr(ident, "caminho", None)
+            if caminho and len(caminho) >= 3 and caminho in texto:
+                return True
+        return False
 
     def _resolver(self, norm_texto: str):
         for nome_l, pid in self._nomes.items():
@@ -127,12 +152,261 @@ class DeveloperRuntime:
         # Read-only exige verbo read-only REAL; ou pedido Developer SEM mutação dirigida.
         # "edite o arquivo do projeto X" (só verbo mutável) NÃO é read-only → gated.
         readonly = tem_verbo or (is_dev and not caps_mut)
-        quer_plano = any(t in norm for t in ("propon", "propor", "plano", "melhoria", "melhorar"))
+        # 'não proponha'/'sem plano' NÃO deve pedir plano — respeita a negação.
+        quer_plano = False
+        for termo in ("propon", "propor", "plano", "melhoria", "melhorar"):
+            mp = re.search(r"\b" + termo, norm)
+            if mp and not _negado(norm, mp.start()):
+                quer_plano = True
+                break
         proj = None
         m = re.search(r"\b(?:projeto|repositorio|repo)\s+(?:local\s+)?([a-z0-9_\-]{2,})", norm)
         if m:
             proj = m.group(1)
         return DevIntent(is_dev, readonly, proj, tuple(dict.fromkeys(caps_mut)), quer_plano)
+
+    # -- leitura de arquivo (read-only, bounded, boundary da Fase 1) ----------
+    def _detectar_leitura(self, texto: str):
+        """Reconhece pedido de LEITURA de um arquivo ("leia/abra/mostre o conteúdo/qual o
+        título de <arquivo>"). Retorna o nome do arquivo ou None. Não descobre nada."""
+        if not re.search(r"\b(leia|ler|leitura|abra|mostre|conteudo|conte[uú]do|titulo|"
+                         r"t[ií]tulo)\b", texto, re.I):
+            return None
+        mf = re.search(r"\b([\w./\-]+\.(?:html?|py|jsx?|tsx?|java|css|md|txt|json|xml|toml|"
+                       r"gradle|cfg|ini|yml|yaml))\b", texto, re.I)
+        return mf.group(1) if mf else None
+
+    def ler_arquivo(self, ident, rel: str) -> dict:
+        """Lê o conteúdo REAL (bounded) de um arquivo dentro do boundary autorizado. Read-only.
+        Extrai título (HTML) e elementos estruturais como EVIDÊNCIA do conteúdo verdadeiro."""
+        from .patch_proposal import _ler_conteudo
+        lido = _ler_conteudo(ident, rel)
+        if lido is None:
+            return {"caminho_rel": rel, "lido": False, "motivo": "fora do boundary autorizado"}
+        existe, _sl, sha, texto, _lim, aviso = lido
+        if not existe or texto is None:
+            return {"caminho_rel": rel, "lido": False,
+                    "motivo": aviso or "arquivo inexistente/ilegível (não inventado)"}
+        titulo = None
+        m = re.search(r"<title[^>]*>(.*?)</title>", texto, re.I | re.S)
+        if m:
+            titulo = m.group(1).strip()
+        elementos = []
+        for tag in ("h1", "h2", "nav", "section", "header", "footer", "main", "form", "table"):
+            for mm in re.finditer(r"<%s\b[^>]*>" % tag, texto, re.I):
+                elementos.append(tag)
+        elementos = list(dict.fromkeys(elementos))[:12]
+        return {"caminho_rel": rel, "lido": True, "source_sha256": sha, "tamanho": len(texto),
+                "titulo": titulo, "elementos_estruturais": elementos,
+                "conteudo_excerto": texto[:2000],
+                "nota": "conteúdo REAL do arquivo (somente leitura); sem interpretação/edição."}
+
+    # -- composição read-only: multi-arquivo, busca textual, comparação -------
+    _EXT = (r"(?:html?|py|jsx?|tsx?|java|css|md|txt|json|xml|toml|gradle|cfg|ini|yml|yaml)")
+
+    def _arquivos_citados(self, texto: str) -> list:
+        """TODOS os arquivos citados (não só o primeiro), deduplicados e limitados."""
+        achados = re.findall(r"\b([\w./\-]+\.%s)\b" % self._EXT, texto, re.I)
+        out = []
+        for a in achados:
+            if a not in out:
+                out.append(a)
+        return out[:MAX_ARQUIVOS_RESPOSTA]
+
+    def _cue_leitura(self, norm: str) -> bool:
+        return bool(re.search(r"\b(leia|ler|leitura|abra|mostre|conteudo|titulo)\b", norm))
+
+    def _cue_comparacao(self, norm: str) -> bool:
+        return bool(re.search(r"\b(compar\w*|difer\w*|relacion\w*|entre\s+os\s+arquivos)\b", norm))
+
+    def _cue_investigacao(self, norm: str) -> bool:
+        return bool(re.search(r"\b(investig\w*|analis\w*|melhoria|melhor\w*|pontos?\s+de|"
+                              r"organiza\w*|estrutura)\b", norm))
+
+    def _detectar_busca(self, texto: str):
+        """Termo de busca textual, se houver cue de busca. Sem termo → None."""
+        norm = _norm(texto)
+        if not re.search(r"\b(procur\w*|busq\w*|busca\w*|buscar|onde\s+aparece|encontr\w*|"
+                         r"localiz\w*|ocorr\w*)\b", norm):
+            return None
+        m = re.search(r"(?:palavra|termo|texto|string|por|aparece)\s+"
+                      r"[\"'“‘]?([\wçãáéíóúâêôàõ\-]{2,})", texto, re.I)
+        if not m:
+            m = re.search(r"[\"'“‘]([^\"'”’]{2,})[\"'”’]", texto)
+        if not m:
+            return None
+        termo = m.group(1).strip()
+        return termo if termo.lower() not in ("os", "nos", "arquivos", "projeto", "onde") else None
+
+    def buscar_texto_workspace(self, ident, termo: str, *, max_arquivos: int = MAX_LISTAGEM,
+                               max_ocorrencias: int = 50) -> dict:
+        """Busca um termo SOMENTE nos arquivos do workspace autorizado (bounded, read-only).
+        Retorna ocorrências com arquivo + linha + trecho REAL. Nunca varre fora do boundary."""
+        from .patch_proposal import _ler_conteudo
+        alvo = _norm(termo)
+        ocorr, arquivos_com, truncado = [], set(), False
+        for rel in self.listar_arquivos(ident, limite=max_arquivos):
+            lido = _ler_conteudo(ident, rel)
+            if not lido or not lido[0] or lido[3] is None:
+                continue
+            for i, linha in enumerate(lido[3].splitlines(), start=1):
+                if alvo in _norm(linha):
+                    arquivos_com.add(rel)
+                    ocorr.append({"arquivo": rel, "linha": i, "trecho": linha.strip()[:120]})
+                    if len(ocorr) >= max_ocorrencias:
+                        truncado = True
+                        break
+            if truncado:
+                break
+        return {"termo": termo, "arquivos_com_ocorrencia": sorted(arquivos_com),
+                "total_ocorrencias": len(ocorr), "ocorrencias": ocorr[:max_ocorrencias],
+                "truncado": truncado}
+
+    def _comparar(self, lidos: list) -> dict:
+        """Comparação baseada SOMENTE no conteúdo REAL lido (título, tamanho, elementos)."""
+        base = [x for x in lidos if x.get("lido")]
+        difs = []
+        if len(base) >= 2:
+            a, b = base[0], base[1]
+            if a.get("titulo") != b.get("titulo"):
+                difs.append("títulos diferentes: %r vs %r" % (a.get("titulo"), b.get("titulo")))
+            if a.get("tamanho") != b.get("tamanho"):
+                difs.append("tamanhos diferentes: %d vs %d bytes"
+                            % (a.get("tamanho", 0), b.get("tamanho", 0)))
+            ea, eb = set(a.get("elementos_estruturais") or []), set(b.get("elementos_estruturais") or [])
+            so_a, so_b = sorted(ea - eb), sorted(eb - ea)
+            if so_a or so_b:
+                difs.append("elementos só em %s: %s; só em %s: %s"
+                            % (a["caminho_rel"], so_a or "-", b["caminho_rel"], so_b or "-"))
+        return {"arquivos": [x["caminho_rel"] for x in base[:2]], "diferencas": difs,
+                "nota": "diferenças derivadas do conteúdo real lido; sem inferência de runtime."}
+
+    # -- ANÁLISE SEMÂNTICA read-only (evidência real → LLM local grounded) -----
+    def _detectar_semantica(self, norm: str) -> bool:
+        """INTENÇÃO INTERPRETATIVA (raciocínio sobre o CONTEÚDO real), reconhecida por marcadores
+        LINGUÍSTICOS GERAIS — nunca por frases/substantivos específicos do QA ('objetivo',
+        'usuário novo', 'navegação'…). Combina, de forma genérica:
+          (A) verbos analíticos: explique, interprete, descreva, comente, resuma, aponte,
+              compare, relacione, diferencie, argumente, opine;
+          (B) construções reflexivas/de opinião: 'com suas palavras', 'na sua opinião',
+              'parece ser', 'qual/quem/o que parece';
+          (C) interrogativas de causa/propósito: 'por que', 'para que', 'sugere', 'significa'.
+        NÃO cobre comandos determinísticos (listar/buscar/ler título) nem a investigação de
+        engenharia (investigar / pontos de melhoria) — cada um segue seu próprio caminho."""
+        return bool(re.search(
+            r"\b(explique|explicar|interpret\w*|descrev\w*|coment(?:e|a|ar)|resum\w*|apont\w*|"
+            r"compar\w*|relacion\w*|diferenci\w*|argument\w*|opin\w*|"
+            r"com\s+suas\s+palavras|na\s+sua\s+opini[aã]o|parece\s+ser|qu[ae]l\s+parece|"
+            r"quem\s+parece|o\s+que\s+parece|por\s+qu[eê]|porqu\w*|para\s+que|pra\s+que|"
+            r"sugere|significa)\b", norm))
+
+    def _detectar_avaliacao_aberta(self, norm: str) -> bool:
+        """Pedido ABERTO de AVALIAÇÃO/REVISÃO/RECOMENDAÇÃO sobre o projeto — uma CLASSE
+        semântica geral, reconhecida pelo CAMPO LÉXICO de julgamento/qualidade/melhoria/
+        recomendação, não por frases específicas do QA. É o que um usuário comum diz ao pedir
+        um review ("veja o que dá pra melhorar", "o que você acha", "quais os pontos fracos").
+        Serve para que essa solicitação seja SINTETIZADA pela camada semântica grounded, em vez
+        de devolver o template de investigação. NÃO cobre comandos determinísticos simples
+        (ler/buscar/comparar), que seguem seu caminho próprio."""
+        return bool(re.search(
+            r"\b("
+            # julgamento / análise de qualidade
+            r"avali\w*|revis\w*|analis\w*|examin\w*|inspecion\w*|critic\w*|julg\w*|"
+            # recomendação / priorização
+            r"recomend\w*|suger\w*|sugest\w*|aconselh\w*|prioriz\w*|"
+            # melhoria / otimização
+            r"melhor\w*|aprimor\w*|aperfeicoar|otimiz\w*|corrig\w*|evolu\w*|"
+            # qualidade / defeitos (substantivos gerais)
+            r"falha\w*|problema\w*|defeito\w*|fraquez\w*|gargalo\w*|bug\b|"
+            r"pontos?\s+fort\w*|pontos?\s+frac\w*|pontos?\s+de\s+melhoria|"
+            # construções gerais de opinião
+            r"o\s+que\s+(?:voce\s+)?acha|na\s+sua\s+vis[aã]o"
+            r")\b", norm))
+
+    def _coletar_evidencia(self, ident, texto: str, citados: list) -> list:
+        """Coleta bounded de conteúdo REAL para ancorar o LLM: arquivos citados; senão, uma
+        amostra de arquivos-fonte do workspace. Somente dentro do boundary."""
+        from .patch_proposal import _ler_conteudo
+        rels = list(citados)
+        if not rels:
+            rels = [a for a in self.listar_arquivos(ident)
+                    if a.lower().endswith((".html", ".htm", ".md", ".py", ".js", ".ts",
+                                           ".css", ".txt", ".java"))][:5]
+        evid = []
+        for rel in rels[:5]:
+            lido = _ler_conteudo(ident, rel)
+            if lido and lido[0] and lido[3] is not None:
+                al = self.ler_arquivo(ident, rel)
+                evid.append({"arquivo": rel, "titulo": al.get("titulo"),
+                             "elementos": al.get("elementos_estruturais"),
+                             "trecho": lido[3][:1500]})
+        return evid
+
+    def analisar_semantica(self, ident, pergunta: str, evidencias: list,
+                           contexto_anterior=None) -> dict:
+        """Monta contexto REAL bounded e pede interpretação ao LLM local. Ollama indisponível →
+        fallback ancorado na evidência (honesto, sem inventar). `contexto_anterior` (opcional) é
+        a conclusão Developer imediatamente anterior desta conversa — usada SÓ para dar FIDELIDADE
+        a follow-ups ('por que', 'e depois', 'qual o próximo'), sem reinterpretar do zero."""
+        if not evidencias:
+            return {"fonte": "sem_evidencia", "resposta":
+                    "Não há evidência suficiente no workspace autorizado para responder isso.",
+                    "evidencias": []}
+        blocos = []
+        for e in evidencias:
+            cab = "### %s" % e["arquivo"]
+            if e.get("titulo"):
+                cab += " (título: %s)" % e["titulo"]
+            blocos.append(cab + "\n" + (e["trecho"] or ""))
+        bloco_anterior = ""
+        if contexto_anterior:
+            bloco_anterior = (
+                "\n\n=== SUA CONCLUSÃO ANTERIOR (nesta conversa) ===\n%s\n"
+                "Se a PERGUNTA atual for uma continuação sobre essa conclusão (ex.: 'por que',"
+                " 'e depois', 'qual o próximo'), MANTENHA COERÊNCIA com ela: justifique ou "
+                "estenda a MESMA recomendação/priorização — não reinterprete a pergunta original"
+                " nem invente uma prioridade diferente. Se for uma pergunta nova e independente,"
+                " responda-a diretamente pelas evidências."
+                % str(contexto_anterior)[:1200])
+        prompt = (
+            "Você é um analista READ-ONLY de um projeto de software/site. Responda à pergunta do "
+            "usuário usando SOMENTE as evidências reais abaixo (conteúdo verdadeiro de arquivos "
+            "do projeto autorizado %r). Regras: cite arquivos/trechos concretos; separe "
+            "OBSERVADO (está no arquivo) de INFERÊNCIA (sua interpretação); se as evidências não "
+            "bastarem, diga honestamente; NÃO invente arquivos nem conteúdo; NÃO sugira editar/"
+            "executar/commit.%s\n\n=== EVIDÊNCIAS ===\n%s\n\n=== PERGUNTA ===\n%s\n\n=== RESPOSTA "
+            "(natural, ancorada nas evidências) ===\n" % (ident.nome, bloco_anterior,
+                                                          "\n\n".join(blocos), pergunta))
+        # Cliente semântico INJETÁVEL (Fase 5.2). Ausente (None) → NÃO abre rede: usa o
+        # fallback determinístico ancorado na evidência. Isso torna a suíte oficial hermética
+        # (não depende de localhost:11434 e a presença/ausência do Ollama não muda o resultado).
+        # Em produção/QA-live, o JarvisCore injeta um OllamaClient real.
+        cli = self._ollama
+        if cli is None:
+            return self._fallback_semantico(evidencias, "cliente LLM não injetado (offline)")
+        try:
+            resp = cli.generate(prompt, num_predict=450)
+            return {"fonte": "ollama", "resposta": resp.strip(),
+                    "evidencias": [{"arquivo": e["arquivo"], "titulo": e.get("titulo")}
+                                   for e in evidencias]}
+        except Exception as exc:   # noqa: BLE001 — Ollama indisponível → fallback grounded
+            return self._fallback_semantico(evidencias, str(exc))
+
+    def _fallback_semantico(self, evidencias: list, motivo: str) -> dict:
+        partes = ["IA local (Ollama) indisponível para interpretação; segue a evidência REAL "
+                  "observada (sem inferência automática):"]
+        for e in evidencias:
+            det = []
+            if e.get("titulo"):
+                det.append("título %r" % e["titulo"])
+            if e.get("elementos"):
+                det.append("elementos %s" % ", ".join(e["elementos"][:6]))
+            amostra = " ".join((e.get("trecho") or "").split())[:160]
+            partes.append("- %s: %s%s" % (e["arquivo"], "; ".join(det) or "sem título",
+                                          (" — trecho: '%s'" % amostra) if amostra else ""))
+        return {"fonte": "fallback", "resposta": " ".join(partes),
+                "evidencias": [{"arquivo": e["arquivo"], "titulo": e.get("titulo")}
+                               for e in evidencias], "motivo": redigir(motivo)}
 
     # -- detecção de AUTORIZAÇÃO explícita de workspace (Fase 5.1) -------------
     _AUTH_STOP = frozenset({"o", "a", "os", "as", "projeto", "projetos", "workspace", "runtime",
@@ -260,7 +534,7 @@ class DeveloperRuntime:
         return sorted(out, key=lambda r: (r.count(os.sep), r))[:limite]
 
     # -- ponto de entrada do runtime ------------------------------------------
-    def atender(self, solicitacao: Solicitacao, texto: str) -> Resposta:
+    def atender(self, solicitacao: Solicitacao, texto: str, contexto_anterior=None) -> Resposta:
         di = self.detectar(texto)
         # Mutação DIRIGIDA sem intenção read-only → capability mutável gated (Fase 5 inexistente).
         if di.capabilities_mutaveis and not di.readonly:
@@ -293,6 +567,28 @@ class DeveloperRuntime:
                            "o_que_falta": h.o_que_falta} for h in rep.hipoteses],
             "lacunas": [g.descricao for g in rep.lacunas],
         }
+        # COMPOSIÇÃO read-only — roda TODAS as capacidades que o pedido sinaliza.
+        norm = _norm(texto)
+        # A) LEITURA multi-arquivo: lê TODOS os arquivos citados (não só o primeiro).
+        citados = self._arquivos_citados(texto)
+        if citados and (self._cue_leitura(norm) or self._cue_comparacao(norm)):
+            lidos = [self.ler_arquivo(ident, rel) for rel in citados]
+            resultado["arquivos_lidos"] = lidos
+            resultado["arquivo_lido"] = lidos[0]              # compat com resposta antiga
+            # C) COMPARAÇÃO baseada no conteúdo REAL lido (quando pedida e ≥2 arquivos).
+            if self._cue_comparacao(norm) and len([x for x in lidos if x.get("lido")]) >= 2:
+                resultado["comparacao"] = self._comparar(lidos)
+        # B) BUSCA textual read-only dentro do workspace autorizado.
+        termo_busca = self._detectar_busca(texto)
+        if termo_busca:
+            resultado["busca"] = self.buscar_texto_workspace(ident, termo_busca)
+        # D) ANÁLISE SEMÂNTICA (interpretação OU avaliação/revisão aberta): coleta evidência real
+        # → LLM local grounded. Cobre pedidos naturais de review sem exigir prompts artificiais.
+        if self._detectar_semantica(norm) or self._detectar_avaliacao_aberta(norm):
+            evid = self._coletar_evidencia(ident, texto, citados)
+            resultado["analise_semantica"] = self.analisar_semantica(
+                ident, texto, evid, contexto_anterior=contexto_anterior)
+
         # PATCH PROPOSAL (Fase 5): troca literal determinística sobre arquivo REAL.
         patch_spec = self._detectar_patch(texto)
         if patch_spec is not None:
@@ -337,6 +633,94 @@ class DeveloperRuntime:
         if not arquivos_reais:
             avisos.append("Nenhum arquivo real encontrado no boundary autorizado.")
         resultado["avisos"] = avisos
+        # MENSAGEM humana (o dashboard renderiza `resultado.mensagem`; sem ela a resposta fica
+        # "não legível"). Resume a evidência REAL: arquivo lido/título, arquivos, plano/patch.
+        # Se houve ANÁLISE SEMÂNTICA, a resposta grounded do LLM é a mensagem principal.
+        sem = resultado.get("analise_semantica")
+        if sem and sem.get("resposta"):
+            resultado["mensagem"] = sem["resposta"]
+            resultado["provenance"] = {"fonte": "developer_runtime + %s" % sem["fonte"],
+                                       "capability": CAPABILITY_READ, "indexado_em": idx.indexado_em}
+            fontes = ["workspace:%s" % redigir(ident.caminho)] + [
+                "arquivo:%s" % e["arquivo"] for e in sem.get("evidencias", [])]
+            self.audit.registrar(correlation_id=ident.project_id, task_id=ident.project_id,
+                                 actor="developer_runtime", intent="developer.runtime.semantica",
+                                 capability=CAPABILITY_READ, risk="baixo", decision=PERMITIDO,
+                                 status="sucesso", error=None)
+            return Resposta(id=solicitacao.id, status="sucesso", confianca=rep.confianca_geral,
+                            fontes=fontes, evidencias=fontes[:MAX_ARQUIVOS_RESPOSTA],
+                            lacunas=[g.descricao for g in rep.lacunas][:3],
+                            proxima_acao_sugerida={"acao": "aprofundar", "necessidade_aprovacao": False},
+                            resultado=resultado)
+        partes = ["Projeto %s (somente leitura)." % ident.nome]
+        produziu = False
+        # leituras (multi-arquivo)
+        lidos = resultado.get("arquivos_lidos") or ([resultado["arquivo_lido"]]
+                                                    if resultado.get("arquivo_lido") else [])
+        for al in lidos:
+            produziu = True
+            if al.get("lido"):
+                det = []
+                if al.get("titulo"):
+                    det.append("título %r" % al["titulo"])
+                if al.get("elementos_estruturais"):
+                    det.append("elementos %s" % ", ".join(al["elementos_estruturais"][:6]))
+                partes.append("Li %s (%s)." % (al["caminho_rel"], "; ".join(det) or "sem título"))
+            else:
+                partes.append("Não consegui ler %s: %s (nada inventado)."
+                              % (al.get("caminho_rel"), al.get("motivo")))
+        # comparação
+        comp = resultado.get("comparacao")
+        if comp:
+            produziu = True
+            partes.append("Comparação %s: %s." % (" vs ".join(comp["arquivos"]),
+                          "; ".join(comp["diferencas"]) or "sem diferenças no conteúdo lido"))
+        # busca textual
+        bu = resultado.get("busca")
+        if bu is not None:
+            produziu = True
+            if bu["total_ocorrencias"]:
+                amostra = "; ".join("%s:%d '%s'" % (o["arquivo"], o["linha"], o["trecho"][:50])
+                                    for o in bu["ocorrencias"][:4])
+                partes.append("Busca por %r: %d ocorrência(s) em %s. Trechos: %s."
+                              % (bu["termo"], bu["total_ocorrencias"],
+                                 ", ".join(bu["arquivos_com_ocorrencia"]), amostra))
+            else:
+                partes.append("Busca por %r: nenhuma ocorrência real nos arquivos do workspace."
+                              % bu["termo"])
+        # investigação (só quando pedida) — evidência real, honesta se insuficiente
+        if self._cue_investigacao(norm):
+            produziu = True
+            obs = resultado.get("observado") or []
+            hip = resultado.get("hipoteses") or []
+            if obs:
+                partes.append("OBSERVADO: %s." % "; ".join(obs[:3]))
+            else:
+                partes.append("OBSERVADO: sem evidência de código indexável (título/estrutura "
+                              "vêm da leitura); não confirmo padrões sem evidência.")
+            if hip:
+                partes.append("HIPÓTESE: %s." % "; ".join(h["hipotese"][:120] for h in hip[:2]))
+            if resultado.get("lacunas"):
+                partes.append("LACUNA: %s" % resultado["lacunas"][0])
+        # plano / patch
+        pl_res = resultado.get("plano")
+        if pl_res:
+            produziu = True
+            if pl_res["operacoes"]:
+                partes.append("Plano (PROPOSTA, não aplicada): %s, %d operação(ões)."
+                              % (pl_res["status"], len(pl_res["operacoes"])))
+            else:
+                partes.append("Plano: %s — sem mudança concreta sustentada por evidência "
+                              "suficiente (não invento)." % pl_res["status"])
+        pp_res = resultado.get("patch_proposal")
+        if pp_res:
+            produziu = True
+            partes.append("Proposta de patch: %s (%d arquivo(s)); NÃO aplicada."
+                          % (pp_res["status"], len(pp_res["files"])))
+        if not produziu:
+            partes.append("Arquivos reais (%d): %s." % (len(arquivos_reais),
+                          ", ".join(arquivos_reais[:6])))
+        resultado["mensagem"] = " ".join(partes)
         resultado["provenance"] = {"fonte": "developer_runtime (Fases 1-4 read-only)",
                                    "capability": CAPABILITY_READ,
                                    "indexado_em": idx.indexado_em}

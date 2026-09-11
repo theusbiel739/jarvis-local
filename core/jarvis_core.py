@@ -95,8 +95,11 @@ class JarvisCore:
         # Fase 4.5 — Developer read-only runtime. Adaptador determinístico que liga o chat ao
         # fluxo Workspace→Codebase→Investigation→Planning (Fases 1-4), SEM capability mutável.
         from .developer_runtime import DeveloperRuntime
+        # Cliente semântico (Ollama) INJETADO em produção → análise semântica grounded real.
+        # Indisponível em runtime → o DeveloperRuntime cai no fallback determinístico (nunca
+        # inventa). Nos testes, injeta-se um fake/None para manter a suíte hermética.
         self.developer = developer if developer is not None else DeveloperRuntime(
-            audit=self.auditoria)
+            audit=self.auditoria, ollama=OllamaClient())
         self.actor = actor
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).
@@ -147,6 +150,22 @@ class JarvisCore:
         outras conversas nem a memória persistente."""
         if conversation_id and conversation_id in self._workings:
             self._workings.pop(conversation_id, None)
+
+    def _ultima_conclusao_developer(self):
+        """Conclusão Developer imediatamente anterior desta conversa (para fidelidade de
+        follow-up). Lê os turnos da WorkingMemory ativa; devolve a última `mensagem` de uma
+        resposta cujo módulo foi 'developer' (ou None). Read-only, best-effort."""
+        try:
+            for it in reversed(self.working.turnos):
+                sol = getattr(it, "solicitacao", None)
+                resp = getattr(it, "resposta", None)
+                if sol is not None and getattr(sol, "modulo", None) == "developer" and resp:
+                    msg = (getattr(resp, "resultado", None) or {}).get("mensagem")
+                    if msg:
+                        return msg
+        except Exception:   # noqa: BLE001 — contexto conversacional é best-effort
+            return None
+        return None
 
     def _autorizar_developer(self, nome: str, caminho) -> "Interacao":
         """Fase 5.1 — conduz a autorização explícita de workspace pelo chat, na MESMA instância.
@@ -282,7 +301,12 @@ class JarvisCore:
                     contexto_autorizado={}, modulo="developer",
                     restricoes=["somente_leitura"] if di.readonly else ["capability_mutavel_gated"],
                     nivel_risco="baixo" if di.readonly else "alto", necessidade_aprovacao=False)
-                resposta = self.developer.atender(sol_dev, texto_usuario)
+                # FIDELIDADE DE FOLLOW-UP (Fase 5.2): passa a conclusão Developer imediatamente
+                # anterior desta conversa, para que 'por quê'/'e depois' estendam a MESMA
+                # recomendação em vez de reinterpretar do zero. Read-only; só contexto conversacional.
+                resposta = self.developer.atender(
+                    sol_dev, texto_usuario,
+                    contexto_anterior=self._ultima_conclusao_developer())
                 decisao = PERMITIDO if resposta.status in ("sucesso", "parcial") else NEGADO
                 self._auditar(sol_dev, decisao, resposta.status)
                 return Interacao(sol_dev, resposta)
