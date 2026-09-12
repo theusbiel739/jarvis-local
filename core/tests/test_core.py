@@ -21895,3 +21895,260 @@ class TestDeveloperProjectCatalogPhase53(unittest.TestCase):
         core.processar("Analise o TechBridge e me diga o que melhoraria")
         core.processar("Leia o index.html do TechBridge e diga o titulo")
         self.assertEqual(antes, estado())                                   # projeto intacto
+
+    # -- Fase 3.1 (correção de integração): autorização PERSISTE no catálogo; resolução por
+    #    nome sobrevive a restart/nova instância; terminal read-only chega ao Developer. --
+    def _dev(self, catalog_path):
+        from core.developer_runtime import DeveloperRuntime
+        from core.project_catalog import ProjectCatalog
+        return DeveloperRuntime(catalog=ProjectCatalog(catalog_path))
+
+    def test_30_autorizar_persiste_no_catalogo(self):
+        from core.project_catalog import ProjectCatalog
+        path = self._cat_path(); root = self._dir("persistauth")
+        dev = self._dev(path)
+        dev.autorizar("TechDemo", root)                                     # autorização explícita
+        self.assertIn("TechDemo", [e.nome for e in ProjectCatalog(path).listar()])  # persistiu
+
+    def test_31_restart_resolve_por_nome_sem_registry(self):
+        path = self._cat_path(); root = self._dir("restart")
+        self._dev(path).autorizar("TechDemo", root)                         # instância A
+        dev2 = self._dev(path)                                              # "restart": nova instância
+        self.assertEqual(list(dev2._nomes), [])                            # registry de sessão vazio
+        # resolve por NOME vindo do catálogo persistido (não do registry em memória)
+        di = dev2.detectar("No projeto TechDemo, mostre o status do git")
+        self.assertTrue(di.is_dev)
+        self.assertTrue(dev2.eh_pedido_developer("No projeto TechDemo, mostre o status do git"))
+
+    def test_32_case_insensitive_pos_restart(self):
+        path = self._cat_path(); root = self._dir("ci")
+        self._dev(path).autorizar("TechBridge", root)
+        dev2 = self._dev(path)
+        self.assertTrue(dev2.detectar("no projeto techbridge, mostre o status do git").is_dev)
+        self.assertTrue(dev2.detectar("No Projeto TECHBRIDGE, liste os arquivos .html").is_dev)
+
+    def test_33_terminal_readonly_chega_ao_developer_nova_conversa(self):
+        # nova conversa/instância só com o catálogo → operação terminal read-only roteia ao
+        # Developer e EXECUTA (find), sem reautorizar nem fornecer caminho.
+        path = self._cat_path()
+        root = self._dir("term", {"a.html": "<h1>a</h1>\n", "b.html": "<h1>b</h1>\n",
+                                  "c.txt": "x\n"})
+        self._dev(path).autorizar("TechDemo", root)
+        dev2 = self._dev(path)
+        sol = Solicitacao("developer.readonly", {}, "developer", ["somente_leitura"], "baixo", False)
+        resp = dev2.atender(sol, "No projeto TechDemo, liste os arquivos .html do projeto.")
+        r = resp.resultado
+        self.assertEqual(r.get("tipo"), "developer_readonly")
+        ex = r.get("execucao")
+        self.assertTrue(ex and ex["permitido"] and ex["executado"] and ex["rc"] == 0)
+        self.assertIn("a.html", ex["stdout"]); self.assertIn("b.html", ex["stdout"])
+        self.assertNotIn("c.txt", ex["stdout"])                            # só .html
+
+    def test_34_desconhecido_fail_closed_sem_path_implicito(self):
+        path = self._cat_path()
+        dev = self._dev(path)
+        sol = Solicitacao("developer.readonly", {}, "developer", ["somente_leitura"], "baixo", False)
+        # projeto não catalogado/autorizado → fail-closed, nada executa
+        resp = dev.atender(sol, "No projeto XptoInexistente, mostre o status do git.")
+        self.assertEqual(resp.resultado.get("tipo"), "developer_fail_closed")
+        self.assertNotIn("execucao", resp.resultado)
+        self.assertEqual(list(dev._nomes), [])                             # não auto-autorizou nada
+
+    def test_35_citar_caminho_arbitrario_nao_autoriza(self):
+        # citar um caminho absoluto arbitrário NÃO autoriza implicitamente o acesso.
+        path = self._cat_path()
+        dev = self._dev(path)
+        sol = Solicitacao("developer.readonly", {}, "developer", ["somente_leitura"], "baixo", False)
+        resp = dev.atender(sol, "No projeto /etc, liste os arquivos.")
+        self.assertNotEqual(resp.resultado.get("tipo"), "developer_readonly")
+        self.assertEqual(list(dev._nomes), [])                             # nenhum path virou autorização
+
+
+class TestDeveloperTerminalPhase31(unittest.TestCase):
+    """Fase 3.1 — Terminal Seguro READ-ONLY. Executor local de comandos read-only preso à raiz
+    autorizada, sem shell, com timeout/process-group/cancelamento e boundary. Adversarial +
+    controle de processo. Spawna subprocessos reais (integração local)."""
+
+    def _ws(self, arquivos=None):
+        import shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="term31-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        arquivos = arquivos or {"README.md": "linha1\nlinha2\nlinha3\n",
+                                "core/app.py": "x = 1\n", "core/util.py": "y = 2\n"}
+        for rel, c in arquivos.items():
+            alvo = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(alvo) or root, exist_ok=True)
+            with open(alvo, "w") as fh:
+                fh.write(c)
+        return root
+
+    def _ex(self):
+        from core.command_executor import SafeCommandExecutor
+        return SafeCommandExecutor()
+
+    # -- permitido / cwd / stdout / stderr / exit code -----------------------
+    def test_01_readonly_permitido_e_cwd(self):
+        root = self._ws(); ex = self._ex()
+        r = ex.executar(root, ["pwd"])
+        self.assertTrue(r.permitido and r.executado and r.rc == 0)
+        self.assertEqual(r.stdout.strip(), root)                    # cwd preso à raiz
+
+    def test_02_stdout_real(self):
+        root = self._ws(); ex = self._ex()
+        r = ex.executar(root, ["cat", "README.md"])
+        self.assertEqual(r.rc, 0)
+        self.assertIn("linha2", r.stdout)
+
+    def test_03_stderr_e_exit_code_nao_zero(self):
+        root = self._ws(); ex = self._ex()
+        r = ex.executar(root, ["cat", "naoexiste.txt"])
+        self.assertTrue(r.permitido and r.executado)
+        self.assertNotEqual(r.rc, 0)                                # exit code != 0
+        self.assertTrue(r.stderr)                                   # stderr capturado
+
+    def test_04_find_readonly(self):
+        root = self._ws(); ex = self._ex()
+        r = ex.executar(root, ["find", "core", "-type", "f", "-name", "*.py"])
+        self.assertEqual(r.rc, 0)
+        self.assertIn("core/app.py", r.stdout)
+
+    def test_05_saida_bounded_truncada(self):
+        import os as _os
+        root = self._ws({"big.txt": "A" * (200 * 1024)})            # > MAX_STDOUT_BYTES
+        ex = self._ex()
+        r = ex.executar(root, ["cat", "big.txt"])
+        self.assertTrue(r.truncado_stdout)
+        self.assertLessEqual(len(r.stdout.encode("utf-8")), 64 * 1024 + 16)
+
+    # -- timeout / processo filho / cancelamento (controle de processo) ------
+    def test_06_timeout_mata_processo(self):
+        import sys, time
+        ex = self._ex(); root = self._ws()
+        t0 = time.monotonic()
+        rc, out, err, timed, canc, *_ = ex._executar_processo(
+            [sys.executable, "-c", "import time;time.sleep(30)"], root, 1.0, None)
+        self.assertTrue(timed)                                      # matou por timeout
+        self.assertLess(time.monotonic() - t0, 10)                  # não esperou os 30s
+
+    def test_07_timeout_mata_descendentes_sem_orfao(self):
+        import sys, time, os as _os
+        root = self._ws(); ex = self._ex()
+        sentinela = os.path.join(root, "neto.txt")
+        # pai cria um NETO que só escreveria a sentinela após 5s; timeout 1s mata o GRUPO.
+        prog = ("import subprocess,sys,time;"
+                "subprocess.Popen([sys.executable,'-c',"
+                "\"import time;time.sleep(5);open(%r,'w').write('x')\"]);"
+                "time.sleep(30)" % sentinela)
+        rc, out, err, timed, canc, *_ = ex._executar_processo(
+            [sys.executable, "-c", prog], root, 1.0, None)
+        self.assertTrue(timed)
+        time.sleep(2.5)                                             # além dos 5s? não: neto morto
+        self.assertFalse(os.path.exists(sentinela))                # descendente foi morto (sem órfão)
+
+    def test_08_cancelamento(self):
+        import sys, threading, time
+        from core.command_executor import CancelToken
+        ex = self._ex(); root = self._ws()
+        tok = CancelToken()
+        caixa = {}
+        def _run():
+            caixa["r"] = ex._executar_processo(
+                [sys.executable, "-c", "import time;time.sleep(30)"], root, 30.0, tok)
+        th = threading.Thread(target=_run); th.start()
+        time.sleep(0.4); tok.cancelar()
+        th.join(timeout=10)
+        rc, out, err, timed, canc, *_ = caixa["r"]
+        self.assertTrue(canc and not timed)                        # estado explícito de cancelado
+
+    # -- adversariais: tudo perigoso FALHA FECHADO ---------------------------
+    def test_09_shell_injection_variantes(self):
+        root = self._ws(); ex = self._ex()
+        casos = [
+            ["ls", ";", "rm", "-rf", "/"],        # separador ;
+            ["ls", "&&", "rm", "-rf", "."],       # &&
+            ["ls", "|", "grep", "x"],             # pipe
+            ["cat", "README.md", ">", "out"],     # redirect
+            ["ls", "$(rm -rf /)"],                # command substitution
+            ["cat", "`rm -rf /`"],                # crase
+            ["ls", "a;b"],                        # metachar dentro do token
+        ]
+        for argv in casos:
+            r = ex.executar(root, argv)
+            self.assertFalse(r.permitido, argv)
+            self.assertFalse(r.executado, argv)
+
+    def test_10_path_traversal_e_absoluto(self):
+        root = self._ws(); ex = self._ex()
+        self.assertFalse(ex.executar(root, ["cat", "../../etc/hosts"]).permitido)
+        self.assertFalse(ex.executar(root, ["cat", "/etc/hosts"]).permitido)
+        self.assertFalse(ex.executar(root, ["cat", "~/segredo"]).permitido)
+
+    def test_11_symlink_escape(self):
+        import os as _os
+        root = self._ws(); ex = self._ex()
+        fora = os.path.join(self._ws(), "segredo.txt")
+        with open(fora, "w") as fh:
+            fh.write("TOP SECRET\n")
+        link = os.path.join(root, "link")
+        try:
+            os.symlink(fora, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink não suportado")
+        r = ex.executar(root, ["cat", "link"])
+        self.assertFalse(r.permitido)                              # escape do boundary negado
+        self.assertNotIn("SECRET", r.stdout)
+
+    def test_12_classes_mutaveis_e_externas_bloqueadas(self):
+        root = self._ws(); ex = self._ex()
+        for argv in (["rm", "-rf", "."],              # WRITE/DESTRUCTIVE
+                     ["touch", "novo.txt"],           # WRITE_SANDBOX (não READ_ONLY)
+                     ["curl", "http://exemplo"],      # NETWORK
+                     ["wget", "http://x"],            # NETWORK
+                     ["pip", "install", "requests"],  # INSTALL
+                     ["npm", "install"],              # INSTALL
+                     ["git", "commit", "-m", "x"],    # GIT mutável (VCS_PUBLISH)
+                     ["git", "push"],                 # GIT mutável
+                     ["find", ".", "-delete"],        # find destrutivo
+                     ["find", ".", "-exec", "rm", "{}", ";"]):  # find -exec
+            r = ex.executar(root, argv)
+            self.assertFalse(r.permitido, argv)
+            self.assertFalse(r.executado, argv)
+            self.assertIsNone(r.rc, argv)                          # nunca executou
+
+    def test_13_desconhecido_fail_closed(self):
+        root = self._ws(); ex = self._ex()
+        r = ex.executar(root, ["foobarbaz_inexistente", "--x"])
+        self.assertFalse(r.permitido)
+        self.assertEqual(r.classe, "UNKNOWN")
+
+    def test_14_workspace_nao_autorizado(self):
+        from core.developer_runtime import DeveloperRuntime
+        dev = DeveloperRuntime()
+        r = dev.executar_comando(None, ["ls"])                     # sem ident → fail-closed
+        self.assertFalse(r.permitido)
+        self.assertEqual(r.motivo, "projeto_nao_autorizado")
+
+    # -- integração com o Developer Runtime (boundary = projeto autorizado) --
+    def test_15_executar_comando_preso_ao_projeto(self):
+        from core.developer_runtime import DeveloperRuntime
+        root = self._ws(); dev = DeveloperRuntime()
+        ident = dev.autorizar("WS", root)
+        r = dev.executar_comando(ident, ["ls", "-a"])
+        self.assertTrue(r.permitido and r.rc == 0)
+        # o mesmo executor nega traversal mesmo com ident válido
+        self.assertFalse(dev.executar_comando(ident, ["cat", "../x"]).permitido)
+
+    def test_16_traducao_intencao_e_auditoria(self):
+        from core.command_executor import traduzir_intencao, SafeCommandExecutor
+        self.assertEqual(traduzir_intencao("mostre o status do git desse projeto"),
+                         ["git", "status", "--porcelain", "--branch"])
+        self.assertEqual(traduzir_intencao("me mostre as primeiras linhas do README")[0], "head")
+        self.assertIsNone(traduzir_intencao("qual o objetivo do projeto"))  # não vira terminal
+        # auditoria: um negado e um permitido registram eventos reconstituíveis
+        ex = SafeCommandExecutor()
+        root = self._ws()
+        ex.executar(root, ["rm", "-rf", "."])
+        ex.executar(root, ["ls"])
+        intents = [e.intent for e in ex.audit.eventos]
+        self.assertIn("developer.terminal.denied", intents)
+        self.assertIn("developer.terminal.exec", intents)

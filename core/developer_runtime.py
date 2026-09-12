@@ -41,6 +41,7 @@ from .planning import PLAN_NEEDS_INVESTIGATION, PLAN_READY, planejar
 from .patch_proposal import PATCH_READY, SubstituirTexto, propor_patch
 from .workspace import IGNORE_DIRS, WorkspaceError, WorkspaceRegistry, snapshot
 from .project_catalog import ProjectCatalog
+from .command_executor import SafeCommandExecutor, traduzir_intencao
 
 DEVELOPER_MODULE = "developer"
 CAPABILITY_READ = "workspace.read"
@@ -99,14 +100,29 @@ class DeveloperRuntime:
         # memória vazio (hermético). Em produção, o runtime injeta um catálogo persistido.
         # Catalogado ≠ autorizado para mutação: o catálogo só concede workspace.read.
         self.catalog = catalog if catalog is not None else ProjectCatalog()
+        # Fase 3.1 — Terminal Seguro READ-ONLY. Executor local de comandos read-only, preso à
+        # raiz autorizada, sem shell, com timeout/process-group/cancelamento. Só leitura.
+        self._executor = SafeCommandExecutor(audit=self.audit)
 
     # -- autorização explícita (em memória/runtime) ---------------------------
-    def autorizar(self, nome: str, caminho: str):
+    def autorizar(self, nome: str, caminho: str, *, persistir: bool = True):
         """Registra um projeto no WorkspaceRegistry e mapeia seu nome → id (em memória).
-        Fail-closed: caminho inexistente/inacessível levanta WorkspaceError (não inventa)."""
+        Fail-closed: caminho inexistente/inacessível levanta WorkspaceError (não inventa).
+
+        Correção de integração (Fase 3.1): a autorização explícita por caminho também PERSISTE
+        o projeto no Project Catalog, para que a resolução por NOME sobreviva a restart/nova
+        conversa. O catálogo é a FONTE DURÁVEL; o registry em memória é cache de sessão — não são
+        fontes divergentes. Best-effort: conflito de alias/IO no catálogo NÃO quebra a
+        autorização (o projeto continua autorizado na sessão). Catálogo default (em memória) →
+        persistência é no-op; em produção o runtime injeta um catálogo com backing em arquivo."""
         ident = self.registry.registrar(nome, caminho)
         self.registry.abrir(ident.project_id)
         self._nomes[_norm(nome)] = ident.project_id
+        if persistir and self.catalog is not None:
+            try:
+                self.catalog.adicionar(nome, caminho, origem="autorizacao")
+            except Exception:   # noqa: BLE001 — durabilidade é best-effort; não derruba a sessão
+                pass
         return ident
 
     def projetos_autorizados(self) -> tuple:
@@ -188,6 +204,20 @@ class DeveloperRuntime:
         mf = re.search(r"\b([\w./\-]+\.(?:html?|py|jsx?|tsx?|java|css|md|txt|json|xml|toml|"
                        r"gradle|cfg|ini|yml|yaml))\b", texto, re.I)
         return mf.group(1) if mf else None
+
+    def executar_comando(self, ident, argv, *, timeout=None, cancel=None,
+                         correlation_id: str = "developer.terminal"):
+        """Fase 3.1 — TERMINAL SEGURO: executa um `argv` READ-ONLY preso à raiz do projeto
+        AUTORIZADO `ident` (cwd = caminho canônico), sem shell, com timeout/process-group/
+        cancelamento e boundary. Fail-closed. Requer um `ident` já resolvido/autorizado —
+        catalogado/autorizado concede SOMENTE leitura; nunca WRITE/rede/install/Git mutável."""
+        if ident is None:
+            from .command_executor import ExecResult
+            return ExecResult(argv=tuple(argv) if isinstance(argv, (list, tuple)) else (str(argv),),
+                              classe="desconhecido", permitido=False, executado=False,
+                              motivo="projeto_nao_autorizado")
+        return self._executor.executar(ident.caminho, argv, timeout=timeout, cancel=cancel,
+                                       correlation_id=correlation_id)
 
     def ler_arquivo(self, ident, rel: str) -> dict:
         """Lê o conteúdo REAL (bounded) de um arquivo dentro do boundary autorizado. Read-only.
@@ -610,6 +640,13 @@ class DeveloperRuntime:
         termo_busca = self._detectar_busca(texto)
         if termo_busca:
             resultado["busca"] = self.buscar_texto_workspace(ident, termo_busca)
+        # B') TERMINAL SEGURO (Fase 3.1): traduz uma intenção NATURAL de leitura para um argv
+        # read-only FIXO (nunca texto livre ao shell) e executa preso à raiz autorizada. Aditivo:
+        # não substitui os caminhos determinísticos; só anexa `execucao` quando há intenção clara.
+        argv = traduzir_intencao(texto)
+        if argv is not None:
+            resultado["execucao"] = self.executar_comando(
+                ident, argv, correlation_id=solicitacao.id).to_dict()
         # D) ANÁLISE SEMÂNTICA (interpretação OU avaliação/revisão aberta): coleta evidência real
         # → LLM local grounded. Cobre pedidos naturais de review sem exigir prompts artificiais.
         if self._detectar_semantica(norm) or self._detectar_avaliacao_aberta(norm):

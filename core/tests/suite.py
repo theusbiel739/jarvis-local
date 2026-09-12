@@ -67,6 +67,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperWorkspaceAuthPhase51",
     # Fase 5.1 (chat) — autorizacao de workspace pelo /process real.
     "TestDeveloperChatAuthPhase51",
+    # Fase 3.1 — Terminal Seguro READ-ONLY: spawna subprocessos reais (ls/cat/find/python).
+    "TestDeveloperTerminalPhase31",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
