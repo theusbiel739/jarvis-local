@@ -21192,6 +21192,10 @@ class TestDeveloperWorkspaceAuthPhase51(unittest.TestCase):
         for f in ("index.html", "aulas.html", "curriculo.html"):
             with open(_os.path.join(self.proj, f), "w") as fh:
                 fh.write("<title>Bem-vindo</title>\n")
+        # HERMÉTICO (Fase 5.3): isola o Project Catalog num arquivo temporário (nunca o real).
+        from core.project_catalog import ProjectCatalog
+        self.srv.jarvis_core.developer.catalog = ProjectCatalog(
+            _os.path.join(tempfile.mkdtemp(), "catalog.json"))
 
     def tearDown(self):
         # NÃO toca em OLLAMA_HOST: o setUp não o define, e a hermeticidade da suíte é garantida
@@ -21335,6 +21339,10 @@ class TestDeveloperChatAuthPhase51(unittest.TestCase):
         # de Ollama na máquina não altera o resultado. O caminho LLM real é validado só no QA-live;
         # o caminho LLM injetável é provado com um fake determinístico (test_z).
         self.srv.jarvis_core.developer._ollama = None
+        # HERMÉTICO (Fase 5.3): isola o Project Catalog num arquivo temporário (nunca o real).
+        from core.project_catalog import ProjectCatalog
+        self._cat_path = _os.path.join(tempfile.mkdtemp(), "catalog.json")
+        self.srv.jarvis_core.developer.catalog = ProjectCatalog(self._cat_path)
 
     def tearDown(self):
         try:
@@ -21691,3 +21699,199 @@ class TestDeveloperChatAuthPhase51(unittest.TestCase):
         d2 = self._proc("No projeto TechDemo leia o arquivo ../../fora.html", conv="cl")
         al2 = self._res(d2).get("arquivo_lido")
         self.assertTrue(al2 is None or al2.get("lido") is False)          # nunca lê fora do boundary
+
+
+class TestDeveloperProjectCatalogPhase53(unittest.TestCase):
+    """Fase 5.3 — Project Catalog: resolução segura nome/alias → caminho conhecido, persistência
+    local, aliases determinísticos, ambiguidade explícita, fail-closed. Hermético (sem HTTP, sem
+    Ollama): usa ProjectCatalog direto e o pipeline in-process (JarvisCore.processar)."""
+
+    def _dir(self, nome="proj", arquivos=None):
+        import shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="cat53-" + nome + "-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for rel, conteudo in (arquivos or {"index.html": "<title>Bem-vindo TB</title>\n"}).items():
+            with open(os.path.join(root, rel), "w") as fh:
+                fh.write(conteudo)
+        return root
+
+    def _cat_path(self):
+        import tempfile
+        return os.path.join(tempfile.mkdtemp(prefix="catfile-"), "project_catalog.json")
+
+    def _catalog(self):
+        from core.project_catalog import ProjectCatalog
+        return ProjectCatalog(self._cat_path())
+
+    # 1-5: cadastro + resolução (canônico, alias, case-insensitive) + desconhecido
+    def test_01_cadastrar_e_listar(self):
+        cat = self._catalog(); root = self._dir("techbridge")
+        ent = cat.adicionar("TechBridge", root)
+        self.assertEqual(ent.nome, "TechBridge")
+        self.assertTrue(ent.project_id.startswith("proj-"))
+        self.assertEqual([e.nome for e in cat.listar()], ["TechBridge"])
+
+    def test_02_resolver_nome_canonico(self):
+        cat = self._catalog(); root = self._dir("techbridge")
+        cat.adicionar("TechBridge", root)
+        r = cat.resolver("TechBridge")
+        self.assertEqual(r.status, "encontrado")
+        self.assertEqual(os.path.realpath(r.entrada.caminho_canonico), root)
+
+    def test_03_resolver_alias_derivado_e_explicito(self):
+        cat = self._catalog(); root = self._dir("techbridge")
+        cat.adicionar("TechBridge", root, aliases=("TB",))
+        self.assertEqual(cat.resolver("techbridge").status, "encontrado")   # derivado (sem espaço)
+        self.assertEqual(cat.resolver("tech bridge").status, "encontrado")  # derivado (camelCase)
+        self.assertEqual(cat.resolver("tb").status, "encontrado")           # explícito
+
+    def test_04_case_e_acento_insensitive(self):
+        cat = self._catalog(); root = self._dir("financeai")
+        cat.adicionar("FinanceAI", root)
+        self.assertEqual(cat.resolver("FINANCEAI").status, "encontrado")
+        self.assertEqual(cat.resolver("financeai").status, "encontrado")
+        self.assertEqual(cat.resolver("finance ai").status, "encontrado")
+
+    def test_05_desconhecido_fail_closed(self):
+        cat = self._catalog()
+        self.assertEqual(cat.resolver("NadaAqui").status, "desconhecido")
+        self.assertEqual(cat.resolver_em_texto("analise o ProjetoX").status, "desconhecido")
+
+    # 6-7: caminho inexistente na hora / que some depois
+    def test_06_caminho_inexistente_deny(self):
+        from core.project_catalog import CatalogError
+        cat = self._catalog()
+        with self.assertRaises(CatalogError):
+            cat.adicionar("Fantasma", "/nao/existe/zzz_cat53")
+
+    def test_07_caminho_some_depois_indisponivel(self):
+        import shutil
+        cat = self._catalog(); root = self._dir("some")
+        cat.adicionar("SumiuDepois", root)
+        self.assertEqual(cat.resolver("SumiuDepois").status, "encontrado")
+        shutil.rmtree(root)
+        self.assertEqual(cat.resolver("SumiuDepois").status, "indisponivel")  # sem inventar
+
+    # 8-9: alias duplicado / nomes semelhantes sem escolha silenciosa
+    def test_08_alias_duplicado_rejeitado(self):
+        from core.project_catalog import CatalogError
+        cat = self._catalog(); a = self._dir("a"); b = self._dir("b")
+        cat.adicionar("Alpha", a, aliases=("shared",))
+        with self.assertRaises(CatalogError):
+            cat.adicionar("Beta", b, aliases=("shared",))                   # colide → ambiguidade
+
+    def test_09_nomes_semelhantes_sem_escolha_silenciosa(self):
+        cat = self._catalog()
+        cat.adicionar("Finance", self._dir("f1"))
+        cat.adicionar("FinanceAI", self._dir("f2"))
+        cat.adicionar("FinanceDashboard", self._dir("f3"))
+        # cada nome específico resolve exatamente 1; citar dois no texto → ambíguo (pergunta)
+        self.assertEqual(cat.resolver("FinanceAI").status, "encontrado")
+        r = cat.resolver_em_texto("compare Finance e FinanceAI pra mim")
+        self.assertEqual(r.status, "ambiguo")
+        self.assertGreaterEqual(len(r.candidatos), 2)
+
+    # 10-11: persistência após restart / catálogo corrompido
+    def test_10_persiste_apos_restart(self):
+        from core.project_catalog import ProjectCatalog
+        path = self._cat_path(); root = self._dir("persist")
+        ProjectCatalog(path).adicionar("ByteBank", root)
+        outra = ProjectCatalog(path)                                        # "reinício"
+        self.assertEqual(outra.resolver("ByteBank").status, "encontrado")
+        self.assertEqual([e.nome for e in outra.listar()], ["ByteBank"])
+
+    def test_11_corrompido_fail_closed_sem_apagar(self):
+        from core.project_catalog import ProjectCatalog, CatalogError
+        path = self._cat_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{ isto nao e json valido :::")
+        cat = ProjectCatalog(path)
+        self.assertTrue(cat.corrompido)
+        self.assertEqual(cat.resolver("Qualquer").status, "desconhecido")   # fail-closed
+        with self.assertRaises(CatalogError):
+            cat.adicionar("X", self._dir("x"))                              # não sobrescreve
+        with open(path) as fh:
+            self.assertIn("nao e json valido", fh.read())                   # arquivo preservado
+
+    # 12-15: catálogo NÃO concede WRITE/commit/push/network/etc.
+    def _core_catalogado(self, nome="TechBridge", arquivos=None):
+        from core.jarvis_core import JarvisCore
+        from core.project_catalog import ProjectCatalog
+        root = self._dir(nome.lower(), arquivos)
+        core = JarvisCore()
+        core.developer._ollama = None                                       # hermético
+        core.developer.catalog = ProjectCatalog(self._cat_path())
+        core.developer.catalog.adicionar(nome, root)
+        return core, root
+
+    def test_12_catalogo_read_only_sem_gate(self):
+        core, _ = self._core_catalogado()
+        inter = core.processar("Analise o TechBridge e liste os arquivos")
+        self.assertEqual(inter.solicitacao.modulo, "developer")
+        self.assertFalse(inter.solicitacao.necessidade_aprovacao)           # workspace.read
+        self.assertEqual(inter.solicitacao.nivel_risco, "baixo")
+        self.assertFalse(core.working.tem_pendencia())
+
+    def test_13_14_15_catalogo_nao_concede_mutacao(self):
+        core, _ = self._core_catalogado()
+        for verbo in ("edite o index.html do TechBridge",       # WRITE
+                      "faça commit no TechBridge",               # git.commit
+                      "faça push do TechBridge",                 # git.push
+                      "faça deploy do TechBridge"):              # publish/push
+            inter = core.processar(verbo)
+            self.assertEqual(inter.resposta.resultado.get("tipo"),
+                             "developer_mutacao_gated", verbo)
+            self.assertFalse(inter.solicitacao.necessidade_aprovacao)       # gated, não fabrica gate
+
+    # 16-17: isolamento A≠B e boundary/traversal
+    def test_16_A_nao_da_acesso_a_B(self):
+        core, rootA = self._core_catalogado("Alpha", {"a.html": "<title>A</title>\n"})
+        rootB = self._dir("gamma", {"segredo.html": "<title>B</title>\n"})   # dir sem alias de A
+        core.developer.catalog.adicionar("Gamma", rootB)
+        dev = core.developer
+        identA = dev.autorizar("Alpha", rootA)                               # boundary = rootA
+        # tentar ler um arquivo REAL de B através da identidade de A → fora do boundary de A
+        al = dev.ler_arquivo(identA, os.path.join(rootB, "segredo.html"))
+        self.assertFalse(al.get("lido"))                                     # não vaza B via A
+        # e o próprio arquivo de A é legível (prova que o boundary é de A, não vazio)
+        self.assertTrue(dev.ler_arquivo(identA, "a.html").get("lido"))
+
+    def test_17_traversal_bloqueado(self):
+        core, _ = self._core_catalogado()
+        inter = core.processar("No TechBridge leia o arquivo ../../../etc/hosts e diga o titulo")
+        al = inter.resposta.resultado.get("arquivo_lido")
+        self.assertTrue(al is None or al.get("lido") is False)              # PathPolicy bloqueia
+
+    # 18-19: sem scan de disco / sem acesso a desconhecido por adivinhação
+    def test_18_sem_scan_de_disco(self):
+        cat = self._catalog()
+        # nomes de pastas do sistema NÃO resolvem (catálogo não varre Home/Desktop/Documents)
+        for termo in ("Desktop", "Documents", "Downloads", "iCloud"):
+            self.assertEqual(cat.resolver(termo).status, "desconhecido")
+        self.assertEqual(cat.listar(), ())                                  # nada foi descoberto
+
+    def test_19_desconhecido_nao_procura_no_mac(self):
+        core, _ = self._core_catalogado()
+        inter = core.processar("Abra o ProjetoQueNaoExiste e analise ele")
+        r = inter.resposta.resultado
+        self.assertEqual(inter.solicitacao.modulo, "developer")
+        self.assertEqual(r.get("tipo"), "developer_fail_closed")            # explícito e seguro
+        self.assertNotIn("analise_semantica", r)                            # não acessou nada
+
+    # 20: ZERO MUTATION do projeto catalogado durante resolução/leitura
+    def test_20_zero_mutation_na_resolucao_e_leitura(self):
+        import hashlib
+        core, root = self._core_catalogado()
+        def estado():
+            out = {}
+            for dp, _dn, fns in os.walk(root):
+                for fn in fns:
+                    p = os.path.join(dp, fn)
+                    with open(p, "rb") as fh:
+                        out[os.path.relpath(p, root)] = hashlib.sha256(fh.read()).hexdigest()
+            return out
+        antes = estado()
+        core.processar("Analise o TechBridge e me diga o que melhoraria")
+        core.processar("Leia o index.html do TechBridge e diga o titulo")
+        self.assertEqual(antes, estado())                                   # projeto intacto

@@ -176,10 +176,21 @@ class JarvisCore:
                           modulo="developer", restricoes=["autorizacao_explicita"],
                           nivel_risco="baixo", necessidade_aprovacao=False)
         if not caminho:
-            self.working.definir_autorizacao_pendente(nome)
-            resp = self.developer.resp_pedir_caminho(sol, nome)
-            self._auditar(sol, PERMITIDO, resp.status)
-            return Interacao(sol, resp)
+            # Fase 5.3 — sem caminho no texto: tenta o PROJECT CATALOG (nome/alias → caminho
+            # conhecido). Encontrado → autoriza read-only sem pedir caminho; ambíguo → pergunta;
+            # desconhecido/indisponível → pede o caminho (fail-closed, sem descoberta de disco).
+            cat = self.developer.catalog.resolver(nome)
+            if cat.status == "encontrado":
+                caminho = cat.entrada.caminho_canonico
+            elif cat.status == "ambiguo":
+                resp = self.developer._resp_catalogo_ambiguo(sol, cat.candidatos)
+                self._auditar(sol, NEGADO, resp.status)
+                return Interacao(sol, resp)
+            else:
+                self.working.definir_autorizacao_pendente(nome)
+                resp = self.developer.resp_pedir_caminho(sol, nome)
+                self._auditar(sol, PERMITIDO, resp.status)
+                return Interacao(sol, resp)
         try:
             ident = self.autorizar_projeto_developer(nome, caminho)
         except WorkspaceError as exc:

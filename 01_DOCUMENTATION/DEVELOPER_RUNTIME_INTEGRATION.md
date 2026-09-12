@@ -254,15 +254,44 @@ reinterpretar do zero. Só contexto conversacional read-only; nenhuma persistên
 Tudo `workspace.read`, bounded, boundary da Fase 1, sem WRITE/execução/mutação; o LLM recebe
 SOMENTE evidências do workspace autorizado. `core/risk.py` inalterado; Approval Gate intacto.
 
-## Próxima melhoria (registrada, NÃO implementada) — Project Catalog
+## Fase 5.3 — Project Catalog (resolução segura nome/alias → caminho)
 
-Hoje a autorização exige o **caminho absoluto**. Próximo passo: um **Project Catalog** explícito
-(nome→caminho previamente cadastrado) para resolver "Autorize o TechBridge" por nome, **sem**
-filesystem discovery irrestrito, sem varrer Desktop/Home, com desambiguação por pergunta quando
-houver conflito, e projeto desconhecido → pedir localização/cadastro. Mantém boundary e
-autorização explícita. (Fora do escopo desta correção.)
+Permite fluxos naturais ("Analise o TechBridge", "Abra o ByteBank") **sem** exigir o caminho
+absoluto a cada vez, resolvendo nome/alias → caminho CONHECIDO. Não é scanner do Mac.
+
+**Módulo `core/project_catalog.py` (`ProjectCatalog`).** Lista EXPLÍCITA de projetos conhecidos;
+só contém o que foi adicionado por ação humana. Nunca varre Home/Desktop/Documents/iCloud/GitHub/
+volumes. Reusa o MESMO esquema de `project_id` (`sha256` do caminho canônico) de `workspace.py`
+e alimenta o `WorkspaceRegistry`/`PathPolicy` existentes — sem registry/boundary paralelo.
+
+**Persistência (decisão):** arquivo JSON local, pequeno, determinístico e auditável em
+`data/project_catalog.json` (env `JARVIS_PROJECT_CATALOG`), mesmo idioma de `persistence.
+caminho_padrao()`. É *configuração* (lista de projetos conhecidos), não estado operacional — por
+isso não sobrecarrega a tabela `projects` do SQLite (que tem outro propósito). Arquivo corrompido
+→ **fail-closed**: catálogo vazio, flag `corrompido`, arquivo **preservado** (nunca apagado) e a
+escrita é recusada até resolução. `ProjectCatalog(None)` é puramente em memória → suíte hermética.
+
+**Aliases:** explícitos OU DERIVADOS deterministicamente do nome (normalizado, sem espaços,
+camelCase separado): `TechBridge` → `{techbridge, tech bridge}`. Sem fuzzy. Ambiguidade (o mesmo
+token/citação resolve para >1 projeto) é **explícita → pergunta**, nunca escolha silenciosa.
+Alias que colide com outro projeto no cadastro → rejeitado.
+
+**catalogado × autorizado (decisão de governança):** adicionar uma entrada é o ato humano
+explícito que valida o caminho; e `workspace.read` é baixo risco, sem mutação, contido pela
+`PathPolicy`. Logo, um projeto **catalogado é auto-autorizado APENAS para leitura** (`workspace.
+read`) — sem pedir o caminho de novo. Catalogado **NUNCA** concede WRITE/patch/commit/push/
+network/install/secrets/publish: qualquer mutação segue gated e o Approval Gate permanece intacto.
+
+**Fluxo:** `detectar()`/`eh_pedido_developer()` passam a considerar nome catalogado como sinal
+forte (precedência sobre memória, sem sequestro). Em `atender`, se a sessão ainda não autorizou
+mas o texto cita um projeto catalogado: `encontrado` → auto-autoriza read-only e prossegue;
+`ambiguo` → pergunta qual; `indisponivel` (caminho sumiu) → fail-closed; `desconhecido` →
+fail-closed, **sem procurar no disco**. "Autorize o TechBridge" (sem caminho) resolve pelo
+catálogo em vez de pedir o caminho.
 
 ## Referências
+
+- `core/project_catalog.py` — Project Catalog (Fase 5.3): resolução segura nome/alias → caminho.
 
 - `core/developer_runtime.py` — adaptador (Fase 4.5).
 - `core/jarvis_core.py` — wiring de roteamento e `autorizar_projeto_developer`.

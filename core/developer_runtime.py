@@ -40,6 +40,7 @@ from .investigation import investigar
 from .planning import PLAN_NEEDS_INVESTIGATION, PLAN_READY, planejar
 from .patch_proposal import PATCH_READY, SubstituirTexto, propor_patch
 from .workspace import IGNORE_DIRS, WorkspaceError, WorkspaceRegistry, snapshot
+from .project_catalog import ProjectCatalog
 
 DEVELOPER_MODULE = "developer"
 CAPABILITY_READ = "workspace.read"
@@ -87,13 +88,17 @@ class DeveloperRuntime:
     """Adaptador runtime→Developer. Detecta pedidos read-only, resolve projeto AUTORIZADO
     (em memória) e encadeia as Fases 1-4. Fail-closed e sem capability mutável conectada."""
 
-    def __init__(self, audit: Optional[AuditTrail] = None, ollama=None) -> None:
+    def __init__(self, audit: Optional[AuditTrail] = None, ollama=None, catalog=None) -> None:
         self.audit = audit if audit is not None else AuditTrail()
         self.registry = WorkspaceRegistry(audit=self.audit)
         self._nomes: dict = {}        # nome_lower -> project_id (autorização em memória)
         # LLM local (Ollama) para análise semântica grounded. Injetável/lazy; indisponível →
         # fallback determinístico ancorado na evidência real (nunca template sem evidência).
         self._ollama = ollama
+        # Fase 5.3 — Project Catalog (nome/alias → caminho CONHECIDO). Injetável; default em
+        # memória vazio (hermético). Em produção, o runtime injeta um catálogo persistido.
+        # Catalogado ≠ autorizado para mutação: o catálogo só concede workspace.read.
+        self.catalog = catalog if catalog is not None else ProjectCatalog()
 
     # -- autorização explícita (em memória/runtime) ---------------------------
     def autorizar(self, nome: str, caminho: str):
@@ -119,7 +124,11 @@ class DeveloperRuntime:
         norm = _norm(texto)
         if self._resolver(norm) is not None:
             return True
-        return self._cita_caminho_autorizado(texto)
+        if self._cita_caminho_autorizado(texto):
+            return True
+        # Fase 5.3 — texto que cita um projeto CATALOGADO (conhecido) é evidência forte de pedido
+        # Developer (ainda que 'ambiguo'/'indisponivel'): não pode ser sequestrado pela memória.
+        return self.catalog.resolver_em_texto(texto).status != "desconhecido"
 
     def _cita_caminho_autorizado(self, texto: str) -> bool:
         """True se o texto cita o caminho canônico de um projeto já autorizado (evidência forte)."""
@@ -139,10 +148,14 @@ class DeveloperRuntime:
     def detectar(self, texto: str) -> DevIntent:
         norm = _norm(texto)
         nome_autorizado = any(re.search(r"\b" + re.escape(n) + r"\b", norm) for n in self._nomes)
+        # Fase 5.3 — um projeto CATALOGADO citado é um nome conhecido (mesma força de 'autorizado'
+        # para roteamento); o acesso real continua sendo read-only e checado adiante.
+        nome_catalogado = self.catalog.resolver_em_texto(texto).status != "desconhecido"
         tem_cue = any(c in norm for c in _CUES_ESTRUTURAIS)
         tem_verbo = any(v in norm for v in _VERBOS_READONLY)
-        # Developer só quando há sinal estrutural forte: nome autorizado, OU cue+verbo.
-        is_dev = nome_autorizado or (tem_cue and tem_verbo)
+        # Developer só quando há sinal estrutural forte: nome conhecido (autorizado/catalogado),
+        # OU cue+verbo.
+        is_dev = nome_autorizado or nome_catalogado or (tem_cue and tem_verbo)
         # capabilities mutáveis DIRIGIDAS (não negadas)
         caps_mut = []
         for termo, cap in _MUTACAO:
@@ -541,6 +554,21 @@ class DeveloperRuntime:
             return self._resp_mutacao(solicitacao, di)
         ident = self._resolver(_norm(texto))
         if ident is None:
+            # Fase 5.3 — PROJECT CATALOG: se a sessão ainda não autorizou, mas o texto cita um
+            # projeto CATALOGADO (conhecido), resolve nome/alias → caminho e AUTO-AUTORIZA para
+            # workspace.read APENAS (nunca mutação). Ambíguo → pergunta; indisponível/desconhecido
+            # → fail-closed, SEM procurar no filesystem.
+            cat = self.catalog.resolver_em_texto(texto)
+            if cat.status == "ambiguo":
+                return self._resp_catalogo_ambiguo(solicitacao, cat.candidatos)
+            if cat.status == "indisponivel":
+                return self._resp_catalogo_indisponivel(solicitacao, cat.entrada)
+            if cat.status == "encontrado":
+                try:
+                    ident = self.autorizar(cat.entrada.nome, cat.entrada.caminho_canonico)
+                except WorkspaceError:
+                    return self._resp_catalogo_indisponivel(solicitacao, cat.entrada)
+        if ident is None:
             return self._resp_nao_autorizado(solicitacao, di)
         snap = snapshot(ident, audit=self.audit)
         if not snap.acessivel:
@@ -759,6 +787,41 @@ class DeveloperRuntime:
                                                "necessidade_aprovacao": False},
                         resultado={"tipo": "developer_fail_closed", "mensagem": msg,
                                    "projetos_autorizados": list(self.projetos_autorizados())})
+
+    def _resp_catalogo_ambiguo(self, sol, candidatos) -> Resposta:
+        """Fase 5.3 — o nome citado resolve para MAIS DE UM projeto catalogado: pergunta qual,
+        nunca escolhe silenciosamente. Read-only, sem gate, sem acessar nada."""
+        nomes = ", ".join(candidatos)
+        self.audit.registrar(correlation_id=sol.id, task_id=None, actor="developer_runtime",
+                             intent="developer.catalog.ambiguo", capability=CAPABILITY_READ,
+                             risk="baixo", decision=NEGADO, status="parcial",
+                             error="catalogo_ambiguo")
+        msg = ("Há mais de um projeto conhecido com esse nome/alias: %s. Qual deles? "
+               "(não vou escolher por você)." % nomes)
+        return Resposta(id=sol.id, status="parcial", confianca="alta", fontes=[], evidencias=[],
+                        lacunas=["catalogo_ambiguo"],
+                        proxima_acao_sugerida={"acao": "desambiguar_projeto",
+                                               "necessidade_aprovacao": False},
+                        resultado={"tipo": "developer_catalogo_ambiguo", "mensagem": msg,
+                                   "candidatos": list(candidatos)})
+
+    def _resp_catalogo_indisponivel(self, sol, entrada) -> Resposta:
+        """Fase 5.3 — o projeto está no catálogo, mas o caminho não existe/está inacessível AGORA.
+        Fail-closed: não procura no filesystem, não inventa."""
+        nome = getattr(entrada, "nome", "(desconhecido)")
+        self.audit.registrar(correlation_id=sol.id, task_id=None, actor="developer_runtime",
+                             intent="developer.catalog.indisponivel", capability=CAPABILITY_READ,
+                             risk="baixo", decision=NEGADO, status="erro",
+                             error="catalogo_indisponivel")
+        msg = ("O projeto %r está no catálogo, mas o caminho configurado não existe/está "
+               "inacessível agora. Não vou procurar no seu computador. Verifique o caminho "
+               "cadastrado e tente de novo." % nome)
+        return Resposta(id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+                        lacunas=["catalogo_indisponivel"],
+                        proxima_acao_sugerida={"acao": "verificar_caminho_catalogo",
+                                               "necessidade_aprovacao": False},
+                        resultado={"tipo": "developer_fail_closed", "mensagem": msg,
+                                   "projeto": nome})
 
     def _resp_inacessivel(self, sol, ident) -> Resposta:
         return Resposta(id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],

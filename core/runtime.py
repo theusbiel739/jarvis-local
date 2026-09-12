@@ -1150,6 +1150,12 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     pendente mais recente, se houver, para o Approval Gate do Core."""
     servidor = ThreadingHTTPServer((host, port), _Handler)
     servidor.jarvis_core = core or JarvisCore()
+    # Fase 5.3 — PROJECT CATALOG persistido (nome/alias → caminho conhecido). Só quando NÓS
+    # criamos o Core (core injetado mantém o próprio catálogo, p.ex. testes herméticos). O
+    # catálogo é config local (JSON); catalogado ≠ autorizado para mutação (só workspace.read).
+    if core is None and getattr(servidor.jarvis_core, "developer", None) is not None:
+        from .project_catalog import ProjectCatalog, caminho_catalogo_padrao
+        servidor.jarvis_core.developer.catalog = ProjectCatalog(caminho_catalogo_padrao())
     servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
