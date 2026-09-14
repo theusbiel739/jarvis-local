@@ -6,6 +6,25 @@
 
 - [CORE_CONTRACT.md](CORE_CONTRACT.md) — contrato oficial de comunicação (Solicitação e Resposta) entre Chat Gateway, Core, especialistas e n8n.
 
+### Trilha Jarvis Developer / Autonomous Workspace
+
+- [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md) — **entrada da trilha**: numeração canônica
+  (Developer 0…8), capabilities implementadas, limites, dívidas conhecidas e gate de
+  encerramento do Developer v1 (mutável controlado).
+- [DEVELOPER_CONTRACT.md](DEVELOPER_CONTRACT.md) — Developer 0: ciclo, matriz capability ×
+  risco × aprovação, modelo de ameaça.
+- [DEVELOPER_WORKSPACE.md](DEVELOPER_WORKSPACE.md) — Developer 1: workspace de projetos.
+- [DEVELOPER_CODEBASE.md](DEVELOPER_CODEBASE.md) — Developer 2: codebase intelligence.
+- [DEVELOPER_INVESTIGATION.md](DEVELOPER_INVESTIGATION.md) — Developer 3: investigação.
+- [DEVELOPER_PLANNING.md](DEVELOPER_PLANNING.md) — Developer 4: change planning.
+- [DEVELOPER_RUNTIME_INTEGRATION.md](DEVELOPER_RUNTIME_INTEGRATION.md) — Developer 4.5, 5.1,
+  5.2 e 5.3: integração ao runtime, autorização de workspace e Project Catalog.
+- [DEVELOPER_PATCH_PROPOSAL.md](DEVELOPER_PATCH_PROPOSAL.md) — Developer 5: patch proposal.
+
+Os documentos das etapas Developer 0–5.3 descrevem o estado da sua própria etapa e são
+preservados como registro histórico; o estado **atual** consolidado está no
+`DEVELOPER_ROADMAP.md`.
+
 ## Conteúdo previsto
 
 - contratos comuns entre componentes;

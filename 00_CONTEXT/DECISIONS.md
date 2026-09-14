@@ -208,6 +208,8 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** seeding por CLI/env no startup (menos interativo, exige reinício por projeto); persistir a autorização em DB/config (nova persistência sem decisão explícita — fica para decisão futura); expor autorização sem lock (corromperia o writer único); descoberta automática de projetos (viola registro explícito e fail-closed).
 
+**Atualização (DEC-027):** a parte desta decisão que deixava a PERSISTÊNCIA da autorização "para decisão futura" foi resolvida pela **DEC-027** (Project Catalog persistente). O restante da DEC-021 — endpoint fail-closed, writer único sob `jarvis_lock`, reuso do boundary da Fase 1, ausência de descoberta automática — permanece vigente.
+
 ## JARVIS-DEC-022 — Autorização de workspace Developer conduzível pelo chat (multi-turno)
 
 **Status:** Candidata a aprovação humana
@@ -218,6 +220,67 @@ Finalidade: preservar decisões que orientam a evolução do produto
 **Consequência:** autorização explícita e humana (exige o verbo; nome sozinho nunca autoriza); sem descoberta automática de diretórios; caminho canonicalizado e validado fail-closed (`WorkspaceRegistry`/`PathPolicy`); isolamento por conversa (pendência de A não completa em B); nenhuma capability WRITE, nenhuma execução, nenhuma persistência nova; reinício apaga a autorização. Reusa `POST /developer/workspaces`/`autorizar_projeto_developer` (mesma instância, mesmo lock). Approval Gate genérico intacto. QA real (chat, runtime HTTP): TechBridge autorizado em 2 turnos → patch read-only com diff real, sem gate de escrita, ZERO MUTATION. Preserva Fases 0-5.1.
 
 **Alternativas rejeitadas:** afrouxar `risk.py`/semântica de WRITE para "passar" (quebraria governança); só endpoint HTTP sem caminho no chat (mantém a lacuna de usabilidade); autorizar por menção de nome sem verbo/caminho (autorização implícita — proibida); descoberta automática de projetos (viola registro explícito e fail-closed); persistir a autorização (decisão futura, fora do escopo).
+
+## JARVIS-DEC-023 — O Jarvis Developer é uma trilha canônica com roadmap próprio
+
+**Status:** Aceita
+**Decisão:** a trilha Jarvis Developer / Autonomous Workspace passa a ser oficialmente canônica e ganha documento próprio, `01_DOCUMENTATION/DEVELOPER_ROADMAP.md`, com numeração **Developer 0…8** independente das cinco fases do produto (`00_CONTEXT/ROADMAP.md`). As Fases 1–5 do roadmap principal — Fundação, Conversação, Conhecimento, Especialistas, Evolução (DEC-012) — **não** são renumeradas, apagadas nem reinterpretadas. Os rótulos internos "Fase 3.1", "Fase 3.2" e "Fase 4.2", usados durante a implementação, deixam de ser nomenclatura válida e passam a constar apenas como equivalência histórica de Developer 6, 7 e 8.
+
+**Motivo:** a trilha Developer evoluiu em 11 etapas sem existir no roadmap canônico, e seus rótulos internos colidiam com as Fases 3 (Conhecimento) e 4 (Especialistas) do produto. A ambiguidade impedia responder, apenas pelos arquivos do projeto, o que o Developer faz e quando um ciclo foi considerado pronto. Encaixar a trilha dentro da numeração global exigiria reinterpretar fases já entregues; tratá-la como trilha paralela preserva as duas leituras.
+
+**Consequência:** `ROADMAP.md` ganha uma seção "Trilhas especializadas" que aponta para o roadmap Developer sem alterar suas próprias fases. Os documentos `DEVELOPER_CONTRACT/WORKSPACE/CODEBASE/INVESTIGATION/PLANNING/RUNTIME_INTEGRATION/PATCH_PROPOSAL` seguem válidos como registro histórico das etapas Developer 0–5.3 e são indexados pelo novo roadmap. Toda referência futura a uma etapa Developer usa o prefixo "Developer".
+
+**Alternativas rejeitadas:** renumerar as Fases globais para abrir espaço (reinterpretação retroativa de entregas aprovadas); manter "Fase 3.1/3.2/4.2" (perpetua a colisão); tratar Developer como um especialista comum no catálogo de módulos (perderia o ciclo e a matriz de capabilities próprios).
+
+## JARVIS-DEC-024 — Terminal Developer é execução read-only, por argv, sem shell
+
+**Status:** Aceita
+**Decisão:** o Developer 6 (`core/command_executor.py`, `SafeCommandExecutor.executar`) executa comandos locais **somente leitura** dentro de um workspace autorizado. O comando é sempre um `argv` estruturado, nunca uma string de shell: `shell=False`, `cwd` preso à raiz autorizada, e três barreiras independentes — classe canônica `READ_ONLY` (`code_policy.classificar_comando`), allowlist de binários (`_EXEC_BINS`, ou `git` com subcomando de leitura) e validação de argumentos (`_argv_seguro`: metacaracteres, caminho absoluto, `~`, traversal, symlink escape, `find -exec/-delete`, `grep -R`). O texto do usuário nunca chega ao sistema operacional: `traduzir_intencao` mapeia intenção natural para um `argv` fixo da allowlist.
+
+**Motivo:** investigar um projeto real exige rodar `ls`, `cat`, `find`, `grep` e `git status`; fazê-lo por shell reintroduziria injeção, redirecionamento e encadeamento. A classe canônica já existia em `code_policy` desde a Sprint 10 e não precisava de segunda política.
+
+**Consequência:** processo em novo process-group (`start_new_session=True`); timeout e cancelamento matam o grupo inteiro (`os.killpg`), sem descendentes órfãos; saída bounded (64 KiB stdout, 16 KiB stderr) com flag de truncamento; timeout padrão 10 s e teto 60 s. Toda execução e toda negação são auditadas com capability `process.execute.readonly`. Não escreve, não aplica patch, não faz Git mutável, rede, install nem secrets. `core/code_agent.py` e `core/worktree.py` (protótipo mutável da Sprint 10) continuam deliberadamente desconectados.
+
+**Limites:** a allowlist do executor é mais conservadora que a classe `READ_ONLY` (exclui `sed`, `awk`, `echo`, que aceitam `-i`/redirecionamento). Comando desconhecido → `UNKNOWN` → negado.
+
+**Alternativas rejeitadas:** shell com escaping (superfície de injeção); reutilizar `code_agent`/`worktree` (trazem escrita em sandbox e aplicação de patch); allowlist de binários como política única, sem a classe canônica (duplicaria a política existente).
+
+## JARVIS-DEC-025 — Mutação controlada: uma operação, aprovada, atômica e reversível
+
+**Status:** Aceita
+**Decisão:** o Developer 7 conecta **uma única** capability de escrita — `SubstituirTexto(arquivo, de, para)` — em `core/mutation_executor.py`, aplicada somente após aprovação humana explícita vinculada à operação exata e ao estado exato do arquivo. Não é terminal mutável genérico: a escrita é Python puro (`tempfile.mkstemp` + `os.replace`), sem shell e sem subprocess. `DeveloperPolicy` habilita apenas `write`; `git.commit`, `git.push`, `network`, `install`, `publish` e `secrets` permanecem desabilitados.
+
+**Motivo:** aplicar uma correção revisada é o primeiro passo mutável útil, mas só é aceitável se a aprovação for inequívoca, intransferível e o estado do disco for reconferido no instante da escrita.
+
+**Consequência:** a proposta (diff real via `patch_proposal`) **não escreve nada** e abre `WAITING_APPROVAL`. A execução revalida, nesta ordem: `conversation_id` da pendência, `project_id` do workspace, `ApprovalProof` (assinatura do plano + da operação, TTL, uso único), `DeveloperPolicy.avaliar` e **TOCTOU** — o `source_sha256` aprovado é reconferido contra o disco imediatamente antes de escrever; divergência → `STALE` e zero escrita. O conteúdo resultante é conferido contra o `new_sha256` aprovado. A escrita preserva o modo do arquivo (`os.chmod` antes do `os.replace`); após escrever, relê e valida — divergência ou erro de releitura → **rollback** para o conteúdo anterior. Estados: `EXECUTED`, `STALE`, `DENIED`, `FAILED`. O `fingerprint_substituicao` (arquivo + `source_sha256` + hash de `de` + hash de `para` + nº de ocorrências) entra na assinatura: mudar qualquer um invalida a aprovação. A identidade da aprovação é **canônica** — o id exibido, o persistido no ledger e o resolvido pelo "sim" são o mesmo `approval-…`, sem wrapper órfão e sem pendência fantasma em `/approvals`. Boundary de escrita pela `PathPolicy` (realpath + commonpath).
+
+**Limites:** uma operação por aprovação, um arquivo por operação. Criar, remover e renomear arquivo existem apenas como **proposta** (`NovoArquivo`, `RemoverArquivo`), sem executor. Mutação multi-arquivo não existe. `git add`/`commit`/`push`/branches/worktrees permanecem fora.
+
+**Alternativas rejeitadas:** aplicar patch por `git apply`/`patch` (seria execução mutável de Git); terminal de escrita genérico (perde o vínculo aprovação↔operação); escrita direta sem `os.replace` (janela de corrupção); recalcular o hash na execução para "passar" (destruiria o TOCTOU).
+
+## JARVIS-DEC-026 — Validação pós-patch é declarada pelo projeto, separada da escrita, e nunca corrige
+
+**Status:** Aceita
+**Decisão:** o Developer 8 (`core/post_patch_validation.py`) executa, **somente** após uma escrita que chegou a `EXECUTED`, uma validação proporcional **declarada pelo próprio projeto** no manifesto `.jarvis/validacao.json`, e devolve evidência factual (`argv`, `rc`, `stdout`, `stderr`, `duracao_ms`). A validação é uma capability **separada** da escrita: a `ApprovalProof` de `write` não a autoriza, ela não cria nem consome aprovação, e não autoriza escrita, commit, push, install ou rede.
+
+**Motivo:** uma alteração aplicada sem verificação é uma afirmação sem prova. Mas descobrir sozinho o que rodar — interpretar README, adivinhar scripts de package, deixar o LLM propor um comando — transformaria a verificação em execução arbitrária. A validação precisa vir de evidência estrutural declarada, não de inferência.
+
+**Consequência:** seleção fail-closed — manifesto ausente, ilegível, maior que 64 KiB, corrompido, sem `validacoes`, com entrada malformada, ou sem entrada cujos `alvos` (globs `fnmatch`) casem com o arquivo alterado → `VALIDATION_UNAVAILABLE`, `argv` vazio, **zero** execução, e a alteração já aplicada **permanece aplicada** (não é falha de segurança e não dispara rollback). O manifesto declara intenção, não concede privilégio: o `argv` declarado ainda passa por classe canônica `TEST`, allowlist `_TEST_BINS` (`python`, `python3`), `argv[0]` sem `/`, `_argv_seguro` e `cwd` na raiz — caso contrário `VALIDATION_DENIED` com zero execução. Um `python`/`python3` nu é resolvido para `sys.executable`, sem confiar no PATH. Reusa o **mesmo** `SafeCommandExecutor` da DEC-024 (`shell=False`, process-group, timeout 20 s / teto 60 s, saída bounded), com capability de auditoria própria `process.execute.test` — não há segundo executor nem segunda política. Estados: `VALIDATED` (`rc == 0`), `VALIDATION_FAILED` (`rc != 0`, timeout ou cancelamento), `VALIDATION_UNAVAILABLE`, `VALIDATION_DENIED`.
+
+**Limites (ausências deliberadas):** `VALIDATION_FAILED` **não** dispara rollback — o rollback transacional existe apenas para falha da própria escrita (DEC-025) — e **não** dispara auto-fix: nenhuma investigação automática, nenhum novo patch, nenhuma nova aprovação, nenhum Debug Loop. O estado observável passa a ser "mudança aplicada + validação falhou", e a próxima decisão é humana. Nenhuma validação roda antes da aprovação. O subprocesso herda o environment do runtime (sem allowlist de env) e o manifesto vive dentro do workspace — dívidas registradas em `DEVELOPER_ROADMAP.md` §8.
+
+**Alternativas rejeitadas:** deixar o LLM propor o comando de teste (execução arbitrária); interpretar README/package scripts (descoberta não determinística); rodar a suíte inteira de um projeto real sem necessidade; reverter automaticamente quando o teste falha (esconderia o resultado e removeria a decisão humana); encadear correção automática (Debug Loop — exige decisão própria).
+
+## JARVIS-DEC-027 — Project Catalog persistente (sucessora da persistência adiada na DEC-021)
+
+**Status:** Aceita
+**Decisão:** a persistência da lista de projetos conhecidos, que a **DEC-021** deixou explicitamente "para decisão futura", fica decidida aqui: `core/project_catalog.py` mantém um catálogo **explícito** em arquivo JSON local (`data/project_catalog.json`, env `JARVIS_PROJECT_CATALOG`), no mesmo idioma de `persistence.caminho_padrao()`. É *configuração* — lista de projetos que o humano já autorizou —, não estado operacional, por isso não ocupa a tabela `projects` do SQLite. Esta decisão substitui apenas a alínea de persistência da DEC-021; o restante daquela decisão permanece vigente.
+
+**Motivo:** a autorização puramente em memória exigia reinformar o caminho absoluto a cada reinício e a cada conversa nova, tornando o Developer inutilizável na prática. Persistir a resolução nome/alias → caminho remove o atrito sem introduzir descoberta automática.
+
+**Consequência:** **autorização humana preservada** — o catálogo só contém o que foi adicionado por ação humana explícita (autorizar um projeto persiste a entrada); nunca varre Home, Desktop, Documents, iCloud, GitHub ou volumes. **Resolução segura por workspace** — reusa o mesmo esquema de `project_id` (`sha256` do caminho canônico) de `workspace.py` e alimenta o `WorkspaceRegistry`/`PathPolicy` existentes, sem registry ou boundary paralelo; a disponibilidade do caminho é rechecada ao vivo a cada resolução. **Fail-closed** — arquivo corrompido não é deduzido nem apagado: catálogo vazio, flag `corrompido`, arquivo preservado e escrita recusada até resolução humana; projeto desconhecido não é adivinhado; ambiguidade (o mesmo token resolve para mais de um projeto) é pergunta explícita, nunca escolha silenciosa; alias que colide com outro projeto é rejeitado no cadastro. **Sem escrita arbitrária** — a única escrita é o próprio catálogo, atômica (`mkstemp` + `os.replace`), determinística e sem segredos. **Mecanismo controlado, não autorização irrestrita** — catalogado concede **apenas** `workspace.read` (baixo risco, contido pela `PathPolicy`); nunca concede `write`, patch, commit, push, network, install, secrets ou publish. Qualquer mutação continua exigindo o Approval Gate da DEC-025. `ProjectCatalog(None)` é puramente em memória, mantendo a suíte hermética.
+
+**Alternativas rejeitadas:** manter a autorização só em memória (atrito que inviabilizava o uso real); gravar na tabela `projects` do SQLite (propósito distinto, acopla configuração a estado operacional); descoberta automática de projetos no disco (viola registro explícito e fail-closed); conceder `write` a projeto catalogado (transformaria conveniência de leitura em autorização de mutação).
 
 ## Como registrar novas decisões
 

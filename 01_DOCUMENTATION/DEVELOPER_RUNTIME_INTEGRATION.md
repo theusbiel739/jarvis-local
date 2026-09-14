@@ -1,5 +1,12 @@
 # Jarvis Developer — Fase 4.5 (Runtime Read-Only Integration)
 
+> **Nota de estado (baseline `018739f`).** Este documento é o registro histórico das etapas
+> **Developer 4.5, 5.1, 5.2 e 5.3**, escritas quando a trilha era inteiramente somente leitura.
+> Desde **Developer 7** existe uma capability de escrita conectada (`SubstituirTexto`, atrás de
+> aprovação humana) e desde **Developer 8** a validação pós-patch. O estado ATUAL, os limites e
+> o gate de encerramento estão em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md); as decisões, em
+> DEC-023 a DEC-027. As afirmações abaixo descrevem a etapa da época — leia-as como histórico.
+
 Status: Candidato a QA humano
 Versão: 0.1
 Escopo: ligar o pipeline chat/dashboard → runtime ao fluxo Developer **somente leitura** das
@@ -63,7 +70,7 @@ um catálogo de projetos exigirá autorização/decisão futura.
 foi alterada (`core/risk.py` intacto): fora do contexto Developer, `editar`/`modificar` seguem
 risco médio. Capabilities mutáveis dentro do Developer (`edite`/`commit`/`push`) retornam
 resposta **gated** (`developer_mutacao_gated`): declaram a capability futura, dizem que a
-execução (Fase 5) não está conectada, **não** executam nada e **não** fabricam aprovação.
+execução não estava conectada na época desta etapa, **não** executam nada e **não** fabricam aprovação. (Hoje, `SubstituirTexto` é a única escrita conectada, sempre após proposta + aprovação humana — ver DEC-025.)
 `git.commit ≠ git.push`; `write ≠ network/install/publish/secrets`.
 
 ## Proposta ≠ execução

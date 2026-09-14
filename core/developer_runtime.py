@@ -1,7 +1,11 @@
-"""Jarvis Developer — Fase 4.5 (Runtime Read-Only Integration).
+"""Jarvis Developer — adaptador runtime↔Developer (trilha Developer; ver
+`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`).
 
-Liga o pipeline chat/dashboard → runtime ao fluxo Developer SOMENTE LEITURA das Fases 0-4,
-SEM criar segundo sistema de autorização e SEM conectar nenhuma capability mutável.
+Liga o pipeline chat/dashboard → runtime à trilha Developer, SEM criar segundo sistema de
+autorização. A maior parte do fluxo é SOMENTE LEITURA (Developer 1-5); desde Developer 7 uma
+ÚNICA capability mutável está conectada — `SubstituirTexto`, sempre atrás de aprovação humana
+vinculada (DEC-025) — e desde Developer 8 a validação pós-patch declarada pelo projeto
+(DEC-026). Git mutável, rede, install, secrets e publish continuam desconectados.
 
 Para um pedido explicitamente read-only sobre um projeto AUTORIZADO ("investigue o projeto X",
 "abra o projeto", "liste os arquivos reais", "onde está a integração com IA?", "proponha uma
@@ -15,13 +19,16 @@ projeto não está registrado/acessível.
 
 Governança preservada:
   - `workspace.read` é BAIXO risco e não passa pelo Approval Gate genérico.
-  - Editar/commit/push permanecem capabilities mutáveis gated (Fase 5 inexistente): declaradas,
+  - `write` está conectado SOMENTE para `SubstituirTexto`, atrás do Approval Gate humano.
+    commit/push/rede/install/secrets permanecem capabilities gated e DESCONECTADAS: declaradas,
     nunca executadas, aprovação nunca fabricada. write≠network/install/git/publish/secrets;
-    git.commit≠git.push (matriz da Fase 0).
+    git.commit≠git.push (matriz do contrato Developer 0).
   - Detecção determinística: "proponha uma mudança" (plano) ≠ "aplique/edite/commit/push".
 
-Composição pura das Fases 0-4 + `contract.Resposta`/`audit`. Sem I/O de rede, sem subprocess
-de projeto (a inspeção Git read-only é da Fase 1). Autorização de projeto é EM MEMÓRIA/runtime.
+Compõe as etapas Developer 0-8 + `contract.Resposta`/`audit`. Sem I/O de rede. Subprocess
+existe SOMENTE pelo `SafeCommandExecutor` (terminal read-only e runner de teste declarado),
+nunca como shell. Autorização de projeto vive na sessão (`WorkspaceRegistry`) e é persistida no
+Project Catalog (DEC-027), que concede apenas `workspace.read`.
 """
 from __future__ import annotations
 
@@ -90,8 +97,10 @@ class DevIntent:
 
 
 class DeveloperRuntime:
-    """Adaptador runtime→Developer. Detecta pedidos read-only, resolve projeto AUTORIZADO
-    (em memória) e encadeia as Fases 1-4. Fail-closed e sem capability mutável conectada."""
+    """Adaptador runtime→Developer. Detecta o pedido, resolve projeto AUTORIZADO (sessão ou
+    Project Catalog) e encadeia as etapas Developer 1-5. Fail-closed. A única capability mutável
+    conectada é `SubstituirTexto`, sempre após aprovação humana vinculada; a validação pós-patch
+    é capability separada e roda só depois de uma escrita EXECUTED."""
 
     def __init__(self, audit: Optional[AuditTrail] = None, ollama=None, catalog=None) -> None:
         self.audit = audit if audit is not None else AuditTrail()
@@ -621,9 +630,10 @@ class DeveloperRuntime:
         return m.group(1) if m else None
 
     def resp_autorizado(self, sol, ident) -> Resposta:
-        msg = ("Workspace autorizado (somente leitura, não persistente): %s → %s. "
-               "Agora você pode pedir para investigar/listar/propor patch nesse projeto."
-               % (ident.nome, ident.caminho))
+        msg = ("Workspace autorizado: %s → %s. Agora você pode pedir para investigar, listar, "
+               "buscar e propor patch nesse projeto. Alterar arquivo continua exigindo proposta "
+               "com diff + sua aprovação explícita; commit, push, instalação e rede permanecem "
+               "indisponíveis." % (ident.nome, ident.caminho))
         return Resposta(id=sol.id, status="sucesso", confianca="alta",
                         fontes=["workspace:%s" % redigir(ident.caminho)], evidencias=[],
                         lacunas=[], proxima_acao_sugerida={"acao": "investigar_ou_propor",
@@ -714,7 +724,8 @@ class DeveloperRuntime:
     # -- ponto de entrada do runtime ------------------------------------------
     def atender(self, solicitacao: Solicitacao, texto: str, contexto_anterior=None) -> Resposta:
         di = self.detectar(texto)
-        # Mutação DIRIGIDA sem intenção read-only → capability mutável gated (Fase 5 inexistente).
+        # Mutação DIRIGIDA sem intenção read-only e que NÃO é uma SubstituirTexto reconhecida
+        # (essa é tratada antes, pelo JarvisCore) → capability mutável gated/desconectada.
         if di.capabilities_mutaveis and not di.readonly:
             return self._resp_mutacao(solicitacao, di)
         ident = self._resolver(_norm(texto))
@@ -827,9 +838,10 @@ class DeveloperRuntime:
             }
         avisos = []
         if di.capabilities_mutaveis:
-            avisos.append("Pedido inclui capability mutável (%s): NÃO executada; exige aprovação "
-                          "humana e execução (Fase 5) não conectada. commit≠push; write≠network/"
-                          "install/publish/secrets." % ", ".join(di.capabilities_mutaveis))
+            avisos.append("Pedido inclui capability mutável (%s): NÃO executada. A única escrita "
+                          "conectada é a substituição literal de texto, que exige proposta + "
+                          "aprovação humana explícita. commit≠push; write≠network/install/"
+                          "publish/secrets." % ", ".join(di.capabilities_mutaveis))
         if not arquivos_reais:
             avisos.append("Nenhum arquivo real encontrado no boundary autorizado.")
         resultado["avisos"] = avisos
@@ -1010,9 +1022,11 @@ class DeveloperRuntime:
                              intent="developer.runtime.mutacao_gated", capability=caps,
                              risk="alto", decision=NEGADO, status="erro",
                              error="capability_mutavel_nao_conectada")
-        msg = ("Essa operação é MUTÁVEL (%s) e exige aprovação humana + execução autorizada. "
-               "A execução/aplicação (Fase 5) NÃO está conectada: nada foi executado, nenhum "
-               "arquivo alterado, nenhum Git mutável. write≠network/install/publish/secrets; "
+        msg = ("Essa operação é MUTÁVEL (%s) e NÃO está entre as capabilities conectadas: nada "
+               "foi executado, nenhum arquivo alterado, nenhum Git mutável. A única escrita "
+               "conectada hoje é a substituição literal de texto num arquivo — peça no formato "
+               "troque \"X\" por \"Y\" no <arquivo> e aplique, que eu mostro o diff e peço sua "
+               "aprovação antes de escrever. write≠network/install/publish/secrets; "
                "git.commit≠git.push." % caps)
         return Resposta(id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
                         lacunas=["capability_mutavel_gated"],

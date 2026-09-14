@@ -106,6 +106,25 @@ Melhorar autonomia assistida, experiência de uso e confiabilidade sem perder o 
 
 O sistema opera de forma estável, observável e extensível, com autonomia proporcional ao risco e sem dependência obrigatória de serviços pagos.
 
+## Trilhas especializadas
+
+Algumas capacidades evoluem em uma trilha própria, paralela às cinco fases acima, porque têm
+ciclo de vida e governança distintos. Uma trilha **compõe** o roadmap principal — reusa Core,
+Memory, Approval Gate, auditoria e persistência — mas tem numeração independente. As fases 1–5
+desta página não são renumeradas nem reinterpretadas por nenhuma trilha.
+
+### Jarvis Developer / Autonomous Workspace
+
+Trabalho assistido sobre repositórios de código explicitamente autorizados, com ciclo
+`INVESTIGAR → PROPOR → APROVAR → EXECUTAR → VALIDAR → RELATAR` e capabilities default-deny.
+
+- Roadmap, estado implementado, limites e gate de encerramento:
+  [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md).
+- Decisões arquiteturais: DEC-014 a DEC-027 em [DECISIONS.md](DECISIONS.md).
+- Numeração própria: **Developer 0 … 8**. "Developer 3" (Investigation) e "Developer 4"
+  (Change Planning) **não** são a Fase 3 (Conhecimento) nem a Fase 4 (Especialistas) desta
+  página.
+
 ## Regras de evolução
 
 - Não iniciar uma fase sem critérios mínimos da anterior.

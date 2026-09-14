@@ -177,6 +177,46 @@ Regra: módulos descrevem responsabilidades; não representam implementação co
 
 **Evolução prevista:** busca por módulos, indexação local, recuperação semântica e processo de confirmação para novos fatos.
 
+## Jarvis Developer / Autonomous Workspace
+
+**Objetivo:** trabalhar de forma assistida sobre repositórios de código explicitamente
+autorizados, com autonomia proporcional ao risco e controle humano em toda mutação.
+
+**Estado atual:** trilha especializada com roadmap próprio (Developer 0…8) e numeração
+independente das fases do produto — ver
+[DEVELOPER_ROADMAP.md](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md) e DEC-014 a DEC-027 em
+[DECISIONS.md](DECISIONS.md).
+
+**Responsabilidades:**
+
+- registrar e resolver workspaces autorizados (nome/alias → caminho conhecido);
+- compreender a estrutura do projeto por evidência, sem executar seu código;
+- investigar separando observado, hipótese e lacuna;
+- planejar mudanças e apresentar o diff real antes de qualquer escrita;
+- executar comandos locais **somente leitura** por `argv`, sem shell;
+- aplicar uma alteração mutável apenas após aprovação humana vinculada à operação exata;
+- validar a alteração aplicada com o teste **declarado pelo projeto** e reportar a evidência;
+- auditar toda decisão, permissão e negação.
+
+**Componentes internos:** `workspace`, `codebase`, `investigation`, `planning`,
+`patch_proposal`, `project_catalog`, `command_executor`, `mutation_executor`,
+`post_patch_validation` e `developer_runtime` (adaptador para o Core).
+
+**Integrações:** Core, Approval Gate, Memory (Working Memory), Infrastructure (persistência) e
+Chat Gateway. Reusa esses componentes — não os duplica.
+
+**Dependências:** autorização humana explícita do workspace, `PathPolicy`, classificação de
+comandos e Approval Gate.
+
+**Limites:** a única operação de escrita conectada é `SubstituirTexto` em um arquivo por
+aprovação. Criar, remover e renomear arquivo existem apenas como proposta. Git mutável
+(`add`, `commit`, `push`, branches, worktrees), instalação, rede, secrets e deploy permanecem
+negados. Falha do teste pós-patch é reportada — nunca corrigida automaticamente nem revertida.
+
+**Evolução prevista:** ampliar o conjunto de operações de escrita e a recuperação de estado
+entre reinícios, sempre atrás de aprovação humana e com decisão arquitetural registrada antes
+da implementação.
+
 ## Infrastructure
 
 **Objetivo:** executar, observar e sustentar os serviços operacionais do Jarvis.

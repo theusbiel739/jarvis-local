@@ -191,6 +191,46 @@ iconutil -c icns Jarvis.iconset -o app/resources/jarvis.icns`.
 validação do bundle, logs) com fakes; o build e o QA visual são **manuais no macOS**. O
 Core continua stdlib-only (a dependência vive só em `app/`).
 
+## Jarvis Developer / Autonomous Workspace
+
+Trilha especializada para trabalhar sobre repositórios autorizados. Roadmap, limites e gate de
+encerramento em [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md);
+decisões DEC-014 a DEC-027 em `00_CONTEXT/DECISIONS.md`.
+
+Módulos:
+
+- `core/developer_contract.py` — ciclo, capabilities, `DeveloperPolicy`, `DeveloperApprovalGate`.
+- `core/workspace.py` · `core/codebase.py` · `core/investigation.py` · `core/planning.py` ·
+  `core/patch_proposal.py` — workspace, índice estrutural, investigação, plano e diff real.
+  Nenhum deles escreve, executa ou importa código do projeto.
+- `core/project_catalog.py` — lista **explícita** de projetos conhecidos (nome/alias → caminho),
+  persistida em `data/project_catalog.json` (env `JARVIS_PROJECT_CATALOG`). Não é scanner de
+  disco; arquivo corrompido → fail-closed, preservado, escrita recusada. Catalogado concede
+  **somente** leitura.
+- `core/code_policy.py` — `PathPolicy` (contenção real: `realpath` + `commonpath`) e
+  classificador de comandos (`READ_ONLY`/`TEST`/`WRITE_SANDBOX`/`DESTRUCTIVE`/`NETWORK`/
+  `INSTALL`/`VCS_PUBLISH`/`DEPLOY`/`UNKNOWN`).
+- `core/command_executor.py` — Terminal Seguro. `SafeCommandExecutor.executar` roda `argv`
+  **read-only** (`shell=False`, `cwd` na raiz autorizada, process-group, timeout 10 s/teto 60 s,
+  stdout 64 KiB e stderr 16 KiB bounded). `executar_validacao` roda o runner de **teste**
+  declarado pelo projeto, com a mesma mecânica e capability de auditoria própria.
+- `core/mutation_executor.py` — única escrita conectada: `SubstituirTexto`. Aprovação humana
+  vinculada, TOCTOU por `source_sha256`, escrita atômica (`mkstemp` + `os.replace`), permissões
+  preservadas e rollback em falha da própria escrita.
+- `core/post_patch_validation.py` — validação pós-patch. Lê `.jarvis/validacao.json` dentro do
+  workspace e roda **somente** o `argv` declarado, após uma escrita `EXECUTED`. Estados:
+  `VALIDATED`, `VALIDATION_FAILED`, `VALIDATION_UNAVAILABLE`, `VALIDATION_DENIED`. Teste que
+  falha é **reportado**: sem rollback automático e sem correção automática.
+- `core/developer_runtime.py` — adaptador chat/dashboard → Developer.
+
+Manifesto de validação (exemplo, dentro do projeto autorizado):
+
+```json
+{"versao": 1,
+ "validacoes": [{"alvos": ["calculadora.py"],
+                 "argv": ["python", "-m", "unittest", "-v", "test_calculadora"]}]}
+```
+
 ## Rodar os testes
 
 Da raiz do repositório (`Jarvis/`):

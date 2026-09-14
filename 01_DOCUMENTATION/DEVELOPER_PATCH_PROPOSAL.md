@@ -1,5 +1,12 @@
 # Jarvis Developer — Fase 5 (Patch Proposal / Diff Preview Seguro)
 
+> **Nota de estado (baseline `018739f`).** Registro histórico da etapa **Developer 5**. O que
+> está descrito aqui — gerar o diff é read-only e não aplica nada — continua **verdadeiro para
+> este módulo**: `core/patch_proposal.py` segue sem escrever. O que mudou é o que vem DEPOIS da
+> proposta: desde **Developer 7** a aplicação existe, em módulo separado
+> (`core/mutation_executor.py`), atrás de aprovação humana vinculada (DEC-025), e desde
+> **Developer 8** há validação pós-patch (DEC-026). Ver [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md).
+
 Status: Candidato a QA humano
 Versão: 0.1
 Escopo: transformar um `ChangePlan` (Fase 4) + transformações **determinísticas** em uma
@@ -91,8 +98,10 @@ patch proposal → render → signature` deixa arquivos, hashes, HEAD, branch, p
 ## Runtime
 
 `DeveloperRuntime` detecta um pedido de patch determinístico (`trocar/substituir "X" por "Y"` +
-arquivo real) e produz o diff via `propor_patch`, sem Approval Gate de escrita. "Aplique/edite"
-→ resposta gated (`developer_mutacao_gated`) ou aviso; nada é aplicado.
+arquivo real) e produz o diff via `propor_patch`. **Nesta etapa** a proposta terminava aqui e
+"aplique/edite" recebia resposta gated (`developer_mutacao_gated`); nada era aplicado. Desde
+Developer 7, o mesmo parser com intenção de aplicar abre `WAITING_APPROVAL` e, só após o "sim"
+humano, `core/mutation_executor.py` escreve — `patch_proposal` continua sem escrever nada.
 
 ## Componentes reutilizados / não reutilizados
 
@@ -105,7 +114,8 @@ de patch, execução de testes).
 ## Fora de escopo
 
 Aplicar patch, escrever arquivo, executar/testar/buildar, Git mutável/commit/push/deploy,
-instalação, rede, secrets, worktree, aprovação/execução (Fase 6+). Não toca projetos reais na
+instalação, rede, secrets, worktree, aprovação/execução (etapas posteriores da trilha).
+Não toca projetos reais na
 implementação; o QA real do TechBridge é somente leitura.
 
 ## Referências

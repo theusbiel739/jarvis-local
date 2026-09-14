@@ -1,5 +1,12 @@
 # Jarvis Developer / Autonomous Workspace — Contrato da Fase 0
 
+> **Nota de estado (baseline `018739f`).** Registro histórico da etapa **Developer 0**. O ciclo,
+> a matriz capability × risco × aprovação e o modelo de ameaça descritos aqui continuam
+> **vigentes** — são a base de toda a trilha. O que mudou é a lista de itens "não implementados"
+> ao final: terminal read-only, aplicação de patch, executor, rollback e proteção de TOCTOU
+> passaram a existir nas etapas Developer 6, 7 e 8 (DEC-024, DEC-025, DEC-026). O estado atual
+> está em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md).
+
 Status: Candidato a QA humano
 Versão: 0.1
 Escopo: contrato; nenhuma capability operacional conectada ao runtime
@@ -113,15 +120,24 @@ por redação (como os demais) para não introduzir PII/segredos.
 | aprovação antiga ou expirada | TTL e assinatura do plano atual |
 | perda de evidência em falha/cancelamento | AuditTrail + transição obrigatória para RELATAR |
 
-Riscos residuais: este contrato ainda é somente em memória; não há autenticação da pessoa
-aprovadora, persistência do grant, executor, sandbox operacional, rollback real nem proteção
-de TOCTOU entre autorização e futura execução. Esses itens bloqueiam integração real.
+Riscos residuais **desta etapa**: o contrato era somente em memória; não havia autenticação da
+pessoa aprovadora, persistência do grant, executor, sandbox operacional, rollback real nem
+proteção de TOCTOU entre autorização e futura execução. Esses itens bloqueavam a integração
+real. Situação em `018739f`: executor read-only (DEC-024), executor de escrita com TOCTOU,
+escrita atômica e rollback de escrita (DEC-025) e persistência do ledger de aprovações existem;
+**autenticação da pessoa aprovadora e sandbox operacional adicional continuam ausentes** —
+registrados como dívida em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md) §8.
 
-## Explicitamente não implementado
+## Explicitamente não implementado **nesta etapa**
 
 Workspace/repositório externo real, terminal, editor, aplicação de patch, Git mutável,
 commit, push, deploy, instalação, rede, segredos, publicação, novo framework multiagente,
 Always-On, servidor/cloud, voz, STT/TTS/wake word e Sprint 12.
+
+Desta lista, passaram a existir em etapas posteriores: workspace real (Developer 1), terminal
+read-only (Developer 6) e aplicação de patch limitada a `SubstituirTexto` com aprovação
+(Developer 7). **Todo o restante continua não implementado** em `018739f` — ver
+[DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md) §7.
 
 ## Referências
 
