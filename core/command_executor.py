@@ -1,8 +1,15 @@
-"""Jarvis Developer / Autonomous Workspace — Fase 3.1 (TERMINAL SEGURO, SOMENTE LEITURA).
+"""Jarvis Developer / Autonomous Workspace — Fase 3.1 (TERMINAL SEGURO, SOMENTE LEITURA)
++ Fase 4.2 (VALIDAÇÃO PÓS-PATCH — capability SEPARADA, classe TEST).
 
-Executor de comandos LOCAL e READ-ONLY, integrado à trilha Developer. Não é um shell: o comando
-é sempre um `argv` (lista), executado com `shell=False`, `cwd` preso à raiz do workspace
-autorizado. Fail-closed em tudo que não for inequivocamente read-only.
+Executor de comandos LOCAL, integrado à trilha Developer. Não é um shell: o comando é sempre um
+`argv` (lista), executado com `shell=False`, `cwd` preso à raiz do workspace autorizado.
+Fail-closed em tudo que não for inequivocamente permitido.
+
+Duas entradas, UM só gate e UM só mecanismo de processo (`_despachar`):
+  - `executar`            → classe READ_ONLY + allowlist `_EXEC_BINS` (Fase 3.1, intocada);
+  - `executar_validacao`  → classe TEST + allowlist `_TEST_BINS` (Fase 4.2).
+Cada entrada tem capability própria na auditoria; uma NÃO concede a outra, e nenhuma delas
+concede escrita, rede, install ou Git mutável.
 
 REUSO (sem duplicar política):
   - `code_policy.classificar_comando` — classe canônica do comando (rejeita `; && | > < &`,
@@ -12,7 +19,8 @@ REUSO (sem duplicar política):
   - `audit.AuditTrail` — auditoria suficiente para reconstruir o que ocorreu.
 
 NÃO conecta `code_agent.py`/`worktree.py` (protótipo antigo, dev-only). NÃO escreve, não aplica
-patch, não roda testes de projeto, não faz Git mutável, rede, install nem secrets.
+patch, não faz Git mutável, rede, install nem secrets. Roda teste SOMENTE pela entrada de
+validação, e só o argv DECLARADO pelo projeto (ver `post_patch_validation`).
 
 Controle de processo: `subprocess.Popen(..., shell=False, start_new_session=True)` coloca o filho
 num NOVO process-group; timeout/cancelamento matam o GRUPO inteiro (`os.killpg`), sem deixar
@@ -25,13 +33,14 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 
 from .audit import AuditTrail, NEGADO, PERMITIDO, redigir
-from .code_policy import READ_ONLY, classificar_comando
+from .code_policy import READ_ONLY, TEST, classificar_comando
 
 EXEC_TIMEOUT_PADRAO = 10.0          # segundos
 EXEC_TIMEOUT_MAX = 60.0
@@ -51,6 +60,11 @@ _FIND_PROIBIDAS = frozenset({"-exec", "-execdir", "-delete", "-ok", "-okdir",
                              "-fprint", "-fprintf", "-fls", "-L", "-follow"})
 # Flags que fazem grep/rg seguir symlinks recursivamente (escape de boundary) → proibidas.
 _GREP_PROIBIDAS = frozenset({"-R", "--dereference-recursive"})
+# Fase 4.2 — allowlist de VALIDAÇÃO (capability SEPARADA da read-only): só interpretadores Python
+# rodando um runner de teste. A classe canônica exigida é TEST (`python -m unittest|pytest`), o que
+# já exclui `-m pip`, `build.py`, rede, install e Git. `rm/curl/npm/git commit/...` continuam fora.
+_TEST_BINS = frozenset({"python", "python3"})
+VALIDACAO_TIMEOUT_PADRAO = 20.0
 
 
 @dataclass(frozen=True)
@@ -110,41 +124,77 @@ class SafeCommandExecutor:
                  ) -> ExecResult:
         """Valida (classe READ_ONLY + allowlist + boundary) e executa. Tudo que não for
         inequivocamente read-only e contido falha FECHADO (não executa)."""
+        return self._despachar(root, argv, classe_exigida=READ_ONLY, bins=_EXEC_BINS,
+                               permite_git=True, resolver_interpretador=False,
+                               actor="developer_terminal", intent="developer.terminal",
+                               capability="process.execute.readonly",
+                               timeout=timeout, cancel=cancel, correlation_id=correlation_id)
+
+    def executar_validacao(self, root: str, argv, *, timeout: Optional[float] = None,
+                           cancel: Optional[CancelToken] = None,
+                           correlation_id: str = "developer.validacao") -> ExecResult:
+        """Fase 4.2 — executa um comando de TESTE (classe TEST) declarado pelo projeto, com a
+        MESMA mecânica do terminal read-only (shell=False, cwd preso à raiz, process-group,
+        timeout, cancelamento, saída bounded, auditoria). Capability SEPARADA: aprovar uma
+        escrita NÃO autoriza isto, e isto não autoriza escrita alguma.
+
+        Fail-closed extra em relação ao read-only: `argv[0]` precisa ser um NOME de binário
+        (sem `/`), e um `python`/`python3` nu é resolvido para o interpretador CORRENTE
+        (`sys.executable`) — não se confia no PATH para decidir o que será executado."""
+        return self._despachar(root, argv, classe_exigida=TEST, bins=_TEST_BINS,
+                               permite_git=False, resolver_interpretador=True,
+                               actor="developer_validacao", intent="developer.validacao",
+                               capability="process.execute.test",
+                               timeout=timeout if timeout is not None else VALIDACAO_TIMEOUT_PADRAO,
+                               cancel=cancel, correlation_id=correlation_id)
+
+    def _despachar(self, root, argv, *, classe_exigida, bins, permite_git,
+                   resolver_interpretador, actor, intent, capability,
+                   timeout, cancel, correlation_id) -> ExecResult:
+        """Gate único (classe + allowlist + boundary) + execução. Um só caminho de processo para
+        todas as capabilities: não existe segundo executor nem segunda política."""
         t0 = time.monotonic()
+        neg = lambda a, c, m: self._negar(a, c, m, correlation_id, actor, intent, capability)
         if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(x, str) for x in argv):
-            return self._negar(argv, "desconhecido", "argv_invalido", correlation_id)
+            return neg(argv, "desconhecido", "argv_invalido")
         argv = [str(x) for x in argv]
         classe = classificar_comando(argv)
-        if classe != READ_ONLY:
-            return self._negar(argv, classe, "classe_nao_readonly", correlation_id)
+        if classe != classe_exigida:
+            return neg(argv, classe, "classe_nao_%s" % classe_exigida.lower())
         bin0 = os.path.basename(argv[0])
-        if bin0 != "git" and bin0 not in _EXEC_BINS:
-            return self._negar(argv, classe, "binario_nao_permitido", correlation_id)
+        if not (permite_git and bin0 == "git") and bin0 not in bins:
+            return neg(argv, classe, "binario_nao_permitido")
+        if resolver_interpretador and ("/" in argv[0] or "\\" in argv[0]):
+            return neg(argv, classe, "binario_com_caminho")     # só nome de binário
         ok, motivo = self._argv_seguro(argv, root)
         if not ok:
-            return self._negar(argv, classe, motivo, correlation_id)
+            return neg(argv, classe, motivo)
         real_root = os.path.realpath(root)
         if not os.path.isdir(real_root):
-            return self._negar(argv, classe, "workspace_inacessivel", correlation_id)
+            return neg(argv, classe, "workspace_inacessivel")
+        efetivo = list(argv)
+        if resolver_interpretador and bin0 in ("python", "python3"):
+            efetivo[0] = sys.executable or argv[0]   # não depende do PATH
         tmo = self._clamp_timeout(timeout)
-        rc, out, err, timed, canc, to_out, to_err = self._runner(argv, real_root, tmo, cancel)
+        rc, out, err, timed, canc, to_out, to_err = self._runner(efetivo, real_root, tmo, cancel)
         dur = int((time.monotonic() - t0) * 1000)
         status = "sucesso" if (rc == 0 and not timed and not canc) else "erro"
         self.audit.registrar(correlation_id=correlation_id, task_id=None,
-                             actor="developer_terminal", intent="developer.terminal.exec",
-                             capability="process.execute.readonly", risk="baixo",
+                             actor=actor, intent="%s.exec" % intent,
+                             capability=capability, risk="baixo",
                              decision=PERMITIDO, status=status,
                              error=None if status == "sucesso" else
                              ("timeout" if timed else "cancelado" if canc else "rc!=0"))
-        return ExecResult(argv=tuple(argv), classe=classe, permitido=True, executado=True,
+        return ExecResult(argv=tuple(efetivo), classe=classe, permitido=True, executado=True,
                           rc=rc, stdout=out, stderr=err, timed_out=timed, cancelled=canc,
                           truncado_stdout=to_out, truncado_stderr=to_err, duracao_ms=dur,
                           motivo="timeout" if timed else "cancelado" if canc else "")
 
-    def _negar(self, argv, classe, motivo, correlation_id) -> ExecResult:
+    def _negar(self, argv, classe, motivo, correlation_id, actor="developer_terminal",
+               intent="developer.terminal", capability="process.execute.readonly") -> ExecResult:
         self.audit.registrar(correlation_id=correlation_id, task_id=None,
-                             actor="developer_terminal", intent="developer.terminal.denied",
-                             capability="process.execute.readonly", risk="baixo",
+                             actor=actor, intent="%s.denied" % intent,
+                             capability=capability, risk="baixo",
                              decision=NEGADO, status="erro", error=redigir(motivo))
         argv_t = tuple(argv) if isinstance(argv, (list, tuple)) else (str(argv),)
         return ExecResult(argv=argv_t, classe=classe, permitido=False, executado=False,

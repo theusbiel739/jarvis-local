@@ -38,7 +38,8 @@ from .contract import Resposta, Solicitacao
 from .developer_contract import (GIT_COMMIT, GIT_PUSH, WRITE, APROVAR, PROPOR,
                                  DeveloperApprovalGate, DeveloperOperation, DeveloperPlan,
                                  DeveloperPolicy, DeveloperScope, DeveloperTask)
-from .mutation_executor import MutationExecutor, fingerprint_substituicao
+from .mutation_executor import EXECUTED, MutationExecutor, fingerprint_substituicao
+from .post_patch_validation import PostPatchValidator
 from .investigation import investigar
 from .planning import PLAN_NEEDS_INVESTIGATION, PLAN_READY, planejar
 from .patch_proposal import PATCH_READY, SubstituirTexto, propor_patch
@@ -112,6 +113,10 @@ class DeveloperRuntime:
         self.policy = DeveloperPolicy(enabled_capabilities=(WRITE,), audit=self.audit)
         self._mutador = MutationExecutor(audit=self.audit)
         self.approval = DeveloperApprovalGate()   # default próprio; JarvisCore religa ao gate dele
+        # Fase 4.2 — Validação/teste proporcional PÓS-PATCH. Reusa o MESMO SafeCommandExecutor
+        # (capability `process.execute.test`, classe TEST) e a validação DECLARADA pelo projeto
+        # em `.jarvis/validacao.json`. Não é Debug Loop: reporta, não corrige nem reverte.
+        self._validador = PostPatchValidator(executor=self._executor, audit=self.audit)
 
     # -- autorização explícita (em memória/runtime) ---------------------------
     def autorizar(self, nome: str, caminho: str, *, persistir: bool = True):
@@ -272,9 +277,16 @@ class DeveloperRuntime:
                 "arquivo": arquivo, "diff": fobj.diff, "source_sha256": fobj.source_sha256,
                 "new_sha256": fobj.proposed_content_hash}
 
-    def executar_mutacao_aprovada(self, ident, pend, conversation_id, *, correlation_id=None):
+    def executar_mutacao_aprovada(self, ident, pend, conversation_id, *, correlation_id=None,
+                                  validar: bool = True):
         """Pré-execução: revalida prova (assinatura/estado/TTL/uso único), conversa, workspace e
-        TOCTOU (hash do disco) via policy + executor. Só então aplica (atômico + rollback)."""
+        TOCTOU (hash do disco) via policy + executor. Só então aplica (atômico + rollback).
+
+        Fase 4.2 — SOMENTE quando a escrita chega a EXECUTED, encadeia a VALIDAÇÃO proporcional
+        declarada pelo projeto e anexa a evidência ao resultado (`estado_validacao`/`validacao`).
+        Se a escrita não ocorreu, nenhuma validação roda (`validacao=None`) — teste jamais executa
+        antes da aprovação. Validação NEGATIVA não reverte nada e não encadeia nova operação: o
+        estado observável passa a ser "mudança aplicada + validação falhou"."""
         cid = correlation_id or pend.get("approval_id")
         if pend.get("conversation_id") != conversation_id:                 # 2) conversation_id
             return {"estado": "DENIED", "ok": False, "motivo": "conversa_divergente"}
@@ -294,7 +306,28 @@ class DeveloperRuntime:
         res = self._mutador.aplicar_substituicao(                          # 4+5) TOCTOU + atômico
             ident, pend["arquivo"], pend["de"], pend["para"], pend["max_ocorrencias"],
             pend["source_sha256"], pend["new_sha256"], correlation_id=cid)
-        return res.to_dict()
+        saida = res.to_dict()
+        saida["estado_validacao"] = None                                   # 6) validação pós-patch
+        saida["validacao"] = None
+        if validar and res.ok and res.estado == EXECUTED:
+            val = self.validar_pos_mutacao(ident, pend["arquivo"], correlation_id=cid)
+            saida["estado_validacao"] = val.estado
+            saida["validacao"] = val.to_dict()
+        return saida
+
+    def validar_pos_mutacao(self, ident, caminho_rel: str, *, timeout=None, cancel=None,
+                            correlation_id: str = "developer.validacao"):
+        """Fase 4.2 — executa a validação DECLARADA pelo projeto para o arquivo alterado.
+        Capability SEPARADA da escrita: a ApprovalProof da WRITE não autoriza isto (e isto não
+        autoriza escrita, commit, push, install nem rede). Sem manifesto/entrada aplicável →
+        VALIDATION_UNAVAILABLE (a alteração já aplicada PERMANECE aplicada — não é falha de
+        segurança e não dispara rollback)."""
+        from .post_patch_validation import ValidationResult, VALIDATION_UNAVAILABLE
+        if ident is None:
+            return ValidationResult(VALIDATION_UNAVAILABLE, False,
+                                    motivo="projeto_nao_autorizado", origem="manifesto")
+        return self._validador.validar(ident, caminho_rel, timeout=timeout, cancel=cancel,
+                                       correlation_id=correlation_id)
 
     # -- leitura de arquivo (read-only, bounded, boundary da Fase 1) ----------
     def _detectar_leitura(self, texto: str):

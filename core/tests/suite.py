@@ -73,6 +73,9 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperMutationPhase32",
     # Fase 3.2 (correção) — sincronização do ledger de aprovações via HTTP + persistência real.
     "TestDeveloperMutationLedgerPhase32",
+    # Fase 4.2 — validação/teste pós-patch: roda o runner de teste declarado (subprocesso real)
+    # e exercita o ledger via HTTP + restart.
+    "TestDeveloperPostPatchValidationPhase42",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

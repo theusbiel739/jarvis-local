@@ -22441,3 +22441,362 @@ class TestDeveloperMutationLedgerPhase32(unittest.TestCase):
         aps = self._approvals()
         self.assertEqual([a for a in aps if a["status"] == "pendente"], [])   # sem fantasma
         self.assertEqual([a for a in aps if a["solicitacao_id"] == sid][0]["status"], "recusada")
+
+
+class TestDeveloperPostPatchValidationPhase42(unittest.TestCase):
+    """Fase 4.2 — VALIDAÇÃO / TESTE PROPORCIONAL PÓS-PATCH. Depois de uma alteração aprovada e
+    aplicada, o Jarvis roda SOMENTE a validação DECLARADA pelo projeto (`.jarvis/validacao.json`),
+    pelo MESMO Terminal Seguro (argv, shell=False, cwd na raiz, timeout, auditoria), e devolve
+    evidência factual. Falha de teste é REPORTADA: sem rollback, sem novo patch, sem Debug Loop.
+    Workspace sintético temporário (NUNCA projeto real). Integração local (subprocesso real)."""
+
+    _MANIFESTO_OK = {"versao": 1, "validacoes": [
+        {"alvos": ["calculadora.py"],
+         "argv": ["python", "-m", "unittest", "-v", "test_calculadora"]}]}
+    _APPLY = ('No projeto Sandbox, troque "return a - b" por "return a + b" '
+              'no calculadora.py e aplique.')
+
+    # -- fixture hermética ---------------------------------------------------
+    def _ws(self, *, manifesto="ok", teste_passa=True):
+        import json as _json, shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="val42-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with open(os.path.join(root, "calculadora.py"), "w") as fh:
+            fh.write("def soma(a, b):\n    return a - b\n")
+        with open(os.path.join(root, "test_calculadora.py"), "w") as fh:
+            fh.write("import unittest\nfrom calculadora import soma\n\n"
+                     "class T(unittest.TestCase):\n"
+                     "    def test_soma(self):\n"
+                     "        self.assertEqual(soma(2, 3), %d)\n" % (5 if teste_passa else 999))
+        os.chmod(os.path.join(root, "calculadora.py"), 0o644)
+        if manifesto is None:
+            return root
+        os.makedirs(os.path.join(root, ".jarvis"), exist_ok=True)
+        alvo = os.path.join(root, ".jarvis", "validacao.json")
+        if manifesto == "corrompido":
+            with open(alvo, "w") as fh:
+                fh.write("{isto nao e json")
+        else:
+            dados = self._MANIFESTO_OK if manifesto == "ok" else manifesto
+            with open(alvo, "w") as fh:
+                _json.dump(dados, fh)
+        return root
+
+    def _sha(self, p):
+        import hashlib
+        with open(p, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def _ler(self, p):
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    def _core(self, root, nome="Sandbox"):
+        core = JarvisCore()
+        core.developer._ollama = None
+        core.autorizar_projeto_developer(nome, root)
+        return core
+
+    def _ident(self, root, nome="WS"):
+        from core.developer_runtime import DeveloperRuntime
+        dev = DeveloperRuntime()
+        dev._ollama = None
+        return dev, dev.autorizar(nome, root)
+
+    def _validar_com(self, argv, *, alvos=("calculadora.py",)):
+        """Declara `argv` no manifesto e devolve o ValidationResult (sem passar pela escrita)."""
+        root = self._ws(manifesto={"versao": 1,
+                                   "validacoes": [{"alvos": list(alvos), "argv": list(argv)}]})
+        dev, ident = self._ident(root)
+        return dev.validar_pos_mutacao(ident, "calculadora.py"), root
+
+    # -- 1) proposta não escreve e NÃO valida (teste não roda antes da aprovação)
+    def test_01_proposta_nao_altera_e_nao_valida(self):
+        root = self._ws(); p = os.path.join(root, "calculadora.py"); antes = self._sha(p)
+        core = self._core(root)
+        core.ativar_conversa("c1")
+        d = core.processar(self._APPLY, mode="automatic")
+        r = d.resposta.resultado
+        self.assertEqual(r.get("estado"), "WAITING_APPROVAL")       # WRITE exige aprovação
+        self.assertFalse(r.get("alteracao_aplicada"))
+        self.assertEqual(self._sha(p), antes)                       # proposta não escreve
+        intents = [e.intent for e in core.developer.audit.eventos]
+        self.assertNotIn("developer.validacao.exec", intents)       # nenhum teste rodou ainda
+        self.assertNotIn("developer.validacao.pos_patch", intents)
+
+    # -- 2) aprovação aplica + valida: VALIDATED com evidência observável
+    def test_02_aprovado_aplica_e_valida_ok(self):
+        root = self._ws(); p = os.path.join(root, "calculadora.py")
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r.get("estado"), "EXECUTED")
+        self.assertTrue(r.get("alteracao_aplicada"))
+        self.assertEqual(self._ler(p), "def soma(a, b):\n    return a + b\n")
+        self.assertEqual(r.get("estado_validacao"), "VALIDATED")
+        v = r["validacao"]
+        self.assertTrue(v["executada"])
+        self.assertEqual(v["rc"], 0)                                # exit code 0 → VALIDATED
+        self.assertEqual(v["argv"][1:], ["-m", "unittest", "-v", "test_calculadora"])
+        self.assertIn("OK", v["stdout"] + v["stderr"])              # stdout/stderr observáveis
+        self.assertGreaterEqual(v["duracao_ms"], 0)                 # duração registrada
+        self.assertIn("VALIDAÇÃO: OK", r["mensagem"])
+
+    # -- 3) teste falha → VALIDATION_FAILED, mudança PERMANECE, zero rollback
+    def test_03_validacao_falha_nao_reverte(self):
+        root = self._ws(teste_passa=False); p = os.path.join(root, "calculadora.py")
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r.get("estado"), "EXECUTED")               # escrita continua EXECUTED
+        self.assertEqual(r.get("estado_validacao"), "VALIDATION_FAILED")
+        self.assertNotEqual(r["validacao"]["rc"], 0)
+        self.assertFalse(r.get("rolled_back"))                      # NENHUM rollback automático
+        self.assertEqual(self._ler(p), "def soma(a, b):\n    return a + b\n")  # aplicada no disco
+        self.assertTrue(r.get("alteracao_aplicada"))
+        self.assertIn("NÃO foi revertida", r["mensagem"])
+
+    # -- 4) sem validação segura declarada → VALIDATION_UNAVAILABLE (sem inventar comando)
+    def test_04_validacao_indisponivel(self):
+        casos = [(None, "manifesto_ausente"),
+                 ("corrompido", "manifesto_invalido"),
+                 ({"versao": 1, "validacoes": []}, "manifesto_sem_validacoes"),
+                 ({"versao": 1, "validacoes": [{"alvos": ["outro.py"],
+                                                "argv": ["python", "-m", "unittest"]}]},
+                  "nenhuma_validacao_para_o_alvo"),
+                 ({"versao": 1, "validacoes": [{"alvos": ["calculadora.py"], "argv": "python"}]},
+                  "entrada_invalida")]
+        for manifesto, motivo in casos:
+            root = self._ws(manifesto=manifesto); p = os.path.join(root, "calculadora.py")
+            core = self._core(root); core.ativar_conversa("c1")
+            core.processar(self._APPLY, mode="automatic")
+            r = core.processar("sim", mode="automatic").resposta.resultado
+            self.assertEqual(r.get("estado"), "EXECUTED", motivo)
+            self.assertEqual(r.get("estado_validacao"), "VALIDATION_UNAVAILABLE", motivo)
+            self.assertEqual(r["validacao"]["motivo"], motivo)
+            self.assertFalse(r["validacao"]["executada"], motivo)   # nada foi executado
+            self.assertEqual(r["validacao"]["argv"], [], motivo)    # nenhum comando inventado
+            # indisponibilidade NÃO é falha de segurança: a alteração permanece aplicada
+            self.assertEqual(self._ler(p), "def soma(a, b):\n    return a + b\n")
+
+    # -- 5) boundary: validação não escapa do workspace autorizado
+    def test_05_boundary_workspace(self):
+        for argv in (["python", "-m", "unittest", "discover", "-s", "../fora"],
+                     ["python", "-m", "unittest", "discover", "-s", "/etc"],
+                     ["python", "-m", "unittest", "discover", "-s", "~/segredo"]):
+            res, _root = self._validar_com(argv)
+            self.assertEqual(res.estado, "VALIDATION_DENIED", argv)
+            self.assertFalse(res.executada, argv)
+            self.assertIsNone(res.rc, argv)                         # nunca executou
+        # `.jarvis` como symlink para FORA da raiz → manifesto nem é lido
+        import tempfile, json as _json
+        fora = os.path.realpath(tempfile.mkdtemp(prefix="val42-fora-"))
+        self.addCleanup(__import__("shutil").rmtree, fora, ignore_errors=True)
+        with open(os.path.join(fora, "validacao.json"), "w") as fh:
+            _json.dump(self._MANIFESTO_OK, fh)
+        root = self._ws(manifesto=None)
+        try:
+            os.symlink(fora, os.path.join(root, ".jarvis"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink não suportado")
+        dev, ident = self._ident(root)
+        res = dev.validar_pos_mutacao(ident, "calculadora.py")
+        self.assertEqual(res.estado, "VALIDATION_UNAVAILABLE")      # symlink escape → fail-closed
+        self.assertFalse(res.executada)
+
+    # -- 6) shell injection continua bloqueada na validação
+    def test_06_shell_injection_bloqueada(self):
+        for argv in (["python", "-m", "unittest", ";", "rm", "-rf", "/"],
+                     ["python", "-m", "unittest", "&&", "rm", "-rf", "."],
+                     ["python", "-m", "unittest", "|", "sh"],
+                     ["python", "-m", "unittest", ">", "out.txt"],
+                     ["python", "-m", "unittest", "$(rm -rf /)"],
+                     ["python", "-m", "unittest", "`rm -rf /`"],
+                     ["python", "-m", "unittest", "a;b"]):
+            res, _ = self._validar_com(argv)
+            self.assertEqual(res.estado, "VALIDATION_DENIED", argv)
+            self.assertFalse(res.executada, argv)
+
+    # -- 7) destrutivo / rede / install / Git mutável continuam proibidos
+    def test_07_comandos_proibidos(self):
+        for argv in (["rm", "-rf", "."],                 # DESTRUCTIVE
+                     ["curl", "http://exemplo"],         # NETWORK
+                     ["wget", "http://x"],               # NETWORK
+                     ["pip", "install", "requests"],     # INSTALL
+                     ["npm", "install"],                 # INSTALL
+                     ["python", "-m", "pip", "install", "x"],   # INSTALL via -m
+                     ["git", "commit", "-m", "x"],       # VCS_PUBLISH
+                     ["git", "push"],                    # VCS_PUBLISH
+                     ["git", "add", "."],                # não é TEST
+                     ["ls", "-la"],                      # READ_ONLY não é validação
+                     ["python", "app/build.py", "build"],       # DEPLOY
+                     ["/usr/bin/python3", "-m", "unittest"],    # binário com caminho
+                     ["sh", "-c", "echo oi"]):           # shell genérico
+            res, _ = self._validar_com(argv)
+            self.assertEqual(res.estado, "VALIDATION_DENIED", argv)
+            self.assertFalse(res.executada, argv)
+            self.assertIsNone(res.rc, argv)
+
+    # -- 8) auditoria da validação (capability própria, separada da escrita)
+    def test_08_auditoria(self):
+        root = self._ws()
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        core.processar("sim", mode="automatic")
+        evs = [e for e in core.developer.audit.eventos if "validacao" in e.intent]
+        self.assertTrue(any(e.intent == "developer.validacao.pos_patch" for e in evs))
+        self.assertTrue(any(e.intent == "developer.validacao.exec" for e in evs))
+        self.assertTrue(all(e.capability == "process.execute.test" for e in evs))
+        self.assertTrue(all(e.actor == "developer_validacao" for e in evs))
+        # a escrita continua auditada com capability própria (write) — capabilities separadas
+        self.assertTrue(any(e.capability == "write" and e.intent.startswith("developer.mutacao")
+                            for e in core.developer.audit.eventos))
+
+    # -- 9) uso único da aprovação + isolamento por conversa (validação não muda isso)
+    def test_09_uso_unico_e_conversa_isolada(self):
+        root = self._ws(); p = os.path.join(root, "calculadora.py")
+        core = self._core(root); core.ativar_conversa("cA")
+        core.processar(self._APPLY, mode="automatic")
+        core.ativar_conversa("cB")
+        antes = self._sha(p)
+        d = core.processar("sim", mode="automatic")                 # 'sim' na conversa errada
+        self.assertNotEqual((d.resposta.resultado or {}).get("estado"), "EXECUTED")
+        self.assertEqual(self._sha(p), antes)                       # nada aplicado, nada validado
+        core.ativar_conversa("cA")
+        r1 = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r1.get("estado"), "EXECUTED")
+        self.assertEqual(r1.get("estado_validacao"), "VALIDATED")
+        pos = self._sha(p)
+        r2 = core.processar("sim", mode="automatic").resposta.resultado   # reuso da aprovação
+        self.assertNotEqual((r2 or {}).get("estado"), "EXECUTED")   # prova consumida
+        self.assertIsNone((r2 or {}).get("estado_validacao"))       # e nada revalidado
+        self.assertEqual(self._sha(p), pos)
+
+    # -- 10) TOCTOU: escrita stale → nem escreve nem valida
+    def test_10_toctou_sem_escrita_sem_validacao(self):
+        root = self._ws(); p = os.path.join(root, "calculadora.py")
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        with open(p, "w") as fh:                                    # mudança externa pós-proposta
+            fh.write("def soma(a, b):\n    return 0\n")
+        depois = self._sha(p)
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r.get("estado"), "STALE")
+        self.assertFalse(r.get("alteracao_aplicada"))
+        self.assertIsNone(r.get("estado_validacao"))                # validação não roda sem escrita
+        self.assertIsNone(r.get("validacao"))
+        self.assertEqual(self._sha(p), depois)
+
+    # -- 11) permissões preservadas após escrita + validação
+    def test_11_permissoes_preservadas(self):
+        import stat as _stat
+        root = self._ws(); p = os.path.join(root, "calculadora.py")
+        os.chmod(p, 0o644)
+        antes = _stat.S_IMODE(os.stat(p).st_mode)
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r.get("estado_validacao"), "VALIDATED")
+        self.assertEqual(_stat.S_IMODE(os.stat(p).st_mode), antes)
+
+    # -- 12) Terminal Seguro read-only sem regressão; capabilities não se misturam
+    def test_12_terminal_readonly_sem_regressao(self):
+        from core.command_executor import SafeCommandExecutor
+        root = self._ws(); ex = SafeCommandExecutor()
+        r = ex.executar(root, ["cat", "calculadora.py"])            # read-only continua OK
+        self.assertTrue(r.permitido and r.executado and r.rc == 0)
+        self.assertIn("def soma", r.stdout)
+        self.assertFalse(ex.executar(root, ["rm", "-rf", "."]).permitido)
+        # read-only NÃO roda teste, e validação NÃO roda read-only: allowlists separadas
+        neg = ex.executar(root, ["python", "-m", "unittest", "-v", "test_calculadora"])
+        self.assertFalse(neg.permitido)
+        self.assertEqual(neg.motivo, "classe_nao_read_only")
+        neg2 = ex.executar_validacao(root, ["ls", "-la"])
+        self.assertFalse(neg2.permitido)
+        self.assertEqual(neg2.motivo, "classe_nao_test")
+        # validação legítima roda pelo MESMO executor, com cwd preso à raiz
+        ok = ex.executar_validacao(root, ["python", "-m", "unittest", "-v", "test_calculadora"])
+        self.assertTrue(ok.permitido and ok.executado)
+        self.assertEqual(ok.classe, "TEST")
+
+    # -- 13) WRITE aprovada não vira autorização genérica; nem commit, nem push, nem terminal
+    def test_13_write_nao_autoriza_outras_capabilities(self):
+        from core.developer_contract import (DeveloperPolicy, DeveloperTask, DeveloperScope,
+                                             DeveloperOperation, DeveloperPlan, GIT_COMMIT,
+                                             GIT_PUSH, PROCESS_EXEC, WRITE, PROPOR, APROVAR)
+        root = self._ws()
+        core = self._core(root); core.ativar_conversa("c1")
+        core.processar(self._APPLY, mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r.get("estado_validacao"), "VALIDATED")
+        # a policy do Developer continua habilitando SOMENTE write
+        self.assertEqual(set(core.developer.policy.enabled), {WRITE})
+        for cap in (GIT_COMMIT, GIT_PUSH, PROCESS_EXEC):
+            op = DeveloperOperation(capability=cap, target="x")
+            plan = DeveloperPlan(task_id="t", operations=(op,))
+            task = DeveloperTask(task_id="t", scope=DeveloperScope({cap: ("x",)}), state=PROPOR)
+            task.definir_plano(plan); task.transicionar(APROVAR)
+            self.assertFalse(core.developer.policy.avaliar(task, op, None).permitido, cap)
+        # a validação NÃO cria aprovação alguma: o ÚNICO registro do gate é a WRITE aprovada
+        regs = list(core.aprovacao._registros.values())
+        self.assertEqual(len(regs), 1)
+        self.assertEqual(regs[0].status, "aprovada")
+        self.assertEqual(regs[0].motivos, [WRITE])                  # nenhum registro de teste
+
+    # -- 14) /approvals sincronizado + restart não cria WRITE pendente pela validação
+    def test_14_ledger_sem_fantasma_e_restart(self):
+        import http.client, json as _json, tempfile, threading
+        from core.runtime import criar_servidor
+        from core.project_catalog import ProjectCatalog
+        root = self._ws()
+        db = os.path.join(tempfile.mkdtemp(), "val42.db")
+
+        def subir():
+            srv = criar_servidor("127.0.0.1", 0, db_path=db)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            srv.jarvis_core.developer._ollama = None
+            srv.jarvis_core.developer.catalog = ProjectCatalog(
+                os.path.join(tempfile.mkdtemp(), "cat.json"))
+            return srv
+
+        def post(srv, texto, conv="cV"):
+            host, port = srv.server_address
+            c = http.client.HTTPConnection(host, port, timeout=30)
+            c.request("POST", "/process", body=_json.dumps(
+                {"texto": texto, "mode": "automatic", "conversation_id": conv}),
+                headers={"Content-Type": "application/json"})
+            d = _json.loads(c.getresponse().read().decode()); c.close(); return d
+
+        def approvals(srv):
+            host, port = srv.server_address
+            c = http.client.HTTPConnection(host, port, timeout=30)
+            c.request("GET", "/approvals")
+            d = _json.loads(c.getresponse().read().decode()); c.close()
+            return d.get("approvals", [])
+
+        srv = subir()
+        try:
+            post(srv, "Autorize o projeto Sandbox em %s" % root)
+            d = post(srv, self._APPLY)
+            sid = d["solicitacao"]["id"]
+            self.assertEqual(d["resposta"]["resultado"]["estado"], "WAITING_APPROVAL")
+            self.assertEqual(len([a for a in approvals(srv) if a["status"] == "pendente"]), 1)
+            d2 = post(srv, "sim")
+            r = d2["resposta"]["resultado"]
+            self.assertEqual(r["estado"], "EXECUTED")
+            self.assertEqual(r["estado_validacao"], "VALIDATED")
+            aps = approvals(srv)
+            self.assertEqual([a for a in aps if a["status"] == "pendente"], [])  # sem fantasma
+            self.assertEqual([a for a in aps if a["solicitacao_id"] == sid][0]["status"],
+                             "aprovada")
+            ids_antes = sorted(a["solicitacao_id"] for a in aps)
+        finally:
+            srv.shutdown(); srv.server_close(); srv.jarvis_store.fechar()
+        srv2 = subir()                                              # RESTART sobre o mesmo store
+        try:
+            aps2 = approvals(srv2)
+            self.assertEqual([a for a in aps2 if a["status"] == "pendente"], [])
+            # a validação não deixou nenhuma aprovação nova (nem WRITE pendente) no ledger
+            self.assertEqual(sorted(a["solicitacao_id"] for a in aps2), ids_antes)
+        finally:
+            srv2.shutdown(); srv2.server_close(); srv2.jarvis_store.fechar()

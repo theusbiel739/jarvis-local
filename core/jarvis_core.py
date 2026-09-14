@@ -35,6 +35,8 @@ from .web_search import WebSearcher
 from .document_reader import DocumentReader
 from .assisted_application import AssistedApplication
 from .working_memory import WorkingMemory
+from .post_patch_validation import (VALIDATED, VALIDATION_DENIED, VALIDATION_FAILED,
+                                    VALIDATION_UNAVAILABLE)
 from .operational_history import (
     OperationalHistory, APROVACAO_CRIADA, APROVACAO_CONCEDIDA, APROVACAO_RECUSADA,
     OLLAMA_CHAMADA, OLLAMA_ERRO, PDF_LIDO, PDF_ERRO,
@@ -287,8 +289,9 @@ class JarvisCore:
                                "mutacao %s" % res.get("estado"))
         self._auditar(sol, APROVADO if ok else NEGADO, "sucesso" if ok else "erro")
         if ok:
-            msg = ("Alteração APLICADA em %s (%s). Backup/rollback disponível se necessário."
-                   % (pend["arquivo"], res.get("new_sha256", "")[:12]))
+            msg = ("Alteração APLICADA em %s (%s). Backup/rollback disponível se necessário.%s"
+                   % (pend["arquivo"], res.get("new_sha256", "")[:12],
+                      self._texto_validacao(res)))
         else:
             msg = ("Alteração NÃO aplicada (%s: %s). O arquivo permanece íntegro%s."
                    % (res.get("estado"), res.get("motivo", ""),
@@ -296,10 +299,37 @@ class JarvisCore:
         res["tipo"] = "developer_mutacao_resultado"
         res["alteracao_aplicada"] = ok
         res["mensagem"] = msg
+        # Fase 4.2 — validação NEGATIVA não vira erro da escrita (que de fato ocorreu) nem
+        # rollback: fica explícita como próxima ação HUMANA. Debug Loop é fase posterior.
+        acao = ("revisar_validacao_falha"
+                if res.get("estado_validacao") == VALIDATION_FAILED else "nenhuma")
         return Interacao(sol, Resposta(id=sol.id, status="sucesso" if ok else "erro",
                          confianca="alta", fontes=[], evidencias=[], lacunas=[],
-                         proxima_acao_sugerida={"acao": "nenhuma", "necessidade_aprovacao": False},
+                         proxima_acao_sugerida={"acao": acao, "necessidade_aprovacao": False},
                          resultado=res))
+
+    @staticmethod
+    def _texto_validacao(res) -> str:
+        """Fase 4.2 — frase factual sobre a validação pós-patch (argv, exit code, duração).
+        Nunca promete correção automática: a decisão seguinte é humana."""
+        estado = res.get("estado_validacao")
+        val = res.get("validacao") or {}
+        if estado is None:
+            return ""
+        if estado == VALIDATION_UNAVAILABLE:
+            return (" VALIDAÇÃO: indisponível (%s) — nenhum teste seguro declarado para este "
+                    "arquivo; nada foi executado e a alteração PERMANECE aplicada."
+                    % val.get("motivo", ""))
+        if estado == VALIDATION_DENIED:
+            return (" VALIDAÇÃO: NEGADA pela política (%s) — nada foi executado; a alteração "
+                    "PERMANECE aplicada." % val.get("motivo", ""))
+        argv = " ".join(val.get("argv") or [])
+        if estado == VALIDATED:
+            return (" VALIDAÇÃO: OK (`%s` → exit 0, %dms)."
+                    % (argv, val.get("duracao_ms", 0)))
+        return (" VALIDAÇÃO: FALHOU (`%s` → exit %s, %dms). A alteração NÃO foi revertida e "
+                "NENHUMA correção automática foi feita — revise o resultado."
+                % (argv, val.get("rc"), val.get("duracao_ms", 0)))
 
     def autorizar_projeto_developer(self, nome: str, caminho: str):
         """Fase 4.5 — autoriza (em memória/runtime) um projeto para o fluxo Developer
