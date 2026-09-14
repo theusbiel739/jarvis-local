@@ -22152,3 +22152,292 @@ class TestDeveloperTerminalPhase31(unittest.TestCase):
         intents = [e.intent for e in ex.audit.eventos]
         self.assertIn("developer.terminal.denied", intents)
         self.assertIn("developer.terminal.exec", intents)
+
+
+class TestDeveloperMutationPhase32(unittest.TestCase):
+    """Fase 3.2 (fatia 1) — mutação controlada SubstituirTexto com aprovação vinculada à operação
+    e ao estado exato do arquivo, TOCTOU, uso único, rollback. Workspace sintético temporário
+    (NUNCA TechBridge). Integração local (escrita real + git snapshot read-only)."""
+
+    def _ws(self, conteudo="alpha beta gamma\n", nome_arq="a.txt"):
+        import shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="mut32-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with open(os.path.join(root, nome_arq), "w") as fh:
+            fh.write(conteudo)
+        return root
+
+    def _sha(self, p):
+        import hashlib
+        with open(p, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def _core(self, root, nome="WS"):
+        core = JarvisCore()
+        core.developer._ollama = None
+        core.autorizar_projeto_developer(nome, root)
+        return core
+
+    def _propor(self, core, conv, texto):
+        core.ativar_conversa(conv)
+        return core.processar(texto, mode="automatic")
+
+    _APPLY = 'No projeto WS, troque "beta" por "BETA" no a.txt e aplique.'
+
+    # 1) proposta não altera o arquivo
+    def test_01_proposta_waiting_nao_altera(self):
+        root = self._ws(); p = os.path.join(root, "a.txt"); antes = self._sha(p)
+        core = self._core(root)
+        d = self._propor(core, "c1", self._APPLY)
+        r = d.resposta.resultado
+        self.assertEqual(r.get("estado"), "WAITING_APPROVAL")
+        self.assertFalse(r.get("alteracao_aplicada"))
+        self.assertIn("diff", r)
+        self.assertEqual(self._sha(p), antes)                     # NADA escrito
+
+    # 2) aprovação correta altera exatamente o esperado + 13) conteúdo = diff aprovado
+    def test_02_aprovacao_aplica_exatamente(self):
+        root = self._ws(); p = os.path.join(root, "a.txt")
+        core = self._core(root)
+        self._propor(core, "c1", self._APPLY)
+        d2 = core.processar("sim", mode="automatic")
+        r = d2.resposta.resultado
+        self.assertEqual(r.get("estado"), "EXECUTED")
+        self.assertTrue(r.get("alteracao_aplicada"))
+        self.assertEqual(open(p).read(), "alpha BETA gamma\n")     # exatamente o proposto
+
+    # 3) rejeição não altera
+    def test_03_rejeicao_nao_altera(self):
+        root = self._ws(); p = os.path.join(root, "a.txt"); antes = self._sha(p)
+        core = self._core(root)
+        self._propor(core, "c1", self._APPLY)
+        d2 = core.processar("não", mode="automatic")
+        self.assertEqual(d2.resposta.resultado.get("estado"), "REJECTED")
+        self.assertEqual(self._sha(p), antes)
+
+    # 4) sim sem pendência não altera
+    def test_04_sim_sem_pendencia_nao_altera(self):
+        root = self._ws(); p = os.path.join(root, "a.txt"); antes = self._sha(p)
+        core = self._core(root)
+        core.ativar_conversa("c1")
+        d = core.processar("sim", mode="automatic")
+        self.assertNotEqual((d.resposta.resultado or {}).get("estado"), "EXECUTED")
+        self.assertEqual(self._sha(p), antes)
+
+    # 5) aprovação de A não executa B (prova vinculada à operação)
+    def test_05_prova_de_A_nao_executa_B(self):
+        rootA = self._ws(nome_arq="a.txt"); rootB = self._ws(nome_arq="a.txt")
+        core = self._core(rootA, "A")
+        identA = core.developer.autorizar("A", rootA)
+        identB = core.developer.autorizar("B", rootB)
+        pa = core.developer.preparar_mutacao(identA, "a.txt", "beta", "BETA", 0, "c1")
+        pb = core.developer.preparar_mutacao(identB, "a.txt", "beta", "XXXX", 0, "c1")
+        # aprova AMBOS os ids no gate, mas a prova de A só vale para a operação de A
+        core.developer.approval.decidir(pa["approval_id"], True)
+        core.developer.approval.decidir(pb["approval_id"], True)
+        proof_A_para_B = core.developer.approval.autorizar(
+            pa["approval_id"], pb["pend"]["plan"], pb["pend"]["operation"])
+        self.assertIsNone(proof_A_para_B)                         # A não autoriza B
+
+    # 6) aprovação em conversa A não vale em B
+    def test_06_aprovacao_conversa_isolada(self):
+        root = self._ws(); p = os.path.join(root, "a.txt"); antes = self._sha(p)
+        core = self._core(root)
+        self._propor(core, "cA", self._APPLY)                     # pendência em cA
+        core.ativar_conversa("cB")
+        d = core.processar("sim", mode="automatic")               # sim em cB
+        self.assertNotEqual((d.resposta.resultado or {}).get("estado"), "EXECUTED")
+        self.assertEqual(self._sha(p), antes)                     # nada alterado
+
+    # 7) arquivo muda após a proposta → STALE, zero escrita
+    def test_07_toctou_stale(self):
+        root = self._ws(); p = os.path.join(root, "a.txt")
+        core = self._core(root)
+        self._propor(core, "c1", self._APPLY)
+        with open(p, "w") as fh:                                   # mudança externa pós-proposta
+            fh.write("conteudo totalmente diferente\n")
+        depois_mudanca = self._sha(p)
+        d2 = core.processar("sim", mode="automatic")
+        r = d2.resposta.resultado
+        self.assertEqual(r.get("estado"), "STALE")
+        self.assertFalse(r.get("alteracao_aplicada"))
+        self.assertEqual(self._sha(p), depois_mudanca)            # não sobrescreveu
+
+    # 8) expiração → zero escrita
+    def test_08_expiracao(self):
+        import time
+        root = self._ws(); p = os.path.join(root, "a.txt"); antes = self._sha(p)
+        core = self._core(root)
+        ident = core.developer.registry.obter(core.developer._nomes["ws"])
+        prep = core.developer.preparar_mutacao(ident, "a.txt", "beta", "BETA", 0, "c1", ttl=0.05)
+        core.developer.approval.decidir(prep["approval_id"], True)
+        time.sleep(0.1)
+        res = core.developer.executar_mutacao_aprovada(ident, prep["pend"], "c1")
+        self.assertEqual(res.get("estado"), "STALE")              # expirada
+        self.assertEqual(self._sha(p), antes)
+
+    # 9) proof reutilizado → negado (uso único): a MESMA pendência não executa 2x
+    def test_09_uso_unico(self):
+        root = self._ws(); p = os.path.join(root, "a.txt")
+        core = self._core(root); ident = core.developer.registry.obter(core.developer._nomes["ws"])
+        prep = core.developer.preparar_mutacao(ident, "a.txt", "beta", "BETA", 0, "c1")
+        core.developer.approval.decidir(prep["approval_id"], True)
+        r1 = core.developer.executar_mutacao_aprovada(ident, prep["pend"], "c1")
+        self.assertEqual(r1.get("estado"), "EXECUTED")
+        self.assertEqual(open(p).read(), "alpha BETA gamma\n")
+        r2 = core.developer.executar_mutacao_aprovada(ident, prep["pend"], "c1")   # reuso
+        self.assertNotEqual(r2.get("estado"), "EXECUTED")          # prova consumida → negado
+
+    # 10) path fora do workspace → negado (executor)
+    def test_10_path_fora_do_workspace(self):
+        from core.mutation_executor import MutationExecutor
+        root = self._ws()
+        core = self._core(root); ident = core.developer.registry.obter(core.developer._nomes["ws"])
+        r = ex = MutationExecutor().aplicar_substituicao(ident, "../fora.txt", "a", "b", 0, "x", "y")
+        self.assertEqual(r.estado, "DENIED")
+
+    # 11) Git/destrutiva continua negada (policy só habilita WRITE)
+    def test_11_git_destrutiva_negada(self):
+        from core.developer_contract import (DeveloperPolicy, DeveloperTask, DeveloperScope,
+                                             DeveloperOperation, DeveloperPlan, GIT_COMMIT, WRITE,
+                                             PROPOR, APROVAR)
+        pol = DeveloperPolicy(enabled_capabilities=(WRITE,))
+        op = DeveloperOperation(capability=GIT_COMMIT, target="x")
+        plan = DeveloperPlan(task_id="t", operations=(op,))
+        task = DeveloperTask(task_id="t", scope=DeveloperScope({GIT_COMMIT: ("x",)}), state=PROPOR)
+        task.definir_plano(plan); task.transicionar(APROVAR)
+        dec = pol.avaliar(task, op, None)
+        self.assertFalse(dec.permitido)                           # git.commit não habilitado
+
+    # 12) falha de escrita → rollback
+    def test_12_falha_escrita_rollback(self):
+        from core.mutation_executor import MutationExecutor, _sha
+        root = self._ws(); p = os.path.join(root, "a.txt"); original = open(p).read()
+        core = self._core(root); ident = core.developer.registry.obter(core.developer._nomes["ws"])
+        prep = core.developer.preparar_mutacao(ident, "a.txt", "beta", "BETA", 0, "c1")
+        pend = prep["pend"]
+        ex = MutationExecutor()
+        # hook corrompe o arquivo após a escrita → validação pós-escrita falha → rollback
+        ex._hook_pos_escrita = lambda alvo: open(alvo, "w").write("CORROMPIDO\n")
+        r = ex.aplicar_substituicao(ident, "a.txt", "beta", "BETA", 0,
+                                    pend["source_sha256"], pend["new_sha256"])
+        self.assertEqual(r.estado, "FAILED")
+        self.assertTrue(r.rolled_back)
+        self.assertEqual(open(p).read(), original)                # conteúdo anterior restaurado
+
+    # 14) preservação de permissões após a escrita atômica
+    def test_14_preserva_permissoes(self):
+        import stat as _stat
+        root = self._ws(); p = os.path.join(root, "a.txt")
+        os.chmod(p, 0o644)
+        antes = _stat.S_IMODE(os.stat(p).st_mode)
+        core = self._core(root)
+        self._propor(core, "c1", self._APPLY)
+        d2 = core.processar("sim", mode="automatic")
+        self.assertEqual(d2.resposta.resultado.get("estado"), "EXECUTED")
+        depois = _stat.S_IMODE(os.stat(p).st_mode)
+        self.assertEqual(depois, antes)                           # 0644 preservado (não virou 0600)
+
+
+class TestDeveloperMutationLedgerPhase32(unittest.TestCase):
+    """Fase 3.2 (correção) — identidade CANÔNICA única da aprovação: o id mostrado na resposta é o
+    mesmo persistido no store e resolvido pelo 'sim'; /approvals sincroniza (sem pendência
+    fantasma). Integração local (HTTP + persistência real)."""
+
+    def setUp(self):
+        import tempfile, threading, os as _os, stat as _stat
+        from core.runtime import criar_servidor
+        from core.project_catalog import ProjectCatalog
+        self.db = _os.path.join(tempfile.mkdtemp(), "ledger32.db")
+        self.srv = criar_servidor("127.0.0.1", 0, db_path=self.db)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.host, self.port = self.srv.server_address
+        self.srv.jarvis_core.developer._ollama = None
+        self.srv.jarvis_core.developer.catalog = ProjectCatalog(
+            _os.path.join(tempfile.mkdtemp(), "cat.json"))
+        self.proj = _os.path.realpath(tempfile.mkdtemp(prefix="ledger32-"))
+        self.arq = _os.path.join(self.proj, "config.txt")
+        with open(self.arq, "w") as fh:
+            fh.write("modo=antigo\nflag=1\n")
+        _os.chmod(self.arq, 0o644)
+
+    def tearDown(self):
+        try:
+            self.srv.shutdown(); self.srv.server_close(); self.srv.jarvis_store.fechar()
+        except Exception:
+            pass
+
+    def _post(self, texto, conv="cL"):
+        import http.client, json as _json
+        c = http.client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("POST", "/process", body=_json.dumps(
+            {"texto": texto, "mode": "automatic", "conversation_id": conv}),
+            headers={"Content-Type": "application/json"})
+        r = c.getresponse(); d = _json.loads(r.read().decode()); c.close(); return d
+
+    def _approvals(self):
+        import http.client, json as _json
+        c = http.client.HTTPConnection(self.host, self.port, timeout=15)
+        c.request("GET", "/approvals")
+        r = c.getresponse(); d = _json.loads(r.read().decode()); c.close()
+        return d.get("approvals", [])
+
+    def _sha(self, p):
+        import hashlib
+        with open(p, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def _autoriza(self, conv):
+        self._post("Autorize o projeto Sandbox em %s" % self.proj, conv)
+
+    _APPLY = 'No projeto Sandbox, troque "modo=antigo" por "modo=novo" no config.txt e aplique.'
+
+    def test_a_id_canonico_e_sync_no_sim(self):
+        antes_sha = self._sha(self.arq)
+        self._autoriza("cL")
+        d = self._post(self._APPLY, "cL")
+        r = d["resposta"]["resultado"]
+        self.assertEqual(r["estado"], "WAITING_APPROVAL")
+        self.assertEqual(d["status"], "pendente_aprovacao")
+        # ID CANÔNICO: solicitacao.id == approval_id do resultado
+        sid = d["solicitacao"]["id"]
+        self.assertEqual(sid, r["approval_id"])
+        self.assertEqual(self._sha(self.arq), antes_sha)          # proposta não escreve
+        # /approvals: exatamente 1 pendente, com o MESMO id
+        aps = self._approvals()
+        pend = [a for a in aps if a["status"] == "pendente"]
+        self.assertEqual(len(pend), 1)
+        self.assertEqual(pend[0]["solicitacao_id"], sid)
+        # aprova por 'sim' → executa e a MESMA linha vira 'aprovada'
+        d2 = self._post("sim", "cL")
+        self.assertEqual(d2["resposta"]["resultado"]["estado"], "EXECUTED")
+        self.assertEqual(open(self.arq).read(), "modo=novo\nflag=1\n")
+        aps2 = self._approvals()
+        pend2 = [a for a in aps2 if a["status"] == "pendente"]
+        self.assertEqual(pend2, [])                               # nenhuma pendência fantasma
+        linha = [a for a in aps2 if a["solicitacao_id"] == sid]
+        self.assertEqual(linha[0]["status"], "aprovada")          # a MESMA linha resolvida
+
+    def test_b_segundo_sim_noop_e_permissao_preservada(self):
+        import stat as _stat
+        modo_antes = _stat.S_IMODE(os.stat(self.arq).st_mode)
+        self._autoriza("cL2"); self._post(self._APPLY, "cL2"); self._post("sim", "cL2")
+        self.assertEqual(_stat.S_IMODE(os.stat(self.arq).st_mode), modo_antes)  # 0644 preservado
+        sha_pos = self._sha(self.arq)
+        d3 = self._post("sim", "cL2")                             # segundo sim
+        self.assertNotEqual((d3["resposta"]["resultado"] or {}).get("estado"), "EXECUTED")
+        self.assertEqual(self._sha(self.arq), sha_pos)            # no-op
+
+    def test_c_rejeicao_marca_recusada_sem_fantasma(self):
+        antes = self._sha(self.arq)
+        self._autoriza("cL3"); self._post(self._APPLY, "cL3")
+        sid = None
+        for a in self._approvals():
+            if a["status"] == "pendente":
+                sid = a["solicitacao_id"]
+        d = self._post("não", "cL3")
+        self.assertEqual(d["resposta"]["resultado"]["estado"], "REJECTED")
+        self.assertEqual(self._sha(self.arq), antes)              # nada escrito
+        aps = self._approvals()
+        self.assertEqual([a for a in aps if a["status"] == "pendente"], [])   # sem fantasma
+        self.assertEqual([a for a in aps if a["solicitacao_id"] == sid][0]["status"], "recusada")

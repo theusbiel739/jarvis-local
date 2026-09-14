@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .contract import Solicitacao, Resposta
-from .audit import (AuditTrail, PERMITIDO, NEGADO, PENDENTE_APROVACAO, APROVADO, RECUSADO)
+from .audit import (AuditTrail, PERMITIDO, NEGADO, PENDENTE_APROVACAO, APROVADO, RECUSADO,
+                    redigir)
 from . import policy
 from .intent import IntentClassifier, RuleBasedIntentClassifier
 from .modules import ModuleRegistry, ModuleInfo
@@ -100,6 +101,12 @@ class JarvisCore:
         # inventa). Nos testes, injeta-se um fake/None para manter a suíte hermética.
         self.developer = developer if developer is not None else DeveloperRuntime(
             audit=self.auditoria, ollama=OllamaClient())
+        # Fase 3.2 — liga o gate de aprovação Developer ao ApprovalGate COMPARTILHADO do Core
+        # (ADAPTER; não cria segundo sistema de aprovação). Best-effort.
+        try:
+            self.developer.vincular_aprovacao(self.aprovacao)
+        except Exception:   # noqa: BLE001
+            pass
         self.actor = actor
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).
@@ -112,6 +119,7 @@ class JarvisCore:
         # O runtime chama `ativar_conversa(conv_id)` antes de cada turno; a memória
         # persistente/MKB continua global (na persistência), como deve ser.
         self._workings = {"__sem_conversa__": self.working}
+        self._conversa_ativa = "__sem_conversa__"   # Fase 3.2: conversa corrente (isolamento)
         self._max_conversas_ram = 200
 
     def usar_working(self, wm) -> None:
@@ -135,6 +143,7 @@ class JarvisCore:
         """Seleciona (criando se preciso) a WorkingMemory da conversa e a ativa. Sem
         conversation_id → memória de trabalho padrão (compat com chamadas diretas)."""
         chave = conversation_id or "__sem_conversa__"
+        self._conversa_ativa = chave          # Fase 3.2: id da conversa corrente (isolamento)
         wm = self._workings.get(chave)
         if wm is None:
             if len(self._workings) >= self._max_conversas_ram:      # cap de RAM (LRU simples)
@@ -200,6 +209,97 @@ class JarvisCore:
         resp = self.developer.resp_autorizado(sol, ident)
         self._auditar(sol, PERMITIDO, resp.status)
         return Interacao(sol, resp)
+
+    def _preparar_mutacao_developer(self, texto_usuario: str, mut) -> "Interacao":
+        """Fase 3.2 — monta PROPOSTA e abre WAITING_APPROVAL para UMA SubstituirTexto. Mostra
+        projeto/arquivo/diff e deixa claro que NADA foi alterado. Não escreve."""
+        arquivo, de, para, maxocc = mut
+        sol = Solicitacao(intencao="developer.mutacao", contexto_autorizado={}, modulo="developer",
+                          restricoes=["mutacao_gated", "aprovacao_vinculada"], nivel_risco="alto",
+                          necessidade_aprovacao=False)
+        ident = self.developer.resolver_ident(texto_usuario)
+        if ident is None:
+            resp = self.developer._resp_nao_autorizado(sol, self.developer.detectar(texto_usuario))
+            self._auditar(sol, NEGADO, resp.status)
+            return Interacao(sol, resp)
+        prep = self.developer.preparar_mutacao(
+            ident, arquivo, de, para, maxocc, self._conversa_ativa)
+        if not prep.get("ok"):
+            msg = ("Não posso propor essa alteração com segurança (%s). Nada foi alterado. "
+                   "Revise o arquivo/trecho e proponha novamente." % prep.get("motivo"))
+            resp = Resposta(id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+                            lacunas=[prep.get("motivo", "proposta_invalida")],
+                            proxima_acao_sugerida={"acao": "revisar_proposta",
+                                                   "necessidade_aprovacao": False},
+                            resultado={"tipo": "developer_mutacao_nao_proposta", "mensagem": msg})
+            self._auditar(sol, NEGADO, "erro")
+            return Interacao(sol, resp)
+        # IDENTIDADE CANÔNICA ÚNICA (correção Fase 3.2): a Solicitação SURFACED/PERSISTIDA do
+        # turno É a própria solicitação de aprovação do DeveloperApprovalGate (id `approval-…`).
+        # Assim `inter.solicitacao.id`, `working.solicitacao_pendente`, o ledger persistido
+        # (via _bookkeeping_aprovacao) e a resolução por `sim` referenciam o MESMO id — sem
+        # wrapper `req-…` órfão e sem mapeamento paralelo req↔approval.
+        pend = prep["pend"]
+        sol_ap = self.aprovacao.registro(prep["approval_id"]).solicitacao
+        self.working.definir_pendente(sol_ap)
+        self.working.definir_mutacao_pendente(pend)
+        msg = ("PROPOSTA DE ALTERAÇÃO (nada foi alterado ainda).\n"
+               "Projeto: %s\nArquivo: %s\nTrocar: %r → %r\n\nDiff:\n%s\n\n"
+               "Aprova a aplicação desta alteração EXATA? Responda 'sim' ou 'não'."
+               % (prep["project"], arquivo, de, para, prep["diff"]))
+        resp = Resposta(id=sol_ap.id, status="pendente_aprovacao", confianca="alta",
+                        fontes=["workspace:%s" % redigir(ident.caminho)], evidencias=[],
+                        lacunas=[], proxima_acao_sugerida={"acao": "aprovar_mutacao",
+                                                           "necessidade_aprovacao": True},
+                        resultado={"tipo": "developer_mutacao_waiting_approval",
+                                   "estado": "WAITING_APPROVAL", "projeto": prep["project"],
+                                   "arquivo": arquivo, "diff": prep["diff"],
+                                   "source_sha256": prep["source_sha256"],
+                                   "new_sha256": prep["new_sha256"],
+                                   "approval_id": prep["approval_id"],
+                                   "alteracao_aplicada": False, "mensagem": msg})
+        self._auditar(sol_ap, PENDENTE_APROVACAO, "pendente_aprovacao")
+        return Interacao(sol_ap, resp)
+
+    def _resolver_mutacao_developer(self, reg, pend, aprovado) -> "Interacao":
+        """Fase 3.2 — resolve a aprovação de uma mutação. 'não' → recusa (zero escrita). 'sim' →
+        revalida prova/conversa/workspace/TOCTOU e executa (atômico + rollback). Uso único."""
+        sol = reg.solicitacao
+        self.working.limpar_mutacao_pendente()       # uso único: some após decidir
+        if not aprovado:
+            self.history.registrar(APROVACAO_RECUSADA, sol.id, "developer", "mutacao recusada")
+            self._auditar(sol, RECUSADO, "erro")
+            msg = "Alteração recusada. Nada foi alterado."
+            return Interacao(sol, Resposta(id=sol.id, status="erro", confianca="alta", fontes=[],
+                             evidencias=[], lacunas=[], proxima_acao_sugerida={"acao": "nenhuma",
+                             "necessidade_aprovacao": False},
+                             resultado={"tipo": "developer_mutacao_rejeitada",
+                                        "estado": "REJECTED", "alteracao_aplicada": False,
+                                        "mensagem": msg}))
+        try:
+            ident = self.developer.registry.obter(pend["project_id"])
+        except Exception:   # noqa: BLE001 — projeto não mais registrado → fail-closed
+            ident = None
+        res = self.developer.executar_mutacao_aprovada(ident, pend, self._conversa_ativa,
+                                                       correlation_id=sol.id)
+        ok = bool(res.get("ok"))
+        self.history.registrar(APROVACAO_CONCEDIDA, sol.id, "developer",
+                               "mutacao %s" % res.get("estado"))
+        self._auditar(sol, APROVADO if ok else NEGADO, "sucesso" if ok else "erro")
+        if ok:
+            msg = ("Alteração APLICADA em %s (%s). Backup/rollback disponível se necessário."
+                   % (pend["arquivo"], res.get("new_sha256", "")[:12]))
+        else:
+            msg = ("Alteração NÃO aplicada (%s: %s). O arquivo permanece íntegro%s."
+                   % (res.get("estado"), res.get("motivo", ""),
+                      " (rollback efetuado)" if res.get("rolled_back") else ""))
+        res["tipo"] = "developer_mutacao_resultado"
+        res["alteracao_aplicada"] = ok
+        res["mensagem"] = msg
+        return Interacao(sol, Resposta(id=sol.id, status="sucesso" if ok else "erro",
+                         confianca="alta", fontes=[], evidencias=[], lacunas=[],
+                         proxima_acao_sugerida={"acao": "nenhuma", "necessidade_aprovacao": False},
+                         resultado=res))
 
     def autorizar_projeto_developer(self, nome: str, caminho: str):
         """Fase 4.5 — autoriza (em memória/runtime) um projeto para o fluxo Developer
@@ -305,6 +405,12 @@ class JarvisCore:
             # Approval Gate. Capabilities mutáveis continuam gated dentro do adaptador.
             di = self.developer.detectar(texto_usuario)
             if di.is_dev:
+                # FASE 3.2 — pedido de APLICAR uma substituição (WRITE): em vez de gated-morto,
+                # monta PROPOSTA e cria pendência de aprovação vinculada à operação/estado exatos
+                # (WAITING_APPROVAL). Nada é escrito aqui; a execução só ocorre após "sim".
+                mut = self.developer.detectar_mutacao_substituicao(texto_usuario)
+                if mut is not None:
+                    return self._preparar_mutacao_developer(texto_usuario, mut)
                 # read-only → baixo risco (sem gate); mutação dirigida → adaptador responde
                 # gated/não-conectada (Fase 5). Nunca fabrica aprovação nem executa.
                 sol_dev = Solicitacao(
@@ -521,6 +627,12 @@ class JarvisCore:
         aprovado = decisao == "sim"
         reg = self.aprovacao.registrar_decisao(sol_id, aprovado)
         self.working.limpar_pendente()  # pendência resolvida; não é reutilizável
+
+        # FASE 3.2 — a pendência é uma MUTAÇÃO Developer desta conversa? Executa (com revalidação
+        # de prova + conversa + workspace + TOCTOU) ou recusa. Uso único: a pendência é limpa.
+        pend = self.working.mutacao_pendente
+        if pend is not None and pend.get("approval_id") == sol_id:
+            return self._resolver_mutacao_developer(reg, pend, aprovado)
 
         sol = reg.solicitacao
         modulo = sol.modulo

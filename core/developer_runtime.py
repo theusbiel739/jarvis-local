@@ -35,7 +35,10 @@ from typing import Optional
 from .audit import AuditTrail, NEGADO, PERMITIDO, redigir
 from .codebase import indexar
 from .contract import Resposta, Solicitacao
-from .developer_contract import GIT_COMMIT, GIT_PUSH, WRITE
+from .developer_contract import (GIT_COMMIT, GIT_PUSH, WRITE, APROVAR, PROPOR,
+                                 DeveloperApprovalGate, DeveloperOperation, DeveloperPlan,
+                                 DeveloperPolicy, DeveloperScope, DeveloperTask)
+from .mutation_executor import MutationExecutor, fingerprint_substituicao
 from .investigation import investigar
 from .planning import PLAN_NEEDS_INVESTIGATION, PLAN_READY, planejar
 from .patch_proposal import PATCH_READY, SubstituirTexto, propor_patch
@@ -103,6 +106,12 @@ class DeveloperRuntime:
         # Fase 3.1 — Terminal Seguro READ-ONLY. Executor local de comandos read-only, preso à
         # raiz autorizada, sem shell, com timeout/process-group/cancelamento. Só leitura.
         self._executor = SafeCommandExecutor(audit=self.audit)
+        # Fase 3.2 — Mutação controlada (fatia 1: SubstituirTexto). Reusa o contrato Developer
+        # (Task/Policy/ApprovalGate/Proof) + PatchProposal; só WRITE está habilitado. O gate de
+        # aprovação é ADAPTER do ApprovalGate existente (vinculado pelo JarvisCore) — sem 2º sistema.
+        self.policy = DeveloperPolicy(enabled_capabilities=(WRITE,), audit=self.audit)
+        self._mutador = MutationExecutor(audit=self.audit)
+        self.approval = DeveloperApprovalGate()   # default próprio; JarvisCore religa ao gate dele
 
     # -- autorização explícita (em memória/runtime) ---------------------------
     def autorizar(self, nome: str, caminho: str, *, persistir: bool = True):
@@ -193,6 +202,99 @@ class DeveloperRuntime:
         if m:
             proj = m.group(1)
         return DevIntent(is_dev, readonly, proj, tuple(dict.fromkeys(caps_mut)), quer_plano)
+
+    # -- MUTAÇÃO CONTROLADA (Fase 3.2, fatia 1: SubstituirTexto) --------------
+    _APLICAR = (r"\b(aplique|aplicar|aplica|salve|salvar|grave|gravar|efetive|efetivar|"
+                r"confirme\s+a\s+(?:altera|troca|mudan)|fa[cç]a\s+a\s+(?:altera|troca|mudan))")
+
+    def vincular_aprovacao(self, gate) -> None:
+        """Liga o gate de aprovação Developer ao ApprovalGate COMPARTILHADO do Core (ADAPTER —
+        não cria segundo sistema de aprovação)."""
+        self.approval = DeveloperApprovalGate(gate=gate)
+
+    def resolver_ident(self, texto: str):
+        """Resolve o projeto autorizado citado (sessão ou catálogo). Catalogado → auto-autoriza
+        read-only; para MUTAÇÃO o workspace precisa ser conhecido, mas a escrita segue presa ao
+        boundary e gated por aprovação. Ambíguo/indisponível/desconhecido → None (fail-closed)."""
+        ident = self._resolver(_norm(texto))
+        if ident is not None:
+            return ident
+        cat = self.catalog.resolver_em_texto(texto)
+        if cat.status == "encontrado":
+            try:
+                return self.autorizar(cat.entrada.nome, cat.entrada.caminho_canonico)
+            except WorkspaceError:
+                return None
+        return None
+
+    def detectar_mutacao_substituicao(self, texto: str):
+        """Reconhece um pedido de APLICAR uma substituição literal (WRITE). Retorna
+        (arquivo, de, para, max_ocorrencias) ou None. Exige intenção de aplicar NÃO negada + um
+        patch inequívoco (com aspas). 'proponha ... não aplique' → None (segue read-only)."""
+        norm = _norm(texto)
+        m = re.search(self._APLICAR, norm)
+        if not m or _negado(norm, m.start()):
+            return None
+        spec = self._detectar_patch(texto)
+        if spec is None:
+            return None
+        arquivo, de, para = spec
+        return (arquivo, de, para, 0)
+
+    def preparar_mutacao(self, ident, arquivo, de, para, max_ocorrencias, conversation_id, *,
+                         ttl=None) -> dict:
+        """PROPOSTA → (se READY) cria pendência de aprovação vinculada à operação EXATA (WRITE) e
+        ao estado EXATO do arquivo (source_sha256 no fingerprint). NÃO escreve nada."""
+        from .patch_proposal import FS_READY
+        idx = indexar(ident, audit=self.audit)
+        rep = investigar(ident, idx, "aplicar substituicao", audit=self.audit)
+        alvos = [arquivo] if arquivo in idx.arquivos else []
+        plan_p = planejar(ident, idx, rep, objetivo="aplicar substituicao", alvos=alvos,
+                          audit=self.audit)
+        prop = propor_patch(ident, idx, rep, plan_p,
+                            [SubstituirTexto(arquivo, de, para, max_ocorrencias)],
+                            objetivo="aplicar substituicao", audit=self.audit)
+        fobj = next((f for f in prop.files if f.caminho_rel == arquivo), None)
+        if fobj is None or fobj.status != FS_READY or prop.status != PATCH_READY:
+            return {"ok": False, "motivo": (fobj.status if fobj else "arquivo_nao_proposto"),
+                    "proposal_status": prop.status}
+        fp = fingerprint_substituicao(arquivo, fobj.source_sha256, de, para, max_ocorrencias)
+        op = DeveloperOperation(capability=WRITE, target=fp)
+        plan = DeveloperPlan(task_id=ident.project_id, operations=(op,))
+        approval_id = self.approval.solicitar(plan, op, ttl=ttl)
+        pend = {"approval_id": approval_id, "conversation_id": conversation_id,
+                "project_id": ident.project_id, "caminho_canonico": ident.caminho,
+                "arquivo": arquivo, "de": de, "para": para, "max_ocorrencias": max_ocorrencias,
+                "source_sha256": fobj.source_sha256, "new_sha256": fobj.proposed_content_hash,
+                "diff": fobj.diff, "proposal_signature": prop.proposal_signature(),
+                "plan": plan, "operation": op}
+        return {"ok": True, "approval_id": approval_id, "pend": pend, "project": ident.nome,
+                "arquivo": arquivo, "diff": fobj.diff, "source_sha256": fobj.source_sha256,
+                "new_sha256": fobj.proposed_content_hash}
+
+    def executar_mutacao_aprovada(self, ident, pend, conversation_id, *, correlation_id=None):
+        """Pré-execução: revalida prova (assinatura/estado/TTL/uso único), conversa, workspace e
+        TOCTOU (hash do disco) via policy + executor. Só então aplica (atômico + rollback)."""
+        cid = correlation_id or pend.get("approval_id")
+        if pend.get("conversation_id") != conversation_id:                 # 2) conversation_id
+            return {"estado": "DENIED", "ok": False, "motivo": "conversa_divergente"}
+        if ident is None or ident.project_id != pend.get("project_id"):    # 3) workspace/path
+            return {"estado": "DENIED", "ok": False, "motivo": "projeto_divergente"}
+        plan, op = pend["plan"], pend["operation"]
+        proof = self.approval.autorizar(pend["approval_id"], plan, op)     # 1) revalida a prova
+        if proof is None:
+            return {"estado": "STALE", "ok": False, "motivo": "prova_invalida_ou_expirada"}
+        task = DeveloperTask(task_id=ident.project_id,
+                             scope=DeveloperScope({WRITE: (op.target,)}), state=PROPOR)
+        task.definir_plano(plan)
+        task.transicionar(APROVAR, audit=self.audit)
+        decisao = self.policy.avaliar(task, op, proof)
+        if not decisao.permitido:
+            return {"estado": "DENIED", "ok": False, "motivo": decisao.motivo}
+        res = self._mutador.aplicar_substituicao(                          # 4+5) TOCTOU + atômico
+            ident, pend["arquivo"], pend["de"], pend["para"], pend["max_ocorrencias"],
+            pend["source_sha256"], pend["new_sha256"], correlation_id=cid)
+        return res.to_dict()
 
     # -- leitura de arquivo (read-only, bounded, boundary da Fase 1) ----------
     def _detectar_leitura(self, texto: str):
