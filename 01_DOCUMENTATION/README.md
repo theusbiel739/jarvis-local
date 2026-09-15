@@ -9,8 +9,8 @@
 ### Trilha Jarvis Developer / Autonomous Workspace
 
 - [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md) — **entrada da trilha**: numeração canônica
-  (Developer 0…8), capabilities implementadas, limites, dívidas conhecidas e gate de
-  encerramento do Developer v1 (mutável controlado).
+  (Developer 0…9), capabilities implementadas, limites, dívidas conhecidas, gate final e backlog
+  pós-v1. **Developer Agent v1 (0–9): concluído e congelado.**
 - [DEVELOPER_CONTRACT.md](DEVELOPER_CONTRACT.md) — Developer 0: ciclo, matriz capability ×
   risco × aprovação, modelo de ameaça.
 - [DEVELOPER_WORKSPACE.md](DEVELOPER_WORKSPACE.md) — Developer 1: workspace de projetos.

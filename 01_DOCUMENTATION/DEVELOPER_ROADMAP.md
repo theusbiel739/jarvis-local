@@ -1,9 +1,15 @@
 # Jarvis Developer — Trilha canônica e estado consolidado
 
-Status: Developer v1 consolidado em `018739f`; **Developer 9 (Debug Loop v0) implementado, aguardando QA humano** — ver §12
-Escopo: trilha Developer / Autonomous Workspace — do contrato à mutação controlada com
-validação pós-patch
-Última consolidação: `018739f` (Developer v1) · Developer 9 sobre `0517b22`, em working tree
+Status: **DEVELOPER AGENT v1 — CONCLUÍDO / BASELINE CONGELADA** (Developer 0–9) — ver §13
+Escopo: trilha Developer / Autonomous Workspace — do contrato à mutação controlada, validação
+pós-patch e Agentic Debug Loop v0, com terminal read-only garantido no execution boundary
+Histórico de consolidação: `018739f` (ciclo mutável, Developer 0–8) · `e5bfa1e` (Developer 9,
+G-D9 aprovado) · checkpoint final do v1 (hardening do terminal + este fechamento documental)
+
+> **Estado canônico.** O Developer Agent v1 = **Developer 0–9** está concluído e congelado como
+> subsistema estável (DEC-031). **G-D9 — Agentic Debug Loop v0: APROVADO** (§12). O terminal
+> read-only é garantido no próprio execution boundary (DEC-030, §4). Qualquer expansão exige
+> novo gate humano; Developer 10 **não** foi iniciado.
 
 Este documento existe para que uma auditoria futura responda, **somente pelos arquivos do
 projeto**, três perguntas: o que o Jarvis Developer consegue fazer hoje, quais são seus
@@ -52,15 +58,16 @@ da tabela abaixo, e os rótulos antigos ficam registrados apenas como equivalên
 | **Developer 6** | **Terminal Seguro read-only** | este documento, §4 | "Fase 3.1" | implementado |
 | **Developer 7** | **Mutação controlada (`SubstituirTexto`)** | este documento, §5 | "Fase 3.2" | implementado |
 | **Developer 8** | **Validação pós-patch declarada** | este documento, §6 | "Fase 4.2" | implementado |
-| **Developer 9** | **Debug Loop v0 — análise pós-falha + próxima tentativa com nova aprovação** | este documento, §12 | — | implementado; **gate G-D9 pendente de QA humano** |
+| **Developer 9** | **Debug Loop v0 — análise pós-falha + próxima tentativa com nova aprovação** | este documento, §12 | — | implementado; **G-D9 APROVADO** (QA humano) |
 
-**Developer v1 (mutável controlado)** = Developer 0 … 8. É o ciclo cujo gate de encerramento
-está definido em §9.
+**Developer Agent v1** = **Developer 0 … 9** (DEC-031). O gate do ciclo mutável (Developer 0–8,
+em `018739f`) está em §9; o gate do Debug Loop (G-D9) em §12; a fronteira oficial, o gate final
+e o backlog pós-v1 em §13.
 
 ## 3. O que o Jarvis Developer faz hoje (capabilities implementadas)
 
-Todas as afirmações abaixo são verificáveis no código em `018739f` e cobertas pela suíte
-oficial (`core/tests/test_core.py`).
+Todas as afirmações abaixo são verificáveis no código da baseline congelada do Developer
+Agent v1 e cobertas pela suíte oficial (`core/tests/test_core.py`).
 
 ### Leitura e compreensão
 
@@ -84,10 +91,13 @@ oficial (`core/tests/test_core.py`).
 ### Execução read-only
 
 - **Terminal Seguro read-only** — `core/command_executor.py` (`SafeCommandExecutor.executar`).
-  Ver §4.
+  A propriedade read-only é garantida **no execution boundary** pela política estrita
+  `code_policy.validar_somente_leitura` (argv completo, allowlist por programa/subcomando/opção).
+  Resultado real ou negação da policy aparecem na mensagem do chat. Ver §4.
 - **Classificação de comandos** — `core/code_policy.py` (`classificar_comando`): `READ_ONLY`,
   `TEST`, `WRITE_SANDBOX`, `DESTRUCTIVE`, `NETWORK`, `INSTALL`, `VCS_PUBLISH`, `DEPLOY`,
-  `UNKNOWN` (fail-closed).
+  `UNKNOWN` (fail-closed). Rotula por binário/subcomando — **necessária, mas não suficiente**
+  para executar: os boundaries exigem também a política estrita.
 
 ### Mutação
 
@@ -100,23 +110,65 @@ oficial (`core/tests/test_core.py`).
 - **Uso único** — a prova é consumida na decisão; reuso é negado.
 - **Isolamento por conversa** — pendência aberta em A não é aprovável em B.
 
-### Validação
+### Validação e depuração
 
 - **Validação pós-patch declarada** — `core/post_patch_validation.py`. Ver §6.
+- **Agentic Debug Loop v0** — `core/debug_loop.py`. Após `VALIDATION_FAILED`: evidência grounded
+  → hipótese → sugestão → parada; a próxima tentativa só com ação humana e **nova** aprovação;
+  `RESOLVED` quando a validação fica verde. Ver §12.
 
 ## 4. Developer 6 — Terminal Seguro read-only
 
 `core/command_executor.py` · capability de auditoria `process.execute.readonly`
 
 Executa `argv` **estruturado** (nunca string de shell) com `shell=False`, `cwd` preso à raiz do
-workspace autorizado. Gate em camadas, todas fail-closed:
+workspace autorizado.
 
-1. classe canônica do comando precisa ser `READ_ONLY` (`code_policy.classificar_comando`);
-2. binário precisa estar em `_EXEC_BINS` (`ls cat head tail wc stat file pwd find grep egrep rg
-   diff sort uniq nl cut tree basename dirname realpath`), ou ser `git` com subcomando de
-   leitura;
-3. `_argv_seguro`: recusa metacaracteres (`; | & < > $ ` ( ) \n \r`), caminho absoluto, `~`,
-   traversal `..`, escape de boundary por symlink, `find -exec/-delete/-L`, `grep -R`.
+**Garantia canônica (DEC-030): read-only é garantido no próprio execution boundary, não pelo
+tradutor.** O boundary decide pelo argv COMPLETO, independentemente de quem o montou
+(`traduzir_intencao`, um argv futuro vindo de LLM, texto do usuário) e de o binário instalado ser
+BSD ou GNU. Camadas, todas obrigatórias e fail-closed:
+
+1. classe canônica `READ_ONLY` (`code_policy.classificar_comando`);
+2. **política estrita** `code_policy.validar_somente_leitura`: allowlist explícita por
+   programa, subcomando, opção e tipo de valor. Programa, subcomando, opção, valor ou forma
+   desconhecidos → negado. A allowlist de binários do executor é **derivada** dessa política;
+3. `_argv_seguro`: metacaracteres, caminho absoluto, `~`, traversal `..`, escape por symlink — e
+   agora também sobre os **caminhos que chegam por valor de opção** (ex.: `find -newer X`) e
+   pathspecs após `--`.
+
+| Programa | Formas aceitas (todo o resto é negado) |
+|---|---|
+| `pwd`, `ls`, `cat`, `wc`, `stat`, `file`, `diff`, `cut` | flags explícitas de leitura; sem `ls -L`, `cat -`, `file -C/-m/-z`, opções de `stat` |
+| `head`, `tail` | `-q -v`, `-n N`, `-c N`; sem `-f/-F/--follow` |
+| `grep`, `egrep` | flags de busca, `-e`, contagens, `--include/--exclude/--exclude-dir=`; sem `-R`, `-f`, `-P` |
+| `rg` | flags de busca, `-e`, `-g/--glob=`, `-t/--type=`; sem `--pre`, `--pre-glob`, `-z`, `-L`, `--hostname-bin` |
+| `find` | `[-P] caminho…` + só primárias de **seleção** (`-name -iname -path -ipath -type -maxdepth -mindepth -size -mtime… -newer(contido) -perm -user -group -links -print -print0 -prune -empty -not ! -a -o -depth -xdev -mount`); caminho explícito obrigatório; sem `-exec*`, `-ok*`, `-delete`, `-fprint*`, `-fls`, `-printf`, `-L/-H/-follow` |
+| `git` | só `status`, `rev-parse`, `log`, `diff`, `show`, `ls-files` e `branch` **em modo listagem**, cada um com allowlist de opções; sem `--output`, `--ext-diff`, `--textconv`, `--no-index`, pathspec mágico ou `rev:path`, e sem operandos em `branch` |
+
+Opções capazes de **escrita** (`git … --output=`, `find -fprint0`), **alteração de
+estado** (`git branch <nome>/-D/-m`) ou **execução secundária** (`rg --pre`, `find -exec`,
+drivers de diff externos) são negadas mesmo quando o binário-base é de leitura. Programas sem
+política própria (ex.: `sort`, `uniq`, `tree`, `sed`, `awk`) não executam.
+
+**Git endurecido.** Toda execução git read-only roda com `GIT_OPTIONAL_LOCKS=0` (o `git status`
+não reescreve o `.git/index`), `core.fsmonitor=false` e sem `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE` e `GIT_EXTERNAL_DIFF`; em `diff`, `log` e `show` o boundary injeta
+`--no-ext-diff --no-textconv`.
+
+**Um boundary, dois pontos de execução.** `SafeCommandExecutor` (terminal) e `GitReader`
+(`core/workspace.py`, snapshot do Developer 1) reutilizam a **mesma** política e o mesmo
+ambiente git. Nenhum outro caminho de produção executa comando READ_ONLY.
+
+**Regra para evolução.** Qualquer implantação futura (Linux, Home Server, Always-On) **deve**
+reutilizar este mesmo boundary; nenhum argv — inclusive vindo de LLM — pode contornar
+`validar_somente_leitura`. Não se considera uma opção segura só porque o binário instalado não a
+implementa.
+
+**Resultado visível.** A mensagem do chat mostra o `argv`, o exit code e o stdout real
+(redigido, até 1500 caracteres, com aviso de truncamento); com exit ≠ 0, também o stderr (até
+300). Um argv negado aparece como `NEGADO pela política somente-leitura (motivo). Nada foi
+executado.` Quando existe `resultado["execucao"]`, a resposta não cai no inventário genérico.
 
 Controle de processo: `subprocess.Popen(..., start_new_session=True)` em novo process-group;
 timeout e cancelamento matam o **grupo** (`os.killpg`), sem órfãos. Saída bounded:
@@ -223,7 +275,7 @@ allowlists e registros de auditoria distintos. A validação não cria nem conso
 
 Negado hoje pelo código, por classificação ou por ausência de executor:
 
-| Item | Situação em `018739f` |
+| Item | Situação na baseline congelada do v1 |
 |---|---|
 | Mutação multi-arquivo | `preparar_mutacao` envia **uma** `SubstituirTexto` |
 | Criar arquivo novo | `NovoArquivo` existe só como **proposta**; sem executor |
@@ -242,8 +294,9 @@ Negado hoje pelo código, por classificação ou por ausência de executor:
 | Rollback automático por `VALIDATION_FAILED` | não existe — ausência deliberada (§6) |
 | Instalação de dependências, rede, secrets, deploy | `INSTALL` / `NETWORK` / `DEPLOY` → negados |
 
-`git diff`, `git status`, `git log`, `git show`, `git blame` **estão** disponíveis — são
-`READ_ONLY` e rodam pelo Terminal Seguro (§4).
+Disponíveis em modo leitura, pelo boundary estrito (§4): `git status`, `git rev-parse`,
+`git log`, `git diff`, `git show`, `git ls-files` e `git branch` (só listagem). `git blame`,
+`git cat-file`, `git describe` e `git worktree` **não** fazem parte da allowlist.
 
 ## 8. Dívidas conhecidas (registradas, não implementadas)
 
@@ -264,11 +317,20 @@ Negado hoje pelo código, por classificação ou por ausência de executor:
 | D-12 | Proposta da próxima tentativa exige um turno humano extra | não bloqueante (deliberado) | `_bookkeeping_aprovacao` persiste uma ação de aprovação por turno e a identidade canônica exige um id por turno; abrir a aprovação B no mesmo turno que resolve A deixaria A fantasma. |
 | D-13 | Ledger mostra aprovação expirada no reinício como `recusada` | cosmética | O dashboard só conhece `pendente/aprovada/recusada`; o motivo real fica na coluna `decisao`. |
 | D-14 | `/approvals/{id}/decision` resolve só o ledger | não bloqueante (pré-existente) | Endpoint do dashboard não passa pelo Core; para mutação Developer, a execução continua exigindo o "sim" na conversa. Fora do escopo do Debug Loop. |
+| D-15 | Caminho TEST sem política de opções | P2 | O argv declarado no manifesto passa pela classe `TEST` e pela contenção de operandos, mas não por allowlist de opções: `pytest --junitxml=/abs` poderia escrever fora do workspace. Parte do risco aceito de executar código de teste do projeto (D-2/D-4). |
+| D-16 | Eventos `developer.debug.*` do `AuditTrail` só em RAM | P3 | A trilha durável é `executions` (snapshot `debug`) + `operational_events` (`debug_<estado>`). |
+| D-17 | `solicitacao_id` do evento `debug_waiting_approval` | P3 | Gravado com o id interno do comando de depuração, não com o `approval-…` do turno; rastreável por `request_id` e `sessao_id`. |
+| D-18 | Resumo genérico da aprovação em `messages` | P3 | Turnos de proposta ficam como "Esta ação é sensível. Você aprova?"; o texto completo está em `executions`. Pré-existente. |
+| D-19 | Fingerprint não recalculado na execução + corrida residual de symlink | P3 | A pendência (RAM, só construída por `preparar_mutacao`) não é re-hasheada contra a prova no instante da escrita; troca de alvo por symlink entre releitura e `os.replace` exige atacante local. |
+| D-20 | Só runners Python (`unittest`, `pytest`) na validação | não bloqueante | Outros ecossistemas de teste ficam para expansão futura. |
+| D-21 | Configuração local do repositório git | P3 | Comandos definidos em `.git/config` (ex.: `filter.<x>.clean`) ainda podem ser acionados por `status`/`diff`; exige escrita local prévia. fsmonitor, ext-diff e textconv já são neutralizados. |
+| D-22 | `classificar_comando` segue grosseiro | P3 | Rotula `sed`/`awk`/`echo` como READ_ONLY; hoje só rotula (ex.: `code_agent`). Todo boundary de execução exige a política estrita. |
+| D-23 | DEC-014 a DEC-022 com status "Candidata a aprovação humana" | governança | Etapas Developer 0–5.3 foram exercitadas nos QAs, mas não há aceitação humana explícita registrada nessas decisões. |
 
-## 9. Gate de encerramento — Developer v1 (mutável controlado)
+## 9. Gate do ciclo mutável controlado (Developer 0–8, `018739f`)
 
-Este ciclo é considerado **pronto** quando todos os itens abaixo são verdadeiros. Todos foram
-verificados no baseline `018739f`.
+Registro histórico do gate que encerrou o ciclo mutável em `018739f`, antes do Developer 9. O
+gate **final** do Developer Agent v1 (0–9) está em §13.
 
 ### Gate funcional (QA humano pelo dashboard real, workspaces sintéticos)
 
@@ -322,6 +384,11 @@ Os documentos das etapas Developer 0–5.3 **descrevem o estado da sua própria 
 preservados como registro histórico; onde afirmavam um estado presente hoje falso, receberam
 uma nota apontando para este documento.
 
+**Fechamento do Developer Agent v1.** Removidas as afirmações que ficaram falsas depois do QA do
+G-D9 e do hardening do terminal: "G-D9 pendente / aguardando QA humano", "Developer v1 =
+Developer 0…8", a descrição do terminal por três barreiras (§4) e `git blame` como disponível
+(§7).
+
 ## 11. Referências
 
 - `core/developer_contract.py` — contrato, capabilities, policy, Approval Gate (Developer 0)
@@ -330,12 +397,12 @@ uma nota apontando para este documento.
 - `core/project_catalog.py` — Project Catalog (Developer 5.3)
 - `core/developer_runtime.py` — adaptador runtime↔Developer (Developer 4.5 em diante)
 - `core/command_executor.py` — Terminal Seguro + execução de validação (Developer 6 e 8)
-- `core/code_policy.py` — `PathPolicy` e classificador de comandos
+- `core/code_policy.py` — `PathPolicy`, classificador de comandos e política estrita `validar_somente_leitura` (DEC-030)
 - `core/mutation_executor.py` — mutação controlada (Developer 7)
 - `core/post_patch_validation.py` — validação pós-patch (Developer 8)
 - `core/approval.py` · `core/audit.py` · `core/persistence.py` — reusados, não duplicados
 - `core/debug_loop.py` — Debug Loop v0 (Developer 9)
-- `00_CONTEXT/DECISIONS.md` — DEC-014 … DEC-029
+- `00_CONTEXT/DECISIONS.md` — DEC-014 … DEC-031
 - `00_CONTEXT/ROADMAP.md` — roadmap principal do produto (numeração independente)
 
 ## 12. Developer 9 — Debug Loop v0 (análise pós-falha + próxima tentativa com nova aprovação)
@@ -433,15 +500,75 @@ no mesmo segundo e com o mesmo tamanho (exatamente o que uma reversão produz) r
 bytecode stale e a validação julgava código que não estava no disco. Efeito colateral positivo: a
 validação deixa de criar `__pycache__/` no workspace.
 
-### Gate G-D9 (pendente — não encerrado)
+### Gate G-D9 — Agentic Debug Loop v0: **APROVADO**
 
-| # | Critério | Situação |
+Fluxo entregue: `VALIDATION_FAILED` → evidência grounded → hipótese → sugestão da próxima
+tentativa → **parada** → ação humana → nova proposta → **nova** aprovação → nova mutação → nova
+validação → `RESOLVED` quando verde. Não há auto-fix, não há auto-rollback após falha de teste,
+não há reutilização de `ApprovalProof`, toda tentativa exige nova aprovação, há orçamento e
+deduplicação, e o restart não retoma nenhuma autorização executável.
+
+| # | Critério | Evidência |
 |---|---|---|
-| D9-1 | Falha gera hipótese grounded **sem** mutação e **sem** aprovação | testes automatizados |
-| D9-2 | Próxima tentativa só com pedido humano + **nova** aprovação | testes automatizados |
-| D9-3 | Aprovação da tentativa N não autoriza N+1 | testes automatizados |
-| D9-4 | Happy path `FAILED → HYPOTHESIS_READY → WAITING_APPROVAL → EXECUTED → VALIDATED → RESOLVED` | testes automatizados; **QA humano pendente** |
+| D9-1 | Falha gera hipótese grounded **sem** mutação e **sem** aprovação | testes automatizados + QA humano (janela falha→pedido: 0 execuções, 0 eventos, 0 aprovações) |
+| D9-2 | Próxima tentativa só com pedido humano + **nova** aprovação | testes + QA humano (`approval-ad94c6ab1c9f` ≠ `approval-2152e93ac580`) |
+| D9-3 | Aprovação da tentativa N não autoriza N+1 | testes + QA humano (assinaturas distintas, 1 execução por aprovação) |
+| D9-4 | Happy path `FAILED → HYPOTHESIS_READY → WAITING_APPROVAL → EXECUTED → VALIDATED → RESOLVED` | QA humano pelo dashboard, sessão `dbg-f34ada36bf0d`: T1 exit 1 → T2 exit 0 → `RESOLVED`; workspace de volta ao sha anterior |
 | D9-5 | Paradas: rejeição, encerramento, orçamento, repetição, stale, falta de evidência | testes automatizados |
-| D9-6 | Restart entre tentativas: sem fantasma, sem retomada, sem execução | teste HTTP + restart |
-| D9-7 | Validação não usa bytecode stale | teste automatizado |
-| D9-8 | QA humano pelo dashboard | **pendente** |
+| D9-6 | Restart entre tentativas: sem fantasma, sem retomada, sem execução | teste automatizado HTTP + restart |
+| D9-7 | Validação não usa bytecode stale | teste automatizado + QA (sem `__pycache__` no workspace) |
+| D9-8 | QA humano pelo dashboard | **aprovado** e checkpointado em `e5bfa1e` |
+
+## 13. DEVELOPER AGENT v1 — CONCLUÍDO / BASELINE CONGELADA
+
+Fronteira oficial (DEC-031): **Developer Agent v1 = Developer 0–9.** O subsistema está congelado
+como estável. Correções de defeito são permitidas; **qualquer expansão de capability exige novo
+gate humano** e decisão registrada. Developer 10 **não** foi iniciado.
+
+### Capacidades entregues
+
+| # | Capability | Onde |
+|---|---|---|
+| 1 | Project Catalog persistente | `project_catalog.py` · DEC-027 |
+| 2 | Autorização explícita de workspace | `developer_runtime.autorizar` · DEC-021/022 |
+| 3 | Boundary / `PathPolicy` | `code_policy.PathPolicy`, `workspace` |
+| 4 | Leitura e análise grounded | `workspace`, `codebase`, `investigation`, `planning` |
+| 5 | Análise semântica grounded | `developer_runtime.analisar_semantica` (Developer 5.2) |
+| 6 | Terminal read-only seguro (strict boundary) | `command_executor` + `validar_somente_leitura` · DEC-024/030 |
+| 7 | Proposta / diff de patch | `patch_proposal` · DEC-020 |
+| 8 | Approval Gate humano | `approval`, `DeveloperApprovalGate` |
+| 9 | `ApprovalProof` vinculada à operação e de uso único | `developer_contract` · DEC-025 |
+| 10 | Proteção TOCTOU | `mutation_executor` (`source_sha256`/`new_sha256`) |
+| 11 | Mutação controlada (`SubstituirTexto`) | `mutation_executor` · DEC-025 |
+| 12 | Escrita atômica | `mkstemp` + `os.replace` |
+| 13 | Preservação de permissões | `os.chmod` antes do `os.replace` |
+| 14 | Rollback técnico (falha da própria escrita) | `mutation_executor._rollback` |
+| 15 | Validação pós-patch | `post_patch_validation` · DEC-026 |
+| 16 | Manifesto de validação com execução `TEST` allowlisted | `.jarvis/validacao.json`, `executar_validacao` |
+| 17 | Timeout / cancelamento / limites de saída | `SafeCommandExecutor` (process-group, 64/16 KiB) |
+| 18 | Agentic Debug Loop v0 | `debug_loop` · DEC-028 |
+| 19 | Nova aprovação por tentativa | `DebugLoop.preparar_proxima` → `preparar_mutacao` |
+| 20 | `RESOLVED` quando a validação fica verde | `DebugLoop.apos_execucao` |
+| 21 | Persistência / auditoria operacional | `executions`, `approvals`, `operational_events`, `AuditTrail` · DEC-029 |
+
+### Gate final
+
+| # | Critério | Evidência |
+|---|---|---|
+| F-1 | Gate do ciclo mutável (Developer 0–8) | §9, `018739f` |
+| F-2 | G-D9 — Agentic Debug Loop v0 | §12, QA humano, `e5bfa1e` |
+| F-3 | Hardening do terminal read-only no boundary | QA humano pelo dashboard no TechBridge: `git status`, `head README.md` e `find *.html` com resultado real; `find -fprint0 …` **negado** antes de qualquer execução; TechBridge PRE×POST idêntico (sha, modo, mtime, `.git/index`, HEAD) |
+| F-4 | Resultado do terminal visível no chat | mesmo QA: saída real e negação explícita na mensagem |
+| F-5 | Suíte unit | 1468 OK (skipped=2) |
+| F-6 | Suíte integração | 434 OK |
+| F-7 | `compileall` · `pip check` · `git diff --check` | OK |
+| F-8 | Governança | DEC-030 e DEC-031 registradas; roadmap, módulos e READMEs coerentes com o código |
+
+### Backlog pós-v1 (dívidas aceitas — nenhuma reabre Developer 10)
+
+| Classe | Itens |
+|---|---|
+| **v1.x** (defeito ou polimento, sem nova capability) | D-12 turno humano extra para preparar a tentativa · D-14 `/approvals/{id}/decision` só no ledger · D-15 política de opções no caminho TEST · D-16 `AuditTrail` de debug em RAM · D-17 `solicitacao_id` do evento de debug · D-18 resumo genérico em `messages` · D-19 fingerprint/symlink · D-22 classificador grosseiro · D-5, D-6, D-7, D-8, D-13 |
+| **v2** (nova capability, exige novo gate) | D-10 múltiplas estratégias de hipótese (inclusive assistidas por LLM com validador determinístico) · seleção entre propostas · D-11 persistência e retomada controlada da `DebugSession` · D-20 outros ecossistemas de teste · novas operações mutáveis (multi-arquivo, criar/remover/renomear) |
+| **Infra futura** (Linux / Home Server / Always-On) | D-2 sandbox para execução de testes · D-3 allowlist de environment · D-4 manifesto fora do workspace · D-21 configuração local do git · reutilização obrigatória do boundary estrito (§4) |
+| **Governança futura** | D-9 autenticação da pessoa aprovadora · D-23 aceitação humana explícita das DEC-014 a DEC-022 |

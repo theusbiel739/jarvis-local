@@ -232,6 +232,8 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** renumerar as Fases globais para abrir espaço (reinterpretação retroativa de entregas aprovadas); manter "Fase 3.1/3.2/4.2" (perpetua a colisão); tratar Developer como um especialista comum no catálogo de módulos (perderia o ciclo e a matriz de capabilities próprios).
 
+**Atualização (DEC-031):** a numeração canônica foi estendida a **Developer 0…9** com o Debug Loop (Developer 9), e a fronteira oficial do **Developer Agent v1** passou a ser Developer 0–9. O restante desta decisão permanece vigente.
+
 ## JARVIS-DEC-024 — Terminal Developer é execução read-only, por argv, sem shell
 
 **Status:** Aceita
@@ -244,6 +246,8 @@ Finalidade: preservar decisões que orientam a evolução do produto
 **Limites:** a allowlist do executor é mais conservadora que a classe `READ_ONLY` (exclui `sed`, `awk`, `echo`, que aceitam `-i`/redirecionamento). Comando desconhecido → `UNKNOWN` → negado.
 
 **Alternativas rejeitadas:** shell com escaping (superfície de injeção); reutilizar `code_agent`/`worktree` (trazem escrita em sandbox e aplicação de patch); allowlist de binários como política única, sem a classe canônica (duplicaria a política existente).
+
+**Atualização (DEC-030):** as "três barreiras" descritas acima não bastavam — elas decidiam por binário e ignoravam opções, e a proteção efetiva dependia do tradutor a montante e do `find` BSD. A garantia de somente-leitura passou a ser a política estrita por programa/subcomando/opção no próprio execution boundary (**DEC-030**). `shell=False`, `cwd` na raiz, process-group, timeout, saída bounded e auditoria desta decisão continuam vigentes.
 
 ## JARVIS-DEC-025 — Mutação controlada: uma operação, aprovada, atômica e reversível
 
@@ -286,7 +290,7 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 ## JARVIS-DEC-028 — Debug Loop v0: após falha, analisar e propor; aplicar só com nova aprovação
 
-**Status:** Candidata a aprovação humana
+**Status:** Aceita — G-D9 aprovado em QA humano pelo dashboard (sessão `dbg-f34ada36bf0d`: tentativa 1 exit 1 → hipótese grounded sem mutação nem aprovação → nova aprovação distinta → tentativa 2 exit 0 → `RESOLVED`) e checkpointado em `e5bfa1e`
 **Decisão:** o Developer 9 (`core/debug_loop.py`) abre uma `DebugSession` quando uma alteração aprovada termina em `VALIDATION_FAILED`. No mesmo turno, **somente leitura**, extrai a evidência da validação e formula uma hipótese **grounded**; se não houver hipótese verificável, escala. A próxima tentativa só é **proposta** quando o humano pede explicitamente ("prepare a próxima tentativa") e só é **aplicada** após uma **nova** aprovação humana, pelo fluxo normal do Developer 7 e 8. **Uma aprovação = uma mutação**: uma falha de teste nunca autoriza outro patch, e a aprovação de uma tentativa nunca vale para a seguinte. Esta decisão substitui a alínea da DEC-026 que proibia investigação e novo patch após a falha; os demais limites da DEC-026 permanecem.
 
 **Motivo:** uma falha de validação traz evidência objetiva (exit code, testes, mensagens, traceback) que o Jarvis já possuía e descartava. Transformar essa evidência em uma próxima tentativa auditável é o menor salto útil rumo ao Agentic Debug Loop — desde que a autonomia de **escrita** não cresça junto. Autorização aberta ("continue até funcionar") ou aprovação válida para N patches trocariam controle humano por velocidade.
@@ -299,7 +303,7 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 ## JARVIS-DEC-029 — Aprovação Developer pendente é expirada no reinício, nunca restaurada
 
-**Status:** Candidata a aprovação humana
+**Status:** Aceita — parte do checkpoint `e5bfa1e` aprovado pelo humano junto com o G-D9 e da fronteira do Developer Agent v1 (DEC-031). O comportamento de reinício foi comprovado por teste automatizado HTTP + restart; não houve QA manual de reinício pelo dashboard
 **Decisão:** ao iniciar, o runtime **expira** toda aprovação pendente emitida pelo `DeveloperApprovalGate` (`modulo = developer`, intenção "autorizar operação Developer vinculada"): a linha do ledger passa a `recusada` com `decisao = expirada_reinicio` e **não** é restaurada no Core. As demais aprovações pendentes seguem a regra de restauração existente.
 
 **Motivo:** uma aprovação Developer depende de estado que só existe em RAM — o vínculo da `ApprovalProof`, a operação exata, o `source_sha256` e, desde o Developer 9, a sessão de depuração. Restaurá-la como pendência genérica (comportamento anterior, dívida D-1) fazia um "sim" pós-reinício ser registrado como aprovado sem aplicar nada, e poderia fazer o humano acreditar que uma tentativa foi executada.
@@ -309,6 +313,30 @@ Finalidade: preservar decisões que orientam a evolução do produto
 **Limites:** o dashboard exibe a expiração como `recusada` (só conhece `pendente/aprovada/recusada`); o motivo real fica em `decisao`.
 
 **Alternativas rejeitadas:** restaurar a pendência genérica (dívida D-1); persistir e reconstruir a `ApprovalProof` (aprovação sobreviveria ao contexto em que foi dada); criar status `expirada` exigindo mudança de dashboard e de schema de UI nesta etapa.
+
+## JARVIS-DEC-030 — Somente-leitura garantido no execution boundary por política estrita de argv
+
+**Status:** Aceita — QA humano pelo dashboard no TechBridge: `git status`, `head README.md` e `find *.html` exibiram resultado real; `find -fprint0 …` foi negado antes de qualquer execução; PRE×POST do TechBridge idêntico (sha, modo, mtime, `.git/index`, HEAD)
+**Decisão:** a propriedade de somente-leitura do terminal Developer é garantida **no próprio execution boundary**, e não pelo tradutor de intenção. Todo argv READ_ONLY passa por `code_policy.validar_somente_leitura`, que valida o argv **completo** contra uma allowlist explícita por programa, subcomando, opção e tipo de valor; qualquer programa, subcomando, opção, valor ou forma desconhecida é negado (fail-closed). Opções capazes de escrita (`--output=`, `-fprint*`), alteração de estado (`git branch <nome>/-D/-m`) ou execução secundária (`rg --pre`, `find -exec`, drivers de diff externos) são negadas mesmo quando o binário-base é de leitura. Caminhos que chegam por **valor** de opção e pathspecs após `--` passam pela mesma contenção dos operandos. `SafeCommandExecutor` e `GitReader` reutilizam a mesma política. Toda execução git read-only roda com `GIT_OPTIONAL_LOCKS=0`, `core.fsmonitor=false` e sem `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_EXTERNAL_DIFF`; em `diff`, `log` e `show` o boundary injeta `--no-ext-diff --no-textconv`.
+
+**Motivo:** a auditoria de encerramento mostrou que o executor aceitava como READ_ONLY formas que escrevem ou executam (`git diff --output=/abs`, `git branch -D`, `rg --pre=sh`, `find -fprint0`), porque decidia por binário e ignorava tokens iniciados por `-`. O argv hostil `find -fprint0 …` era alcançável pelo chat e chegou a ser executado contra um projeto real; só o `find` BSD do macOS impediu efeito. A garantia dependia de comportamento incidental do host e da forma atual dos templates do tradutor.
+
+**Consequência:** a garantia independe do tradutor, do texto do usuário, de um futuro argv produzido por LLM e da implementação BSD/GNU do binário — não se considera segura uma opção só porque o binário instalado não a implementa. Qualquer implantação futura (Linux, Home Server, Always-On) **deve** reutilizar este boundary, e nenhum argv pode contornar `validar_somente_leitura`. A allowlist de binários do executor passou a ser derivada da política; o classificador `classificar_comando` continua necessário, mas não suficiente. O git deixou de reescrever o `.git/index` durante leituras. Junto com esta decisão, a mensagem do chat passou a exibir o resultado real do terminal (argv, exit code, stdout redigido e limitado, stderr quando exit ≠ 0) ou a negação explícita da policy ("NEGADO pela política somente-leitura … Nada foi executado."), em vez do inventário genérico.
+
+**Limites:** o caminho TEST (manifesto de validação) não recebeu política de opções (dívida D-15); comandos definidos na configuração local `.git/config`, como filtros `clean`, não são neutralizados (D-21); o conjunto de subcomandos git foi reduzido a `status`, `rev-parse`, `log`, `diff`, `show`, `ls-files` e `branch` em listagem.
+
+**Alternativas rejeitadas:** endurecer apenas o tradutor (a garantia continuaria fora do boundary); denylist de opções perigosas (fail-open para opções novas ou específicas de GNU/BSD); depender do `find` BSD (incidental ao host); mudar a semântica de `classificar_comando` (usado para rotulagem por outros componentes).
+
+## JARVIS-DEC-031 — Developer Agent v1 = Developer 0–9, concluído e congelado
+
+**Status:** Aceita — decisão humana no fechamento documental do Developer Agent v1
+**Decisão:** a fronteira oficial do **Developer Agent v1** é **Developer 0–9**: contrato, workspace, codebase, investigação, planejamento, integração ao runtime, patch proposal, autorização e Project Catalog, terminal read-only com boundary estrito, mutação controlada, validação pós-patch e Agentic Debug Loop v0. O v1 está **concluído** e congelado como subsistema estável. O Developer deixa de ser o foco principal imediato do Jarvis; a próxima etapa do produto será definida pelo humano.
+
+**Motivo:** o ciclo completo — investigar, propor, aprovar, executar, validar e depurar com nova aprovação — foi implementado, auditado e aprovado em QA humano (gate do ciclo mutável em `018739f`, G-D9 em `e5bfa1e`, hardening do terminal). Continuar expandindo sem necessidade de produto aumentaria superfície de risco e manutenção.
+
+**Consequência:** correções de defeito no v1 continuam permitidas. **Qualquer expansão de capability exige novo gate humano e decisão registrada.** As dívidas aceitas estão classificadas em `01_DOCUMENTATION/DEVELOPER_ROADMAP.md` §13 como v1.x, v2, infra futura e governança futura; nenhuma delas reabre um Developer 10. Não há Developer 10 iniciado e nenhuma trilha nova do produto (incluindo voz / Sprint 12) foi iniciada por esta decisão.
+
+**Alternativas rejeitadas:** fechar o v1 em Developer 0–8 e tratar o Debug Loop como v2 (ele já foi aprovado em QA humano e integra o fluxo seguro de mutação); seguir para Developer 10 sem gate de produto; corrigir todas as dívidas P2/P3 antes de congelar (sem bloqueador real; seria um ciclo aberto de micro-correções).
 
 ## Como registrar novas decisões
 

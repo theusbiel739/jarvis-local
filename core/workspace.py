@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .audit import AuditTrail, NEGADO, PERMITIDO, redigir
-from .code_policy import READ_ONLY, PathPolicy, classificar_comando
+from .code_policy import (READ_ONLY, PathPolicy, classificar_comando,
+                          env_git_somente_leitura, validar_somente_leitura)
 
 WORKSPACE_PHASE = "1"
 
@@ -195,9 +196,13 @@ class GitReader:
         # Classifica o comando LÓGICO (`git <subcomando> ...`); `-C <root>` só fixa o cwd.
         if classificar_comando(["git"] + list(args)) != READ_ONLY:   # invariante: só leitura
             raise WorkspaceError("comando git não read-only recusado: %r" % (args,))
+        # hardening: mesma política ESTRITA do terminal (subcomando + opções), não só a classe.
+        if not validar_somente_leitura(["git"] + list(args)).ok:
+            raise WorkspaceError("comando git fora da política somente-leitura: %r" % (args,))
         cmd = ["git", "-C", self.root] + list(args)
         try:
-            r = self._runner(cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT)
+            r = self._runner(cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                             env=env_git_somente_leitura(os.environ))
         except FileNotFoundError:
             return 127, "", "git ausente"
         except subprocess.TimeoutExpired:

@@ -78,6 +78,10 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperPostPatchValidationPhase42",
     # Developer 9 — Debug Loop v0: subprocesso real de teste + HTTP/restart (fail-closed).
     "TestDeveloperDebugLoopPhase9",
+    # Hardening do Terminal read-only: fluxo real com `find`/`git status` (subprocesso git real).
+    "TestDeveloperTerminalHardeningReadOnly",
+    # Terminal: resultado/negação visíveis na mensagem (git status/head/find reais).
+    "TestDeveloperTerminalMensagemVisivel",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

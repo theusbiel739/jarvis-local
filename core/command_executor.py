@@ -6,14 +6,20 @@ Executor de comandos LOCAL, integrado à trilha Developer. Não é um shell: o c
 Fail-closed em tudo que não for inequivocamente permitido.
 
 Duas entradas, UM só gate e UM só mecanismo de processo (`_despachar`):
-  - `executar`            → classe READ_ONLY + allowlist `_EXEC_BINS` (Fase 3.1, intocada);
+  - `executar`            → classe READ_ONLY + política ESTRITA por programa/subcomando/opção
+                            (`code_policy.validar_somente_leitura`) (Developer 6, hardening);
   - `executar_validacao`  → classe TEST + allowlist `_TEST_BINS` (Fase 4.2).
 Cada entrada tem capability própria na auditoria; uma NÃO concede a outra, e nenhuma delas
 concede escrita, rede, install ou Git mutável.
 
 REUSO (sem duplicar política):
   - `code_policy.classificar_comando` — classe canônica do comando (rejeita `; && | > < &`,
-    git mutável, network, install, etc.). Só `READ_ONLY` executa automaticamente.
+    git mutável, network, install, etc.). NECESSÁRIA, mas não suficiente: a classe é por binário.
+  - `code_policy.validar_somente_leitura` — decide pelo argv COMPLETO (allowlist explícita de
+    opções e valores por programa; git só em subcomandos/formas de leitura; `find` só com
+    primárias de seleção). Opção desconhecida → negada. Independe do tradutor e de BSD/GNU.
+    Caminhos que chegam por VALOR de opção passam pela mesma contenção dos posicionais. Git roda
+    sem locks opcionais/fsmonitor e, em diff/log/show, com `--no-ext-diff --no-textconv`.
   - `workspace.PathPolicy` (via `ProjectIdentity.politica()`) — contenção real de paths
     (realpath + commonpath), anti-`..` e anti-symlink-escape, para validar argumentos-caminho.
   - `audit.AuditTrail` — auditoria suficiente para reconstruir o que ocorreu.
@@ -42,7 +48,9 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .audit import AuditTrail, NEGADO, PERMITIDO, redigir
-from .code_policy import READ_ONLY, TEST, classificar_comando
+from .code_policy import (GIT_SUBCOMANDOS_COM_DIFF, PROGRAMAS_SOMENTE_LEITURA, READ_ONLY,
+                          TEST, classificar_comando, env_git_somente_leitura,
+                          validar_somente_leitura)
 
 EXEC_TIMEOUT_PADRAO = 10.0          # segundos
 EXEC_TIMEOUT_MAX = 60.0
@@ -50,13 +58,10 @@ MAX_STDOUT_BYTES = 64 * 1024
 MAX_STDERR_BYTES = 16 * 1024
 _GRACE_KILL = 3.0                    # espera após SIGKILL no grupo para reaping
 
-# Subconjunto de binários read-only que o EXECUTOR aceita rodar automaticamente. É mais
-# conservador que o `code_policy` (ex.: exclui sed/awk/echo, que podem ter efeito/`-i`): a classe
-# READ_ONLY continua sendo o gate canônico; esta allowlist é uma segunda barreira, não uma
-# terceira política. `git` é aceito e delegado ao classificador (só subcomandos de leitura).
-_EXEC_BINS = frozenset({"ls", "cat", "head", "tail", "wc", "stat", "file", "pwd",
-                        "find", "grep", "egrep", "rg", "diff", "sort", "uniq", "nl", "cut",
-                        "tree", "basename", "dirname", "realpath"})
+# Binários que o executor aceita em READ_ONLY: DERIVADOS da política estrita por programa
+# (`code_policy.validar_somente_leitura`). Binário sem política de opções não executa; `git` é
+# tratado por subcomando na mesma política.
+_EXEC_BINS = frozenset(PROGRAMAS_SOMENTE_LEITURA - {"git"})
 # Flags de `find` que causam execução/escrita → proibidas mesmo em READ_ONLY.
 _FIND_PROIBIDAS = frozenset({"-exec", "-execdir", "-delete", "-ok", "-okdir",
                              "-fprint", "-fprintf", "-fls", "-L", "-follow"})
@@ -168,7 +173,16 @@ class SafeCommandExecutor:
             return neg(argv, classe, "binario_nao_permitido")
         if resolver_interpretador and ("/" in argv[0] or "\\" in argv[0]):
             return neg(argv, classe, "binario_com_caminho")     # só nome de binário
-        ok, motivo = self._argv_seguro(argv, root)
+        extras = ()
+        if classe_exigida == READ_ONLY:
+            # BOUNDARY DE SOMENTE-LEITURA: decide pelo argv COMPLETO (programa + subcomando +
+            # opções + valores), independentemente de quem montou o argv (tradutor, LLM futuro,
+            # texto do usuário) e de o binário instalado (BSD/GNU) conhecer ou não a opção.
+            dec = validar_somente_leitura(argv)
+            if not dec.ok:
+                return neg(argv, classe, dec.motivo)
+            extras = dec.caminhos
+        ok, motivo = self._argv_seguro(argv, root, extras)
         if not ok:
             return neg(argv, classe, motivo)
         real_root = os.path.realpath(root)
@@ -177,6 +191,12 @@ class SafeCommandExecutor:
         efetivo = list(argv)
         env = None
         cache_isolado = None
+        if classe_exigida == READ_ONLY and bin0 == "git":
+            # sem locks opcionais (status não reescreve .git/index), sem fsmonitor do repositório
+            # e, em subcomandos que geram diff, sem driver externo/textconv (programa secundário).
+            env = env_git_somente_leitura(os.environ)
+            if efetivo[1] in GIT_SUBCOMANDOS_COM_DIFF:
+                efetivo[2:2] = ["--no-ext-diff", "--no-textconv"]
         if resolver_interpretador and bin0 in ("python", "python3"):
             efetivo[0] = sys.executable or argv[0]   # não depende do PATH
             # CORRETUDE (Developer 9 / DEC-028): o CPython invalida `.pyc` por mtime em SEGUNDOS +
@@ -230,7 +250,7 @@ class SafeCommandExecutor:
     # contra tentativas de `$(...)`, crase, `;`, `|`, `&`, `<`, `>`).
     _META = frozenset(";|&<>$`()\n\r")
 
-    def _argv_seguro(self, argv, root):
+    def _argv_seguro(self, argv, root, extras=()):
         bin0 = os.path.basename(argv[0])
         args = argv[1:]
         for tok in argv:
@@ -245,11 +265,11 @@ class SafeCommandExecutor:
                 if a in _GREP_PROIBIDAS:
                     return False, "grep_segue_symlink"
         real_root = os.path.realpath(root)
-        # argumentos posicionais (não-flag) que referenciam caminhos: contidos na raiz.
+        # argumentos posicionais (não-flag) que referenciam caminhos: contidos na raiz. `extras` =
+        # caminhos que chegam por VALOR de opção ou após `--` (podem começar com '-'): mesma regra.
         start = 2 if bin0 == "git" else 1          # git: pula o subcomando
-        for a in argv[start:]:
-            if a.startswith("-"):
-                continue
+        candidatos = [a for a in argv[start:] if not a.startswith("-")] + list(extras)
+        for a in candidatos:
             if a.startswith("/") or a.startswith("~"):
                 return False, "caminho_absoluto_ou_home"
             partes = a.replace("\\", "/").split("/")

@@ -1,11 +1,12 @@
 # Jarvis Developer / Autonomous Workspace — Contrato da Fase 0
 
-> **Nota de estado (baseline `018739f`).** Registro histórico da etapa **Developer 0**. O ciclo,
-> a matriz capability × risco × aprovação e o modelo de ameaça descritos aqui continuam
-> **vigentes** — são a base de toda a trilha. O que mudou é a lista de itens "não implementados"
-> ao final: terminal read-only, aplicação de patch, executor, rollback e proteção de TOCTOU
-> passaram a existir nas etapas Developer 6, 7 e 8 (DEC-024, DEC-025, DEC-026). O estado atual
-> está em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md).
+> **Nota de estado (Developer Agent v1 congelado, Developer 0–9).** Registro histórico da etapa
+> **Developer 0**. O ciclo, a matriz capability × risco × aprovação e o modelo de ameaça
+> descritos aqui continuam **vigentes** — são a base de toda a trilha. O que mudou é a lista de
+> itens "não implementados" ao final: terminal read-only (com boundary estrito, DEC-024/DEC-030),
+> aplicação de patch, executor, rollback e proteção de TOCTOU passaram a existir nas etapas
+> Developer 6, 7 e 8 (DEC-025, DEC-026), e o Agentic Debug Loop v0 no Developer 9 (DEC-028). O
+> estado atual está em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md).
 
 Status: Candidato a QA humano
 Versão: 0.1

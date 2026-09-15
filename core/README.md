@@ -193,9 +193,10 @@ Core continua stdlib-only (a dependência vive só em `app/`).
 
 ## Jarvis Developer / Autonomous Workspace
 
-Trilha especializada para trabalhar sobre repositórios autorizados. Roadmap, limites e gate de
-encerramento em [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md);
-decisões DEC-014 a DEC-029 em `00_CONTEXT/DECISIONS.md`.
+Trilha especializada para trabalhar sobre repositórios autorizados. **Developer Agent v1
+(Developer 0–9): concluído e congelado** — expansão exige novo gate humano. Roadmap, limites,
+gate final e backlog em [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md);
+decisões DEC-014 a DEC-031 em `00_CONTEXT/DECISIONS.md`.
 
 Módulos:
 
@@ -207,13 +208,19 @@ Módulos:
   persistida em `data/project_catalog.json` (env `JARVIS_PROJECT_CATALOG`). Não é scanner de
   disco; arquivo corrompido → fail-closed, preservado, escrita recusada. Catalogado concede
   **somente** leitura.
-- `core/code_policy.py` — `PathPolicy` (contenção real: `realpath` + `commonpath`) e
+- `core/code_policy.py` — `PathPolicy` (contenção real: `realpath` + `commonpath`),
   classificador de comandos (`READ_ONLY`/`TEST`/`WRITE_SANDBOX`/`DESTRUCTIVE`/`NETWORK`/
-  `INSTALL`/`VCS_PUBLISH`/`DEPLOY`/`UNKNOWN`).
+  `INSTALL`/`VCS_PUBLISH`/`DEPLOY`/`UNKNOWN`) e **`validar_somente_leitura`**: política estrita
+  que valida o argv completo contra allowlist por programa/subcomando/opção (desconhecido →
+  negado; opções de escrita ou execução secundária negadas; caminhos em valores de opção
+  contidos). É o boundary de somente-leitura (DEC-030) — nenhum argv, inclusive vindo de LLM, o
+  contorna.
 - `core/command_executor.py` — Terminal Seguro. `SafeCommandExecutor.executar` roda `argv`
-  **read-only** (`shell=False`, `cwd` na raiz autorizada, process-group, timeout 10 s/teto 60 s,
-  stdout 64 KiB e stderr 16 KiB bounded). `executar_validacao` roda o runner de **teste**
-  declarado pelo projeto, com a mesma mecânica e capability de auditoria própria.
+  **read-only** aprovado pela política estrita (`shell=False`, `cwd` na raiz autorizada,
+  process-group, timeout 10 s/teto 60 s, stdout 64 KiB e stderr 16 KiB bounded). Git roda sem
+  locks opcionais/fsmonitor e, em `diff`/`log`/`show`, com `--no-ext-diff --no-textconv`.
+  `executar_validacao` roda o runner de **teste** declarado pelo projeto, com a mesma mecânica e
+  capability de auditoria própria. O `GitReader` (`core/workspace.py`) aplica a mesma política.
 - `core/mutation_executor.py` — única escrita conectada: `SubstituirTexto`. Aprovação humana
   vinculada, TOCTOU por `source_sha256`, escrita atômica (`mkstemp` + `os.replace`), permissões
   preservadas e rollback em falha da própria escrita.
@@ -227,7 +234,9 @@ Módulos:
   3 tentativas / 30 min / 3 arquivos; repetição de hipótese, patch ou falha → `ESCALATED`. Não
   escreve, não executa, não aprova. Após reinício nada é retomado e aprovações Developer
   pendentes são expiradas.
-- `core/developer_runtime.py` — adaptador chat/dashboard → Developer.
+- `core/developer_runtime.py` — adaptador chat/dashboard → Developer. A mensagem exibe o
+  resultado real do terminal (argv, exit code, stdout/stderr redigidos e limitados) ou a
+  negação explícita da policy.
 
 Manifesto de validação (exemplo, dentro do projeto autorizado):
 

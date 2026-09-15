@@ -118,12 +118,22 @@ desta página não são renumeradas nem reinterpretadas por nenhuma trilha.
 Trabalho assistido sobre repositórios de código explicitamente autorizados, com ciclo
 `INVESTIGAR → PROPOR → APROVAR → EXECUTAR → VALIDAR → RELATAR` e capabilities default-deny.
 
-- Roadmap, estado implementado, limites e gate de encerramento:
+- **Estado: Developer Agent v1 (Developer 0–9) — concluído e congelado** como subsistema
+  estável (DEC-031). Correções de defeito são permitidas; qualquer expansão exige novo gate
+  humano. Developer 10 não foi iniciado.
+- Roadmap, estado implementado, limites, gate final e backlog pós-v1:
   [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md).
-- Decisões arquiteturais: DEC-014 a DEC-029 em [DECISIONS.md](DECISIONS.md).
+- Decisões arquiteturais: DEC-014 a DEC-031 em [DECISIONS.md](DECISIONS.md).
 - Numeração própria: **Developer 0 … 9**. "Developer 3" (Investigation) e "Developer 4"
   (Change Planning) **não** são a Fase 3 (Conhecimento) nem a Fase 4 (Especialistas) desta
   página.
+
+## Foco atual
+
+- A trilha Developer **deixou de ser o foco principal imediato** do Jarvis.
+- **Próxima etapa do Jarvis: a definir pelo humano.** Nenhuma trilha nova foi iniciada — em
+  particular, a trilha de voz (Sprint 12) **não** foi iniciada e nenhuma feature seguinte foi
+  escolhida automaticamente.
 
 ## Regras de evolução
 

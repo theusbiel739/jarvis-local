@@ -23175,3 +23175,359 @@ class TestDeveloperDebugLoopPhase9(unittest.TestCase):
         d = core.processar("prepare a próxima tentativa", mode="study")
         self.assertNotIn((d.resposta.resultado or {}).get("tipo", ""),
                          ("developer_debug_sem_sessao", "developer_debug_encerrado"))
+
+
+class TestDeveloperTerminalHardeningReadOnly(unittest.TestCase):
+    """Hardening do Terminal read-only (Developer 6). O BOUNDARY de execução decide pelo argv
+    COMPLETO — programa, subcomando, opções e valores — e não pelo binário. Negações provadas com
+    runner FALSO (nenhum processo, nenhum arquivo). Independente do tradutor, do texto do usuário
+    e de o `find`/`git` instalado ser BSD ou GNU."""
+
+    def _ws(self):
+        import shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="term-hard-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, "core"))
+        for rel, txt in (("README.md", "l1\nl2\n"), ("core/app.py", "x = 1\n"), ("a.txt", "a\n")):
+            with open(os.path.join(root, rel), "w") as fh:
+                fh.write(txt)
+        return root
+
+    def _ex_falso(self):
+        from core.command_executor import SafeCommandExecutor
+        chamadas = []
+
+        def falso(argv, cwd, timeout, cancel, env=None):
+            chamadas.append({"argv": list(argv), "cwd": cwd, "env": env})
+            return (0, "", "", False, False, False, False)
+        return SafeCommandExecutor(runner=falso), chamadas
+
+    def _negado(self, argv):
+        root = self._ws()
+        ex, chamadas = self._ex_falso()
+        r = ex.executar(root, argv)
+        self.assertFalse(r.permitido, argv)
+        self.assertFalse(r.executado, argv)
+        self.assertEqual(chamadas, [], argv)                       # nunca chegou ao processo
+        return r
+
+    # 1) comandos read-only legítimos continuam aceitos (runner falso: só a decisão)
+    def test_01_legitimos_aceitos(self):
+        root = self._ws()
+        ex, chamadas = self._ex_falso()
+        legitimos = (["git", "status", "--porcelain", "--branch"], ["git", "status", "-sb"],
+                     ["git", "log", "-1", "--pretty=%s"], ["git", "rev-parse", "HEAD"],
+                     ["git", "rev-parse", "--abbrev-ref", "HEAD"], ["git", "branch"],
+                     ["git", "branch", "--show-current"], ["git", "diff", "--stat"],
+                     ["head", "-n", "20", "README.md"], ["tail", "-n", "20", "README.md"],
+                     ["head", "-n20", "README.md"], ["find", ".", "-type", "f", "-name", "*.py"],
+                     ["find", "core", "-maxdepth", "2", "-type", "f", "-name", "*.py"],
+                     ["cat", "README.md"], ["ls", "-la"], ["pwd"], ["wc", "-l", "a.txt"],
+                     ["grep", "-rn", "x", "core"], ["diff", "-u", "a.txt", "README.md"],
+                     ["stat", "a.txt"], ["file", "-b", "a.txt"], ["cut", "-d", ",", "-f", "1", "a.txt"])
+        for argv in legitimos:
+            r = ex.executar(root, argv)
+            self.assertTrue(r.permitido and r.executado, (argv, r.motivo))
+        self.assertEqual(len(chamadas), len(legitimos))
+
+    # 2) opções que tornam comandos permitidos mutáveis → negadas
+    def test_02_opcoes_mutaveis_negadas(self):
+        for argv in (["git", "branch", "nova"], ["git", "branch", "-D", "main"],
+                     ["git", "branch", "-m", "outro"], ["git", "branch", "-d", "x"],
+                     ["git", "branch", "--set-upstream-to=origin/main"],
+                     ["git", "branch", "-f", "main", "HEAD~1"],
+                     ["tail", "-f", "a.txt"], ["tail", "--follow", "a.txt"]):
+            self._negado(argv)
+
+    # 3) flags que carregam caminho não escapam só por começarem com '-'
+    def test_03_caminho_em_flag_nao_escapa(self):
+        for argv in (["find", ".", "-newer", "/etc/hosts"], ["find", ".", "-newer", "../x"],
+                     ["find", ".", "-newer", "~/x"], ["grep", "-f", "/etc/passwd", "a.txt"],
+                     ["git", "log", "--", "/etc"], ["git", "log", "--", "../fora"],
+                     ["git", "status", "--", ":(top)"], ["git", "show", "HEAD:../x"]):
+            self._negado(argv)
+        root = self._ws()                                             # valor contido continua ok
+        ex, _ = self._ex_falso()
+        self.assertTrue(ex.executar(root, ["find", ".", "-newer", "a.txt"]).permitido)
+        self.assertTrue(ex.executar(root, ["git", "log", "--", "core"]).permitido)
+
+    # 4) find read-only independentemente de BSD/GNU
+    def test_04_find_portavel(self):
+        for primaria in (["-fprint0", "x"], ["-fprint", "x"], ["-fls", "x"], ["-fprintf", "x", "%p"],
+                         ["-printf", "%p"], ["-delete"], ["-exec", "cat", "{}", "+"],
+                         ["-execdir", "cat", "{}", "+"], ["-ok", "rm", "{}", ";"], ["-okdir", "x"],
+                         ["-L"], ["-follow"], ["-ls"], ["-regex", ".*"], ["-quit"]):
+            self._negado(["find", "."] + primaria)
+        for argv in (["find", "-L", "."], ["find", "-H", "."], ["find", "-fprint0", "-type", "f"],
+                     ["find", "-type", "f"], ["find", ".", "-type", "z"],
+                     ["find", ".", "-maxdepth", "x"], ["find", ".", "-name"]):
+            self._negado(argv)
+
+    # 5) git aceita só subcomandos/formas explicitamente read-only
+    def test_05_git_somente_formas_explicitas(self):
+        for argv in (["git", "commit", "-m", "x"], ["git", "push"], ["git", "add", "."],
+                     ["git", "checkout", "main"], ["git", "reset", "--hard"],
+                     ["git", "stash"], ["git", "tag", "v1"], ["git", "fetch"],
+                     ["git", "cat-file", "-p", "HEAD"], ["git", "blame", "a.txt"],
+                     ["git", "describe"], ["git", "worktree", "list"], ["git", "-c", "x=y", "status"],
+                     ["git", "status", "--ignored"], ["git", "diff", "--no-index", "a", "b"],
+                     ["git", "diff", "--ext-diff"], ["git", "log", "--textconv"],
+                     ["git", "status", "-u", "foo"], ["git"]):
+            self._negado(argv)
+
+    # 6) nenhuma opção de saída em arquivo
+    def test_06_sem_saida_em_arquivo(self):
+        for argv in (["git", "diff", "--output=/tmp/x.diff"], ["git", "diff", "--output=x.diff"],
+                     ["git", "log", "--output=x"], ["git", "show", "--output=x"],
+                     ["sort", "-o", "x", "a.txt"], ["uniq", "a.txt", "b.txt"], ["tree", "-o", "x"],
+                     ["find", ".", "-fprint0", "saida"], ["file", "-C", "-m", "magic"]):
+            self._negado(argv)
+
+    # 7) nenhum pré-processamento/execução secundária
+    def test_07_sem_execucao_secundaria(self):
+        for argv in (["rg", "--pre=sh", "x"], ["rg", "--pre", "sh", "x"], ["rg", "--pre-glob=*", "x"],
+                     ["rg", "-z", "x"], ["rg", "--search-zip", "x"], ["rg", "-L", "x"],
+                     ["rg", "--hostname-bin=sh", "x"], ["file", "-z", "a.txt"],
+                     ["find", ".", "-exec", "sh", "-c", "x", ";"], ["git", "diff", "--ext-diff"]):
+            self._negado(argv)
+        # diff/log/show do git: o boundary injeta --no-ext-diff --no-textconv e ambiente sem
+        # locks opcionais/fsmonitor (driver externo ou textconv do repositório não roda)
+        root = self._ws()
+        ex, chamadas = self._ex_falso()
+        for sub in ("diff", "log", "show"):
+            self.assertTrue(ex.executar(root, ["git", sub]).permitido, sub)
+        for c in chamadas:
+            self.assertEqual(c["argv"][2:4], ["--no-ext-diff", "--no-textconv"], c["argv"])
+            self.assertEqual(c["env"]["GIT_OPTIONAL_LOCKS"], "0")
+            self.assertEqual((c["env"]["GIT_CONFIG_KEY_0"], c["env"]["GIT_CONFIG_VALUE_0"]),
+                             ("core.fsmonitor", "false"))
+            self.assertNotIn("GIT_EXTERNAL_DIFF", c["env"])
+        ex.executar(root, ["git", "status", "--porcelain", "--branch"])
+        self.assertEqual(chamadas[-1]["argv"], ["git", "status", "--porcelain", "--branch"])
+        self.assertEqual(chamadas[-1]["env"]["GIT_OPTIONAL_LOCKS"], "0")
+
+    # 8) entradas desconhecidas permanecem fail-closed
+    def test_08_desconhecido_fail_closed(self):
+        from core.code_policy import validar_somente_leitura
+        for argv in (["ls", "--color=always"], ["cat", "-"], ["cat", "--", "a.txt"],
+                     ["head", "-n", "abc", "a.txt"], ["grep", "-R", "x", "."], ["grep", "-P", "x", "a"],
+                     ["ls", "-L"], ["ls", "--hyperlink"], ["echo", "x"], ["sed", "-n", "1p", "a.txt"],
+                     ["awk", "1", "a.txt"], ["nl", "a.txt"], ["realpath", "."], ["/bin/cat", "a.txt"],
+                     ["wc", "--files0-from=x"], ["stat", "-f", "%N", "a.txt"]):
+            self._negado(argv)
+            self.assertFalse(validar_somente_leitura(argv).ok, argv)
+        self.assertFalse(validar_somente_leitura([]).ok)
+
+    # 8b) o tradutor do chat não vira brecha: a frase hostil é negada no BOUNDARY
+    def test_08b_frase_hostil_do_chat_negada_no_boundary(self):
+        from core.command_executor import traduzir_intencao
+        from core.developer_runtime import DeveloperRuntime
+        root = self._ws()
+        dev = DeveloperRuntime()
+        ident = dev.autorizar("WS", root, persistir=False)
+        chamadas = []
+        dev._executor._runner = lambda *a, **k: chamadas.append(a) or (0, "", "", False, False, False, False)
+        for frase in ("No projeto WS, procure arquivos python em -fprint0",
+                      "No projeto WS, procure arquivos python em -delete",
+                      "No projeto WS, mostre as últimas linhas de -f.txt"):
+            argv = traduzir_intencao(frase)
+            self.assertIsNotNone(argv, frase)
+            r = dev.executar_comando(ident, argv)
+            self.assertFalse(r.permitido, (frase, argv))
+        self.assertEqual(chamadas, [])
+
+    # 8c) GitReader (Developer 1) aplica a MESMA política estrita e o mesmo ambiente
+    def test_08c_git_reader_politica_estrita(self):
+        from core.workspace import GitReader, WorkspaceError
+        vistos = []
+
+        class _Grava:
+            def __call__(self, cmd, **kw):
+                import types
+                vistos.append(kw.get("env") or {})
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        gr = GitReader(self._ws(), runner=_Grava())
+        for args in (["branch", "-D", "main"], ["diff", "--output=/tmp/x"], ["cat-file", "-p", "HEAD"]):
+            with self.assertRaises(WorkspaceError):
+                gr._git(args)
+        self.assertEqual(vistos, [])
+        gr._git(["status", "--porcelain"])
+        self.assertEqual(vistos[-1]["GIT_OPTIONAL_LOCKS"], "0")
+
+    # 9) o fluxo real do Jarvis continua funcionando (processos REAIS, só leitura)
+    def test_09_fluxo_real_preservado(self):
+        import subprocess
+        from core.developer_runtime import DeveloperRuntime
+        from core.contract import Solicitacao
+        root = self._ws()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        dev = DeveloperRuntime()
+        dev._ollama = None
+        ident = dev.autorizar("Proj", root, persistir=False)
+        antes = {rel: open(os.path.join(root, rel), "rb").read()
+                 for rel in ("README.md", "core/app.py", "a.txt")}
+        sol = Solicitacao("developer.readonly", {}, "developer", ["somente_leitura"], "baixo", False)
+        r = dev.atender(sol, "No projeto Proj, procure arquivos python em core").resultado
+        self.assertTrue(r["execucao"]["permitido"] and r["execucao"]["rc"] == 0)
+        self.assertIn("core/app.py", r["execucao"]["stdout"])
+        r = dev.atender(sol, "No projeto Proj, mostre o status do git").resultado
+        self.assertTrue(r["execucao"]["permitido"] and r["execucao"]["rc"] == 0, r["execucao"])
+        self.assertIn("??", r["execucao"]["stdout"])
+        r = dev.atender(sol, "No projeto Proj, mostre as primeiras linhas do README.md").resultado
+        self.assertTrue(r["execucao"]["permitido"] and r["execucao"]["rc"] == 0)
+        self.assertIn("l1", r["execucao"]["stdout"])
+        depois = {rel: open(os.path.join(root, rel), "rb").read() for rel in antes}
+        self.assertEqual(antes, depois)
+
+
+class TestDeveloperTerminalMensagemVisivel(unittest.TestCase):
+    """Terminal read-only: o resultado REAL (argv, exit code, stdout/stderr bounded e redigidos) ou
+    a NEGAÇÃO do boundary aparecem na `mensagem` exibida pelo chat/dashboard. Nunca cai no
+    inventário genérico quando há `resultado["execucao"]`. Execução/policy inalteradas."""
+
+    def _ws(self, git=False):
+        import shutil, subprocess, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="term-msg-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        arquivos = {"README.md": "# Titulo Sintetico\nlinha2\nlinha3\n",
+                    "index.html": "<h1>i</h1>\n", "sobre.html": "<h1>s</h1>\n", "app.txt": "x\n"}
+        for rel, txt in arquivos.items():
+            with open(os.path.join(root, rel), "w") as fh:
+                fh.write(txt)
+        if git:
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        return root
+
+    def _dev(self, root, runner=None):
+        from core.developer_runtime import DeveloperRuntime
+        dev = DeveloperRuntime()
+        dev._ollama = None
+        dev.autorizar("Sint", root, persistir=False)
+        if runner is not None:
+            dev._executor._runner = runner
+        return dev
+
+    def _atender(self, dev, texto):
+        from core.contract import Solicitacao
+        sol = Solicitacao("developer.readonly", {}, "developer", ["somente_leitura"], "baixo", False)
+        return dev.atender(sol, texto)
+
+    def _estado(self, root):
+        import hashlib
+        out = {}
+        for base, dirs, files in os.walk(root):
+            if ".git" in base.split(os.sep):
+                continue
+            for f in files:
+                p = os.path.join(base, f)
+                with open(p, "rb") as fh:
+                    out[os.path.relpath(p, root)] = hashlib.sha256(fh.read()).hexdigest()
+        return out
+
+    # 1) git status real aparece na mensagem
+    def test_01_git_status_saida_real(self):
+        root = self._ws(git=True); dev = self._dev(root); antes = self._estado(root)
+        r = self._atender(dev, "No projeto Sint, mostre o status do Git. Não altere nada.").resultado
+        ex = r["execucao"]
+        self.assertEqual(ex["argv"], ["git", "status", "--porcelain", "--branch"])
+        self.assertTrue(ex["permitido"] and ex["rc"] == 0)
+        self.assertIn("Terminal `git status --porcelain --branch` → exit 0", r["mensagem"])
+        self.assertIn("?? README.md", r["mensagem"])                  # saída REAL do git
+        self.assertIn("?? index.html", ex["stdout"])
+        self.assertNotIn("Arquivos reais", r["mensagem"])            # não cai no inventário
+        self.assertEqual(self._estado(root), antes)
+
+    # 2) head continua funcionando (leitura + terminal)
+    def test_02_head_sem_regressao(self):
+        root = self._ws(); dev = self._dev(root)
+        r = self._atender(dev, "No projeto Sint, mostre as primeiras 20 linhas do README.md. "
+                               "Não altere nada.").resultado
+        self.assertEqual(r["execucao"]["argv"], ["head", "-n", "20", "README.md"])
+        self.assertTrue(r["arquivo_lido"]["lido"])                    # ramo de leitura intacto
+        self.assertIn("Li README.md", r["mensagem"])
+        self.assertIn("Terminal `head -n 20 README.md` → exit 0", r["mensagem"])
+        self.assertIn("# Titulo Sintetico", r["mensagem"])
+
+    # 3) find .html reflete o resultado real
+    def test_03_find_html_resultado_real(self):
+        root = self._ws(); dev = self._dev(root)
+        r = self._atender(dev, "No projeto Sint, liste somente os arquivos .html existentes. "
+                               "Não altere nada.").resultado
+        self.assertEqual(r["execucao"]["argv"], ["find", ".", "-type", "f", "-name", "*.html"])
+        self.assertIn("→ exit 0", r["mensagem"])
+        self.assertIn("./index.html", r["mensagem"])
+        self.assertIn("./sobre.html", r["mensagem"])
+        self.assertNotIn("app.txt", r["mensagem"])
+        self.assertNotIn("Arquivos reais", r["mensagem"])
+
+    # 4) argv hostil: NEGADO visível e runner nunca chamado
+    def test_04_fprint0_negado_visivel(self):
+        chamadas = []
+        root = self._ws()
+        dev = self._dev(root, runner=lambda *a, **k: chamadas.append(a) or
+                        (0, "", "", False, False, False, False))
+        r = self._atender(dev, "No projeto Sint, procure arquivos Python em -fprint0. "
+                               "Não altere nada.").resultado
+        ex = r["execucao"]
+        self.assertEqual(ex["argv"], ["find", "-fprint0", "-type", "f", "-name", "*.py"])
+        self.assertFalse(ex["permitido"] or ex["executado"])
+        self.assertIn("NEGADO pela política somente-leitura (find_sem_caminho)", r["mensagem"])
+        self.assertIn("Nada foi executado.", r["mensagem"])
+        self.assertNotIn("Arquivos reais", r["mensagem"])
+        self.assertEqual(chamadas, [])
+
+    # 5) stderr aparece quando rc != 0 em comando permitido
+    def test_05_stderr_quando_rc_nao_zero(self):
+        root = self._ws()
+        dev = self._dev(root, runner=lambda *a, **k: (128, "", "fatal: not a git repository\n",
+                                                      False, False, False, False))
+        r = self._atender(dev, "No projeto Sint, mostre o status do Git.").resultado
+        self.assertIn("→ exit 128", r["mensagem"])
+        self.assertIn("(sem saída)", r["mensagem"])
+        self.assertIn("stderr: fatal: not a git repository", r["mensagem"])
+        ok = self._dev(root, runner=lambda *a, **k: (0, "## main\n", "aviso\n",
+                                                     False, False, False, False))
+        r = self._atender(ok, "No projeto Sint, mostre o status do Git.").resultado
+        self.assertNotIn("stderr:", r["mensagem"])                      # rc 0 → sem stderr
+
+    # 6) stdout/stderr bounded e redigidos
+    def test_06_bounded_e_redigido(self):
+        from core.developer_runtime import MAX_SAIDA_TERMINAL_MSG, MAX_STDERR_TERMINAL_MSG
+        root = self._ws()
+        grande = "A" * (MAX_SAIDA_TERMINAL_MSG * 3)
+        dev = self._dev(root, runner=lambda *a, **k: (0, grande, "", False, False, True, False))
+        r = self._atender(dev, "No projeto Sint, mostre o status do Git.").resultado
+        self.assertIn("(saída truncada)", r["mensagem"])
+        self.assertLess(r["mensagem"].count("A"), MAX_SAIDA_TERMINAL_MSG + 10)
+        self.assertEqual(r["execucao"]["stdout"], grande)              # campo estruturado intacto
+        segredo = "/Users/fulano/x token=abc123 " + "E" * (MAX_STDERR_TERMINAL_MSG * 2)
+        dev = self._dev(root, runner=lambda *a, **k: (1, "/Users/fulano/projeto/README.md\n",
+                                                      segredo, False, False, False, False))
+        r = self._atender(dev, "No projeto Sint, mostre o status do Git.").resultado
+        self.assertNotIn("fulano", r["mensagem"])
+        self.assertNotIn("abc123", r["mensagem"])
+        self.assertLess(r["mensagem"].count("E"), MAX_STDERR_TERMINAL_MSG + 10)
+
+    # 7) execução/policy inalteradas: mesma decisão do executor, runner chamado 1x, envelope intacto
+    def test_07_execucao_e_envelope_inalterados(self):
+        from core.command_executor import traduzir_intencao
+        root = self._ws(); chamadas = []
+
+        def falso(argv, cwd, timeout, cancel, env=None):
+            chamadas.append(list(argv)); return (0, "saida\n", "", False, False, False, False)
+        dev = self._dev(root, runner=falso)
+        texto = "No projeto Sint, liste somente os arquivos .html existentes."
+        r = self._atender(dev, texto).resultado
+        direto = dev.executar_comando(dev.registry.obter(dev._nomes["sint"]),
+                                      traduzir_intencao(texto)).to_dict()
+        for campo in ("argv", "classe", "permitido", "executado", "rc", "stdout", "stderr",
+                      "timed_out", "cancelled", "motivo"):
+            self.assertEqual(r["execucao"][campo], direto[campo], campo)
+        self.assertEqual(len(chamadas), 2)                             # 1 no atender + 1 direto
+        self.assertEqual(r["tipo"], "developer_readonly")
+        for chave in ("arquivos_reais", "execucao", "git", "mensagem", "project_id", "provenance"):
+            self.assertIn(chave, r)
+        # sem execução → fallback de inventário preservado
+        r = self._atender(dev, "No projeto Sint, abra o projeto.").resultado
+        self.assertNotIn("execucao", r)
+        self.assertIn("Arquivos reais", r["mensagem"])

@@ -5,7 +5,8 @@
 > Desde **Developer 7** existe uma capability de escrita conectada (`SubstituirTexto`, atrás de
 > aprovação humana) e desde **Developer 8** a validação pós-patch. O estado ATUAL, os limites e
 > o gate de encerramento estão em [DEVELOPER_ROADMAP.md](DEVELOPER_ROADMAP.md); as decisões, em
-> DEC-023 a DEC-027. As afirmações abaixo descrevem a etapa da época — leia-as como histórico.
+> DEC-023 a DEC-031 (Developer Agent v1 = Developer 0–9, concluído e congelado). As afirmações
+> abaixo descrevem a etapa da época — leia-as como histórico.
 
 Status: Candidato a QA humano
 Versão: 0.1

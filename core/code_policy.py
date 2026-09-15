@@ -226,3 +226,272 @@ def decidir_comando(cmd) -> DecisaoComando:
     else:
         motivo = f"{classe}: permitido automaticamente"
     return DecisaoComando(classe, permitido_auto, requer_aprovacao, nunca, risco, motivo)
+
+
+# ---------------------------------------------------------------------------
+# Política ESTRITA de somente-leitura por programa/subcomando/opção (hardening do terminal).
+# ---------------------------------------------------------------------------
+# `classificar_comando` rotula por BINÁRIO (e, no git, por SUBCOMANDO): é necessário, mas não
+# suficiente — `git branch -D`, `git diff --output=/x`, `rg --pre=sh` e `find -fprint0` são
+# classificados READ_ONLY e mesmo assim escrevem ou executam. Esta política decide pela forma
+# COMPLETA do argv: cada programa tem uma allowlist explícita de opções e de tipos de valor; opção
+# ausente da allowlist → negada (fail-closed). Não depende do tradutor a montante, do texto do
+# usuário nem de a implementação instalada (BSD/GNU) conhecer ou não uma opção. Pura, sem I/O.
+# Caminhos que chegam por VALOR de opção (ex.: `find -newer X`, pathspec após `--`) são devolvidos
+# para o boundary de execução aplicar a mesma contenção dos posicionais.
+
+import re as _re
+
+_NUM = _re.compile(r"^[+-]?\d+[kKmMgGbB]?$")
+_INT = _re.compile(r"^\d+$")
+_LISTA = _re.compile(r"^[\d,\-]+$")
+_TAMANHO_FIND = _re.compile(r"^[+-]?\d+[ckbwMG]?$")
+_TEMPO_FIND = _re.compile(r"^[+-]?\d+$")
+_PERM_FIND = _re.compile(r"^[-/+]?[0-7]{3,4}$")
+
+
+def _valor_ok(tipo, valor: str) -> bool:
+    if isinstance(tipo, frozenset):
+        return valor in tipo
+    if tipo == "num":
+        return bool(_NUM.match(valor))
+    if tipo == "int":
+        return bool(_INT.match(valor))
+    if tipo == "lista":
+        return bool(_LISTA.match(valor))
+    if tipo in ("texto", "caminho"):
+        return valor != ""
+    return False                                  # tipo desconhecido → fail-closed
+
+
+@dataclass(frozen=True)
+class _Spec:
+    curtas: str = ""                  # flags curtas SEM valor (agrupáveis: `-la`)
+    longas: frozenset = frozenset()   # flags longas SEM valor (forma exata)
+    valor: dict = field(default_factory=dict)   # opção COM valor → tipo
+    posicionais: bool = True          # aceita operandos (sempre sujeitos à contenção de caminho)
+    numerica: bool = False            # aceita `-<n>` (ex.: `git log -1`)
+    sem_dois_pontos: bool = False     # operando com ':' negado (pathspec mágico / rev:path do git)
+
+
+_E_COR = frozenset({"never", "auto", "always"})
+
+_PROGRAMAS = {
+    "pwd": _Spec(curtas="LP", posicionais=False),
+    "ls": _Spec(curtas="aAlhRtrS1dFpi"),
+    "cat": _Spec(curtas="nbsv"),
+    "head": _Spec(curtas="qv", valor={"-n": "num", "-c": "num"}),
+    "tail": _Spec(curtas="qv", valor={"-n": "num", "-c": "num"}),        # sem -f/-F/--follow
+    "wc": _Spec(curtas="lwcmL"),
+    "stat": _Spec(),
+    "file": _Spec(curtas="bi", longas=frozenset({"--brief", "--mime", "--mime-type"})),
+    "diff": _Spec(curtas="uqNwbBiya", valor={"-U": "int", "--unified": "int"},
+                  longas=frozenset({"--brief", "--ignore-case", "--text"})),
+    "cut": _Spec(curtas="sn", valor={"-d": "texto", "-f": "lista", "-c": "lista",
+                                     "-b": "lista"}),
+    "grep": _Spec(curtas="ivnclLrhHowxEFsq",
+                  valor={"-e": "texto", "-m": "int", "-A": "int", "-B": "int", "-C": "int",
+                         "--include": "texto", "--exclude": "texto", "--exclude-dir": "texto",
+                         "--color": _E_COR}),
+    "rg": _Spec(curtas="iSsvnNclwxFuH",
+                longas=frozenset({"--files", "--hidden", "--no-ignore", "--json", "--count",
+                                  "--files-with-matches"}),
+                valor={"-e": "texto", "-g": "texto", "--glob": "texto", "-t": "texto",
+                       "--type": "texto", "-T": "texto", "--type-not": "texto", "-m": "int",
+                       "-A": "int", "-B": "int", "-C": "int", "-d": "int",
+                       "--max-depth": "int", "--color": _E_COR}),
+}
+_PROGRAMAS["egrep"] = _PROGRAMAS["grep"]
+
+# git: SÓ estes subcomandos, e SÓ nestas formas. `branch` apenas lista (sem operandos).
+_GIT = {
+    "status": _Spec(curtas="sb", longas=frozenset({"--porcelain", "--branch", "--short",
+                                                   "--long"}),
+                    valor={"--porcelain": frozenset({"v1", "v2"}),
+                           "--untracked-files": frozenset({"no", "normal", "all"}),
+                           "-u": frozenset({"no", "normal", "all"})},
+                    sem_dois_pontos=True),
+    "rev-parse": _Spec(curtas="q", longas=frozenset({"--is-inside-work-tree", "--abbrev-ref",
+                                                     "--short", "--verify", "--quiet",
+                                                     "--show-toplevel", "--git-dir"}),
+                       sem_dois_pontos=True),
+    "log": _Spec(longas=frozenset({"--oneline", "--decorate", "--no-merges", "--reverse",
+                                   "--name-only", "--name-status", "--stat", "--no-color"}),
+                 valor={"-n": "int", "--max-count": "int", "--pretty": "texto",
+                        "--format": "texto", "--since": "texto", "--until": "texto",
+                        "--author": "texto", "--grep": "texto"},
+                 numerica=True, sem_dois_pontos=True),
+    "diff": _Spec(longas=frozenset({"--stat", "--name-only", "--name-status", "--cached",
+                                    "--staged", "--numstat", "--shortstat", "--no-color",
+                                    "--quiet", "--exit-code"}),
+                  valor={"-U": "int", "--unified": "int"}, sem_dois_pontos=True),
+    "show": _Spec(curtas="s", longas=frozenset({"--stat", "--name-only", "--name-status",
+                                                "--oneline", "--no-patch", "--no-color"}),
+                  valor={"--pretty": "texto", "--format": "texto"}, sem_dois_pontos=True),
+    "ls-files": _Spec(curtas="cmodt", longas=frozenset({"--cached", "--modified", "--others",
+                                                        "--deleted", "--exclude-standard"}),
+                      sem_dois_pontos=True),
+    "branch": _Spec(curtas="arv", longas=frozenset({"--list", "--show-current", "--all",
+                                                    "--remotes", "--verbose", "--no-color"}),
+                    posicionais=False),
+}
+# Subcomandos git que geram diff: o boundary injeta `--no-ext-diff --no-textconv` para que um
+# driver externo/textconv configurado no repositório não rode programa secundário.
+GIT_SUBCOMANDOS_COM_DIFF = frozenset({"diff", "log", "show"})
+
+# find: expressão restrita a primárias de SELEÇÃO. Sem ação/escrita/execução, portável BSD+GNU.
+_FIND_SEM_ARG = frozenset({"-print", "-print0", "-prune", "-empty", "-true", "-false", "-not",
+                           "!", "-a", "-and", "-o", "-or", "-depth", "-xdev", "-mount"})
+_FIND_COM_ARG = {"-name": "texto", "-iname": "texto", "-path": "texto", "-ipath": "texto",
+                 "-type": frozenset("bcdpfls"), "-maxdepth": "int", "-mindepth": "int",
+                 "-size": "tamanho", "-mtime": "tempo", "-atime": "tempo", "-ctime": "tempo",
+                 "-mmin": "tempo", "-amin": "tempo", "-cmin": "tempo", "-newer": "caminho",
+                 "-perm": "perm", "-user": "texto", "-group": "texto", "-links": "int"}
+
+
+@dataclass(frozen=True)
+class DecisaoSomenteLeitura:
+    ok: bool
+    motivo: str = ""
+    caminhos: tuple = ()     # valores de opção / operandos pós-`--` que DEVEM passar pela contenção
+
+
+def _neg(motivo) -> DecisaoSomenteLeitura:
+    return DecisaoSomenteLeitura(False, motivo)
+
+
+def _validar_opcoes(nome: str, spec: _Spec, args: list) -> DecisaoSomenteLeitura:
+    caminhos = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            if not spec.sem_dois_pontos:          # só o git usa `--` (pathspecs)
+                return _neg("separador_nao_permitido:%s" % nome)
+            for resto in args[i + 1:]:
+                if ":" in resto:
+                    return _neg("pathspec_magico:%s" % nome)
+                caminhos.append(resto)
+            break
+        if tok.startswith("--"):
+            chave, igual, valor = tok.partition("=")
+            if igual:
+                tipo = spec.valor.get(chave)
+                if tipo is None or not _valor_ok(tipo, valor):
+                    return _neg("opcao_nao_permitida:%s:%s" % (nome, chave))
+                if tipo == "caminho":
+                    caminhos.append(valor)
+            elif tok not in spec.longas:          # longa com valor só na forma `--x=v`
+                return _neg("opcao_nao_permitida:%s:%s" % (nome, tok))
+            i += 1
+            continue
+        if tok.startswith("-"):
+            if spec.numerica and _INT.match(tok[1:]):
+                i += 1
+                continue
+            if len(tok) < 2:
+                return _neg("opcao_nao_permitida:%s:-" % nome)   # `-` = stdin
+            j = 1
+            while j < len(tok):
+                op = "-" + tok[j]
+                if op in spec.valor:
+                    valor = tok[j + 1:]
+                    if not valor:
+                        if i + 1 >= len(args):
+                            return _neg("opcao_sem_valor:%s:%s" % (nome, op))
+                        i += 1
+                        valor = args[i]
+                    tipo = spec.valor[op]
+                    if not _valor_ok(tipo, valor):
+                        return _neg("valor_invalido:%s:%s" % (nome, op))
+                    if tipo == "caminho":
+                        caminhos.append(valor)
+                    break
+                if tok[j] not in spec.curtas:
+                    return _neg("opcao_nao_permitida:%s:%s" % (nome, op))
+                j += 1
+            i += 1
+            continue
+        if not spec.posicionais:
+            return _neg("operando_nao_permitido:%s" % nome)
+        if spec.sem_dois_pontos and ":" in tok:
+            return _neg("pathspec_magico:%s" % nome)
+        i += 1
+    return DecisaoSomenteLeitura(True, caminhos=tuple(caminhos))
+
+
+def _validar_find(args: list) -> DecisaoSomenteLeitura:
+    i = 0
+    if args and args[0] == "-P":                  # único modo global: NUNCA seguir symlinks
+        i = 1
+    inicio = i
+    while i < len(args) and not (args[i].startswith("-") or args[i] in ("!", "(", ")")):
+        i += 1
+    if i == inicio:
+        return _neg("find_sem_caminho")           # BSD exige; GNU assumiria '.': explícito
+    caminhos = []
+    while i < len(args):
+        tok = args[i]
+        if tok in _FIND_SEM_ARG:
+            i += 1
+            continue
+        tipo = _FIND_COM_ARG.get(tok)
+        if tipo is None:
+            return _neg("find_primaria_nao_permitida:%s" % tok)
+        if i + 1 >= len(args):
+            return _neg("find_primaria_sem_valor:%s" % tok)
+        valor = args[i + 1]
+        if tipo == "tamanho":
+            ok = bool(_TAMANHO_FIND.match(valor))
+        elif tipo == "tempo":
+            ok = bool(_TEMPO_FIND.match(valor))
+        elif tipo == "perm":
+            ok = bool(_PERM_FIND.match(valor))
+        else:
+            ok = _valor_ok(tipo, valor)
+        if not ok:
+            return _neg("find_valor_invalido:%s" % tok)
+        if tipo == "caminho":
+            caminhos.append(valor)
+        i += 2
+    return DecisaoSomenteLeitura(True, caminhos=tuple(caminhos))
+
+
+def validar_somente_leitura(cmd) -> DecisaoSomenteLeitura:
+    """Decide se o argv COMPLETO é inequivocamente somente leitura. Fail-closed: programa,
+    subcomando, opção, valor ou forma fora da allowlist explícita → negado."""
+    argv = _argv(cmd)
+    if not argv:
+        return _neg("argv_vazio")
+    if classificar_comando(argv) != READ_ONLY:
+        return _neg("classe_nao_read_only")
+    if argv[0] != os.path.basename(argv[0]):
+        return _neg("binario_com_caminho")
+    nome, args = argv[0], argv[1:]
+    if nome == "find":
+        return _validar_find(args)
+    if nome == "git":
+        sub = args[0] if args else ""
+        spec = _GIT.get(sub)
+        if spec is None:
+            return _neg("git_subcomando_nao_permitido:%s" % (sub or "-"))
+        return _validar_opcoes("git " + sub, spec, args[1:])
+    spec = _PROGRAMAS.get(nome)
+    if spec is None:
+        return _neg("programa_sem_politica:%s" % nome)
+    return _validar_opcoes(nome, spec, args)
+
+
+PROGRAMAS_SOMENTE_LEITURA = frozenset(_PROGRAMAS) | frozenset({"find", "git"})
+
+
+def env_git_somente_leitura(base) -> dict:
+    """Ambiente para qualquer execução git read-only: sem locks opcionais (o `git status` não
+    reescreve o cache de stat do `.git/index`), sem fsmonitor configurado no repositório (programa
+    secundário) e sem variáveis que redirecionem repositório/índice/diff externo."""
+    env = dict(base or {})
+    for chave in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF"):
+        env.pop(chave, None)
+    env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"})
+    return env

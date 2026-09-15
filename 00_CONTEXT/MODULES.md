@@ -182,10 +182,10 @@ Regra: módulos descrevem responsabilidades; não representam implementação co
 **Objetivo:** trabalhar de forma assistida sobre repositórios de código explicitamente
 autorizados, com autonomia proporcional ao risco e controle humano em toda mutação.
 
-**Estado atual:** trilha especializada com roadmap próprio (Developer 0…9) e numeração
-independente das fases do produto — ver
-[DEVELOPER_ROADMAP.md](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md) e DEC-014 a DEC-029 em
-[DECISIONS.md](DECISIONS.md).
+**Estado atual:** **Developer Agent v1 (Developer 0–9) concluído e congelado** como subsistema
+estável (DEC-031). Trilha especializada com roadmap próprio e numeração independente das fases
+do produto — ver [DEVELOPER_ROADMAP.md](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md) e DEC-014 a
+DEC-031 em [DECISIONS.md](DECISIONS.md). Expansão exige novo gate humano.
 
 **Responsabilidades:**
 
@@ -193,9 +193,12 @@ independente das fases do produto — ver
 - compreender a estrutura do projeto por evidência, sem executar seu código;
 - investigar separando observado, hipótese e lacuna;
 - planejar mudanças e apresentar o diff real antes de qualquer escrita;
-- executar comandos locais **somente leitura** por `argv`, sem shell;
+- executar comandos locais **somente leitura** por `argv`, sem shell, com a propriedade
+  read-only garantida no execution boundary por política estrita de argv (DEC-030);
 - aplicar uma alteração mutável apenas após aprovação humana vinculada à operação exata;
 - validar a alteração aplicada com o teste **declarado pelo projeto** e reportar a evidência;
+- após uma validação que falha, formular hipótese grounded e preparar a próxima tentativa, que
+  só é aplicada com **nova** aprovação humana (Agentic Debug Loop v0);
 - auditar toda decisão, permissão e negação.
 
 **Componentes internos:** `workspace`, `codebase`, `investigation`, `planning`,
@@ -206,7 +209,7 @@ independente das fases do produto — ver
 Chat Gateway. Reusa esses componentes — não os duplica.
 
 **Dependências:** autorização humana explícita do workspace, `PathPolicy`, classificação de
-comandos e Approval Gate.
+comandos, política estrita de somente-leitura e Approval Gate.
 
 **Limites:** a única operação de escrita conectada é `SubstituirTexto` em um arquivo por
 aprovação. Criar, remover e renomear arquivo existem apenas como proposta. Git mutável
@@ -215,9 +218,10 @@ negados. Falha do teste pós-patch é reportada e pode gerar uma hipótese e uma
 tentativa (Debug Loop v0) — mas nunca é corrigida automaticamente nem revertida: cada tentativa
 exige nova aprovação humana.
 
-**Evolução prevista:** ampliar o conjunto de operações de escrita e a recuperação de estado
-entre reinícios, sempre atrás de aprovação humana e com decisão arquitetural registrada antes
-da implementação.
+**Evolução prevista:** nenhuma em andamento — o v1 está congelado. Expansões possíveis
+(operações de escrita adicionais, estratégias de hipótese, retomada controlada após reinício)
+estão no backlog pós-v1 e só entram após novo gate humano, sempre atrás de aprovação humana e
+com decisão arquitetural registrada antes da implementação.
 
 ## Infrastructure
 

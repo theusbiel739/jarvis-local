@@ -60,6 +60,8 @@ CAPABILITY_READ = "workspace.read"
 MAX_LISTAGEM = 200          # teto de arquivos numa listagem read-only
 MAX_LIST_DEPTH = 4
 MAX_ARQUIVOS_RESPOSTA = 12  # arquivos reais mostrados na resposta
+MAX_SAIDA_TERMINAL_MSG = 1500  # stdout do terminal exibido na mensagem
+MAX_STDERR_TERMINAL_MSG = 300   # stderr exibido quando rc != 0
 
 # Cues estruturais que indicam contexto Developer (projeto/repo/workspace).
 _CUES_ESTRUTURAIS = ("projeto", "projetos", "workspace", "codebase", "repositorio", "repo ")
@@ -933,6 +935,25 @@ class DeveloperRuntime:
             produziu = True
             partes.append("Proposta de patch: %s (%d arquivo(s)); NÃO aplicada."
                           % (pp_res["status"], len(pp_res["files"])))
+        # terminal read-only: apresenta a saída REAL ou a NEGAÇÃO do boundary — nunca silencia o
+        # resultado nem cai no inventário genérico quando houve decisão do terminal.
+        ex = resultado.get("execucao")
+        if ex is not None:
+            produziu = True
+            cmd = " ".join(ex.get("argv") or [])
+            if not ex.get("permitido"):
+                partes.append("Terminal: `%s` NEGADO pela política somente-leitura (%s). "
+                              "Nada foi executado." % (redigir(cmd), ex.get("motivo")))
+            else:
+                saida = redigir((ex.get("stdout") or "").strip())[:MAX_SAIDA_TERMINAL_MSG]
+                partes.append("Terminal `%s` → exit %s%s:\n%s" % (
+                    redigir(cmd), ex.get("rc"),
+                    " (saída truncada)" if (ex.get("truncado_stdout") or len(
+                        (ex.get("stdout") or "").strip()) > MAX_SAIDA_TERMINAL_MSG) else "",
+                    saida or "(sem saída)"))
+                if ex.get("rc") not in (0, None) and (ex.get("stderr") or "").strip():
+                    partes.append("stderr: %s" % redigir(
+                        ex["stderr"].strip())[:MAX_STDERR_TERMINAL_MSG])
         if not produziu:
             partes.append("Arquivos reais (%d): %s." % (len(arquivos_reais),
                           ", ".join(arquivos_reais[:6])))
