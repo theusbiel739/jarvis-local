@@ -120,8 +120,8 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 
 - Roadmap, estado implementado, limites e gate de encerramento:
   [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md).
-- Decisões arquiteturais: DEC-014 a DEC-027 em [DECISIONS.md](DECISIONS.md).
-- Numeração própria: **Developer 0 … 8**. "Developer 3" (Investigation) e "Developer 4"
+- Decisões arquiteturais: DEC-014 a DEC-029 em [DECISIONS.md](DECISIONS.md).
+- Numeração própria: **Developer 0 … 9**. "Developer 3" (Investigation) e "Developer 4"
   (Change Planning) **não** são a Fase 3 (Conhecimento) nem a Fase 4 (Especialistas) desta
   página.
 

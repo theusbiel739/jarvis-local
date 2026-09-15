@@ -316,7 +316,15 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             # "analise o projeto X" sem workspace autorizado NÃO sequestra vaga/carreira/estudo.
             dev = getattr(core, "developer", None)
             dev_pendente = bool(wm and wm.tem_autorizacao_pendente())
-            eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente))
+            # Developer 9: comando explícito de depuração ("prepare a próxima tentativa" / "pare a
+            # depuração") também é Developer — o memory engine não pode reinterpretá-lo.
+            from .debug_loop import detectar_comando_debug
+            eh_debug = (detectar_comando_debug(campos["texto"]) is not None
+                        and (bool(wm and wm.debug_sessao is not None)
+                             or (store.conversa_modo(conv_id) if (store is not None and conv_id)
+                                 else "automatic") == "automatic"))
+            eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente
+                                   or eh_debug))
             usou_engine = (engine is not None and bool(conv_id) and not tem_pendencia
                            and not eh_dev)
             texto_para_core = campos["texto"]
@@ -383,10 +391,39 @@ def _solicitacao_de_dict(d: dict):
         return None
 
 
+def _eh_aprovacao_developer_vinculada(row) -> bool:
+    """Aprovação emitida pelo `DeveloperApprovalGate` (operação mutável vinculada)."""
+    try:
+        sol = json.loads(row.get("solicitacao_json") or "{}")
+    except (ValueError, TypeError):
+        return False
+    return (sol.get("modulo") == "developer"
+            and sol.get("intencao") == "autorizar operação Developer vinculada")
+
+
+def expirar_aprovacoes_developer_pendentes(store) -> list:
+    """DEC-029 — FAIL-CLOSED no reinício: uma aprovação Developer pendente depende de estado que
+    só existe em RAM (vínculo da `ApprovalProof`, operação, `source_sha256`, sessão de depuração).
+    Restaurá-la como pendência genérica produziria um "sim" sem efeito (ou, pior, confundiria o
+    humano). Ela é ENCERRADA como não executada; a próxima ação volta a ser humana."""
+    expiradas = []
+    try:
+        for row in store.listar_aprovacoes_pendentes():
+            if _eh_aprovacao_developer_vinculada(row):
+                if store.expirar_aprovacao(row["solicitacao_id"], "expirada_reinicio"):
+                    expiradas.append(row["solicitacao_id"])
+    except PersistenceError:
+        pass
+    return expiradas
+
+
 def restaurar_aprovacao_pendente(core, store) -> bool:
     """Restaura no Core a aprovação pendente MAIS RECENTE persistida (regra
     determinística). Usa apenas APIs públicas do Approval Gate / Working Memory —
-    NÃO restaura a conversa inteira. Devolve True se restaurou algo."""
+    NÃO restaura a conversa inteira. Devolve True se restaurou algo.
+
+    Aprovações Developer vinculadas NUNCA são restauradas: são expiradas antes (DEC-029)."""
+    expirar_aprovacoes_developer_pendentes(store)
     try:
         pend = store.buscar_aprovacao_pendente()
     except PersistenceError:

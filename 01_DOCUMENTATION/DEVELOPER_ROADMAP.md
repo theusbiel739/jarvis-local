@@ -1,9 +1,9 @@
 # Jarvis Developer — Trilha canônica e estado consolidado
 
-Status: consolidação documental do baseline `018739f`
+Status: Developer v1 consolidado em `018739f`; **Developer 9 (Debug Loop v0) implementado, aguardando QA humano** — ver §12
 Escopo: trilha Developer / Autonomous Workspace — do contrato à mutação controlada com
 validação pós-patch
-Última consolidação: commit `018739f` (`feat(developer): adiciona validacao pos-patch controlada`)
+Última consolidação: `018739f` (Developer v1) · Developer 9 sobre `0517b22`, em working tree
 
 Este documento existe para que uma auditoria futura responda, **somente pelos arquivos do
 projeto**, três perguntas: o que o Jarvis Developer consegue fazer hoje, quais são seus
@@ -52,6 +52,7 @@ da tabela abaixo, e os rótulos antigos ficam registrados apenas como equivalên
 | **Developer 6** | **Terminal Seguro read-only** | este documento, §4 | "Fase 3.1" | implementado |
 | **Developer 7** | **Mutação controlada (`SubstituirTexto`)** | este documento, §5 | "Fase 3.2" | implementado |
 | **Developer 8** | **Validação pós-patch declarada** | este documento, §6 | "Fase 4.2" | implementado |
+| **Developer 9** | **Debug Loop v0 — análise pós-falha + próxima tentativa com nova aprovação** | este documento, §12 | — | implementado; **gate G-D9 pendente de QA humano** |
 
 **Developer v1 (mutável controlado)** = Developer 0 … 8. É o ciclo cujo gate de encerramento
 está definido em §9.
@@ -205,9 +206,10 @@ Evidência devolvida: `argv` efetivo, `rc`, `stdout`, `stderr`, `duracao_ms`, `t
 - **Sem rollback automático por teste falho.** `VALIDATION_FAILED` mantém a alteração aplicada.
   O estado observável é "mudança aplicada + validação falhou". O rollback transacional existe
   apenas para falha **da própria escrita** (§5).
-- **Sem auto-fix e sem Debug Loop.** Uma validação negativa não investiga, não gera novo patch,
-  não re-executa e não abre nova aprovação. A próxima decisão é humana
-  (`proxima_acao_sugerida.acao = "revisar_validacao_falha"`).
+- **Sem auto-fix.** Uma validação negativa nunca aplica outro patch, nunca re-executa e nunca abre
+  aprovação sozinha. *Até Developer 8* ela também não investigava. **Desde Developer 9 (DEC-028)**
+  o turno da falha faz uma análise **somente leitura** e pode deixar uma hipótese pronta; propor a
+  próxima tentativa exige pedido humano explícito, e aplicá-la exige **nova** aprovação (§12).
 - **`VALIDATION_UNAVAILABLE` não é falha de segurança** e não dispara rollback.
 
 ### Separação de capabilities
@@ -235,7 +237,8 @@ Negado hoje pelo código, por classificação ou por ausência de executor:
 | Branches / worktrees | `core/worktree.py` e `core/code_agent.py` existem como protótipo antigo e **não são importados por nenhum módulo de produção** |
 | Política de working tree suja | não existe |
 | Tratamento de conflitos | não existe |
-| Debug Loop / auto-fix | não existe — ausência deliberada (§6) |
+| Auto-fix / mutação automática após falha | não existe — ausência deliberada (§6, §12) |
+| Hipótese por LLM no Debug Loop | não existe — v0 é determinístico (§12) |
 | Rollback automático por `VALIDATION_FAILED` | não existe — ausência deliberada (§6) |
 | Instalação de dependências, rede, secrets, deploy | `INSTALL` / `NETWORK` / `DEPLOY` → negados |
 
@@ -246,7 +249,8 @@ Negado hoje pelo código, por classificação ou por ausência de executor:
 
 | # | Dívida | Severidade | Observação |
 |---|---|---|---|
-| D-1 | Mutação pendente não sobrevive a restart | não bloqueante | `runtime.restaurar_aprovacao_pendente` restaura o registro do ledger e `working.solicitacao_pendente`, mas **não** `working.mutacao_pendente` (RAM-only). Consequência: após restart, um "sim" cai no caminho genérico — **nenhuma escrita ocorre** (fail-closed, uso único preservado, sem pendência fantasma), porém o usuário recebe resposta de "aprovada" sem que nada tenha sido aplicado. É lacuna de UX/observabilidade, não de segurança. |
+| D-1 | ~~Mutação pendente não sobrevive a restart~~ **resolvida por DEC-029** | — | Desde Developer 9, aprovações Developer vinculadas pendentes são **expiradas** no boot (`recusada`, `decisao = expirada_reinicio`) em vez de restauradas como pendência genérica. Texto original preservado abaixo como histórico. |
+| D-1 (histórico) | Mutação pendente não sobrevive a restart | não bloqueante | `runtime.restaurar_aprovacao_pendente` restaura o registro do ledger e `working.solicitacao_pendente`, mas **não** `working.mutacao_pendente` (RAM-only). Consequência: após restart, um "sim" cai no caminho genérico — **nenhuma escrita ocorre** (fail-closed, uso único preservado, sem pendência fantasma), porém o usuário recebe resposta de "aprovada" sem que nada tenha sido aplicado. É lacuna de UX/observabilidade, não de segurança. |
 | D-2 | Sem sandbox adicional para execução de testes | não bloqueante | Contenção atual: `cwd` + `shell=False` + process-group + timeout + allowlist `TEST`. Rodar teste executa código do próprio projeto — inerente à capability. |
 | D-3 | Sem allowlist de environment | não bloqueante | O subprocesso de validação herda o env do runtime. O caráter offline é garantido pela allowlist (nenhum binário de rede executável), não por isolamento. |
 | D-4 | Manifesto de validação vive dentro do workspace | não bloqueante | Quem escreve no workspace escreve o manifesto. Dano limitado pela classe `TEST` (sem escalonamento). Alternativa futura: declarar a validação no Project Catalog, fora do workspace. |
@@ -255,6 +259,11 @@ Negado hoje pelo código, por classificação ou por ausência de executor:
 | D-7 | Dívida P2 de auditoria Developer (Developer 0) | não bloqueante | `target` e `state` ainda não são campos estruturados do evento de negação da policy. Herdada de `DEVELOPER_CONTRACT.md`. |
 | D-8 | `resp_autorizado` devolve `"persistente": False` | cosmética / observabilidade | `DeveloperRuntime.autorizar` persiste no Project Catalog por padrão (`persistir=True`), logo o campo é factualmente errado. O **texto** da mensagem foi corrigido nesta consolidação; o campo do envelope **não** foi alterado porque corrigi-lo exigiria calcular o resultado real da persistência — mudança de lógica, fora do escopo de uma consolidação documental. Nenhum consumidor conhecido lê o campo. |
 | D-9 | Sem autenticação da pessoa aprovadora | não bloqueante | Herdada de `DEVELOPER_CONTRACT.md` (riscos residuais). O Approval Gate identifica a decisão e a conversa, não a identidade humana. |
+| D-10 | Debug Loop v0 tem uma única estratégia de hipótese | não bloqueante | Só `REGRESSAO_DA_TENTATIVA_ANTERIOR`. Falhas que não foram causadas pela tentativa anterior escalam (correto, mas limitado). Estratégias grounded adicionais (inclusive assistidas por LLM com validador determinístico) ficam para etapa futura. |
+| D-11 | Sessão de depuração não sobrevive a restart | não bloqueante (deliberado) | Estado em RAM; após reinício a sessão não é retomada e a aprovação pendente é expirada (DEC-029). A trilha permanece em `executions`/`operational_events`. Retomar exigiria reconstruir `ApprovalProof` — proibido. |
+| D-12 | Proposta da próxima tentativa exige um turno humano extra | não bloqueante (deliberado) | `_bookkeeping_aprovacao` persiste uma ação de aprovação por turno e a identidade canônica exige um id por turno; abrir a aprovação B no mesmo turno que resolve A deixaria A fantasma. |
+| D-13 | Ledger mostra aprovação expirada no reinício como `recusada` | cosmética | O dashboard só conhece `pendente/aprovada/recusada`; o motivo real fica na coluna `decisao`. |
+| D-14 | `/approvals/{id}/decision` resolve só o ledger | não bloqueante (pré-existente) | Endpoint do dashboard não passa pelo Core; para mutação Developer, a execução continua exigindo o "sim" na conversa. Fora do escopo do Debug Loop. |
 
 ## 9. Gate de encerramento — Developer v1 (mutável controlado)
 
@@ -325,5 +334,114 @@ uma nota apontando para este documento.
 - `core/mutation_executor.py` — mutação controlada (Developer 7)
 - `core/post_patch_validation.py` — validação pós-patch (Developer 8)
 - `core/approval.py` · `core/audit.py` · `core/persistence.py` — reusados, não duplicados
-- `00_CONTEXT/DECISIONS.md` — DEC-014 … DEC-027
+- `core/debug_loop.py` — Debug Loop v0 (Developer 9)
+- `00_CONTEXT/DECISIONS.md` — DEC-014 … DEC-029
 - `00_CONTEXT/ROADMAP.md` — roadmap principal do produto (numeração independente)
+
+## 12. Developer 9 — Debug Loop v0 (análise pós-falha + próxima tentativa com nova aprovação)
+
+`core/debug_loop.py` · decisões **DEC-028** (loop) e **DEC-029** (restart fail-closed) ·
+capability de auditoria `developer.debug`
+
+### Posição
+
+Primeiro passo do Agentic Debug Loop. Reusa, sem duplicar: `DeveloperRuntime.preparar_mutacao`
+(proposta + diff), Approval Gate e `ApprovalProof` (Developer 0/7), TOCTOU e escrita atômica
+(Developer 7), validação declarada (Developer 8), leitura com boundary (`patch_proposal`),
+`WorkingMemory` por conversa, `AuditTrail`, `OperationalHistory` e a persistência de `executions`.
+
+### Regra de ouro
+
+**Uma aprovação = uma mutação.** `VALIDATION_FAILED` não autoriza outro patch. O módulo não
+escreve, não executa comando, não chama `executar_mutacao_aprovada`, não consome nem emite
+`ApprovalProof` e não avalia policy. A única interação com o gate é **retirar** (`decidir(False)`)
+uma proposta que divergiu da hipótese.
+
+### Fluxo
+
+```
+tentativa N aprovada → EXECUTED → VALIDATION_FAILED
+   └─ mesmo turno, somente leitura: DebugSession
+        evidência → hipótese grounded → HYPOTHESIS_READY   (nenhuma aprovação aberta)
+        ou → ESCALATED (motivo)
+humano: "prepare a próxima tentativa"
+   └─ grounding reconferido no disco → preparar_mutacao → WAITING_APPROVAL (aprovação NOVA)
+humano: "sim"   → fluxo normal Developer 7 + 8 → RESOLVED | nova análise | ESCALATED
+humano: "não"   → STOPPED (tentativa_rejeitada_pelo_humano)
+humano: "pare a depuração" → STOPPED (encerrada_pelo_humano)
+```
+
+### Estados da sessão
+
+| Estado | Significado |
+|---|---|
+| `HYPOTHESIS_READY` | hipótese grounded pronta; **nenhuma** aprovação aberta |
+| `WAITING_APPROVAL` | próxima tentativa proposta; aguarda **nova** aprovação |
+| `RESOLVED` | a última tentativa validou (exit 0) |
+| `ESCALATED` | parou por orçamento, evidência, repetição ou divergência — humano decide |
+| `STOPPED` | encerrada por decisão humana (rejeição ou comando) |
+
+Cada tentativa registra: número, origem (`humano`/`debug_loop`), hipótese que a originou,
+arquivo, `de`/`para`, `source_sha256`, `new_sha256`, diff, `approval_id`, estado da mutação,
+estado da validação e evidência extraída. O snapshot vai em `resultado["debug"]` de cada resposta.
+
+### Evidência (somente o que a validação produziu)
+
+`rc`, timeout/cancelamento, `argv`, testes que falharam (unittest/pytest), mensagens de exceção
+(redigidas), frames de traceback **dentro** do workspace (frames externos são descartados), resumo,
+excerto e `fingerprint` (rc + testes + mensagens).
+
+### Hipótese v0 — `REGRESSAO_DA_TENTATIVA_ANTERIOR` (determinística, sem LLM)
+
+Aceita somente se **todas** forem verificáveis: (1) tentativa anterior `EXECUTED` +
+`VALIDATION_FAILED` com sinal de teste (timeout nunca vira hipótese); (2) **vínculo** entre falha e
+arquivo alterado — frame no arquivo, ou módulo de teste que falhou importando o módulo alterado
+(lido read-only); (3) o disco ainda contém exatamente o `new_sha256` da tentativa; (4) desfazer a
+troca reproduz **exatamente** o `source_sha256` anterior. A hipótese carrega as evidências citadas
+e a lacuna explícita ("o estado anterior não foi validado nesta sessão").
+
+### Orçamento e parada (valores do v0)
+
+| Limite / detecção | Valor | Motivo de parada |
+|---|---|---|
+| Tentativas (inclui a do humano) | 3 | `orcamento_tentativas_esgotado` |
+| Duração da sessão | 1800 s | `orcamento_tempo_esgotado` |
+| Arquivos distintos alterados | 3 | `orcamento_arquivos_esgotado` |
+| Mesma hipótese de novo | — | `hipotese_repetida` |
+| Mesmo patch, ou conteúdo que já falhou | — | `patch_repetido` |
+| Mesma falha em tentativas consecutivas | — | `falha_repetida` |
+| Sem sinal de teste / timeout | — | `evidencia_insuficiente` |
+| Sem vínculo falha↔arquivo | — | `falha_sem_vinculo_com_arquivo_alterado` |
+| Arquivo mudou fora da sessão | — | `arquivo_alterado_fora_da_sessao` |
+| Proposta divergente da hipótese | — | `proposta_invalida` |
+
+`hipótese A → falha X → hipótese A` e `patch A → falha → patch A` terminam em `ESCALATED`, nunca
+em repetição.
+
+### Persistência e reinício
+
+A sessão vive na `WorkingMemory` da conversa (RAM). Após reinício: a sessão **não** é retomada;
+aprovações Developer pendentes são **expiradas** no boot (DEC-029); "sim" não executa nada;
+"prepare a próxima tentativa" responde fail-closed (`developer_debug_sem_sessao`). A trilha fica
+em `executions` (snapshot `debug`) e `operational_events` (`debug_<estado>`).
+
+### Correção de corretude na validação (Developer 8)
+
+Cada validação Python roda com `PYTHONPYCACHEPREFIX` apontando para um diretório **novo e vazio**,
+descartado ao final. Motivo: o CPython invalida `.pyc` por mtime em segundos + tamanho; uma escrita
+no mesmo segundo e com o mesmo tamanho (exatamente o que uma reversão produz) reaproveitava
+bytecode stale e a validação julgava código que não estava no disco. Efeito colateral positivo: a
+validação deixa de criar `__pycache__/` no workspace.
+
+### Gate G-D9 (pendente — não encerrado)
+
+| # | Critério | Situação |
+|---|---|---|
+| D9-1 | Falha gera hipótese grounded **sem** mutação e **sem** aprovação | testes automatizados |
+| D9-2 | Próxima tentativa só com pedido humano + **nova** aprovação | testes automatizados |
+| D9-3 | Aprovação da tentativa N não autoriza N+1 | testes automatizados |
+| D9-4 | Happy path `FAILED → HYPOTHESIS_READY → WAITING_APPROVAL → EXECUTED → VALIDATED → RESOLVED` | testes automatizados; **QA humano pendente** |
+| D9-5 | Paradas: rejeição, encerramento, orçamento, repetição, stale, falta de evidência | testes automatizados |
+| D9-6 | Restart entre tentativas: sem fantasma, sem retomada, sem execução | teste HTTP + restart |
+| D9-7 | Validação não usa bytecode stale | teste automatizado |
+| D9-8 | QA humano pelo dashboard | **pendente** |

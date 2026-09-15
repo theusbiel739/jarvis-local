@@ -126,6 +126,10 @@ class DeveloperRuntime:
         # (capability `process.execute.test`, classe TEST) e a validação DECLARADA pelo projeto
         # em `.jarvis/validacao.json`. Não é Debug Loop: reporta, não corrige nem reverte.
         self._validador = PostPatchValidator(executor=self._executor, audit=self.audit)
+        # Developer 9 — Debug Loop v0. Compõe as capacidades acima (leitura com boundary,
+        # `preparar_mutacao`, Approval Gate); não escreve, não executa, não aprova (DEC-028).
+        from .debug_loop import DebugLoop
+        self.debug = DebugLoop(self, audit=self.audit)
 
     # -- autorização explícita (em memória/runtime) ---------------------------
     def autorizar(self, nome: str, caminho: str, *, persistir: bool = True):

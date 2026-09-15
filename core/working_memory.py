@@ -22,6 +22,7 @@ class WorkingMemory:
         self.clarificacao = None          # {"consulta": str, "opcoes": [str]} ou None
         self.autorizacao_pendente = None  # nome do projeto Developer aguardando CAMINHO (ou None)
         self.mutacao_pendente = None      # Fase 3.2: operação mutável aguardando aprovação (ou None)
+        self.debug_sessao = None          # Developer 9: DebugSession da conversa (ou None)
 
     # -- turnos -----------------------------------------------------------
     def registrar_turno(self, interacao) -> None:
@@ -76,6 +77,14 @@ class WorkingMemory:
 
     def tem_mutacao_pendente(self) -> bool:
         return self.mutacao_pendente is not None
+
+    # -- sessão de depuração Developer (Developer 9) ---------------------------
+    # Só RAM, como o restante desta memória: após reinício a sessão NÃO é retomada (fail-closed).
+    def definir_debug_sessao(self, sessao) -> None:
+        self.debug_sessao = sessao
+
+    def limpar_debug_sessao(self) -> None:
+        self.debug_sessao = None
 
     # -- inspeção ---------------------------------------------------------
     def snapshot(self) -> dict:

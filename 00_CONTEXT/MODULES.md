@@ -182,9 +182,9 @@ Regra: módulos descrevem responsabilidades; não representam implementação co
 **Objetivo:** trabalhar de forma assistida sobre repositórios de código explicitamente
 autorizados, com autonomia proporcional ao risco e controle humano em toda mutação.
 
-**Estado atual:** trilha especializada com roadmap próprio (Developer 0…8) e numeração
+**Estado atual:** trilha especializada com roadmap próprio (Developer 0…9) e numeração
 independente das fases do produto — ver
-[DEVELOPER_ROADMAP.md](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md) e DEC-014 a DEC-027 em
+[DEVELOPER_ROADMAP.md](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md) e DEC-014 a DEC-029 em
 [DECISIONS.md](DECISIONS.md).
 
 **Responsabilidades:**
@@ -200,7 +200,7 @@ independente das fases do produto — ver
 
 **Componentes internos:** `workspace`, `codebase`, `investigation`, `planning`,
 `patch_proposal`, `project_catalog`, `command_executor`, `mutation_executor`,
-`post_patch_validation` e `developer_runtime` (adaptador para o Core).
+`post_patch_validation`, `debug_loop` e `developer_runtime` (adaptador para o Core).
 
 **Integrações:** Core, Approval Gate, Memory (Working Memory), Infrastructure (persistência) e
 Chat Gateway. Reusa esses componentes — não os duplica.
@@ -211,7 +211,9 @@ comandos e Approval Gate.
 **Limites:** a única operação de escrita conectada é `SubstituirTexto` em um arquivo por
 aprovação. Criar, remover e renomear arquivo existem apenas como proposta. Git mutável
 (`add`, `commit`, `push`, branches, worktrees), instalação, rede, secrets e deploy permanecem
-negados. Falha do teste pós-patch é reportada — nunca corrigida automaticamente nem revertida.
+negados. Falha do teste pós-patch é reportada e pode gerar uma hipótese e uma próxima
+tentativa (Debug Loop v0) — mas nunca é corrigida automaticamente nem revertida: cada tentativa
+exige nova aprovação humana.
 
 **Evolução prevista:** ampliar o conjunto de operações de escrita e a recuperação de estado
 entre reinícios, sempre atrás de aprovação humana e com decisão arquitetural registrada antes

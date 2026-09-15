@@ -529,6 +529,25 @@ class PersistenceStore:
             "ORDER BY atualizado_em DESC, rowid DESC LIMIT 1", ())
         return dict(row) if row else None
 
+    def listar_aprovacoes_pendentes(self, limite: int = 200) -> list:
+        """Todas as aprovações ainda 'pendente' (mais recentes primeiro)."""
+        rows = self._consultar(
+            "SELECT * FROM approvals WHERE status = 'pendente' "
+            "ORDER BY atualizado_em DESC, rowid DESC LIMIT ?", (int(limite),))
+        return [dict(r) for r in rows]
+
+    def expirar_aprovacao(self, solicitacao_id, motivo: str = "expirada_reinicio") -> bool:
+        """Encerra uma aprovação PENDENTE que não pode mais ser executada (ex.: vínculo em RAM
+        perdido no reinício). Fica 'recusada' — nunca executada — com o motivo em `decisao`.
+        Single-use: só afeta linhas ainda pendentes."""
+        def _op(conn):
+            cur = conn.execute(
+                """UPDATE approvals SET status = 'recusada', decisao = ?, atualizado_em = ?
+                     WHERE solicitacao_id = ? AND status = 'pendente'""",
+                (str(motivo), _agora(), solicitacao_id))
+            return cur.rowcount
+        return bool(self._transacao(_op))
+
     def listar_aprovacoes(self, limite: int = 50) -> list:
         rows = self._consultar(
             "SELECT * FROM approvals ORDER BY atualizado_em DESC LIMIT ?", (int(limite),))

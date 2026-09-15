@@ -271,6 +271,8 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** deixar o LLM propor o comando de teste (execução arbitrária); interpretar README/package scripts (descoberta não determinística); rodar a suíte inteira de um projeto real sem necessidade; reverter automaticamente quando o teste falha (esconderia o resultado e removeria a decisão humana); encadear correção automática (Debug Loop — exige decisão própria).
 
+**Atualização (DEC-028):** a alínea que proibia "investigação automática" e "novo patch" após `VALIDATION_FAILED` foi substituída pela **DEC-028** (Debug Loop v0): o turno da falha pode fazer análise **somente leitura** e deixar uma hipótese pronta; propor a próxima tentativa exige pedido humano e aplicá-la exige **nova** aprovação. Continuam vigentes: sem rollback automático por teste falho, sem mutação automática, nenhuma validação antes da aprovação.
+
 ## JARVIS-DEC-027 — Project Catalog persistente (sucessora da persistência adiada na DEC-021)
 
 **Status:** Aceita
@@ -281,6 +283,32 @@ Finalidade: preservar decisões que orientam a evolução do produto
 **Consequência:** **autorização humana preservada** — o catálogo só contém o que foi adicionado por ação humana explícita (autorizar um projeto persiste a entrada); nunca varre Home, Desktop, Documents, iCloud, GitHub ou volumes. **Resolução segura por workspace** — reusa o mesmo esquema de `project_id` (`sha256` do caminho canônico) de `workspace.py` e alimenta o `WorkspaceRegistry`/`PathPolicy` existentes, sem registry ou boundary paralelo; a disponibilidade do caminho é rechecada ao vivo a cada resolução. **Fail-closed** — arquivo corrompido não é deduzido nem apagado: catálogo vazio, flag `corrompido`, arquivo preservado e escrita recusada até resolução humana; projeto desconhecido não é adivinhado; ambiguidade (o mesmo token resolve para mais de um projeto) é pergunta explícita, nunca escolha silenciosa; alias que colide com outro projeto é rejeitado no cadastro. **Sem escrita arbitrária** — a única escrita é o próprio catálogo, atômica (`mkstemp` + `os.replace`), determinística e sem segredos. **Mecanismo controlado, não autorização irrestrita** — catalogado concede **apenas** `workspace.read` (baixo risco, contido pela `PathPolicy`); nunca concede `write`, patch, commit, push, network, install, secrets ou publish. Qualquer mutação continua exigindo o Approval Gate da DEC-025. `ProjectCatalog(None)` é puramente em memória, mantendo a suíte hermética.
 
 **Alternativas rejeitadas:** manter a autorização só em memória (atrito que inviabilizava o uso real); gravar na tabela `projects` do SQLite (propósito distinto, acopla configuração a estado operacional); descoberta automática de projetos no disco (viola registro explícito e fail-closed); conceder `write` a projeto catalogado (transformaria conveniência de leitura em autorização de mutação).
+
+## JARVIS-DEC-028 — Debug Loop v0: após falha, analisar e propor; aplicar só com nova aprovação
+
+**Status:** Candidata a aprovação humana
+**Decisão:** o Developer 9 (`core/debug_loop.py`) abre uma `DebugSession` quando uma alteração aprovada termina em `VALIDATION_FAILED`. No mesmo turno, **somente leitura**, extrai a evidência da validação e formula uma hipótese **grounded**; se não houver hipótese verificável, escala. A próxima tentativa só é **proposta** quando o humano pede explicitamente ("prepare a próxima tentativa") e só é **aplicada** após uma **nova** aprovação humana, pelo fluxo normal do Developer 7 e 8. **Uma aprovação = uma mutação**: uma falha de teste nunca autoriza outro patch, e a aprovação de uma tentativa nunca vale para a seguinte. Esta decisão substitui a alínea da DEC-026 que proibia investigação e novo patch após a falha; os demais limites da DEC-026 permanecem.
+
+**Motivo:** uma falha de validação traz evidência objetiva (exit code, testes, mensagens, traceback) que o Jarvis já possuía e descartava. Transformar essa evidência em uma próxima tentativa auditável é o menor salto útil rumo ao Agentic Debug Loop — desde que a autonomia de **escrita** não cresça junto. Autorização aberta ("continue até funcionar") ou aprovação válida para N patches trocariam controle humano por velocidade.
+
+**Consequência:** hipótese v0 **determinística, sem LLM** — `REGRESSAO_DA_TENTATIVA_ANTERIOR`, aceita só com vínculo verificável entre a falha e o arquivo alterado (frame no arquivo ou teste que falhou importando o módulo, lido read-only), disco idêntico ao `new_sha256` da tentativa e reversão que reproduz **exatamente** o `source_sha256` anterior. Cada tentativa registra hipótese, patch, aprovação, validação, resultado e evidência. Estados da sessão: `HYPOTHESIS_READY`, `WAITING_APPROVAL`, `RESOLVED`, `ESCALATED`, `STOPPED`. Orçamento: 3 tentativas, 1800 s, 3 arquivos distintos; detecção de hipótese repetida, patch/estado repetido e falha repetida → `ESCALATED`. O grounding é reconferido no disco antes de propor; proposta que diverge da hipótese é retirada (`decidir(False)`). Estado em RAM na `WorkingMemory` da conversa; trilha por `AuditTrail` (`developer.debug.*`), `OperationalHistory` (`debug_<estado>` → `operational_events`) e snapshot na resposta persistida em `executions` — sem segundo sistema de memória. O módulo não importa `subprocess`/`shutil`, não abre arquivo para escrita, não chama executor, policy nem `autorizar`. Correção de corretude associada no Developer 8: cada validação Python usa `PYTHONPYCACHEPREFIX` novo e vazio, porque o CPython invalida `.pyc` por mtime em segundos + tamanho e uma reversão no mesmo segundo reaproveitava bytecode stale.
+
+**Limites:** uma única estratégia de hipótese; nenhuma hipótese vinda de LLM; sessão não sobrevive a reinício; a proposta exige um turno humano próprio (o ledger persiste uma ação de aprovação por turno e a identidade canônica exige um id por turno). Git mutável, instalação, rede, shell, edição fora do workspace e segunda capability mutável permanecem fora.
+
+**Alternativas rejeitadas:** aplicar o próximo patch automaticamente após a falha (viola a regra de ouro); aprovação válida para N tentativas ou "até ficar verde" (autorização aberta); abrir a aprovação da próxima tentativa no mesmo turno que resolve a anterior (deixaria a aprovação resolvida como pendência fantasma e quebraria a identidade canônica); hipótese livre por LLM sem validador determinístico (não auditável); reverter automaticamente (esconderia o resultado e removeria a decisão humana); retomar a sessão após reinício (exigiria reconstruir `ApprovalProof`).
+
+## JARVIS-DEC-029 — Aprovação Developer pendente é expirada no reinício, nunca restaurada
+
+**Status:** Candidata a aprovação humana
+**Decisão:** ao iniciar, o runtime **expira** toda aprovação pendente emitida pelo `DeveloperApprovalGate` (`modulo = developer`, intenção "autorizar operação Developer vinculada"): a linha do ledger passa a `recusada` com `decisao = expirada_reinicio` e **não** é restaurada no Core. As demais aprovações pendentes seguem a regra de restauração existente.
+
+**Motivo:** uma aprovação Developer depende de estado que só existe em RAM — o vínculo da `ApprovalProof`, a operação exata, o `source_sha256` e, desde o Developer 9, a sessão de depuração. Restaurá-la como pendência genérica (comportamento anterior, dívida D-1) fazia um "sim" pós-reinício ser registrado como aprovado sem aplicar nada, e poderia fazer o humano acreditar que uma tentativa foi executada.
+
+**Consequência:** após reinício não há aprovação Developer fantasma em `/approvals`, nenhum "sim" executa mutação, nenhuma sessão de depuração é retomada, e nenhuma `ApprovalProof` é reutilizada ou reconstruída. A próxima ação volta a ser humana: pedir a alteração de novo. `PersistenceStore` ganha `listar_aprovacoes_pendentes` e `expirar_aprovacao` (atualiza só linhas ainda `pendente`). Resolve a dívida D-1.
+
+**Limites:** o dashboard exibe a expiração como `recusada` (só conhece `pendente/aprovada/recusada`); o motivo real fica em `decisao`.
+
+**Alternativas rejeitadas:** restaurar a pendência genérica (dívida D-1); persistir e reconstruir a `ApprovalProof` (aprovação sobreviveria ao contexto em que foi dada); criar status `expirada` exigindo mudança de dashboard e de schema de UI nesta etapa.
 
 ## Como registrar novas decisões
 

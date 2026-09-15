@@ -22800,3 +22800,378 @@ class TestDeveloperPostPatchValidationPhase42(unittest.TestCase):
             self.assertEqual(sorted(a["solicitacao_id"] for a in aps2), ids_antes)
         finally:
             srv2.shutdown(); srv2.server_close(); srv2.jarvis_store.fechar()
+
+
+class TestDeveloperDebugLoopPhase9(unittest.TestCase):
+    """Developer 9 — Debug Loop v0 (DEC-028/DEC-029). Após VALIDATION_FAILED de uma alteração
+    aprovada: evidência → hipótese GROUNDED → (pedido humano) proposta → NOVA aprovação → mutação
+    → validação → RESOLVED | ESCALATED | STOPPED. Uma aprovação = uma mutação. Workspace sintético
+    (NUNCA projeto real). Integração local: subprocesso real de teste + HTTP/restart."""
+
+    _APPLY = ('No projeto Sandbox, troque "return n * 2" por "return n + 2" '
+              'no calculadora.py e aplique.')
+    _MANIFESTO = {"versao": 1, "validacoes": [
+        {"alvos": ["calculadora.py"], "argv": ["python", "-m", "unittest", "-v", "test_calculadora"]}]}
+    _TESTE_OK = ("import unittest\n\nfrom calculadora import dobro\n\n\n"
+                 "class TestDobro(unittest.TestCase):\n"
+                 "    def test_dobro_de_quatro(self):\n        self.assertEqual(dobro(4), 8)\n")
+
+    def _ws(self, teste=None, calc="def dobro(n):\n    return n * 2\n"):
+        import json as _json, shutil, tempfile
+        root = os.path.realpath(tempfile.mkdtemp(prefix="dbg9-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with open(os.path.join(root, "calculadora.py"), "w") as fh:
+            fh.write(calc)
+        with open(os.path.join(root, "test_calculadora.py"), "w") as fh:
+            fh.write(teste if teste is not None else self._TESTE_OK)
+        with open(os.path.join(root, "controle.txt"), "w") as fh:
+            fh.write("nao alterar\n")
+        os.makedirs(os.path.join(root, ".jarvis"))
+        with open(os.path.join(root, ".jarvis", "validacao.json"), "w") as fh:
+            _json.dump(self._MANIFESTO, fh)
+        return root
+
+    def _ler(self, root, rel="calculadora.py"):
+        with open(os.path.join(root, rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    def _sha(self, root, rel="calculadora.py"):
+        import hashlib
+        with open(os.path.join(root, rel), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def _core(self, root, conv="c1"):
+        core = JarvisCore()
+        core.developer._ollama = None
+        core.autorizar_projeto_developer("Sandbox", root)
+        core.ativar_conversa(conv)
+        return core
+
+    def _falhar_tentativa_1(self, core):
+        core.processar(self._APPLY, mode="automatic")
+        return core.processar("sim", mode="automatic").resposta
+
+    # -- 1) falha abre sessão, analisa e NÃO altera nem abre aprovação --------
+    def test_01_falha_gera_hipotese_grounded_sem_mutacao_nem_aprovacao(self):
+        root = self._ws(); core = self._core(root)
+        resp = self._falhar_tentativa_1(core)
+        r = resp.resultado
+        self.assertEqual(r["estado"], "EXECUTED")
+        self.assertEqual(r["estado_validacao"], "VALIDATION_FAILED")
+        self.assertFalse(r["rolled_back"])                          # sem rollback automático
+        dbg = r["debug"]
+        self.assertEqual(dbg["status"], "HYPOTHESIS_READY")
+        self.assertEqual(dbg["tentativa_atual"], 1)
+        hip = dbg["hipotese_pendente"]
+        self.assertEqual(hip["tipo"], "REGRESSAO_DA_TENTATIVA_ANTERIOR")
+        self.assertEqual((hip["de"], hip["para"]), ("return n + 2", "return n * 2"))
+        texto_evid = " ".join(hip["evidencias"])
+        self.assertIn("AssertionError: 6 != 8", texto_evid)         # evidência REAL da validação
+        self.assertIn("test_dobro_de_quatro", texto_evid)
+        self.assertIn("importa o módulo alterado", texto_evid)      # vínculo verificado
+        self.assertEqual(resp.proxima_acao_sugerida["acao"], "preparar_proxima_tentativa")
+        # ZERO mutação na análise e NENHUMA aprovação nova
+        self.assertEqual(self._ler(root), "def dobro(n):\n    return n + 2\n")
+        self.assertFalse(core.working.tem_pendencia())
+        self.assertFalse(core.working.tem_mutacao_pendente())
+        self.assertEqual(len(core.aprovacao._registros), 1)
+        self.assertIn("NENHUMA aprovação foi aberta", r["mensagem"])
+
+    # -- 2) happy path: nova aprovação → segunda mutação → verde → RESOLVED ----
+    def test_02_segunda_tentativa_com_nova_aprovacao_resolve(self):
+        root = self._ws(); core = self._core(root)
+        r1 = self._falhar_tentativa_1(core).resultado
+        quebrado = self._sha(root)
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        r2 = d.resposta.resultado
+        self.assertEqual(d.resposta.status, "pendente_aprovacao")
+        self.assertEqual(r2["estado"], "WAITING_APPROVAL")
+        self.assertEqual(r2["debug"]["status"], "WAITING_APPROVAL")
+        self.assertEqual(self._sha(root), quebrado)                 # proposta NÃO escreve
+        id1 = r1["debug"]["tentativas"][0]["approval_id"]
+        self.assertNotEqual(r2["approval_id"], id1)                 # aprovação NOVA
+        self.assertEqual(d.solicitacao.id, r2["approval_id"])       # identidade canônica
+        self.assertIn("NÃO vale", r2["mensagem"])
+        r3 = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual((r3["estado"], r3["estado_validacao"]), ("EXECUTED", "VALIDATED"))
+        self.assertEqual(r3["debug"]["status"], "RESOLVED")
+        self.assertEqual(self._ler(root), "def dobro(n):\n    return n * 2\n")
+        self.assertEqual(self._ler(root, "controle.txt"), "nao alterar\n")
+        t1, t2 = r3["debug"]["tentativas"]
+        self.assertEqual((t1["origem"], t2["origem"]), ("humano", "debug_loop"))
+        self.assertIsNotNone(t2["hipotese_id"])                     # rastreável: hipótese → patch
+        self.assertEqual(t2["approval_id"], r2["approval_id"])      # → aprovação
+        self.assertEqual(t2["estado_validacao"], "VALIDATED")       # → resultado
+        self.assertEqual(t1["evidencia"]["mensagens"], ["AssertionError: 6 != 8"])
+
+    # -- 3) aprovação anterior não autoriza a nova tentativa -------------------
+    def test_03_aprovacao_da_tentativa_1_nao_vale_para_a_2(self):
+        root = self._ws(); core = self._core(root)
+        r1 = self._falhar_tentativa_1(core).resultado
+        id1 = r1["debug"]["tentativas"][0]["approval_id"]
+        quebrado = self._sha(root)
+        d = core.processar("sim", mode="automatic")                 # 'sim' sem proposta aberta
+        self.assertNotEqual((d.resposta.resultado or {}).get("estado"), "EXECUTED")
+        self.assertEqual(self._sha(root), quebrado)
+        core.processar("prepare a próxima tentativa", mode="automatic")
+        pend2 = core.working.mutacao_pendente
+        self.assertIsNone(core.developer.approval.autorizar(id1, pend2["plan"], pend2["operation"]))
+        self.assertIsNone(core.developer.approval.autorizar(               # nem a própria, sem 'sim'
+            pend2["approval_id"], pend2["plan"], pend2["operation"]))
+        self.assertEqual(self._sha(root), quebrado)
+
+    # -- 4) rejeição humana encerra a sessão sem escrever ---------------------
+    def test_04_rejeicao_humana_para_a_sessao(self):
+        root = self._ws(); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        core.processar("prepare a próxima tentativa", mode="automatic")
+        quebrado = self._sha(root)
+        r = core.processar("não", mode="automatic").resposta.resultado
+        self.assertEqual(r["estado"], "REJECTED")
+        self.assertEqual(r["debug"]["status"], "STOPPED")
+        self.assertEqual(r["debug"]["motivo"], "tentativa_rejeitada_pelo_humano")
+        self.assertEqual(self._sha(root), quebrado)
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["tipo"], "developer_debug_sem_sessao")
+
+    # -- 5) encerrar pelo humano + isolamento por conversa --------------------
+    def test_05_encerrar_e_isolamento_por_conversa(self):
+        root = self._ws(); core = self._core(root, conv="cA")
+        self._falhar_tentativa_1(core)
+        core.ativar_conversa("cB")
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["tipo"], "developer_debug_sem_sessao")
+        self.assertEqual(len(core.aprovacao._registros), 1)          # nada aberto em B
+        core.ativar_conversa("cA")
+        d = core.processar("pare a depuração", mode="automatic")
+        self.assertEqual(d.resposta.resultado["debug"]["status"], "STOPPED")
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["tipo"], "developer_debug_sem_sessao")
+
+    # -- 6) falta de evidência / vínculo → ESCALATED, sem inventar --------------
+    def test_06_sem_vinculo_ou_sem_evidencia_escala(self):
+        teste_sem_import = ("import unittest\n\n\nclass T(unittest.TestCase):\n"
+                            "    def test_x(self):\n        self.assertEqual(1, 2)\n")
+        root = self._ws(teste=teste_sem_import); core = self._core(root)
+        r = self._falhar_tentativa_1(core).resultado
+        self.assertEqual(r["debug"]["status"], "ESCALATED")
+        self.assertEqual(r["debug"]["motivo"], "falha_sem_vinculo_com_arquivo_alterado")
+        self.assertIsNone(r["debug"]["hipotese_pendente"])
+        # evidência de timeout nunca vira hipótese
+        from core.debug_loop import extrair_evidencia
+        ev = extrair_evidencia({"rc": -9, "timed_out": True, "stdout": "", "stderr": ""}, root)
+        self.assertFalse(ev.tem_sinal_de_teste())
+
+    # -- 7) patch repetido (estado anterior já era vermelho) → ESCALATED -------
+    def test_07_patch_repetido_escala(self):
+        sempre_falha = self._TESTE_OK.replace("dobro(4), 8", "dobro(4), 999")
+        root = self._ws(teste=sempre_falha); core = self._core(root)
+        self._falhar_tentativa_1(core)                               # 6 != 999
+        core.processar("prepare a próxima tentativa", mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado   # 8 != 999
+        self.assertEqual(r["estado_validacao"], "VALIDATION_FAILED")
+        self.assertEqual(r["debug"]["status"], "ESCALATED")
+        self.assertEqual(r["debug"]["motivo"], "patch_repetido")    # não oscila A↔B
+        self.assertEqual(len(core.aprovacao._registros), 2)          # nenhuma 3ª aprovação
+
+    # -- 8) mesma falha repetida → ESCALATED -----------------------------------
+    def test_08_falha_repetida_escala(self):
+        fixo = ("import unittest\n\nimport calculadora\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_x(self):\n        self.fail('quebrado')\n")
+        root = self._ws(teste=fixo); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        core.processar("prepare a próxima tentativa", mode="automatic")
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r["debug"]["status"], "ESCALATED")
+        self.assertEqual(r["debug"]["motivo"], "falha_repetida")
+
+    # -- 9) orçamentos: tentativas, tempo e arquivos ---------------------------
+    def test_09_orcamentos(self):
+        from core.debug_loop import DebugBudget
+        root = self._ws(); core = self._core(root)
+        core.developer.debug.budget = DebugBudget(max_tentativas=1)
+        r = self._falhar_tentativa_1(core).resultado
+        self.assertEqual(r["debug"]["motivo"], "orcamento_tentativas_esgotado")
+        root = self._ws(); core = self._core(root)
+        core.developer.debug.budget = DebugBudget(max_arquivos=0)
+        r = self._falhar_tentativa_1(core).resultado
+        self.assertEqual(r["debug"]["motivo"], "orcamento_arquivos_esgotado")
+        root = self._ws(); core = self._core(root)
+        agora = [1000.0]
+        core.developer.debug.clock = lambda: agora[0]
+        self._falhar_tentativa_1(core)
+        agora[0] += 1801.0
+        quebrado = self._sha(root)
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["debug"]["motivo"], "orcamento_tempo_esgotado")
+        self.assertEqual(self._sha(root), quebrado)
+        self.assertEqual(len(core.aprovacao._registros), 1)
+
+    # -- 10) arquivo alterado fora da sessão (stale) → ESCALATED ----------------
+    def test_10_stale_entre_analise_e_proposta(self):
+        root = self._ws(); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        with open(os.path.join(root, "calculadora.py"), "w") as fh:
+            fh.write("def dobro(n):\n    return n - 2\n")
+        externo = self._sha(root)
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["debug"]["status"], "ESCALATED")
+        self.assertEqual(d.resposta.resultado["debug"]["motivo"], "arquivo_alterado_fora_da_sessao")
+        self.assertFalse(core.working.tem_pendencia())
+        self.assertEqual(self._sha(root), externo)                  # Jarvis não sobrescreveu
+
+    # -- 11) hipótese repetida é detectada -------------------------------------
+    def test_11_hipotese_repetida(self):
+        root = self._ws(); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        sessao = core.working.debug_sessao
+        sessao.status = "HYPOTHESIS_READY"
+        ident = core.developer.registry.obter(sessao.project_id)
+        core.developer.debug.analisar(sessao, ident)                # mesma evidência, de novo
+        self.assertEqual((sessao.status, sessao.motivo), ("ESCALATED", "hipotese_repetida"))
+
+    # -- 12) bytecode stale não pode falsear a validação ------------------------
+    def test_12_validacao_nao_usa_bytecode_stale(self):
+        import time as _t
+        from core.command_executor import SafeCommandExecutor
+        root = self._ws(); ex = SafeCommandExecutor(); alvo = os.path.join(root, "calculadora.py")
+        argv = ["python", "-m", "unittest", "test_calculadora"]
+
+        def reescrever(txt, mtime):
+            tmp = alvo + ".tmp"
+            with open(tmp, "w") as fh:
+                fh.write(txt)
+            os.replace(tmp, alvo)
+            os.utime(alvo, (mtime, mtime))
+        t = int(_t.time())
+        reescrever("def dobro(n):\n    return n + 2\n", t)
+        self.assertNotEqual(ex.executar_validacao(root, argv).rc, 0)
+        reescrever("def dobro(n):\n    return n * 2\n", t)          # MESMO segundo, MESMO tamanho
+        self.assertEqual(ex.executar_validacao(root, argv).rc, 0)
+        self.assertFalse(os.path.exists(os.path.join(root, "__pycache__")))
+
+    # -- 13) o módulo não tem capacidade de escrever/executar ------------------
+    def test_13_debug_loop_sem_io_mutavel(self):
+        import ast as _ast, inspect as _inspect
+        import core.debug_loop as dl
+        arvore = _ast.parse(_inspect.getsource(dl))              # só CÓDIGO (docstring não conta)
+        importados = {a.name.split(".")[0] for n in _ast.walk(arvore)
+                      if isinstance(n, (_ast.Import, _ast.ImportFrom)) for a in n.names}
+        importados |= {(n.module or "").split(".")[0] for n in _ast.walk(arvore)
+                       if isinstance(n, _ast.ImportFrom)}
+        for mod in ("subprocess", "shutil", "socket", "urllib", "tempfile"):
+            self.assertNotIn(mod, importados, mod)
+        chamadas = []
+        for n in _ast.walk(arvore):
+            if isinstance(n, _ast.Call):
+                f = n.func
+                nome = f.attr if isinstance(f, _ast.Attribute) else getattr(f, "id", "")
+                chamadas.append((nome, n))
+        proibidas = {"open", "Popen", "run", "system", "executar", "executar_mutacao_aprovada",
+                     "executar_validacao", "aplicar_substituicao", "autorizar",
+                     "registrar_decisao", "avaliar"}
+        fs_os = {"replace", "remove", "unlink", "rename", "rmdir", "chmod", "write", "makedirs"}
+        for nome, n in chamadas:
+            self.assertNotIn(nome, proibidas, nome)
+            if isinstance(n.func, _ast.Attribute) and getattr(n.func.value, "id", "") == "os":
+                self.assertNotIn(nome, fs_os, "os." + nome)      # str.replace é permitido
+        # a única interação com o gate é RETIRAR (False) uma proposta divergente — nunca aprovar
+        for nome, n in chamadas:
+            if nome == "decidir":
+                self.assertIs(n.args[1].value, False)
+        self.assertEqual(dl.detectar_comando_debug("prepare a próxima tentativa"), "continuar")
+        self.assertEqual(dl.detectar_comando_debug("pare a depuração"), "encerrar")
+        self.assertIsNone(dl.detectar_comando_debug("quais são as tentativas de login?"))
+
+    # -- 14) auditoria + trilha persistível ------------------------------------
+    def test_14_auditoria_e_eventos(self):
+        root = self._ws(); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        core.processar("prepare a próxima tentativa", mode="automatic")
+        core.processar("sim", mode="automatic")
+        intents = [e.intent for e in core.developer.audit.eventos if e.actor == "developer_debug"]
+        for esperado in ("developer.debug.sessao_aberta", "developer.debug.hipotese_pronta",
+                         "developer.debug.tentativa_proposta", "developer.debug.resolved"):
+            self.assertIn(esperado, intents)
+        tipos = [e.tipo for e in core.history.eventos]
+        self.assertIn("debug_hypothesis_ready", tipos)
+        self.assertIn("debug_resolved", tipos)
+
+    # -- 15) restart entre tentativas: fail-closed, sem fantasma, sem retomada --
+    def test_15_restart_entre_tentativas(self):
+        import http.client, json as _json, tempfile, threading
+        from core.runtime import criar_servidor
+        from core.project_catalog import ProjectCatalog
+        root = self._ws()
+        db = os.path.join(tempfile.mkdtemp(), "dbg9.db")
+        cat = os.path.join(tempfile.mkdtemp(), "cat.json")
+
+        def subir():
+            srv = criar_servidor("127.0.0.1", 0, db_path=db)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            srv.jarvis_core.developer._ollama = None
+            srv.jarvis_core.developer.catalog = ProjectCatalog(cat)
+            return srv
+
+        def post(srv, texto):
+            h, p = srv.server_address
+            c = http.client.HTTPConnection(h, p, timeout=30)
+            c.request("POST", "/process", body=_json.dumps(
+                {"texto": texto, "mode": "automatic", "conversation_id": "cR"}),
+                headers={"Content-Type": "application/json"})
+            d = _json.loads(c.getresponse().read().decode()); c.close(); return d
+
+        def approvals(srv):
+            h, p = srv.server_address
+            c = http.client.HTTPConnection(h, p, timeout=30)
+            c.request("GET", "/approvals")
+            d = _json.loads(c.getresponse().read().decode()); c.close()
+            return d.get("approvals", [])
+
+        srv = subir()
+        try:
+            post(srv, "Autorize o projeto Sandbox em %s" % root)
+            post(srv, self._APPLY)
+            d1 = post(srv, "sim")
+            self.assertEqual(d1["resposta"]["resultado"]["debug"]["status"], "HYPOTHESIS_READY")
+            d2 = post(srv, "prepare a próxima tentativa")            # memory engine não sequestra
+            self.assertEqual(d2["resposta"]["resultado"]["estado"], "WAITING_APPROVAL")
+            id2 = d2["resposta"]["resultado"]["approval_id"]
+            self.assertEqual([a["solicitacao_id"] for a in approvals(srv)
+                              if a["status"] == "pendente"], [id2])
+        finally:
+            srv.shutdown(); srv.server_close(); srv.jarvis_store.fechar()
+        quebrado = self._sha(root)
+        srv2 = subir()                                               # RESTART
+        try:
+            aps = approvals(srv2)
+            self.assertEqual([a for a in aps if a["status"] == "pendente"], [])   # sem fantasma
+            linha = [a for a in aps if a["solicitacao_id"] == id2][0]
+            self.assertEqual(linha["status"], "recusada")            # expirada, nunca executada
+            self.assertEqual(srv2.jarvis_store.aprovacao_get(id2)["decisao"], "expirada_reinicio")
+            d3 = post(srv2, "sim")
+            self.assertNotEqual((d3["resposta"]["resultado"] or {}).get("estado"), "EXECUTED")
+            d4 = post(srv2, "prepare a próxima tentativa")
+            self.assertEqual(d4["resposta"]["resultado"]["tipo"], "developer_debug_sem_sessao")
+            self.assertEqual(self._sha(root), quebrado)              # nada retomado/aplicado
+        finally:
+            srv2.shutdown(); srv2.server_close(); srv2.jarvis_store.fechar()
+
+    # -- 16) nova mutação humana substitui a sessão; estudo não é sequestrado ---
+    def test_16_substituicao_e_nao_sequestro(self):
+        root = self._ws(); core = self._core(root)
+        self._falhar_tentativa_1(core)
+        antiga = core.working.debug_sessao
+        self.assertEqual(antiga.status, "HYPOTHESIS_READY")
+        core.processar('No projeto Sandbox, troque "return n + 2" por "return n * 2" '
+                       'no calculadora.py e aplique.', mode="automatic")    # pedido HUMANO novo
+        r = core.processar("sim", mode="automatic").resposta.resultado
+        self.assertEqual(r["estado_validacao"], "VALIDATED")
+        self.assertEqual((antiga.status, antiga.motivo), ("STOPPED", "substituida_por_novo_pedido"))
+        d = core.processar("prepare a próxima tentativa", mode="automatic")
+        self.assertEqual(d.resposta.resultado["tipo"], "developer_debug_sem_sessao")
+        # conversa de estudos SEM sessão: a frase não é interceptada pelo Developer
+        core.ativar_conversa("estudo")
+        d = core.processar("prepare a próxima tentativa", mode="study")
+        self.assertNotIn((d.resposta.resultado or {}).get("tipo", ""),
+                         ("developer_debug_sem_sessao", "developer_debug_encerrado"))

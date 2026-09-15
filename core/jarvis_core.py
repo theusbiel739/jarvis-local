@@ -35,6 +35,7 @@ from .web_search import WebSearcher
 from .document_reader import DocumentReader
 from .assisted_application import AssistedApplication
 from .working_memory import WorkingMemory
+from .debug_loop import HYPOTHESIS_READY, detectar_comando_debug, texto_sessao
 from .post_patch_validation import (VALIDATED, VALIDATION_DENIED, VALIDATION_FAILED,
                                     VALIDATION_UNAVAILABLE)
 from .operational_history import (
@@ -241,25 +242,34 @@ class JarvisCore:
         # Assim `inter.solicitacao.id`, `working.solicitacao_pendente`, o ledger persistido
         # (via _bookkeeping_aprovacao) e a resolução por `sim` referenciam o MESMO id — sem
         # wrapper `req-…` órfão e sem mapeamento paralelo req↔approval.
+        return self._abrir_waiting_mutacao(prep, ident, arquivo, de, para)
+
+    def _abrir_waiting_mutacao(self, prep, ident, arquivo, de, para, *, preambulo="",
+                               debug=None) -> "Interacao":
+        """Abre WAITING_APPROVAL para uma proposta já preparada (humana ou do Debug Loop). A
+        Solicitação do turno É a aprovação `approval-…` (identidade canônica). Não escreve."""
         pend = prep["pend"]
         sol_ap = self.aprovacao.registro(prep["approval_id"]).solicitacao
         self.working.definir_pendente(sol_ap)
         self.working.definir_mutacao_pendente(pend)
-        msg = ("PROPOSTA DE ALTERAÇÃO (nada foi alterado ainda).\n"
+        msg = (preambulo + "PROPOSTA DE ALTERAÇÃO (nada foi alterado ainda).\n"
                "Projeto: %s\nArquivo: %s\nTrocar: %r → %r\n\nDiff:\n%s\n\n"
                "Aprova a aplicação desta alteração EXATA? Responda 'sim' ou 'não'."
                % (prep["project"], arquivo, de, para, prep["diff"]))
+        resultado = {"tipo": "developer_mutacao_waiting_approval",
+                     "estado": "WAITING_APPROVAL", "projeto": prep["project"],
+                     "arquivo": arquivo, "diff": prep["diff"],
+                     "source_sha256": prep["source_sha256"],
+                     "new_sha256": prep["new_sha256"],
+                     "approval_id": prep["approval_id"],
+                     "alteracao_aplicada": False, "mensagem": msg}
+        if debug is not None:
+            resultado["debug"] = debug
         resp = Resposta(id=sol_ap.id, status="pendente_aprovacao", confianca="alta",
                         fontes=["workspace:%s" % redigir(ident.caminho)], evidencias=[],
                         lacunas=[], proxima_acao_sugerida={"acao": "aprovar_mutacao",
                                                            "necessidade_aprovacao": True},
-                        resultado={"tipo": "developer_mutacao_waiting_approval",
-                                   "estado": "WAITING_APPROVAL", "projeto": prep["project"],
-                                   "arquivo": arquivo, "diff": prep["diff"],
-                                   "source_sha256": prep["source_sha256"],
-                                   "new_sha256": prep["new_sha256"],
-                                   "approval_id": prep["approval_id"],
-                                   "alteracao_aplicada": False, "mensagem": msg})
+                        resultado=resultado)
         self._auditar(sol_ap, PENDENTE_APROVACAO, "pendente_aprovacao")
         return Interacao(sol_ap, resp)
 
@@ -272,12 +282,17 @@ class JarvisCore:
             self.history.registrar(APROVACAO_RECUSADA, sol.id, "developer", "mutacao recusada")
             self._auditar(sol, RECUSADO, "erro")
             msg = "Alteração recusada. Nada foi alterado."
+            resultado = {"tipo": "developer_mutacao_rejeitada", "estado": "REJECTED",
+                         "alteracao_aplicada": False, "mensagem": msg}
+            sessao = self.developer.debug.registrar_rejeicao(self.working, pend)
+            if sessao is not None:                   # Developer 9: rejeição encerra a sessão
+                self._registrar_debug(sol, sessao)
+                resultado["debug"] = sessao.snapshot()
+                resultado["mensagem"] = msg + texto_sessao(sessao)
             return Interacao(sol, Resposta(id=sol.id, status="erro", confianca="alta", fontes=[],
                              evidencias=[], lacunas=[], proxima_acao_sugerida={"acao": "nenhuma",
                              "necessidade_aprovacao": False},
-                             resultado={"tipo": "developer_mutacao_rejeitada",
-                                        "estado": "REJECTED", "alteracao_aplicada": False,
-                                        "mensagem": msg}))
+                             resultado=resultado))
         try:
             ident = self.developer.registry.obter(pend["project_id"])
         except Exception:   # noqa: BLE001 — projeto não mais registrado → fail-closed
@@ -298,15 +313,87 @@ class JarvisCore:
                       " (rollback efetuado)" if res.get("rolled_back") else ""))
         res["tipo"] = "developer_mutacao_resultado"
         res["alteracao_aplicada"] = ok
-        res["mensagem"] = msg
-        # Fase 4.2 — validação NEGATIVA não vira erro da escrita (que de fato ocorreu) nem
-        # rollback: fica explícita como próxima ação HUMANA. Debug Loop é fase posterior.
+        # Developer 8 — validação NEGATIVA não vira erro da escrita (que de fato ocorreu) nem
+        # rollback: fica explícita como próxima ação HUMANA.
         acao = ("revisar_validacao_falha"
                 if res.get("estado_validacao") == VALIDATION_FAILED else "nenhuma")
+        # Developer 9 — Debug Loop v0: registra a tentativa e, após falha, ANALISA (read-only).
+        # Nunca abre aprovação nem escreve neste turno: a próxima tentativa só é proposta por
+        # pedido humano explícito e exige NOVA aprovação (DEC-028).
+        sessao = self.developer.debug.apos_execucao(self.working, ident, pend, res,
+                                                    self._conversa_ativa)
+        if sessao is not None:
+            self._registrar_debug(sol, sessao)
+            res["debug"] = sessao.snapshot()
+            msg += texto_sessao(sessao)
+            if sessao.status == HYPOTHESIS_READY:
+                acao = "preparar_proxima_tentativa"
+        res["mensagem"] = msg
         return Interacao(sol, Resposta(id=sol.id, status="sucesso" if ok else "erro",
                          confianca="alta", fontes=[], evidencias=[], lacunas=[],
                          proxima_acao_sugerida={"acao": acao, "necessidade_aprovacao": False},
                          resultado=res))
+
+    def _registrar_debug(self, sol, sessao) -> None:
+        """Trilha persistente da sessão (vira `operational_events` via runtime)."""
+        self.history.registrar("debug_%s" % sessao.status.lower(), sol.id, "developer",
+                               "%s tentativa=%d motivo=%s" % (sessao.sessao_id,
+                                                              len(sessao.tentativas),
+                                                              sessao.motivo or "-"))
+
+    def _comando_debug(self, comando: str) -> "Interacao":
+        """Developer 9 — 'prepare a próxima tentativa' / 'pare a depuração'. Sem sessão ativa
+        (ex.: após reinício) → fail-closed explícito, nada alterado, nada aprovado."""
+        sol = Solicitacao(intencao="developer.debug", contexto_autorizado={}, modulo="developer",
+                          restricoes=["debug_loop", "nova_aprovacao_obrigatoria"],
+                          nivel_risco="baixo", necessidade_aprovacao=False)
+        sessao = self.working.debug_sessao
+
+        def _resp(status, tipo, msg, acao="nenhuma"):
+            resultado = {"tipo": tipo, "mensagem": msg, "alteracao_aplicada": False,
+                         "debug": sessao.snapshot() if sessao is not None else None}
+            return Interacao(sol, Resposta(id=sol.id, status=status, confianca="alta", fontes=[],
+                             evidencias=[], lacunas=[], proxima_acao_sugerida={
+                                 "acao": acao, "necessidade_aprovacao": False},
+                             resultado=resultado))
+
+        if sessao is None or sessao.terminal:
+            self._auditar(sol, NEGADO, "erro")
+            return _resp("erro", "developer_debug_sem_sessao",
+                         "Não há sessão de depuração ativa nesta conversa (ela pode ter sido "
+                         "encerrada ou perdida num reinício). Nada foi alterado e nenhuma "
+                         "aprovação foi aberta. Para recomeçar, peça a alteração novamente.")
+        if comando == "encerrar":
+            self.developer.debug.encerrar(sessao)
+            self._registrar_debug(sol, sessao)
+            self._auditar(sol, PERMITIDO, "sucesso")
+            return _resp("sucesso", "developer_debug_encerrado",
+                         "Depuração encerrada. Nada foi alterado." + texto_sessao(sessao))
+        if sessao.status != HYPOTHESIS_READY:
+            self._auditar(sol, NEGADO, "erro")
+            return _resp("erro", "developer_debug_nao_pronto",
+                         "A sessão %s não tem uma próxima tentativa pronta (estado %s). Nada foi "
+                         "alterado." % (sessao.sessao_id, sessao.status))
+        try:
+            ident = self.developer.registry.obter(sessao.project_id)
+        except Exception:   # noqa: BLE001 — projeto não mais registrado → fail-closed
+            ident = None
+        hip = sessao.hipotese_pendente
+        prep, sessao = self.developer.debug.preparar_proxima(sessao, ident, self._conversa_ativa)
+        self._registrar_debug(sol, sessao)
+        if prep is None:
+            self._auditar(sol, NEGADO, "erro")
+            return _resp("erro", "developer_debug_escalado",
+                         "Não preparei a próxima tentativa. Nada foi alterado." +
+                         texto_sessao(sessao), acao="revisar_validacao_falha")
+        n = len(sessao.tentativas)
+        preambulo = ("DEPURAÇÃO %s — TENTATIVA %d de %d (hipótese %s).\n%s\nEvidência:\n- %s\n"
+                     "Esta é uma NOVA alteração: a aprovação da tentativa anterior NÃO vale "
+                     "para ela.\n\n" % (sessao.sessao_id, n, sessao.budget.max_tentativas,
+                                         hip.hipotese_id, hip.descricao,
+                                         "\n- ".join(hip.evidencias)))
+        return self._abrir_waiting_mutacao(prep, ident, hip.arquivo, hip.de, hip.para,
+                                           preambulo=preambulo, debug=sessao.snapshot())
 
     @staticmethod
     def _texto_validacao(res) -> str:
@@ -399,6 +486,15 @@ class JarvisCore:
 
         if not texto_usuario or not texto_usuario.strip():
             return self._interacao_entrada_vazia()
+
+        # DEVELOPER 9 — comando EXPLÍCITO de depuração nesta conversa. Cue específico
+        # ("prepare a próxima tentativa" / "pare a depuração"); nunca por palavra genérica.
+        # Só intercepta se ESTA conversa tem sessão de depuração, ou em modo automático — numa
+        # conversa de estudos, "prepare a próxima tentativa" continua sendo do domínio dela.
+        comando = detectar_comando_debug(texto_usuario)
+        if comando is not None and (self.working.debug_sessao is not None
+                                    or (mode or "automatic") == "automatic"):
+            return self._comando_debug(comando)
 
         intent = self.classificador.classificar(texto_usuario)
 

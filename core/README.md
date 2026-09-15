@@ -195,7 +195,7 @@ Core continua stdlib-only (a dependência vive só em `app/`).
 
 Trilha especializada para trabalhar sobre repositórios autorizados. Roadmap, limites e gate de
 encerramento em [`01_DOCUMENTATION/DEVELOPER_ROADMAP.md`](../01_DOCUMENTATION/DEVELOPER_ROADMAP.md);
-decisões DEC-014 a DEC-027 em `00_CONTEXT/DECISIONS.md`.
+decisões DEC-014 a DEC-029 em `00_CONTEXT/DECISIONS.md`.
 
 Módulos:
 
@@ -221,6 +221,12 @@ Módulos:
   workspace e roda **somente** o `argv` declarado, após uma escrita `EXECUTED`. Estados:
   `VALIDATED`, `VALIDATION_FAILED`, `VALIDATION_UNAVAILABLE`, `VALIDATION_DENIED`. Teste que
   falha é **reportado**: sem rollback automático e sem correção automática.
+- `core/debug_loop.py` — Debug Loop v0 (Developer 9). Após `VALIDATION_FAILED`, analisa a
+  evidência (somente leitura) e formula uma hipótese grounded; a próxima tentativa só é proposta
+  a pedido ("prepare a próxima tentativa") e só é aplicada com **nova** aprovação. Orçamento de
+  3 tentativas / 30 min / 3 arquivos; repetição de hipótese, patch ou falha → `ESCALATED`. Não
+  escreve, não executa, não aprova. Após reinício nada é retomado e aprovações Developer
+  pendentes são expiradas.
 - `core/developer_runtime.py` — adaptador chat/dashboard → Developer.
 
 Manifesto de validação (exemplo, dentro do projeto autorizado):

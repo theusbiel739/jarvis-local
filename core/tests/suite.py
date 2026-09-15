@@ -76,6 +76,8 @@ INTEGRACAO_LOCAL = frozenset({
     # Fase 4.2 — validação/teste pós-patch: roda o runner de teste declarado (subprocesso real)
     # e exercita o ledger via HTTP + restart.
     "TestDeveloperPostPatchValidationPhase42",
+    # Developer 9 — Debug Loop v0: subprocesso real de teste + HTTP/restart (fail-closed).
+    "TestDeveloperDebugLoopPhase9",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

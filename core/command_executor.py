@@ -31,9 +31,11 @@ Python 3.9 / stdlib.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -173,10 +175,28 @@ class SafeCommandExecutor:
         if not os.path.isdir(real_root):
             return neg(argv, classe, "workspace_inacessivel")
         efetivo = list(argv)
+        env = None
+        cache_isolado = None
         if resolver_interpretador and bin0 in ("python", "python3"):
             efetivo[0] = sys.executable or argv[0]   # não depende do PATH
+            # CORRETUDE (Developer 9 / DEC-028): o CPython invalida `.pyc` por mtime em SEGUNDOS +
+            # tamanho. Uma escrita atômica no mesmo segundo e com o mesmo tamanho (ex.: desfazer
+            # `n + 2` → `n * 2`) reaproveitaria bytecode STALE e a validação julgaria código que
+            # não está no disco. Cada validação usa um cache de bytecode NOVO e vazio, descartado
+            # ao final: sempre compila o conteúdo atual e não suja o workspace com __pycache__.
+            cache_isolado = tempfile.mkdtemp(prefix="jarvis-pyc-")
+            env = dict(os.environ, PYTHONPYCACHEPREFIX=cache_isolado)
         tmo = self._clamp_timeout(timeout)
-        rc, out, err, timed, canc, to_out, to_err = self._runner(efetivo, real_root, tmo, cancel)
+        try:
+            if env is None:
+                rc, out, err, timed, canc, to_out, to_err = self._runner(
+                    efetivo, real_root, tmo, cancel)
+            else:
+                rc, out, err, timed, canc, to_out, to_err = self._runner(
+                    efetivo, real_root, tmo, cancel, env=env)
+        finally:
+            if cache_isolado:
+                shutil.rmtree(cache_isolado, ignore_errors=True)
         dur = int((time.monotonic() - t0) * 1000)
         status = "sucesso" if (rc == 0 and not timed and not canc) else "erro"
         self.audit.registrar(correlation_id=correlation_id, task_id=None,
@@ -246,12 +266,12 @@ class SafeCommandExecutor:
         return True, None
 
     # -- mecanismo de processo (process-group, timeout, cancelamento) ----------
-    def _executar_processo(self, argv, cwd, timeout, cancel):
+    def _executar_processo(self, argv, cwd, timeout, cancel, env=None):
         """Roda o processo em NOVO process-group; timeout/cancel matam o GRUPO (sem órfãos).
         Lê stdout/stderr de forma BOUNDED. Retorna (rc, out, err, timed_out, cancelled,
         trunc_out, trunc_err)."""
         try:
-            proc = subprocess.Popen(argv, cwd=cwd, shell=False,
+            proc = subprocess.Popen(argv, cwd=cwd, shell=False, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True)
         except FileNotFoundError:
