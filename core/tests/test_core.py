@@ -23531,3 +23531,321 @@ class TestDeveloperTerminalMensagemVisivel(unittest.TestCase):
         r = self._atender(dev, "No projeto Sint, abra o projeto.").resultado
         self.assertNotIn("execucao", r)
         self.assertIn("Arquivos reais", r["mensagem"])
+
+
+# ===========================================================================
+# Contextual Intelligence v1 — Fase A: Context Foundation passiva
+# ===========================================================================
+class TestContextFoundationPhaseA(unittest.TestCase):
+    def _store(self):
+        from core.persistence import PersistenceStore
+        path = os.path.join(tempfile.mkdtemp(), "context-a.db")
+        return PersistenceStore(path).inicializar()
+
+    def _builder(self, **limits):
+        from core.context_builder import ContextBuilder
+        from core.context_contract import ContextBudget
+        return ContextBuilder(ContextBudget(**limits) if limits else None, clock=lambda: 123.0)
+
+    def _response(self, *, result=None, next_action=None, rid="req-prior"):
+        return Resposta(
+            id=rid, status="sucesso", confianca="alta", fontes=[], evidencias=[], lacunas=[],
+            proxima_acao_sugerida=next_action or {}, resultado=result or {"tipo": "teste"})
+
+    def test_a_snapshot_vazio_primeiro_turno(self):
+        snap = self._builder().build(
+            request_id="req-a", conversation_id="c-a", current_input="olá")
+        self.assertEqual(snap.short_term_context.current_input, "olá")
+        self.assertEqual(snap.short_term_context.recent_turns, ())
+        self.assertEqual(snap.short_term_context.entities, ())
+        self.assertEqual(snap.short_term_context.focus.active_project_id, None)
+        self.assertEqual(snap.created_at, 123.0)
+
+    def test_b_ultimos_turnos_bounded_e_mais_recentes(self):
+        store = self._store(); store.criar_conversa("c-b")
+        for i in range(6):
+            store.adicionar_mensagem("c-b", "user", "turno-%d" % i, "req-%d" % i)
+        snap = self._builder(max_turns=3, max_entities=4, max_references=2,
+                             max_turn_chars=30, max_recent_chars=90, max_input_chars=30,
+                             max_summary_chars=30, max_label_chars=30).build(
+            request_id="req-b", conversation_id="c-b", current_input="novo", store=store)
+        self.assertEqual([t.text for t in snap.short_term_context.recent_turns],
+                         ["turno-3", "turno-4", "turno-5"])
+        self.assertIn("recent_turns_count", snap.truncation_flags)
+
+    def test_c_active_project_explicito(self):
+        from core.project_catalog import ProjectCatalog
+        with tempfile.TemporaryDirectory() as root:
+            catalog = ProjectCatalog(None); entry = catalog.adicionar("TechBridge", root)
+            snap = self._builder().build(
+                request_id="req-c", conversation_id="c-c",
+                current_input="No TechBridge, mostre o status", project_catalog=catalog)
+        self.assertEqual(snap.short_term_context.focus.active_project_id, entry.project_id)
+        project = [e for e in snap.short_term_context.entities if e.entity_type == "project"]
+        self.assertEqual(project[0].source_id, "project:" + entry.project_id)
+        self.assertIn("input:req-c", project[0].introduced_by)
+
+    def test_d_projeto_nao_inventado(self):
+        from core.project_catalog import ProjectCatalog
+        snap = self._builder().build(
+            request_id="req-d", conversation_id="c-d",
+            current_input="continue o projeto imaginário", project_catalog=ProjectCatalog(None))
+        self.assertIsNone(snap.short_term_context.focus.active_project_id)
+        self.assertFalse([e for e in snap.short_term_context.entities
+                          if e.entity_type == "project"])
+
+    def test_e_entidades_tem_provenance(self):
+        wm = WorkingMemory()
+        wm.ultima_solicitacao = Solicitacao("estudar", {}, "study", [], "baixo", False,
+                                            id="req-e-prior")
+        wm.ultima_resposta = self._response(
+            result={"tipo": "teste", "decisao": "manter escopo"},
+            next_action={"acao": "revisar"}, rid="req-e-prior")
+        snap = self._builder().build(
+            request_id="req-e", conversation_id="c-e", current_input="continue", working=wm)
+        self.assertTrue(snap.short_term_context.entities)
+        source_ids = {s.source_id for s in snap.source_refs}
+        for entity in snap.short_term_context.entities:
+            self.assertIn(entity.source_id, source_ids)
+            self.assertTrue(entity.introduced_by)
+
+    def test_f_list_item_com_ordinal_real(self):
+        wm = WorkingMemory()
+        wm.ultima_resposta = self._response(result={"tipo": "vagas", "vagas": [
+            {"cargo": "Dev A", "link": "https://a.test/1"},
+            {"cargo": "Dev B", "link": "https://b.test/2"},
+            {"cargo": "Dev C", "link": "https://c.test/3"},
+        ]})
+        snap = self._builder().build(
+            request_id="req-f", conversation_id="c-f", current_input="e o segundo?", working=wm)
+        items = [e for e in snap.short_term_context.entities if e.entity_type == "list_item"]
+        self.assertEqual([e.ordinal for e in items], [1, 2, 3])
+        self.assertEqual(len({e.binding_id for e in items}), 1)
+        self.assertEqual(snap.short_term_context.references, ())  # ainda não resolve "segundo"
+
+    def test_g_decisao_e_recomendacao_reais(self):
+        wm = WorkingMemory(); wm.ultima_resposta = self._response(
+            result={"tipo": "teste", "decisao": "preservar router legado"},
+            next_action={"sugestao": "executar QA"})
+        snap = self._builder().build(
+            request_id="req-g", conversation_id="c-g", current_input="ok", working=wm)
+        self.assertEqual(snap.short_term_context.last_decision.text, "preservar router legado")
+        self.assertEqual(snap.short_term_context.last_recommendation.text, "executar QA")
+
+    def test_h_estados_sao_separados(self):
+        wm = WorkingMemory(); wm.definir_clarificacao("x", ["a", "b"])
+        snap = self._builder().build(
+            request_id="req-h", conversation_id="c-h", current_input="x", working=wm)
+        self.assertTrue(snap.operational_state.clarification_pending)
+        self.assertFalse(hasattr(snap.short_term_context, "approval_pending"))
+        self.assertEqual(snap.long_term_memory.source_refs, ())
+
+    def test_i_approval_apenas_no_operational_state(self):
+        wm = WorkingMemory()
+        pending = Solicitacao("enviar", {}, "job_hunter", [], "alto", True, id="approval-i")
+        wm.definir_pendente(pending)
+        snap = self._builder().build(
+            request_id="req-i", conversation_id="c-i", current_input="sim", working=wm)
+        self.assertTrue(snap.operational_state.approval_pending)
+        self.assertEqual(snap.operational_state.approval_request_id, "approval-i")
+        self.assertNotIn("approval", repr(snap.short_term_context).lower())
+
+    def test_j_approval_proof_e_segredos_nao_entram(self):
+        class _Mutation:
+            approval_proof = "ApprovalProof(token=segredo-total)"
+            payload = {"password": "nao-copiar"}
+        wm = WorkingMemory(); wm.definir_mutacao_pendente(_Mutation())
+        snap = self._builder().build(
+            request_id="req-j", conversation_id="c-j",
+            current_input="token=abc123 /Users/fixture-user/projeto/segredo.txt", working=wm)
+        rendered = repr(snap)
+        self.assertNotIn("abc123", rendered)
+        self.assertNotIn("fixture-user", rendered)
+        self.assertNotIn("ApprovalProof", rendered)
+        self.assertNotIn("segredo-total", rendered)
+        self.assertTrue(snap.operational_state.mutation_pending)
+
+    def test_k_budgets_e_truncation(self):
+        store = self._store(); store.criar_conversa("c-k")
+        for i in range(5):
+            store.adicionar_mensagem("c-k", "user", ("x%d" % i) * 30, "rk-%d" % i)
+        snap = self._builder(max_turns=2, max_entities=1, max_references=1,
+                             max_turn_chars=10, max_recent_chars=14, max_input_chars=8,
+                             max_summary_chars=7, max_label_chars=6).build(
+            request_id="req-k", conversation_id="c-k", current_input="entrada-muito-longa",
+            store=store)
+        self.assertLessEqual(len(snap.short_term_context.recent_turns), 2)
+        self.assertLessEqual(sum(len(t.text) for t in snap.short_term_context.recent_turns), 14)
+        self.assertTrue(snap.truncation_flags)
+        self.assertTrue(snap.short_term_context.current_input.endswith("…"))
+
+    def test_m_duas_conversas_nao_cruzam_contexto(self):
+        store = self._store()
+        for cid, text in (("c-ma", "somente alfa"), ("c-mb", "somente beta")):
+            store.criar_conversa(cid); store.adicionar_mensagem(cid, "user", text, "r-" + cid)
+        a = self._builder().build(request_id="ra", conversation_id="c-ma",
+                                  current_input="a", store=store)
+        b = self._builder().build(request_id="rb", conversation_id="c-mb",
+                                  current_input="b", store=store)
+        self.assertIn("alfa", repr(a)); self.assertNotIn("beta", repr(a))
+        self.assertIn("beta", repr(b)); self.assertNotIn("alfa", repr(b))
+
+    def test_n_restart_nao_inventa_working_memory(self):
+        store = self._store(); store.criar_conversa("c-n")
+        store.adicionar_mensagem("c-n", "user", "plano de Python", "old-n")
+        restarted = WorkingMemory()
+        snap = self._builder().build(
+            request_id="req-n", conversation_id="c-n", current_input="continue",
+            store=store, working=restarted)
+        self.assertFalse(snap.operational_state.approval_pending)
+        self.assertIsNone(snap.short_term_context.focus.active_specialist)
+        self.assertEqual(snap.short_term_context.recent_turns[0].request_id, "old-n")
+
+    def test_o_historico_referenciado_sem_copiar_blob(self):
+        store = self._store(); store.criar_conversa("c-o")
+        store.adicionar_mensagem("c-o", "jarvis", "resumo seguro", "old-o")
+        store.salvar_execucao("old-o", texto="BLOB-NAO-COPIAR" * 100,
+                              resposta={"resultado": {"blob": "SECRETO-BLOB" * 100}})
+        snap = self._builder().build(
+            request_id="req-o", conversation_id="c-o", current_input="continue", store=store)
+        self.assertIn("message:", snap.short_term_context.recent_turns[0].source_id)
+        self.assertNotIn("BLOB-NAO-COPIAR", repr(snap))
+        self.assertNotIn("SECRETO-BLOB", repr(snap))
+
+    def test_r_builder_nao_executa_processo_ou_tool(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("não executar")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("não executar")):
+            snap = self._builder().build(
+                request_id="req-r", conversation_id="c-r", current_input="verifique isso")
+        self.assertEqual(snap.request_id, "req-r")
+
+    def test_s_builder_nao_escreve_no_workspace(self):
+        from core.project_catalog import ProjectCatalog
+        with tempfile.TemporaryDirectory() as root:
+            marker = os.path.join(root, "marker.txt")
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("imutável")
+            catalog = ProjectCatalog(None); catalog.adicionar("Sintético", root)
+            with open(marker, encoding="utf-8") as fh:
+                before_text = fh.read()
+            before = (os.stat(marker).st_mtime_ns, before_text, sorted(os.listdir(root)))
+            self._builder().build(request_id="req-s", conversation_id="c-s",
+                                  current_input="No Sintético, observe", project_catalog=catalog)
+            with open(marker, encoding="utf-8") as fh:
+                after_text = fh.read()
+            after = (os.stat(marker).st_mtime_ns, after_text, sorted(os.listdir(root)))
+        self.assertEqual(before, after)
+
+    def test_t_input_natural_armazenado_sem_resolucao(self):
+        inputs = ("e o segundo?", "continua de onde parou", "isso aí ainda está estranho")
+        for index, text in enumerate(inputs):
+            snap = self._builder().build(
+                request_id="req-t-%d" % index, conversation_id="c-t", current_input=text)
+            self.assertEqual(snap.short_term_context.current_input, text)
+            self.assertEqual(snap.short_term_context.references, ())
+
+
+class TestContextFoundationRuntimePhaseA(unittest.TestCase):
+    class _LegacyCore:
+        def __init__(self, builder=True):
+            from core.context_builder import ContextBuilder, ContextObserver
+            self.working = WorkingMemory(); self.history = None; self.developer = None
+            self.context_builder = ContextBuilder(clock=lambda: 1.0) if builder else None
+            self.context_observer = ContextObserver(); self.calls = []
+
+        def ativar_conversa(self, conversation_id):
+            self.conversation_id = conversation_id
+
+        def processar(self, texto, mode="automatic"):
+            from core.jarvis_core import Interacao
+            self.calls.append((texto, mode))
+            sol = Solicitacao("legacy", {}, "core", [], "baixo", False, id="sol-fixed")
+            resp = Resposta(id="sol-fixed", status="sucesso", confianca="alta", fontes=[],
+                            evidencias=[], lacunas=[], proxima_acao_sugerida={"acao": "nenhuma"},
+                            resultado={"tipo": "legacy", "mensagem": "inalterada"})
+            return Interacao(sol, resp)
+
+    @staticmethod
+    def _body(text="mensagem", request_id="req-runtime"):
+        import json
+        return json.dumps({"texto": text, "request_id": request_id,
+                           "conversation_id": "conv-runtime"}).encode()
+
+    @staticmethod
+    def _logical(envelope):
+        copy = dict(envelope); copy["runtime"] = dict(copy["runtime"])
+        copy["runtime"].pop("duracao_ms", None)
+        return copy
+
+    def test_l_builder_failure_nao_muda_rota(self):
+        from core.runtime import processar_requisicao
+        class _Broken:
+            def build(self, **kwargs):
+                raise RuntimeError("falha sintética")
+        core = self._LegacyCore(); core.context_builder = _Broken()
+        envelope, status = processar_requisicao(core, self._body())
+        self.assertEqual(status, 200); self.assertEqual(envelope["solicitacao"]["modulo"], "core")
+        self.assertEqual(core.calls, [("mensagem", "automatic")])
+        self.assertEqual(core.context_observer.latest().status, "failure")
+        self.assertEqual(core.context_observer.latest().error_type, "RuntimeError")
+
+    def test_p_envelope_e_rota_logicamente_equivalentes(self):
+        from core.runtime import processar_requisicao
+        legacy = self._LegacyCore(builder=False); shadow = self._LegacyCore(builder=True)
+        before, sb = processar_requisicao(legacy, self._body())
+        after, sa = processar_requisicao(shadow, self._body())
+        self.assertEqual((sb, self._logical(before)), (sa, self._logical(after)))
+        self.assertEqual(legacy.calls, shadow.calls)
+        self.assertEqual(shadow.context_observer.latest().status, "success")
+
+    def test_q_nenhum_especialista_novo_e_acionado(self):
+        from core.runtime import processar_requisicao
+        core = self._LegacyCore()
+        processar_requisicao(core, self._body("pedido único"))
+        self.assertEqual(len(core.calls), 1)
+
+    def test_nao_regressao_intents_representativas(self):
+        import json
+        from core.developer_runtime import DeveloperRuntime
+        from core.runtime import processar_requisicao
+
+        class _Specialist:
+            def __init__(self, name, calls): self.name, self.calls = name, calls
+            def atender(self, solicitacao, texto):
+                self.calls.append(self.name)
+                return Resposta(
+                    id=solicitacao.id, status="sucesso", confianca="alta", fontes=[],
+                    evidencias=[], lacunas=[], proxima_acao_sugerida={"acao": "nenhuma"},
+                    resultado={"tipo": "fake_" + self.name, "mensagem": "ok"})
+
+        cases = (
+            "Explique Python para meus estudos",
+            "Pesquise novidades sobre Python",
+            "Analise minha carreira profissional",
+            "Busque vagas de Python para júnior",
+            "No projeto Desconhecido, liste os arquivos do projeto",
+            "Envie minha candidatura para esta vaga",
+            "asdfghjkl zxcvbnm",
+        )
+
+        def execute(text, shadow):
+            calls = []
+            specialists = {name: _Specialist(name, calls)
+                           for name in ("study", "research", "career", "job_hunter")}
+            core = JarvisCore(especialistas=specialists,
+                              developer=DeveloperRuntime(ollama=None))
+            if not shadow:
+                core.context_builder = None
+            body = json.dumps({"texto": text, "request_id": "req-regr"}).encode()
+            env, status = processar_requisicao(core, body)
+            result = env["resposta"].get("resultado") or {}
+            return {
+                "http": status, "module": env["solicitacao"]["modulo"],
+                "status": env["status"], "type": result.get("tipo"),
+                "specialists": calls,
+                "approval_required": env["solicitacao"]["necessidade_aprovacao"],
+                "next_action": env["resposta"]["proxima_acao_sugerida"].get("acao"),
+            }
+
+        for text in cases:
+            self.assertEqual(execute(text, False), execute(text, True), text)

@@ -114,6 +114,16 @@ profile, projects, preferences}`. Esquema v4 (aditivo): tabelas `user_profile`,
 (`memory=None` por padrão); o `ResearchSpecialist` registra a última pesquisa quando o
 engine está presente. O `JarvisCore` continua agnóstico à persistência.
 
+## Context Foundation (Contextual Intelligence v1 — Fase A)
+
+`core/context_contract.py` define o `ContextSnapshot` imutável e separa explicitamente
+`short_term_context`, `long_term_memory` e `operational_state`. `core/context_builder.py`
+coleta, de forma determinística e somente leitura, contexto já existente com proveniência,
+budgets e redação. No Runtime ele opera apenas em **shadow mode**: registra metadados bounded
+em RAM, falha aberto e não entrega o snapshot ao router nem aos especialistas. Esta fundação
+não usa LLM, não resolve referências e não altera decisões; interpretação/roteamento semântico
+pertencem a uma fase posterior ainda não iniciada.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

@@ -338,6 +338,29 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 **Alternativas rejeitadas:** fechar o v1 em Developer 0–8 e tratar o Debug Loop como v2 (ele já foi aprovado em QA humano e integra o fluxo seguro de mutação); seguir para Developer 10 sem gate de produto; corrigir todas as dívidas P2/P3 antes de congelar (sem bloqueador real; seria um ciclo aberto de micro-correções).
 
+## JARVIS-DEC-032 — Context Foundation nasce passiva e sem autoridade de decisão
+
+**Status:** Proposta — implementação da Contextual Intelligence v1, Fase A; aguarda revisão e checkpoint humano
+
+**Decisão:** `ContextBuilder` produz um `ContextSnapshot` imutável, bounded e com proveniência,
+separando contexto curto, referências de memória longa e estado operacional. A integração no
+Runtime é exclusivamente shadow: o router legado permanece a única autoridade de decisão, o
+snapshot não é entregue a especialistas nem persistido em bruto, e a observabilidade em RAM
+retém apenas IDs, contagens, foco, latência, flags e status do build. Falha do builder é fail-open.
+
+**Motivo:** criar uma base auditável para contexto futuro sem misturar memória conversacional,
+fatos duráveis e autoridade operacional, nem introduzir regressão antes de um interpretador
+semântico ser desenhado e aprovado.
+
+**Consequência:** a Fase A não usa LLM, embeddings ou ferramentas; não resolve anáforas/ordinais,
+não escolhe especialista, não muda rota, não concede permissão e não altera Approval Gate ou
+Developer Agent v1. Interpretação e roteamento semântico permanecem para fase posterior ainda
+não iniciada.
+
+**Alternativas rejeitadas:** alimentar imediatamente o router/especialistas com o snapshot
+(mudaria comportamento); persistir contexto bruto (risco de privacidade e schema desnecessário);
+copiar memória/estado operacional integralmente (mistura de autoridade e retenção excessiva).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

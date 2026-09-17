@@ -219,6 +219,37 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
     return None
 
 
+def _contexto_passivo(core, request_id: str, conversation_id, current_input: str, store) -> None:
+    """Constrói/observa o snapshot em shadow mode. Falha SEMPRE aberta para o request.
+
+    Não devolve contexto ao fluxo vivo, não persiste snapshot e não toca no roteamento.
+    """
+    builder = getattr(core, "context_builder", None)
+    observer = getattr(core, "context_observer", None)
+    if builder is None:
+        return
+    started = perf_counter()
+    try:
+        developer = getattr(core, "developer", None)
+        catalog = getattr(developer, "catalog", None) if developer is not None else None
+        snapshot = builder.build(
+            request_id=request_id, conversation_id=conversation_id,
+            current_input=current_input, working=getattr(core, "working", None),
+            store=store, project_catalog=catalog)
+        if observer is not None:
+            try:
+                observer.record_success(snapshot, (perf_counter() - started) * 1000)
+            except Exception:  # noqa: BLE001 — observabilidade nunca afeta o fluxo
+                pass
+    except Exception as exc:  # noqa: BLE001 — requisito fail-open da fundação
+        if observer is not None:
+            try:
+                observer.record_failure(request_id, conversation_id,
+                                        (perf_counter() - started) * 1000, exc)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # Sprint 9 — capabilities de FERRAMENTA (read-only) cuja execução viva passa pelo Orchestrator.
 # Minimal por design: o caso homologado é o Job Hunter (busca read-only na web).
 _CAPS_ORQUESTRADAS = {"job_hunter"}
@@ -298,6 +329,10 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             pend_antes = wm.solicitacao_pendente.id if tem_pendencia else None
             hist = getattr(core, "history", None)
             ev_antes = len(hist) if hist is not None else 0
+
+            # Contextual Intelligence v1 / Fase A: observador PASSIVO. O resultado não é
+            # fornecido ao MemoryEngine, Core, roteador ou especialistas.
+            _contexto_passivo(core, rid, conv_id, campos["texto"], store)
 
             # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
             # interface. O engine encapsula, sem mudar o comportamento, a memória

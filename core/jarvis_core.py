@@ -124,6 +124,11 @@ class JarvisCore:
         self._workings = {"__sem_conversa__": self.working}
         self._conversa_ativa = "__sem_conversa__"   # Fase 3.2: conversa corrente (isolamento)
         self._max_conversas_ram = 200
+        # Contextual Intelligence v1 / Fase A: shadow state passivo. O builder apenas lê
+        # estado já existente; o observer guarda metadados bounded, nunca contexto bruto.
+        from .context_builder import ContextBuilder, ContextObserver
+        self.context_builder = ContextBuilder()
+        self.context_observer = ContextObserver()
 
     def usar_working(self, wm) -> None:
         """Aponta o Core E todos os especialistas (inclusive research/assistente aninhados)
