@@ -160,7 +160,7 @@ Regra: módulos descrevem responsabilidades; não representam implementação co
 
 **Objetivo:** fornecer o contexto correto sem transformar informações temporárias em fatos oficiais.
 
-**Componentes internos:** o Memory é um módulo único que encapsula três componentes — MKB Access (consulta à MKB), Working Memory (contexto da sessão) e Operational History (histórico de aprovações e execuções). A Context Foundation da Fase A apenas constrói uma projeção passiva e bounded desses estados, mantendo `SHORT_TERM_CONTEXT`, `LONG_TERM_MEMORY` e `OPERATIONAL_STATE` separados; ela não substitui nem escreve em nenhum deles. A relação está detalhada em [ARCHITECTURE.md](ARCHITECTURE.md) e nas decisões DEC-010, DEC-013 e DEC-032 de [DECISIONS.md](DECISIONS.md).
+**Componentes internos:** o Memory é um módulo único que encapsula três componentes — MKB Access (consulta à MKB), Working Memory (contexto da sessão) e Operational History (histórico de aprovações e execuções). A Context Foundation da Fase A apenas constrói uma projeção passiva e bounded desses estados, mantendo `SHORT_TERM_CONTEXT`, `LONG_TERM_MEMORY` e `OPERATIONAL_STATE` separados; ela não substitui nem escreve em nenhum deles. Na Fase B, o Semantic Interpreter lê essa projeção em shadow mode para comparação observacional, sem controlar o router. A relação está detalhada em [ARCHITECTURE.md](ARCHITECTURE.md) e nas decisões DEC-010, DEC-013, DEC-032 e DEC-033 de [DECISIONS.md](DECISIONS.md).
 
 **Responsabilidades:**
 

@@ -219,7 +219,7 @@ def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
     return None
 
 
-def _contexto_passivo(core, request_id: str, conversation_id, current_input: str, store) -> None:
+def _contexto_passivo(core, request_id: str, conversation_id, current_input: str, store):
     """Constrói/observa o snapshot em shadow mode. Falha SEMPRE aberta para o request.
 
     Não devolve contexto ao fluxo vivo, não persiste snapshot e não toca no roteamento.
@@ -241,6 +241,7 @@ def _contexto_passivo(core, request_id: str, conversation_id, current_input: str
                 observer.record_success(snapshot, (perf_counter() - started) * 1000)
             except Exception:  # noqa: BLE001 — observabilidade nunca afeta o fluxo
                 pass
+        return snapshot
     except Exception as exc:  # noqa: BLE001 — requisito fail-open da fundação
         if observer is not None:
             try:
@@ -248,6 +249,25 @@ def _contexto_passivo(core, request_id: str, conversation_id, current_input: str
                                         (perf_counter() - started) * 1000, exc)
             except Exception:  # noqa: BLE001
                 pass
+        return None
+
+
+def _semantic_shadow_passivo(core, snapshot, inter) -> None:
+    """Enfileira a interpretação semântica DEPOIS da decisão legada, sem bloquear.
+
+    O runner recebe somente o snapshot imutável e metadados da rota já decidida. Seu
+    resultado não retorna ao request, ao Core, a especialistas ou ao Approval Gate.
+    """
+    runner = getattr(core, "semantic_shadow", None)
+    if runner is None or snapshot is None:
+        return
+    try:
+        module = getattr(getattr(inter, "solicitacao", None), "modulo", None)
+        # Neste runtime, especialista efetivo e módulo da Solicitação são equivalentes;
+        # mantemos os dois campos na observabilidade para evolução da taxonomia.
+        runner.submit(snapshot, legacy_module=module, legacy_specialist=module)
+    except Exception:  # noqa: BLE001 — shadow jamais interfere no fluxo real
+        pass
 
 
 # Sprint 9 — capabilities de FERRAMENTA (read-only) cuja execução viva passa pelo Orchestrator.
@@ -332,7 +352,7 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
 
             # Contextual Intelligence v1 / Fase A: observador PASSIVO. O resultado não é
             # fornecido ao MemoryEngine, Core, roteador ou especialistas.
-            _contexto_passivo(core, rid, conv_id, campos["texto"], store)
+            context_snapshot = _contexto_passivo(core, rid, conv_id, campos["texto"], store)
 
             # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
             # interface. O engine encapsula, sem mudar o comportamento, a memória
@@ -375,6 +395,10 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                 inter = _executar_turno(core, texto_para_core, store, modo_conv)
                 if usou_engine:
                     engine.registrar_apos_core(conv_id, inter, origem)
+
+            # Fase B — SEMANTIC INTERPRETER EM SHADOW MODE. Só agora, com a decisão
+            # legada já concluída, enfileiramos a comparação observacional assíncrona.
+            _semantic_shadow_passivo(core, context_snapshot, inter)
             if store is not None:
                 novos = hist.eventos[ev_antes:] if hist is not None else []
                 aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
@@ -1222,6 +1246,15 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     pendente mais recente, se houver, para o Approval Gate do Core."""
     servidor = ThreadingHTTPServer((host, port), _Handler)
     servidor.jarvis_core = core or JarvisCore()
+    # Contextual Intelligence v1 / Fase B: Ollama LOCAL, fila bounded e worker daemon.
+    # Nenhuma chamada ocorre na construção; cada resultado permanece apenas em RAM.
+    if getattr(servidor.jarvis_core, "semantic_shadow", None) is None:
+        from .context_shadow import SemanticShadowRunner, ShadowObserver
+        from .semantic_interpreter import SemanticInterpreter
+        observer = ShadowObserver()
+        servidor.jarvis_core.semantic_shadow = SemanticShadowRunner(
+            SemanticInterpreter(), observer=observer)
+        servidor.jarvis_core.semantic_observer = observer
     # Fase 5.3 — PROJECT CATALOG persistido (nome/alias → caminho conhecido). Só quando NÓS
     # criamos o Core (core injetado mantém o próprio catálogo, p.ex. testes herméticos). O
     # catálogo é config local (JSON); catalogado ≠ autorizado para mutação (só workspace.read).

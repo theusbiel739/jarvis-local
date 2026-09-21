@@ -78,6 +78,7 @@ class JarvisCore:
         history: Optional[OperationalHistory] = None,
         auditoria: Optional[AuditTrail] = None,
         developer=None,
+        semantic_shadow=None,
         actor: str = "usuario_local",
     ) -> None:
         self.classificador = classificador or RuleBasedIntentClassifier()
@@ -129,6 +130,10 @@ class JarvisCore:
         from .context_builder import ContextBuilder, ContextObserver
         self.context_builder = ContextBuilder()
         self.context_observer = ContextObserver()
+        # Fase B: componente opcional e estritamente shadow. O servidor local injeta a
+        # implementação padrão; testes podem injetar fake ou None sem mudar o Core.
+        self.semantic_shadow = semantic_shadow
+        self.semantic_observer = getattr(semantic_shadow, "observer", None)
 
     def usar_working(self, wm) -> None:
         """Aponta o Core E todos os especialistas (inclusive research/assistente aninhados)

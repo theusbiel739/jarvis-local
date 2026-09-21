@@ -121,8 +121,17 @@ engine está presente. O `JarvisCore` continua agnóstico à persistência.
 coleta, de forma determinística e somente leitura, contexto já existente com proveniência,
 budgets e redação. No Runtime ele opera apenas em **shadow mode**: registra metadados bounded
 em RAM, falha aberto e não entrega o snapshot ao router nem aos especialistas. Esta fundação
-não usa LLM, não resolve referências e não altera decisões; interpretação/roteamento semântico
-pertencem a uma fase posterior ainda não iniciada.
+não usa LLM, não resolve referências e não altera decisões.
+
+## Semantic Interpreter (Contextual Intelligence v1 — Fase B)
+
+`core/semantic_interpreter.py` usa o Ollama local configurado para produzir um
+`StructuredIntent` estritamente parseado a partir do snapshot bounded. A execução fica numa
+fila assíncrona limitada (`core/context_shadow.py`) e registra somente metadados em RAM para
+comparar a sugestão semântica com a rota legada já concluída. O router legado continua
+autoritativo: confidence não é calibrada, referências são apenas candidatas e nenhum resultado
+semântico chega a especialistas, Approval Gate, Developer ou executores. Avaliação/calibração
+pertencem à Fase C, que ainda não foi iniciada.
 
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 

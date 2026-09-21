@@ -55,6 +55,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestSprint9IntegracaoViva",
     # Context Foundation A — exercita o hook vivo de processar_requisicao (sem rede externa).
     "TestContextFoundationRuntimePhaseA",
+    # Contextual Intelligence B — integração do shadow após a rota legada.
+    "TestSemanticShadowRuntimePhaseB",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

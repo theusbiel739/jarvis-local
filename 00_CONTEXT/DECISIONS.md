@@ -361,6 +361,30 @@ não iniciada.
 (mudaria comportamento); persistir contexto bruto (risco de privacidade e schema desnecessário);
 copiar memória/estado operacional integralmente (mistura de autoridade e retenção excessiva).
 
+## JARVIS-DEC-033 — Semantic Interpreter observa em shadow mode sem autoridade
+
+**Status:** Proposta — implementação da Contextual Intelligence v1, Fase B; aguarda revisão e checkpoint humano
+
+**Decisão:** um `SemanticInterpreter` consulta somente o Ollama local já configurado e produz
+um `StructuredIntent` imutável, bounded e validado de forma fail-closed. A interpretação roda
+fora do caminho crítico, num worker daemon único com fila limitada, somente depois que o fluxo
+legado já decidiu a `Solicitacao`. `ShadowDecision` compara as taxonomias e registra em RAM
+confidence, divergência, referências candidatas, proveniência, modelo, latência e fallback.
+
+**Motivo:** medir entendimento contextual e ambiguidade com dados reais antes de conceder à
+semântica qualquer influência sobre comportamento, permissões ou efeitos.
+
+**Consequência:** rota, especialista, resposta, aprovação e efeitos continuam integralmente
+legados. Confidence não tem threshold autoritativo; referências resolvidas são candidatas;
+Ollama offline, timeout, output inválido/excessivo ou fila cheia geram apenas observação de
+fallback. Prompt e snapshot bruto não são persistidos. Fase C de avaliação/calibração não foi
+iniciada.
+
+**Alternativas rejeitadas:** trocar o classificador atual pelo LLM (mudança prematura de
+produção); bloquear o request aguardando geração (degradação de latência); entregar callbacks,
+tools ou objetos operacionais ao interpreter (expansão de autoridade); persistir prompts/raw
+snapshots (retenção desnecessária e risco de privacidade).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

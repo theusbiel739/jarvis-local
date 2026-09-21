@@ -23849,3 +23849,425 @@ class TestContextFoundationRuntimePhaseA(unittest.TestCase):
 
         for text in cases:
             self.assertEqual(execute(text, False), execute(text, True), text)
+
+
+# ===========================================================================
+# Contextual Intelligence v1 — Fase B: Semantic Interpreter em shadow mode
+# ===========================================================================
+class _SemanticClientFake:
+    modelo = "semantic-fake"
+
+    def __init__(self, response="{}", error=None, delay=0.0, host=None):
+        self.response, self.error, self.delay = response, error, delay
+        self.calls, self.prompts = 0, []
+        if host is not None:
+            self.host = host
+
+    def generate(self, prompt, num_predict=None):
+        import time
+        self.calls += 1; self.prompts.append(prompt)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return self.response
+
+
+class TestSemanticInterpreterPhaseB(unittest.TestCase):
+    def _snapshot(self, text="pedido", conversation_id="sem-c1", entities=None,
+                  project_id=None, artifact_id=None, turns=None, operational=None):
+        from core.context_contract import (
+            ContextEntity, ContextFocus, ContextLongTermMemory, ContextOperationalState,
+            ContextShortTerm, ContextSnapshot, ContextSourceRef, ContextTurn,
+        )
+        sources = [ContextSourceRef("input:sem-req", "current_input", "sem-req", "texto"),
+                   ContextSourceRef("message:prior", "persistence.messages", "prior", "texto")]
+        built_entities = list(entities or ())
+        if project_id and not any(e.entity_id == project_id for e in built_entities):
+            sources.append(ContextSourceRef("project:" + project_id, "project_catalog"))
+            built_entities.append(ContextEntity(
+                project_id, "project", "TechBridge", "project:" + project_id,
+                "input:sem-req", mentions=("TechBridge",), salience=100, recency=100))
+        if artifact_id and not any(e.entity_id == artifact_id for e in built_entities):
+            built_entities.append(ContextEntity(
+                artifact_id, "artifact", "lista", "message:prior", "message:prior"))
+        recent = turns or (ContextTurn("assistant", "resultado anterior", "message:prior",
+                                       "prior"),)
+        return ContextSnapshot(
+            request_id="sem-req", conversation_id=conversation_id, created_at=1.0,
+            short_term_context=ContextShortTerm(
+                current_input=text, recent_turns=tuple(recent), entities=tuple(built_entities),
+                focus=ContextFocus(active_project_id=project_id,
+                                   active_artifact_id=artifact_id,
+                                   evidence_source_ids=("message:prior",))),
+            long_term_memory=ContextLongTermMemory(),
+            operational_state=operational or ContextOperationalState(),
+            source_refs=tuple(sources))
+
+    def _payload(self, **overrides):
+        import json
+        data = {
+            "state": "understood", "intent": "study_topic", "domain": "study",
+            "action": "explain", "entity_ids": [], "references": [],
+            "target_project_id": None, "target_artifact_id": None,
+            "suggested_specialist": "study", "requested_capability": None,
+            "continuation": False, "clarification_needed": False, "ambiguity": False,
+            "confidence": 0.88, "context_used": ["input:sem-req"],
+            "rationale_summary": "O pedido nomeia estudo explicitamente.",
+        }
+        data.update(overrides)
+        return json.dumps(data, ensure_ascii=False)
+
+    def _interpret(self, snapshot=None, response=None, **kwargs):
+        from core.semantic_interpreter import SemanticInterpreter
+        snap = snapshot or self._snapshot()
+        client = _SemanticClientFake(response if response is not None else self._payload())
+        return SemanticInterpreter(client=client, timeout=kwargs.pop("timeout", 0.2),
+                                   **kwargs).interpret(snap.short_term_context.current_input, snap)
+
+    def test_a_intent_simples(self):
+        result = self._interpret(self._snapshot("quero estudar SQL"))
+        self.assertEqual((result.intent, result.domain, result.parse_status),
+                         ("study_topic", "study", "understood"))
+
+    def test_b_followup_curto(self):
+        result = self._interpret(
+            self._snapshot("continua de onde parou"),
+            self._payload(intent="continue", action="continue", continuation=True,
+                          confidence=0.81))
+        self.assertTrue(result.continuation)
+
+    def test_c_referencia_ordinal_grounded(self):
+        from core.context_contract import ContextEntity
+        entities = tuple(ContextEntity(
+            "course-%d" % i, "list_item", "Curso %d" % i, "message:prior",
+            "message:prior", ordinal=i, binding_id="art-courses") for i in range(1, 4))
+        snap = self._snapshot("e o segundo?", entities=entities, artifact_id="art-courses")
+        ref = {"type": "ordinal", "value": "segundo", "status": "resolved",
+               "resolved_entity_id": "course-2", "ordinal": 2, "confidence": 0.91,
+               "source_ids": ["input:sem-req", "message:prior"]}
+        result = self._interpret(snap, self._payload(
+            intent="inspect_item", action="inspect", entity_ids=["course-2"],
+            references=[ref], target_artifact_id="art-courses", continuation=True,
+            context_used=["input:sem-req", "message:prior"]))
+        self.assertEqual(result.references[0].resolved_entity_id, "course-2")
+        self.assertEqual(result.references[0].ordinal, 2)
+
+    def test_d_pronome_sem_referencia_abstem(self):
+        ref = {"type": "pronoun", "value": "ele", "status": "unresolved",
+               "resolved_entity_id": None, "ordinal": None, "confidence": 0.2,
+               "source_ids": ["input:sem-req"]}
+        result = self._interpret(
+            self._snapshot("abre ele e olha"),
+            self._payload(state="insufficient", intent="unknown", domain="unknown",
+                          action="unknown", suggested_specialist=None, references=[ref],
+                          ambiguity=True, clarification_needed=True, confidence=0.2))
+        self.assertEqual(result.references[0].status, "unresolved")
+        self.assertTrue(result.clarification_needed)
+
+    def test_e_active_project_grounded(self):
+        snap = self._snapshot("dá uma olhada nisso", project_id="proj-tech")
+        result = self._interpret(snap, self._payload(
+            intent="review_project", domain="developer", action="review",
+            entity_ids=["proj-tech"], target_project_id="proj-tech",
+            suggested_specialist="developer", continuation=True,
+            context_used=["input:sem-req", "project:proj-tech"]))
+        self.assertEqual(result.target_project_id, "proj-tech")
+
+    def test_f_mudanca_de_assunto(self):
+        snap = self._snapshot("agora quero estudar SQL", project_id="proj-tech")
+        result = self._interpret(snap, self._payload(
+            intent="study_topic", domain="study", action="learn",
+            suggested_specialist="study", target_project_id=None, continuation=False))
+        self.assertEqual(result.domain, "study")
+        self.assertFalse(result.continuation)
+        self.assertIsNone(result.target_project_id)
+
+    def test_g_duas_entidades_candidatas(self):
+        from core.context_contract import ContextEntity
+        entities = (ContextEntity("item-a", "list_item", "A", "message:prior", "message:prior"),
+                    ContextEntity("item-b", "list_item", "B", "message:prior", "message:prior"))
+        result = self._interpret(self._snapshot("não, o outro", entities=entities), self._payload(
+            state="ambiguous", intent="select_other", domain="career", action="select",
+            entity_ids=["item-a", "item-b"], ambiguity=True, clarification_needed=True,
+            confidence=0.45))
+        self.assertEqual(result.entity_ids, ("item-a", "item-b"))
+
+    def test_h_ambiguity_preservada(self):
+        result = self._interpret(response=self._payload(
+            state="ambiguous", ambiguity=True, clarification_needed=True, confidence=0.3))
+        self.assertEqual(result.parse_status, "ambiguous")
+        self.assertTrue(result.ambiguity)
+
+    def test_i_clarification_needed_preservada(self):
+        result = self._interpret(response=self._payload(
+            state="insufficient", clarification_needed=True, ambiguity=False, confidence=0.1))
+        self.assertTrue(result.clarification_needed)
+        self.assertEqual(result.parse_status, "insufficient")
+
+    def test_j_confidence_observacional_preservada(self):
+        result = self._interpret(response=self._payload(confidence=0.637))
+        self.assertEqual(result.confidence, 0.637)
+
+    def test_k_json_invalido_fail_closed(self):
+        result = self._interpret(response="{não-json")
+        self.assertEqual(result.parse_status, "parse_error")
+        self.assertTrue(result.clarification_needed)
+
+    def test_l_timeout_fail_open(self):
+        from core.semantic_interpreter import SemanticInterpreter
+        snap = self._snapshot()
+        client = _SemanticClientFake(self._payload(), delay=0.2)
+        result = SemanticInterpreter(client=client, timeout=0.03).interpret("pedido", snap)
+        self.assertEqual(result.parse_status, "timeout")
+        self.assertLess(result.latency_ms, 150)
+
+    def test_m_client_exception(self):
+        from core.semantic_interpreter import SemanticInterpreter
+        snap = self._snapshot(); client = _SemanticClientFake(error=RuntimeError("boom"))
+        result = SemanticInterpreter(client=client, timeout=0.1).interpret("pedido", snap)
+        self.assertEqual(result.parse_status, "model_unavailable")
+        self.assertIn("RuntimeError", result.fallback_reason)
+
+    def test_n_modelo_offline(self):
+        from core.semantic_interpreter import SemanticInterpreter
+        snap = self._snapshot(); client = _SemanticClientFake(error=OllamaError("offline"))
+        result = SemanticInterpreter(client=client, timeout=0.1).interpret("pedido", snap)
+        self.assertEqual(result.parse_status, "model_unavailable")
+        self.assertEqual(result.fallback_reason, "ollama_unavailable")
+
+    def test_o_output_excessivo(self):
+        result = self._interpret(response="x" * 1000, max_output_chars=256)
+        self.assertEqual(result.parse_status, "output_too_large")
+
+    def test_p_contexto_do_prompt_e_bounded(self):
+        from core.context_contract import ContextEntity, ContextTurn
+        entities = tuple(ContextEntity(
+            "item-%d" % i, "list_item", "L" * 500, "message:prior", "message:prior",
+            ordinal=i + 1) for i in range(30))
+        turns = tuple(ContextTurn("user", "T" * 1000, "message:prior") for _ in range(20))
+        snap = self._snapshot("I" * 2000, entities=entities, turns=turns)
+        client = _SemanticClientFake(self._payload())
+        from core.semantic_interpreter import SemanticInterpreter
+        result = SemanticInterpreter(client=client, timeout=0.2).interpret("x", snap)
+        self.assertEqual(result.parse_status, "understood")
+        self.assertLessEqual(len(client.prompts[0]), 7000)
+        self.assertLessEqual(client.prompts[0].count('"source_id"'), 16)
+
+    def test_q_provenance_ids_usados(self):
+        result = self._interpret(response=self._payload(
+            context_used=["input:sem-req", "message:prior"]))
+        self.assertEqual(result.context_used, ("input:sem-req", "message:prior"))
+
+    def test_r_secrets_proof_e_path_nao_entram_no_prompt(self):
+        snap = self._snapshot(
+            "token=abc123 ApprovalProof(secret-value) /Users/fixture-user/private/file.txt")
+        client = _SemanticClientFake(self._payload())
+        from core.semantic_interpreter import SemanticInterpreter
+        SemanticInterpreter(client=client, timeout=0.2).interpret("x", snap)
+        prompt = client.prompts[0]
+        for forbidden in ("abc123", "secret-value", "fixture-user", "ApprovalProof"):
+            self.assertNotIn(forbidden, prompt)
+
+    def test_s_conversas_nao_cruzam_prompt(self):
+        client = _SemanticClientFake(self._payload())
+        from core.semantic_interpreter import SemanticInterpreter
+        interpreter = SemanticInterpreter(client=client, timeout=0.2)
+        a = self._snapshot("somente alfa", conversation_id="conv-a")
+        b = self._snapshot("somente beta", conversation_id="conv-b")
+        interpreter.interpret(a.short_term_context.current_input, a)
+        interpreter.interpret(b.short_term_context.current_input, b)
+        self.assertIn("somente alfa", client.prompts[0]); self.assertNotIn("beta", client.prompts[0])
+        self.assertIn("somente beta", client.prompts[1]); self.assertNotIn("alfa", client.prompts[1])
+
+    def test_w_nenhum_subprocess_ou_callback_executavel(self):
+        from dataclasses import fields
+        from core.semantic_contract import StructuredIntent
+        with mock.patch("subprocess.run", side_effect=AssertionError("proibido")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("proibido")):
+            result = self._interpret()
+        self.assertEqual(result.parse_status, "understood")
+        self.assertFalse(any("callback" in f.name for f in fields(StructuredIntent)))
+        import json
+        malicious = json.loads(self._payload()); malicious["argv"] = ["sh", "-c", "x"]
+        rejected = self._interpret(response=json.dumps(malicious))
+        self.assertEqual(rejected.parse_status, "parse_error")
+
+    def test_x_nenhuma_escrita_e_host_externo_recusado(self):
+        from core.semantic_interpreter import SemanticInterpreter
+        with tempfile.TemporaryDirectory() as root:
+            marker = os.path.join(root, "marker.txt")
+            with open(marker, "w", encoding="utf-8") as fh: fh.write("imutável")
+            before = (os.stat(marker).st_mtime_ns, Path(marker).read_text())
+            external = _SemanticClientFake(self._payload(), host="https://api.example.com")
+            result = SemanticInterpreter(client=external).interpret("pedido", self._snapshot())
+            after = (os.stat(marker).st_mtime_ns, Path(marker).read_text())
+        self.assertEqual(before, after)
+        self.assertEqual(external.calls, 0)
+        self.assertEqual(result.fallback_reason, "ollama_host_nao_local")
+
+
+class TestSemanticShadowRuntimePhaseB(unittest.TestCase):
+    class _CaptureRunner:
+        def __init__(self): self.calls = []
+        def submit(self, snapshot, **legacy):
+            self.calls.append((snapshot, legacy)); return True
+
+    @staticmethod
+    def _body(text, rid="phase-b", conversation_id=None):
+        import json
+        data = {"texto": text, "request_id": rid}
+        if conversation_id: data["conversation_id"] = conversation_id
+        return json.dumps(data).encode()
+
+    @staticmethod
+    def _logical(env):
+        data = dict(env); data["runtime"] = dict(data["runtime"])
+        data["runtime"].pop("duracao_ms", None)
+        return data
+
+    @staticmethod
+    def _route_signature(env):
+        result = env["resposta"].get("resultado") or {}
+        return {
+            "http_status": env["status"],
+            "module": env["solicitacao"]["modulo"],
+            "risk": env["solicitacao"]["nivel_risco"],
+            "approval": env["solicitacao"]["necessidade_aprovacao"],
+            "response_status": env["resposta"]["status"],
+            "type": result.get("tipo"),
+            "lacunas": env["resposta"].get("lacunas"),
+            "next_action": env["resposta"]["proxima_acao_sugerida"].get("acao"),
+        }
+
+    def test_t_y_fake_semantic_errado_nao_altera_modulo_status_tipo(self):
+        from core.runtime import processar_requisicao
+        legacy = TestContextFoundationRuntimePhaseA._LegacyCore()
+        shadow = TestContextFoundationRuntimePhaseA._LegacyCore()
+        capture = self._CaptureRunner(); shadow.semantic_shadow = capture
+        before, sb = processar_requisicao(legacy, self._body("mensagem"))
+        after, sa = processar_requisicao(shadow, self._body("mensagem"))
+        self.assertEqual((sb, self._logical(before)), (sa, self._logical(after)))
+        self.assertEqual(capture.calls[0][1]["legacy_module"], "core")
+
+    def test_u_approval_inalterada_e_sem_nova_aprovacao(self):
+        from core.runtime import processar_requisicao
+        plain = JarvisCore(); shadow = JarvisCore(semantic_shadow=self._CaptureRunner())
+        before, _ = processar_requisicao(
+            plain, self._body("Envie minha candidatura para esta vaga", "approval-b"))
+        after, _ = processar_requisicao(
+            shadow, self._body("Envie minha candidatura para esta vaga", "approval-b"))
+        self.assertEqual(before["status"], after["status"])
+        self.assertEqual(before["solicitacao"]["necessidade_aprovacao"],
+                         after["solicitacao"]["necessidade_aprovacao"])
+        self.assertEqual(len(plain.aprovacao._registros), len(shadow.aprovacao._registros))
+
+    def test_v_developer_inalterado(self):
+        from core.developer_runtime import DeveloperRuntime
+        from core.runtime import processar_requisicao
+        plain = JarvisCore(developer=DeveloperRuntime(ollama=None))
+        shadow = JarvisCore(developer=DeveloperRuntime(ollama=None),
+                            semantic_shadow=self._CaptureRunner())
+        body = self._body("No projeto Desconhecido, liste os arquivos do projeto", "dev-b")
+        before, _ = processar_requisicao(plain, body)
+        after, _ = processar_requisicao(shadow, body)
+        self.assertEqual(self._route_signature(before), self._route_signature(after))
+
+    def test_z_disagreement_registrado_sem_mudar_study(self):
+        from core.context_shadow import SemanticShadowRunner, ShadowObserver
+        from core.semantic_contract import StructuredIntent
+        from core.runtime import processar_requisicao
+
+        class _WrongInterpreter:
+            model = "wrong-fake"
+            def interpret(self, text, snapshot):
+                return StructuredIntent(
+                    intent="search", domain="research", action="search", entity_ids=(),
+                    references=(), continuation=False, clarification_needed=False,
+                    ambiguity=False, confidence=0.99, context_used=("input:phase-b",),
+                    rationale_summary="fake proposital", model=self.model, latency_ms=0.1,
+                    parse_status="understood", suggested_specialist="research")
+
+        class _Study:
+            def atender(self, sol, text):
+                return Resposta(sol.id, "sucesso", "alta", [], [], {"acao": "nenhuma"},
+                                {"tipo": "study_real"})
+
+        observer = ShadowObserver(); runner = SemanticShadowRunner(_WrongInterpreter(), observer)
+        core = JarvisCore(especialistas={"study": _Study()}, semantic_shadow=runner)
+        env, _ = processar_requisicao(
+            core, self._body("Explique Python para meus estudos", "phase-b"))
+        decision = observer.wait_for("phase-b", 1.0)
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+        self.assertEqual(env["resposta"]["resultado"]["tipo"], "study_real")
+        self.assertTrue(decision.disagreement)
+        self.assertEqual(decision.semantic_specialist, "research")
+
+    def test_concordancia_registrada_em_caso_claro_sem_controlar_rota(self):
+        from core.context_shadow import SemanticShadowRunner, ShadowObserver
+        from core.semantic_contract import StructuredIntent
+        from core.runtime import processar_requisicao
+
+        class _AgreeInterpreter:
+            model = "agree-fake"
+            def interpret(self, text, snapshot):
+                return StructuredIntent(
+                    intent="learn", domain="study", action="explain", entity_ids=(),
+                    references=(), continuation=False, clarification_needed=False,
+                    ambiguity=False, confidence=0.92, context_used=("input:phase-b-agree",),
+                    rationale_summary="pedido claro de estudo", model=self.model,
+                    latency_ms=0.1, parse_status="understood",
+                    suggested_specialist="study")
+
+        class _Study:
+            def atender(self, sol, text):
+                return Resposta(sol.id, "sucesso", "alta", [], [], {"acao": "nenhuma"},
+                                {"tipo": "study_real"})
+
+        observer = ShadowObserver()
+        runner = SemanticShadowRunner(_AgreeInterpreter(), observer)
+        core = JarvisCore(especialistas={"study": _Study()}, semantic_shadow=runner)
+        env, _ = processar_requisicao(
+            core, self._body("Explique Python para meus estudos", "phase-b-agree"))
+        decision = observer.wait_for("phase-b-agree", 1.0)
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+        self.assertEqual(env["resposta"]["resultado"]["tipo"], "study_real")
+        self.assertTrue(decision.agreement)
+        self.assertFalse(decision.disagreement)
+
+    def test_shadow_assincrono_offline_nao_degrada_resposta(self):
+        import time
+        from core.context_shadow import SemanticShadowRunner, ShadowObserver
+        from core.semantic_interpreter import SemanticInterpreter
+        from core.runtime import processar_requisicao
+        client = _SemanticClientFake(error=OllamaError("offline"), delay=0.15)
+        observer = ShadowObserver()
+        runner = SemanticShadowRunner(SemanticInterpreter(client=client, timeout=0.3), observer)
+        core = TestContextFoundationRuntimePhaseA._LegacyCore(); core.semantic_shadow = runner
+        started = time.perf_counter()
+        env, status = processar_requisicao(core, self._body("mensagem", "offline-b"))
+        elapsed = time.perf_counter() - started
+        self.assertEqual((status, env["status"]), (200, "sucesso"))
+        self.assertLess(elapsed, 0.1)
+        decision = observer.wait_for("offline-b", 1.0)
+        self.assertEqual(decision.parse_status, "model_unavailable")
+
+    def test_nao_regressao_representativa_inclui_mutation_proposal(self):
+        from core.developer_runtime import DeveloperRuntime
+        from core.runtime import processar_requisicao
+        cases = (
+            "Explique SQL para meus estudos", "Pesquise novidades sobre Python",
+            "Analise minha carreira", "Busque vagas de Python",
+            "No projeto Desconhecido, liste os arquivos",
+            "No projeto Desconhecido, edite README.md",
+            "Envie minha candidatura para esta vaga", "qwerty zxcvb",
+        )
+        for index, text in enumerate(cases):
+            plain = JarvisCore(developer=DeveloperRuntime(ollama=None))
+            shadow = JarvisCore(developer=DeveloperRuntime(ollama=None),
+                                semantic_shadow=self._CaptureRunner())
+            body = self._body(text, "regr-b-%d" % index)
+            before, sb = processar_requisicao(plain, body)
+            after, sa = processar_requisicao(shadow, body)
+            self.assertEqual((sb, self._route_signature(before)),
+                             (sa, self._route_signature(after)), text)
