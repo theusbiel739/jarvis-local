@@ -17,7 +17,7 @@ from .audit import redigir
 from .context_contract import ContextSnapshot
 from .ollama import OllamaClient, OllamaError
 from .semantic_contract import (
-    SemanticReferenceCandidate, StructuredIntent,
+    SemanticInterpretationTrace, SemanticReferenceCandidate, StructuredIntent,
 )
 
 
@@ -160,6 +160,20 @@ class SemanticInterpreter:
         prompt = (
             "Você é um interpretador semântico SOMENTE OBSERVACIONAL. Não execute, não roteie, "
             "não aprove e não invente entidades. Use somente IDs presentes em CONTEXTO. "
+            "Use domain e suggested_specialist somente entre study, research, career, "
+            "job_hunter, developer, core e unknown. Uma reference existe apenas quando a "
+            "expressão aponta para contexto anterior (pronome, dêitico ou ordinal); substantivos "
+            "do pedido atual não são references. Sem ID grounded, marque unresolved e nunca "
+            "invente target. Mudança explícita de assunto exige continuation=false. "
+            "Use intent somente entre learn, explain, research, evaluate, review, inspect, modify, "
+            "converse, continue, select e clarify; use action somente entre explain, search, "
+            "compare, review, inspect, list, edit, continue, select, clarify, answer e none. "
+            "Em primeiro turno sem expressão referencial, references=[]; um conceito pedido "
+            "não vira referência só por não existir no entity ledger. Use ambiguity=true apenas "
+            "para expressão referencial sem alvo grounded ou múltiplas leituras plausíveis. "
+            "context_used deve conter somente strings copiadas exatamente do array source_ids; "
+            "request_id e conversation_id não são provenance. suggested_specialist deve ser "
+            "coerente com domain (por exemplo, domain=study implica specialist=study). "
             "Responda com um único objeto JSON, sem markdown e sem explicações externas. "
             "rationale_summary deve ser uma justificativa curta baseada em evidência, nunca "
             "chain-of-thought. Schema obrigatório: "
@@ -190,7 +204,8 @@ class SemanticInterpreter:
         # após o timeout e impede sobreposição acidental de gerações no Ollama local.
         if isinstance(self.client, OllamaClient):
             try:
-                return True, self.client.generate(prompt, num_predict=self.max_output_tokens)
+                return True, self.client.generate(
+                    prompt, num_predict=self.max_output_tokens, format_json=True)
             except Exception as exc:  # noqa: BLE001
                 return False, exc
 
@@ -222,30 +237,70 @@ class SemanticInterpreter:
             model=self.model, latency_ms=round((perf_counter() - started) * 1000, 3),
             parse_status=status, fallback_reason=_bounded_text(reason, 160))
 
+    @staticmethod
+    def _trace(started: float, result: StructuredIntent, *, prompt_chars=0,
+               output_chars=0, prompt_ms=0.0, model_ms=0.0,
+               parse_ms=0.0) -> SemanticInterpretationTrace:
+        return SemanticInterpretationTrace(
+            prompt_chars=int(prompt_chars), output_chars=int(output_chars),
+            prompt_ms=round(prompt_ms, 3), model_ms=round(model_ms, 3),
+            parse_ms=round(parse_ms, 3),
+            total_ms=round((perf_counter() - started) * 1000, 3),
+            parse_status=result.parse_status)
+
     def interpret(self, current_input: str, context_snapshot: ContextSnapshot) -> StructuredIntent:
+        result, _ = self.interpret_with_trace(current_input, context_snapshot)
+        return result
+
+    def interpret_with_trace(self, current_input: str, context_snapshot: ContextSnapshot):
+        """Interpreta e devolve métricas técnicas sem reter conteúdo bruto."""
         started = perf_counter()
         if not self._client_is_local():
-            return self._fallback("model_unavailable", "ollama_host_nao_local", started)
+            result = self._fallback("model_unavailable", "ollama_host_nao_local", started)
+            return result, self._trace(started, result)
+        prompt_started = perf_counter()
         try:
             prompt = self.build_prompt(context_snapshot, current_input)
         except Exception as exc:  # noqa: BLE001
-            return self._fallback("parse_error", type(exc).__name__, started)
+            result = self._fallback("parse_error", type(exc).__name__, started)
+            prompt_ms = (perf_counter() - prompt_started) * 1000
+            return result, self._trace(started, result, prompt_ms=prompt_ms)
+        prompt_ms = (perf_counter() - prompt_started) * 1000
+        model_started = perf_counter()
         ok, output = self._call(prompt)
+        model_ms = (perf_counter() - model_started) * 1000
         if not ok:
             if isinstance(output, TimeoutError) or "timeout" in str(output).lower():
-                return self._fallback("timeout", "semantic_timeout", started)
+                result = self._fallback("timeout", "semantic_timeout", started)
+                return result, self._trace(
+                    started, result, prompt_chars=len(prompt), prompt_ms=prompt_ms,
+                    model_ms=model_ms)
             reason = "client_exception:" + type(output).__name__
             if isinstance(output, OllamaError):
                 reason = "ollama_unavailable"
-            return self._fallback("model_unavailable", reason, started)
+            result = self._fallback("model_unavailable", reason, started)
+            return result, self._trace(
+                started, result, prompt_chars=len(prompt), prompt_ms=prompt_ms,
+                model_ms=model_ms)
         if not isinstance(output, str):
-            return self._fallback("parse_error", "output_nao_textual", started)
+            result = self._fallback("parse_error", "output_nao_textual", started)
+            return result, self._trace(
+                started, result, prompt_chars=len(prompt), prompt_ms=prompt_ms,
+                model_ms=model_ms)
         if len(output) > self.max_output_chars:
-            return self._fallback("output_too_large", "output_excedeu_limite", started)
+            result = self._fallback("output_too_large", "output_excedeu_limite", started)
+            return result, self._trace(
+                started, result, prompt_chars=len(prompt), output_chars=len(output),
+                prompt_ms=prompt_ms, model_ms=model_ms)
+        parse_started = perf_counter()
         try:
-            return self._parse(output, context_snapshot, started)
+            result = self._parse(output, context_snapshot, started)
         except Exception as exc:  # noqa: BLE001 — parser fail-closed
-            return self._fallback("parse_error", "invalid_output:" + type(exc).__name__, started)
+            result = self._fallback("parse_error", "invalid_output:" + type(exc).__name__, started)
+        parse_ms = (perf_counter() - parse_started) * 1000
+        return result, self._trace(
+            started, result, prompt_chars=len(prompt), output_chars=len(output),
+            prompt_ms=prompt_ms, model_ms=model_ms, parse_ms=parse_ms)
 
     def _parse(self, output: str, snapshot: ContextSnapshot, started: float) -> StructuredIntent:
         raw = output.strip()

@@ -57,8 +57,13 @@ class OllamaClient:
         env_np = os.environ.get("OLLAMA_NUM_PREDICT")
         self.num_predict = int(env_np) if env_np else num_predict
 
-    def generate(self, prompt: str, num_predict: int = None) -> str:
+    def generate(self, prompt: str, num_predict: int = None,
+                 format_json: bool = False) -> str:
         payload = {"model": self.modelo, "prompt": prompt, "stream": False}
+        if format_json:
+            # Opt-in para consumidores de output estruturado. Os especialistas
+            # existentes preservam exatamente o payload anterior por padrão.
+            payload["format"] = "json"
         if not self.think:
             payload["think"] = False  # desativa o modo de raciocínio (qwen3 etc.)
         # Teto de tokens: override por-chamada (proporcional ao tipo de pergunta) tem

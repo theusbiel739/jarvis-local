@@ -131,7 +131,17 @@ fila assíncrona limitada (`core/context_shadow.py`) e registra somente metadado
 comparar a sugestão semântica com a rota legada já concluída. O router legado continua
 autoritativo: confidence não é calibrada, referências são apenas candidatas e nenhum resultado
 semântico chega a especialistas, Approval Gate, Developer ou executores. Avaliação/calibração
-pertencem à Fase C, que ainda não foi iniciada.
+pertencem à Fase C descrita abaixo; isso não concede autoridade ao resultado semântico.
+
+## Evaluation & Calibration (Contextual Intelligence v1 — Fase C)
+
+`core/semantic_evaluation.py` avalia o `StructuredIntent` contra ground truth humano
+independente do router legado. O dataset sintético pt-BR é dividido em calibration e holdout,
+cobre contexto multi-turn, referências, abstention, topic switch e isolamento, e não contém
+dados privados reais. O relatório permanece offline/observacional e mede acurácia por campo,
+falhas de parsing, referências inventadas, confident-wrong, calibração, comparação com o legado
+e latência. A Fase C não altera rota, resposta, permissões ou execução; o benchmark Ollama real
+é opcional e separado dos testes herméticos.
 
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 

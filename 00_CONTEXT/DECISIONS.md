@@ -385,6 +385,28 @@ produção); bloquear o request aguardando geração (degradação de latência)
 tools ou objetos operacionais ao interpreter (expansão de autoridade); persistir prompts/raw
 snapshots (retenção desnecessária e risco de privacidade).
 
+## JARVIS-DEC-034 — Fase C mede sem transformar métrica em autoridade
+
+**Status:** Proposta — implementação da Contextual Intelligence v1, Fase C; aguarda revisão humana
+
+**Decisão:** um evaluator offline compara o `StructuredIntent` com um Golden Dataset pt-BR de
+ground truth humano, separado em calibration e holdout. O legado é outro candidato observado,
+não a verdade. Métricas de acurácia, abstention, resolução de referência, confident-wrong,
+calibração e latência são produzidas sem alimentar o Runtime. Benchmarks reais do Ollama ficam
+fora dos gates herméticos e não mudam timeout ou modelo padrão.
+
+**Motivo:** decidir uma eventual arquitetura futura com evidência independente, incluindo
+falhas e limitações de performance, antes de conceder qualquer autoridade à semântica.
+
+**Consequência:** confidence e resultados de avaliação continuam informativos. Dataset, fixtures
+e relatórios não contêm dados privados reais nem persistem prompts/snapshots brutos. Ajustes de
+prompt só podem responder a classes de erro observadas e devem preservar parser fail-closed,
+grounding, privacidade, fila bounded e isolamento entre conversas.
+
+**Alternativas rejeitadas:** usar a rota legada como ground truth; aceitar IDs inventados para
+melhorar métricas; ajustar frases específicas do dataset; tornar benchmark real requisito da
+suíte; promover o Semantic Interpreter a router durante a avaliação.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

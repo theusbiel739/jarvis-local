@@ -986,6 +986,19 @@ class TestOllamaClient(unittest.TestCase):
         self.assertIs(capturado["payload"]["think"], False)
         self.assertGreaterEqual(capturado["timeout"], 120)   # timeout mais folgado
 
+    def test_json_mode_e_opt_in(self):
+        capturados = []
+
+        def fake(req, timeout=None):
+            capturados.append(__import__("json").loads(req.data))
+            return self._resp(b'{"response":"ok"}')
+
+        with mock.patch("core.ollama.urllib.request.urlopen", side_effect=fake):
+            OllamaClient().generate("normal")
+            OllamaClient().generate("estruturado", format_json=True)
+        self.assertNotIn("format", capturados[0])
+        self.assertEqual(capturados[1]["format"], "json")
+
     def test_fallback_quando_modelo_nao_suporta_think(self):
         import io
         import json as _json
@@ -24271,3 +24284,222 @@ class TestSemanticShadowRuntimePhaseB(unittest.TestCase):
             after, sa = processar_requisicao(shadow, body)
             self.assertEqual((sb, self._route_signature(before)),
                              (sa, self._route_signature(after)), text)
+
+
+# ===========================================================================
+# Contextual Intelligence v1 — Fase C: Evaluation & Calibration (shadow only)
+# ===========================================================================
+class _GoldenInterpreterFake:
+    model = "golden-fake"
+
+    def __init__(self, scenarios, overrides=None):
+        self.scenarios = {"golden:" + s.scenario_id: s for s in scenarios}
+        self.overrides = overrides or {}
+
+    @staticmethod
+    def _first(value, default=None):
+        if isinstance(value, dict):
+            value = value.get("acceptable_values", ())
+        if isinstance(value, list):
+            return value[0] if value else default
+        return default if value is None else value
+
+    def interpret(self, text, snapshot):
+        from core.semantic_contract import SemanticReferenceCandidate, StructuredIntent
+        scenario = self.scenarios[snapshot.request_id]
+        if scenario.scenario_id in self.overrides:
+            return self.overrides[scenario.scenario_id]
+        expected = scenario.expected
+        abstention = bool(self._first(expected.get("abstention"), False))
+        target = self._first(expected.get("target_id"))
+        ref_type = self._first(expected.get("reference_type"))
+        refs = ()
+        if ref_type:
+            refs = (SemanticReferenceCandidate(
+                reference_type=ref_type, value=text, status="resolved" if target else "unresolved",
+                confidence=0.85 if target else 0.3, resolved_entity_id=target,
+                source_ids=("input:" + snapshot.request_id,)),)
+        return StructuredIntent(
+            intent=self._first(expected.get("intent"), "unknown"),
+            domain=self._first(expected.get("domain"), "unknown"),
+            action=self._first(expected.get("action"), "none"),
+            entity_ids=(target,) if target else (), references=refs,
+            continuation=bool(self._first(expected.get("continuation"), False)),
+            clarification_needed=abstention, ambiguity=abstention,
+            confidence=0.25 if abstention else 0.82,
+            context_used=("input:" + snapshot.request_id,),
+            rationale_summary="resultado sintético grounded",
+            model=self.model, latency_ms=0.1,
+            parse_status="ambiguous" if abstention else "understood",
+            suggested_specialist=self._first(expected.get("specialist_candidate")))
+
+
+class TestSemanticEvaluationPhaseC(unittest.TestCase):
+    @staticmethod
+    def _dataset():
+        from core.semantic_evaluation import load_golden_dataset
+        return load_golden_dataset()
+
+    def test_dataset_versionado_cobre_a_z_e_holdout(self):
+        name, scenarios = self._dataset()
+        self.assertEqual(name, "jarvis-contextual-intelligence-ptbr-v1")
+        self.assertEqual(len(scenarios), 33)
+        self.assertEqual({c for s in scenarios for c in s.categories}, set("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        self.assertGreaterEqual(sum(s.split == "calibration" for s in scenarios), 10)
+        self.assertGreaterEqual(sum(s.split == "holdout" for s in scenarios), 10)
+        self.assertTrue(all(s.expected for s in scenarios))
+
+    def test_dataset_tem_linguagem_natural_multiturn_e_sem_secrets(self):
+        import json
+        _, scenarios = self._dataset()
+        rendered = json.dumps([s.__dict__ for s in scenarios], ensure_ascii=False).lower()
+        for phrase in ("e o segundo?", "vai nesse", "o de antes", "continua",
+                       "agora outra coisa", "isso aí", "não era esse"):
+            self.assertIn(phrase, rendered)
+        self.assertTrue(any(s.sequence_id for s in scenarios))
+        self.assertGreaterEqual(len({s.conversation_id for s in scenarios}), 5)
+        for forbidden in ("approvalproof", "password=", "token=", "/users/theus"):
+            self.assertNotIn(forbidden, rendered)
+
+    def test_snapshot_fixture_grounded_e_isolada(self):
+        from core.semantic_evaluation import GoldenSnapshotFactory
+        _, scenarios = self._dataset()
+        by_id = {s.scenario_id: s for s in scenarios}
+        factory = GoldenSnapshotFactory(clock=lambda: 123.0)
+        a = factory.build(by_id["X01-isolation-a"])
+        b = factory.build(by_id["X02-isolation-b"])
+        self.assertEqual(a.created_at, 123.0)
+        self.assertNotEqual(a.conversation_id, b.conversation_id)
+        self.assertIn("Python", repr(a)); self.assertNotIn("profissional", repr(a))
+        self.assertIn("profissional", repr(b)); self.assertNotIn("Python", repr(b))
+        for snapshot in (a, b):
+            sources = {s.source_id for s in snapshot.source_refs}
+            self.assertTrue(all(e.source_id in sources
+                                for e in snapshot.short_term_context.entities))
+
+    def test_ground_truth_ignora_campos_nao_declarados_e_aceita_variantes(self):
+        from core.semantic_evaluation import SemanticEvaluator
+        _, scenarios = self._dataset()
+        target = next(s for s in scenarios if s.scenario_id == "B01-implicit-study")
+        report = SemanticEvaluator(_GoldenInterpreterFake((target,))).evaluate((target,))
+        result = report.results[0]
+        self.assertEqual(result.applicable_fields, len(target.expected))
+        self.assertTrue(result.scenario_correct)
+        self.assertNotIn("reference_type", dict(result.field_results))
+
+    def test_metricas_perfeitas_e_bins_deterministicos(self):
+        from core.semantic_evaluation import SemanticEvaluator, legacy_rule_candidate
+        name, scenarios = self._dataset()
+        report = SemanticEvaluator(
+            _GoldenInterpreterFake(scenarios), legacy_predictor=legacy_rule_candidate,
+        ).evaluate(scenarios, dataset_name=name)
+        self.assertEqual(report.scenario_count, 33)
+        self.assertEqual(report.metrics["scenario_accuracy"], 1.0)
+        self.assertEqual(report.metrics["parse_success_rate"], 1.0)
+        self.assertEqual(report.metrics["hallucinated_reference_rate"], 0.0)
+        self.assertEqual(report.metrics["confident_wrong_rate"], 0.0)
+        self.assertEqual(len(report.calibration_bins), 5)
+        self.assertGreater(report.comparison["semantic_correct_legacy_wrong"], 0)
+
+    def test_abstention_confident_wrong_hallucination_e_false_continuation(self):
+        from core.semantic_contract import SemanticReferenceCandidate, StructuredIntent
+        from core.semantic_evaluation import SemanticEvaluator
+        _, all_scenarios = self._dataset()
+        selected_ids = {"M01-insufficient-other", "A01-explicit-study"}
+        scenarios = tuple(s for s in all_scenarios if s.scenario_id in selected_ids)
+        wrong = StructuredIntent(
+            intent="execute", domain="developer", action="run", entity_ids=(),
+            references=(SemanticReferenceCandidate(
+                "deictic", "o outro", "resolved", 0.95,
+                resolved_entity_id="ghost", source_ids=()),),
+            continuation=True, clarification_needed=False, ambiguity=False,
+            confidence=0.95, context_used=(), rationale_summary="errado proposital",
+            model="wrong-fake", latency_ms=0.1, parse_status="understood",
+            suggested_specialist="developer")
+        unnecessary = StructuredIntent(
+            intent="unknown", domain="unknown", action="none", entity_ids=(), references=(),
+            continuation=False, clarification_needed=True, ambiguity=True, confidence=0.1,
+            context_used=(), rationale_summary="abstenção proposital", model="wrong-fake",
+            latency_ms=0.1, parse_status="ambiguous")
+        fake = _GoldenInterpreterFake(scenarios, {
+            "M01-insufficient-other": wrong, "A01-explicit-study": unnecessary})
+        report = SemanticEvaluator(fake).evaluate(scenarios)
+        self.assertEqual(report.metrics["confident_wrong_rate"], 0.5)
+        self.assertEqual(report.metrics["hallucinated_reference_rate"], 0.5)
+        self.assertEqual(report.metrics["false_continuation_rate"], 0.5)
+        self.assertEqual(report.comparison["semantic_abstained_unnecessarily"], 1)
+        self.assertIn("M01-insufficient-other", report.confident_wrong_ids)
+
+    def test_legacy_nao_e_ground_truth(self):
+        from core.semantic_evaluation import SemanticEvaluator
+        _, scenarios = self._dataset()
+        target = next(s for s in scenarios if s.scenario_id == "B01-implicit-study")
+        report = SemanticEvaluator(
+            _GoldenInterpreterFake((target,)), legacy_predictor=lambda _: None,
+        ).evaluate((target,))
+        result = report.results[0]
+        self.assertTrue(result.scenario_correct)
+        self.assertFalse(result.legacy_correct)
+        self.assertTrue(result.semantic_candidate_correct)
+        self.assertEqual(result.comparison_outcome, "semantic_correct_legacy_wrong")
+
+    def test_relatorio_contabiliza_parse_timeout_e_fallback(self):
+        from core.semantic_contract import StructuredIntent
+        from core.semantic_evaluation import SemanticEvaluator
+        _, scenarios = self._dataset()
+        target = next(s for s in scenarios if s.scenario_id == "B01-implicit-study")
+        timeout = StructuredIntent(
+            intent="unknown", domain="unknown", action="none", entity_ids=(), references=(),
+            continuation=False, clarification_needed=True, ambiguity=True, confidence=0.0,
+            context_used=(), rationale_summary="indisponível", model="timeout-fake",
+            latency_ms=100.0, parse_status="timeout", fallback_reason="semantic_timeout")
+        report = SemanticEvaluator(_GoldenInterpreterFake(
+            (target,), {target.scenario_id: timeout})).evaluate((target,))
+        self.assertEqual(report.metrics["parse_failure_count"], 1)
+        self.assertEqual(report.metrics["timeout_count"], 1)
+        self.assertEqual(report.metrics["fallback_count"], 1)
+        self.assertEqual(report.metrics["fallback_rate"], 1.0)
+        self.assertEqual(report.metrics["field_counts"]["domain"]["applicable"], 1)
+
+    def test_trace_separa_prompt_modelo_parse_sem_conteudo_bruto(self):
+        from core.semantic_evaluation import GoldenSnapshotFactory
+        from core.semantic_interpreter import SemanticInterpreter
+        _, scenarios = self._dataset()
+        target = next(s for s in scenarios if s.scenario_id == "A01-explicit-study")
+        snapshot = GoldenSnapshotFactory(clock=lambda: 1.0).build(target)
+        helper = _GoldenInterpreterFake((target,))
+        expected = helper.interpret(target.current_input, snapshot)
+        import json
+        payload = {
+            "state": "understood", "intent": expected.intent, "domain": expected.domain,
+            "action": expected.action, "entity_ids": [], "references": [],
+            "target_project_id": None, "target_artifact_id": None,
+            "suggested_specialist": expected.suggested_specialist,
+            "requested_capability": None, "continuation": False,
+            "clarification_needed": False, "ambiguity": False, "confidence": 0.82,
+            "context_used": ["input:" + snapshot.request_id],
+            "rationale_summary": "evidência sintética"}
+        result, trace = SemanticInterpreter(
+            client=_SemanticClientFake(json.dumps(payload)), timeout=0.2,
+        ).interpret_with_trace(target.current_input, snapshot)
+        self.assertEqual(result.parse_status, "understood")
+        self.assertGreater(trace.prompt_chars, 0)
+        self.assertGreater(trace.output_chars, 0)
+        self.assertGreaterEqual(trace.model_ms, 0.0)
+        self.assertGreaterEqual(trace.parse_ms, 0.0)
+        self.assertFalse(hasattr(trace, "prompt"))
+        self.assertFalse(hasattr(trace, "output"))
+
+    def test_evaluator_nao_importa_autoridade_nem_escreve_relatorio(self):
+        from pathlib import Path
+        import core.semantic_evaluation as evaluation
+        source = Path(evaluation.__file__).read_text(encoding="utf-8")
+        for forbidden in (".jarvis_core import", ".approval import", ".developer_runtime import",
+                          ".command_executor import", ".mutation", "import subprocess"):
+            self.assertNotIn(forbidden, source)
+        name, scenarios = self._dataset()
+        report = evaluation.SemanticEvaluator(
+            _GoldenInterpreterFake(scenarios)).evaluate(scenarios, dataset_name=name)
+        rendered = report.to_json()
+        self.assertIn('"scenario_count": 33', rendered)
+        self.assertNotIn("current_input", rendered)

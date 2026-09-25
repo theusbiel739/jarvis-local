@@ -69,3 +69,25 @@ class StructuredIntent:
         if not 0.0 <= self.confidence <= 1.0:
             raise ValueError("confidence deve estar entre 0 e 1")
 
+
+@dataclass(frozen=True)
+class SemanticInterpretationTrace:
+    """Tempos técnicos da interpretação; não contém prompt, input ou resposta bruta."""
+
+    prompt_chars: int
+    output_chars: int
+    prompt_ms: float
+    model_ms: float
+    parse_ms: float
+    total_ms: float
+    parse_status: str
+
+    def __post_init__(self) -> None:
+        if self.parse_status not in PARSE_STATUS:
+            raise ValueError("parse_status inválido: %r" % self.parse_status)
+        for value in (self.prompt_chars, self.output_chars):
+            if not isinstance(value, int) or value < 0:
+                raise ValueError("contagens do trace devem ser inteiros não negativos")
+        for value in (self.prompt_ms, self.model_ms, self.parse_ms, self.total_ms):
+            if value < 0:
+                raise ValueError("latências do trace devem ser não negativas")
