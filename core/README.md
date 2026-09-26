@@ -143,6 +143,16 @@ falhas de parsing, referências inventadas, confident-wrong, calibração, compa
 e latência. A Fase C não altera rota, resposta, permissões ou execução; o benchmark Ollama real
 é opcional e separado dos testes herméticos.
 
+## Fast Context Resolver (experimento pós-Fase C — laboratório, sem autoridade)
+
+`core/fast_context_resolver.py` é um protótipo isolado que resolve, sem LLM e usando só o
+`ContextSnapshot`, casos conversacionais simples (continuidade, ordinais, "o anterior"/"o outro",
+nome explícito, demonstrativo com tipo compatível) e responde `RESOLVED`, `ABSTAIN` ou `DEFER`.
+Na dúvida, adia: `ele/ela`, `isso` e `pasta` nunca viram alvo, e um alvo escrito pelo usuário
+nunca é ignorado pela regra genérica de continuidade. `core/fast_context_evaluation.py` mede o
+resolver contra o Golden Dataset. O protótipo não é importado pelo Runtime nem pelo router e não
+tem autoridade; qualquer integração exige decisão arquitetural separada (DEC-035).
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

@@ -407,6 +407,41 @@ grounding, privacidade, fila bounded e isolamento entre conversas.
 melhorar métricas; ajustar frases específicas do dataset; tornar benchmark real requisito da
 suíte; promover o Semantic Interpreter a router durante a avaliação.
 
+## JARVIS-DEC-035 — Fast Context Resolver: protótipo de laboratório, sem autoridade
+
+**Status:** Protótipo validado em laboratório — NÃO integrado; qualquer integração exige decisão separada
+
+**Contexto:** o benchmark comparativo da Fase C (qwen2.5:7b, gemma3:4b, llama3.2:3b, qwen3:8b) mostrou
+que nenhum LLM local testado combinava qualidade, confiabilidade estrutural e latência para
+interpretar toda mensagem de forma síncrona. Surgiu a hipótese de arquitetura híbrida: resolver
+deterministicamente os casos conversacionais simples e deixar o restante para uma camada semântica.
+
+**Decisão:** foi criado o `FastContextResolver` (`core/fast_context_resolver.py`), isolado, sem LLM,
+que usa somente o `ContextSnapshot` e devolve `RESOLVED`, `ABSTAIN` ou `DEFER`. Princípio:
+precisão acima de cobertura; `DEFER` é preferível a resolução errada; nunca inventa alvo. Um
+avaliador offline (`core/fast_context_evaluation.py`) reutiliza o Golden Dataset da Fase C.
+
+**Evidência:** Golden Dataset + Blind Challenge 1 + Blind Challenge 2 foram usados para
+hardening das regras e NÃO constituem validação cega final. A Blind Challenge 3 foi a validação
+cega final da família crítica "continuidade + alvo explicitamente escrito": 12/12 casos, 7/7
+MUST RESOLVE, 0 referências inventadas, 0 targets errados ou incompatíveis, 0 falsas
+continuações perigosas, p50 ≈ 0,023 ms e p95 ≈ 0,031 ms. As demais famílias (pronomes,
+demonstrativos, listas) foram endurecidas com conjuntos já conhecidos.
+
+**Limitações conhecidas:** cobertura deliberadamente baixa (≈ 48% no Golden); `ele/ela` e
+demonstrativos genéricos sempre `DEFER` porque não há tipo `person` confiável; a lista de palavras
+genéricas e de preenchimento é manual; só resolve contexto (continuação, alvo, tipo de
+referência, especialista) e nunca intent/action; amostras pequenas e sintéticas em pt-BR.
+
+**Consequência:** o resolver permanece fora do Runtime e do router autoritativo, sem tool calls,
+Approval Gate, Developer, mutações ou autoridade operacional, e não persiste conteúdo de conversa.
+Testes garantem que nenhum módulo produtivo o importa. Integração futura exige nova decisão
+arquitetural. A Fase D não foi iniciada.
+
+**Alternativas rejeitadas:** usar LLM em toda mensagem (latência e parse inviáveis); ampliar
+cobertura com heurísticas para `ele/ela` e `isso` (risco de alvo errado); ligar o resultado ao
+router durante o experimento.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

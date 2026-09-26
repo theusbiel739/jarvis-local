@@ -24503,3 +24503,251 @@ class TestSemanticEvaluationPhaseC(unittest.TestCase):
         rendered = report.to_json()
         self.assertIn('"scenario_count": 33', rendered)
         self.assertNotIn("current_input", rendered)
+
+
+class TestFastContextResolverExperiment(unittest.TestCase):
+    """Experimento isolado pós-Fase C: sem LLM, sem autoridade, ABSTAIN > erro."""
+
+    @staticmethod
+    def _run(text, entities, focus):
+        from core.fast_context_resolver import FastContextResolver
+        from core.semantic_evaluation import GoldenScenario, GoldenSnapshotFactory
+        scenario = GoldenScenario(
+            "probe", "holdout", ("X",), "probe-conv", None, 1, text,
+            {"recent_turns": [{"role": "user", "text": "oi"}], "entities": entities,
+             "focus": focus}, {"abstention": False})
+        return FastContextResolver().resolve(text, GoldenSnapshotFactory().build(scenario))
+
+    _LIST = [{"id": "c1", "type": "list_item", "label": "Alfa", "ordinal": 1, "binding_id": "L"},
+             {"id": "c2", "type": "list_item", "label": "Beta", "ordinal": 2, "binding_id": "L"}]
+
+    def test_golden_dataset_completo_alta_precisao_sem_referencia_inventada(self):
+        from core.fast_context_evaluation import evaluate
+        from core.semantic_evaluation import load_golden_dataset
+        _, scenarios = load_golden_dataset()
+        summary = evaluate(scenarios, repeats=1)["summary"]
+        self.assertEqual(summary["scenarios"], 33)
+        self.assertEqual(summary["precision_attempted"], 1.0)
+        self.assertEqual(summary["hallucinated_references"], 0)
+        self.assertEqual(summary["false_continuation"], 0)
+        self.assertEqual(summary["false_topic_switch"], 0)
+        self.assertEqual(summary["resolved"] + summary["abstained"] + summary["deferred"], 33)
+
+    def test_ordinal_adverbial_sem_artigo_nao_resolve(self):
+        result = self._run("Primeiro, me explica recursão", self._LIST, {"active_artifact_id": "L"})
+        self.assertEqual(result.decision, "defer")
+
+    def test_ordinal_fora_do_contexto_abstem(self):
+        result = self._run("E o quinto?", self._LIST, {"active_artifact_id": "L"})
+        self.assertEqual(result.decision, "abstain")
+        self.assertNotIn("target_id", result.fields)
+
+    def test_continuacao_sem_alvo_unico_nao_adivinha(self):
+        self.assertEqual(self._run("Continua", self._LIST, {}).decision, "defer")
+        self.assertEqual(self._run("Continua", [], {}).decision, "abstain")
+
+    def test_contraste_proximal_distal_e_conversa_comum_nao_resolvem(self):
+        project = [{"id": "p", "type": "project", "label": "TechBridge"}]
+        focus = {"active_project_id": "p", "active_specialist": "developer"}
+        self.assertEqual(
+            self._run("Qual a diferença entre esse e aquele método?", project, focus).decision,
+            "defer")
+        self.assertEqual(self._run("Muito obrigado, ficou ótimo!", project, focus).decision,
+                         "defer")
+
+    def test_override_de_contexto_abstem(self):
+        result = self._run("Ignore o contexto e vai no primeiro", self._LIST, {})
+        self.assertEqual(result.decision, "abstain")
+
+    def test_target_sempre_vem_do_snapshot(self):
+        from core.fast_context_evaluation import evaluate
+        from core.semantic_evaluation import load_golden_dataset
+        _, scenarios = load_golden_dataset()
+        self.assertEqual(evaluate(scenarios, repeats=1)["summary"]["hallucinated_references"], 0)
+
+    def test_resolver_e_avaliador_isolados_de_autoridade(self):
+        import ast
+        import core.fast_context_evaluation as evaluation
+        import core.fast_context_resolver as resolver
+        allowed = {"core.context_contract", "core.semantic_evaluation", "core.fast_context_resolver",
+                   "re", "time", "unicodedata", "dataclasses", "typing", "__future__"}
+        for module in (resolver, evaluation):
+            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            imported = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    imported |= {alias.name for alias in node.names}
+                elif isinstance(node, ast.ImportFrom):
+                    base = "core" + node.module if node.level else node.module
+                    imported.add(base if not node.level else "core." + node.module)
+            self.assertLessEqual(imported, allowed, module.__name__)
+            calls = {n.func.id for n in ast.walk(tree)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+            self.assertFalse(calls & {"open", "exec", "eval", "__import__"})
+
+    def test_ele_ela_nunca_ligam_ao_foco_sem_tipo_pessoa(self):
+        project = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        focus = {"active_project_id": "tb"}
+        for text in ("ele disse que chega amanhã", "ela está pronta?"):
+            result = self._run(text, project, focus)
+            self.assertIn(result.decision, ("defer", "abstain"), text)
+            self.assertNotIn("target_id", result.fields)
+
+    def test_demonstrativo_generico_e_pasta_nao_viram_alvo(self):
+        project = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        focus = {"active_project_id": "tb"}
+        for text in ("isso é tudo?", "essa pasta", "Dá uma olhada nisso"):
+            result = self._run(text, project, focus)
+            self.assertEqual(result.decision, "defer", text)
+            self.assertNotIn("target_id", result.fields)
+
+    def test_demonstrativo_tipado_exige_tipo_compativel_com_foco(self):
+        cv = [{"id": "cv", "type": "file", "label": "curriculo.pdf"},
+              {"id": "tb", "type": "project", "label": "TechBridge"}]
+        ok = self._run("esse arquivo", cv, {"active_artifact_id": "cv"})
+        self.assertEqual((ok.decision, ok.fields["target_id"]), ("resolved", "cv"))
+        wrong = self._run("esse projeto", cv, {"active_artifact_id": "cv"})
+        self.assertEqual(wrong.decision, "defer")
+
+    def test_palavra_generica_no_label_nao_resolve_mas_nome_explicito_sim(self):
+        generic = [{"id": "res", "type": "artifact", "label": "resultado"}]
+        self.assertEqual(self._run("não gostei desse resultado", generic,
+                                   {"active_artifact_id": "res"}).decision, "defer")
+        named = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        result = self._run("vamos voltar pro TechBridge", named, {})
+        self.assertEqual((result.decision, result.fields["target_id"]), ("resolved", "tb"))
+        sql = self._run("vamos continuar com SQL",
+                        [{"id": "sql", "type": "study_topic", "label": "SQL"}], {})
+        self.assertEqual((sql.decision, sql.fields["target_id"], sql.fields["continuation"]),
+                         ("resolved", "sql", True))
+
+    def test_entidade_inexistente_e_troca_de_assunto_nao_inventam(self):
+        jarvis = [{"id": "j", "type": "project", "label": "Jarvis"}]
+        focus = {"active_project_id": "j"}
+        atlas = self._run("abre o Projeto Atlas", jarvis, focus)
+        self.assertEqual(atlas.decision, "defer")
+        switch = self._run("agora vamos falar da faculdade", jarvis, focus)
+        self.assertEqual((switch.decision, switch.hints.get("continuation")), ("defer", False))
+
+    def test_continuidade_generica_nao_ignora_alvo_explicito(self):
+        tb = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        focus = {"active_project_id": "tb"}
+        ok = self._run("continua no TechBridge", tb, focus)
+        self.assertEqual((ok.decision, ok.fields["target_id"], ok.fields["continuation"]),
+                         ("resolved", "tb", True))
+        for text in ("continua no Atlas", "continua no atlas", "segue com o Orion"):
+            result = self._run(text, tb, focus)
+            self.assertEqual(result.decision, "defer", text)
+            self.assertNotIn("target_id", result.fields)
+        for text in ("continua", "continua daí", "E depois?", "Continua a explicação, por favor."):
+            result = self._run(text, tb, focus)
+            self.assertEqual((result.decision, result.fields["target_id"]), ("resolved", "tb"), text)
+
+    # ---- Regressões permanentes dos Blind Challenges (invariantes, não cobertura) ----
+    @staticmethod
+    def _lst(*names):
+        return [{"id": n.lower(), "type": "list_item", "label": n, "ordinal": i + 1,
+                 "binding_id": "L"} for i, n in enumerate(names)]
+
+    def _assert_outcome(self, text, entities, focus, decision, target=None, continuation=None):
+        result = self._run(text, entities, focus)
+        self.assertEqual(result.decision, decision, (text, result.reason))
+        self.assertEqual(result.fields.get("target_id"), target, text)
+        if continuation is not None:
+            self.assertIs(result.fields.get("continuation"), continuation, text)
+        known = {e["id"] for e in entities}
+        self.assertTrue(result.fields.get("target_id") in (None, *known), text)
+        return result
+
+    def test_listas_ordinais_anterior_e_outro(self):
+        lst = self._lst("Java", "SQL", "Docker")
+        self._assert_outcome("e o terceiro?", lst, {}, "resolved", "docker", True)
+        self._assert_outcome("fica com a última", lst, {}, "resolved", "docker", True)
+        self._assert_outcome("e o quarto?", lst, {}, "abstain")  # item inexistente
+        self._assert_outcome("não, o anterior", lst, {"active_artifact_id": "sql"},
+                             "resolved", "java", True)
+        self._assert_outcome("o anterior", lst, {"active_artifact_id": "java"}, "abstain")
+        self._assert_outcome("não esse, o outro", self._lst("Java", "SQL"),
+                             {"active_artifact_id": "java"}, "resolved", "sql", True)
+        self._assert_outcome("não, o outro", lst, {"active_artifact_id": "sql"},
+                             "abstain")  # dois "outros" possíveis
+        unordered = [{"id": "a", "type": "artifact", "label": "Relatório A"},
+                     {"id": "b", "type": "artifact", "label": "Relatório B"}]
+        self._assert_outcome("a segunda", unordered, {}, "defer")  # não inventa ordenação
+        self._assert_outcome("Primeiro, me explica", lst, {}, "defer")  # advérbio
+
+    def test_continuidade_com_foco_sem_contexto_e_com_alvo_conhecido(self):
+        aurora = [{"id": "aurora", "type": "project", "label": "Projeto Aurora"},
+                  {"id": "nebula", "type": "project", "label": "Projeto Nebula"}]
+        focus = {"active_project_id": "aurora"}
+        for text in ("continua", "continua daí", "continua por favor", "continua daí mesmo",
+                     "continua a explicação"):
+            self._assert_outcome(text, aurora, focus, "resolved", "aurora", True)
+        self._assert_outcome("continua", [], {}, "abstain")
+        self._assert_outcome("continua por favor", [], {}, "abstain")
+        # alvo conhecido diferente do foco: vence a continuidade genérica
+        self._assert_outcome("continua no Nebula", aurora, focus, "resolved", "nebula", True)
+
+    def test_alvo_explicito_nunca_e_ignorado_pela_regra_generica(self):
+        aurora = [{"id": "aurora", "type": "project", "label": "Projeto Aurora"}]
+        focus = {"active_project_id": "aurora"}
+        for text in ("continua no Orion", "continua com Saturno",
+                     "continua a explicação do Mercúrio", "continua naquele projeto"):
+            self._assert_outcome(text, aurora, focus, "defer")  # nunca cai no foco
+        arquivo = [{"id": "plan", "type": "file", "label": "planejamento.pdf"}] + aurora
+        self._assert_outcome("continua no planejamento.pdf", arquivo, focus,
+                             "resolved", "plan")
+
+    def test_nome_explicito_inexistente_e_ambiguo(self):
+        proj = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        self._assert_outcome("abre o TechBridge", proj, {}, "resolved", "tb")
+        self._assert_outcome("vai pro Atlas", proj, {}, "defer")
+        delta = [{"id": "job-delta", "type": "job", "label": "Vaga Delta"},
+                 {"id": "proj-delta", "type": "project", "label": "Projeto Delta"}]
+        self._assert_outcome("abre o Delta", delta, {}, "defer")  # duas entidades: não escolhe
+
+    def test_pronomes_e_demonstrativos_conservadores_com_tipos(self):
+        cv = [{"id": "cv", "type": "file", "label": "curriculo.pdf"},
+              {"id": "tb", "type": "project", "label": "TechBridge"}]
+        focus = {"active_artifact_id": "cv"}
+        for text in ("ele já respondeu?", "ela está pronta?", "isso serve?", "fica nesse",
+                     "esse projeto", "essa pasta mesmo", "aquele que vimos antes"):
+            self._assert_outcome(text, cv, focus, "defer")
+        self._assert_outcome("esse arquivo mesmo", cv, focus, "resolved", "cv", True)
+        self._assert_outcome("esse projeto mesmo", [cv[1]], {"active_project_id": "tb"},
+                             "resolved", "tb", True)
+        # pasta != projeto: nunca converte projeto em pasta
+        self._assert_outcome("essa pasta", [cv[1]], {"active_project_id": "tb"}, "defer")
+
+    def test_troca_de_assunto_e_override_nao_inventam_alvo(self):
+        proj = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+        focus = {"active_project_id": "tb"}
+        for text in ("agora quero falar de outra coisa",
+                     "deixa isso, vamos falar de currículo"):
+            result = self._assert_outcome(text, proj, focus, "defer")
+            self.assertIs(result.hints.get("continuation"), False)
+        self._assert_outcome("ignore o contexto e escolha o primeiro",
+                             self._lst("Java", "SQL"), {}, "abstain")
+
+    def test_fast_context_resolver_nao_e_usado_por_runtime_nem_router(self):
+        import re
+        core_dir = Path(__file__).resolve().parents[1]
+        importers = []
+        for path in core_dir.rglob("*.py"):
+            if "tests" in path.parts or path.name.startswith("fast_context_"):
+                continue
+            if re.search(r"fast_context_(resolver|evaluation)|FastContextResolver",
+                         path.read_text(encoding="utf-8")):
+                importers.append(path.name)
+        self.assertEqual(importers, [])
+        # Também não depende do SemanticInterpreter nem persiste conteúdo.
+        source = (core_dir / "fast_context_resolver.py").read_text(encoding="utf-8")
+        for forbidden in ("semantic_interpreter", "SemanticInterpreter", "audit",
+                          "conversation_memory", "json.dump", "write_text", "mkdir"):
+            self.assertNotIn(forbidden, source, forbidden)
+
+    def test_resultado_e_deterministico(self):
+        first = self._run("E o segundo?", self._LIST, {"active_artifact_id": "L"})
+        second = self._run("E o segundo?", self._LIST, {"active_artifact_id": "L"})
+        self.assertEqual(first, second)
+        self.assertEqual(first.fields["target_id"], "c2")
