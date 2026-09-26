@@ -162,6 +162,15 @@ latência, código de motivo, alvo, continuação e concordância quando compar�
 casos reais como "e o segundo?" e "agora outra coisa". Guarda só IDs, enums e tempos; exceções
 viram observação. Não está ligado ao Runtime/router e não muda nenhuma decisão (DEC-036).
 
+## Hybrid Evaluator (Fase D.2 — offline, sem autoridade)
+
+`core/hybrid_evaluation.py` julga Legacy, Fast Context Resolver e Semantic Interpreter contra
+o `expected` humano (Golden + `hybrid_supplement_dataset.json`), por família de uso, sem
+nenhum deles como verdade. `DEFER` não conta como erro e abstenção correta conta como acerto.
+Execução manual: `python3 -m core.hybrid_evaluation` (sem LLM) ou com
+`--semantic-model qwen2.5:7b [--semantic-timeout 60]` (Ollama local). Imprime só enums,
+códigos e tempos. Resultados e limitações estão em DEC-037.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

@@ -24734,7 +24734,10 @@ class TestFastContextResolverExperiment(unittest.TestCase):
         core_dir = Path(__file__).resolve().parents[1]
         importers = []
         for path in core_dir.rglob("*.py"):
-            if "tests" in path.parts or path.name.startswith("fast_context_"):
+            # hybrid_evaluation.py (D.2) é avaliador OFFLINE do resolver; o teste
+            # TestHybridEvaluatorPhaseD2 prova que nenhum módulo produtivo o importa.
+            if ("tests" in path.parts or path.name.startswith("fast_context_")
+                    or path.name == "hybrid_evaluation.py"):
                 continue
             if re.search(r"fast_context_(resolver|evaluation)|FastContextResolver",
                          path.read_text(encoding="utf-8")):
@@ -24982,8 +24985,168 @@ class TestHybridShadowPhaseD1(unittest.TestCase):
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         self.assertFalse(calls & {"open", "exec", "eval", "__import__"})
         core_dir = Path(__file__).resolve().parents[1]
+        # hybrid_evaluation.py (D.2) é avaliador OFFLINE; TestHybridEvaluatorPhaseD2 prova
+        # que nenhum módulo produtivo o importa.
         importers = [p.name for p in core_dir.rglob("*.py")
-                     if "tests" not in p.parts and p.name != "hybrid_shadow.py"
+                     if "tests" not in p.parts
+                     and p.name not in ("hybrid_shadow.py", "hybrid_evaluation.py")
                      and re.search(r"hybrid_shadow|observe_hybrid",
                                    p.read_text(encoding="utf-8"))]
+        self.assertEqual(importers, [])
+
+
+class TestHybridEvaluatorPhaseD2(unittest.TestCase):
+    """D.2: Legacy × Fast × Semantic contra ground truth humano; offline, sem autoridade."""
+
+    _LIST = [{"id": "c1", "type": "list_item", "label": "Alfa", "ordinal": 1, "binding_id": "L"},
+             {"id": "c2", "type": "list_item", "label": "Beta", "ordinal": 2, "binding_id": "L"}]
+
+    @staticmethod
+    def _scenario(sid, text, expected, entities=(), focus=None):
+        from core.semantic_evaluation import GoldenScenario
+        return GoldenScenario(sid, "holdout", ("X",), "d2-" + sid, None, 1, text,
+                              {"recent_turns": [], "entities": list(entities),
+                               "focus": focus or {}}, expected)
+
+    @staticmethod
+    def _intent(**over):
+        from core.semantic_contract import StructuredIntent
+        data = dict(intent="explain", domain="study", action="explain", entity_ids=(),
+                    references=(), continuation=False, clarification_needed=False,
+                    ambiguity=False, confidence=0.9, context_used=(), rationale_summary="x",
+                    model="fake", latency_ms=900.0, parse_status="understood")
+        data.update(over)
+        return StructuredIntent(**data)
+
+    class _ByText:
+        def __init__(self, table): self.table = table
+        def interpret(self, text, snapshot): return self.table[text]
+
+    def _cases(self):
+        from core.semantic_contract import SemanticReferenceCandidate
+        ordinal = self._scenario(
+            "ord", "E o segundo?", {"continuation": True, "target_id": "c2",
+                                    "specialist_candidate": "study", "abstention": False},
+            self._LIST, {"active_artifact_id": "L", "active_specialist": "study"})
+        ambiguous = self._scenario(
+            "amb", "Qual deles?", {"ambiguity": True, "abstention": True}, self._LIST)
+        first = self._scenario(
+            "first", "Me explica recursão com um exemplo.",
+            {"continuation": False, "specialist_candidate": "study", "abstention": False})
+        ref = SemanticReferenceCandidate("ordinal", "segundo", "resolved", 0.9,
+                                         resolved_entity_id="c2", ordinal=2)
+        semantic = self._ByText({
+            "E o segundo?": self._intent(continuation=True, references=(ref,)),
+            "Qual deles?": self._intent(parse_status="ambiguous", ambiguity=True,
+                                        clarification_needed=True),
+            "Me explica recursão com um exemplo.": self._intent(),
+        })
+        return (ordinal, ambiguous, first), semantic
+
+    def test_comparacoes_calculadas_contra_expected(self):
+        from core.hybrid_evaluation import evaluate
+        scenarios, semantic = self._cases()
+        report = evaluate(scenarios, interpreter=semantic, repeats=1)
+        rows = {r["scenario_id"]: r for r in report["rows"]}
+        self.assertEqual((rows["ord"]["legacy"], rows["ord"]["fast"], rows["ord"]["semantic"]),
+                         ("wrong", "correct", "correct"))
+        self.assertEqual((rows["amb"]["legacy"], rows["amb"]["fast"], rows["amb"]["semantic"]),
+                         ("decided_ambiguous", "safe_abstain", "safe_abstain"))
+        self.assertEqual((rows["first"]["legacy"], rows["first"]["fast"],
+                          rows["first"]["semantic"]), ("correct", "defer", "correct"))
+        s = report["summary"]
+        self.assertEqual((s["legacy_correct"], s["fast_correct"], s["semantic_correct"]),
+                         (1, 1, 2))
+        self.assertEqual(s["fast_correct_legacy_wrong"], 1)
+        self.assertEqual(s["legacy_correct_fast_defer"], 1)
+        self.assertEqual((s["fast_safe_abstention"], s["fast_safe_abstention_legacy_decided"]),
+                         (1, 1))
+        self.assertEqual(s["semantic_correct_after_fast_defer"], 1)
+        self.assertEqual((s["all_wrong"], s["fast_unsafe"]), (0, 0))
+        self.assertEqual((s["safe_without_llm"], s["needs_deeper_interpretation"]), (2, 1))
+        self.assertEqual(s["latency_ms"]["semantic"]["p50"], 900.0)
+        # A observação da D.1 é reutilizada, sem autoridade: o legado continua a rota.
+        obs = rows["ord"]["observation"]
+        self.assertEqual((obs.legacy_route, obs.fast.status, obs.fast.target_id),
+                         ("core", "resolved", "c2"))
+        self.assertIs(obs.target_agrees, True)
+
+    def test_defer_nao_e_erro_e_abstain_correto_e_positivo(self):
+        from core.hybrid_evaluation import _fast_outcome, _semantic_outcome, evaluate
+        self.assertEqual(_fast_outcome({"decision": "defer", "correct": None},
+                                       {"abstention": False}), "defer")
+        self.assertEqual(_fast_outcome({"decision": "abstain", "correct": True},
+                                       {"abstention": True}), "safe_abstain")
+        self.assertEqual(_fast_outcome({"decision": "abstain", "correct": False},
+                                       {"abstention": False}), "needless_abstain")
+        self.assertEqual(_fast_outcome({"decision": "resolved", "correct": False},
+                                       {"abstention": True}), "decided_ambiguous")
+
+        class _Judged:
+            parse_status, predicted_abstention, field_results = "timeout", True, ()
+        self.assertEqual(_semantic_outcome(_Judged(), {"abstention": True}), "failed")
+        scenarios, _ = self._cases()
+        summary = evaluate(scenarios, repeats=1)["summary"]
+        self.assertEqual(summary["outcomes"]["fast"]["defer"], 1)
+        self.assertEqual(summary["fast_unsafe"], 0)  # defer não conta como erro
+        self.assertIsNone(summary["semantic_correct_after_fast_defer"])  # não medido != 0
+
+    def test_ground_truth_humano_independente_dos_candidatos(self):
+        from core.hybrid_evaluation import evaluate
+        text = "Me explica recursão com um exemplo."
+        semantic = self._ByText({text: self._intent()})  # sugere study, como o legado
+        right = self._scenario("r", text, {"specialist_candidate": "study",
+                                           "continuation": False, "abstention": False})
+        wrong = self._scenario("w", text, {"specialist_candidate": "research",
+                                           "continuation": False, "abstention": False})
+        ok = evaluate([right], interpreter=semantic, repeats=1)["summary"]
+        bad = evaluate([wrong], interpreter=semantic, repeats=1)["summary"]
+        self.assertEqual((ok["legacy_correct"], ok["semantic_correct"], ok["all_wrong"]),
+                         (1, 1, 0))
+        # Legado e Semantic concordam entre si, mas o expected humano manda.
+        self.assertEqual((bad["legacy_correct"], bad["semantic_correct"], bad["all_wrong"]),
+                         (0, 0, 1))
+
+    def test_dataset_real_cobre_familias_e_fast_nunca_decide_errado(self):
+        from core.hybrid_evaluation import FAMILIES, evaluate, load_d2_scenarios
+        scenarios = load_d2_scenarios()
+        self.assertEqual(len(scenarios), 36)  # 33 Golden + 3 suplementares
+        self.assertEqual({s.scenario_id for s in scenarios}, set(FAMILIES))
+        self.assertLessEqual({"ordinal", "continuidade", "anterior_outro", "troca_de_assunto",
+                              "alvo_desconhecido", "alvo_explicito", "referencia_ambigua",
+                              "pergunta_nova", "pedido_implicito"}, set(FAMILIES.values()))
+        s = evaluate(scenarios, repeats=1)["summary"]
+        fast = s["outcomes"]["fast"]
+        self.assertEqual(fast["correct"] + fast["safe_abstain"] + fast["needless_abstain"]
+                         + fast["defer"] + fast["wrong"] + fast["decided_ambiguous"], 36)
+        self.assertEqual(s["fast_unsafe"], 0)
+        self.assertEqual(s["safe_without_llm"] + s["needs_deeper_interpretation"], 36)
+        self.assertEqual(s["families"]["continuidade"]["fast_bad"], 0)
+
+    def test_avaliador_offline_sem_autoridade_e_fora_do_runtime(self):
+        import ast
+        import re
+        import core.hybrid_evaluation as evaluation
+        tree = ast.parse(Path(evaluation.__file__).read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add("core." + node.module if node.level else node.module)
+        self.assertLessEqual(imported, {
+            "__future__", "time", "pathlib", "typing", "argparse", "json",
+            "core.context_shadow", "core.conversation_memory", "core.fast_context_evaluation",
+            "core.fast_context_resolver", "core.hybrid_shadow", "core.intent",
+            "core.semantic_evaluation", "core.semantic_interpreter"})
+        calls = {n.func.id for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertFalse(calls & {"open", "exec", "eval", "__import__"})
+        source = Path(evaluation.__file__).read_text(encoding="utf-8")
+        for forbidden in ("write_text", "json.dump(", "mkdir", "subprocess"):
+            self.assertNotIn(forbidden, source, forbidden)
+        core_dir = Path(__file__).resolve().parents[1]
+        importers = [p.name for p in core_dir.rglob("*.py")
+                     if "tests" not in p.parts and p.name != "hybrid_evaluation.py"
+                     and re.search(r"hybrid_evaluation", p.read_text(encoding="utf-8"))]
         self.assertEqual(importers, [])

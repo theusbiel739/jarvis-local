@@ -487,6 +487,61 @@ router legado. Cada um exige decisão humana separada.
 coisa); ligar a observação ao Runtime já na D.1 (é a D.3); métricas/analytics genéricos sem uso
 imediato.
 
+## JARVIS-DEC-037 — Fase D.2: evidência por família sustenta Fast antes do Semantic (sem autoridade)
+
+**Status:** Proposta — Contextual Intelligence, Fase D.2; aguarda QA e checkpoint humano. Conclusão
+arquitetural, NÃO autorização de integração.
+
+**Pergunta:** em quais situações reais o Fast Context Resolver melhora a interpretação do Jarvis
+em relação ao Legacy e ao Semantic?
+
+**Método:** `core/hybrid_evaluation.py` (offline) julga os três candidatos contra o `expected`
+humano — nenhum deles é ground truth — somente em campos de contexto (rota, continuação, alvo,
+tipo de referência, ambiguidade, abstenção). Desfechos: correto, errado, abstenção segura,
+abstenção desnecessária, decidiu-em-caso-ambíguo, `DEFER` (não é erro) e falha. Reusa Golden
+(33), `fast_context_evaluation`, `SemanticEvaluator`, `observe_hybrid` (D.1). O legado é
+reproduzido sem JarvisCore (detecção de continuação + reescrita pela âncora + classificador;
+`None` → `core`; sem âncora no fixture, `active_topic` faz o papel dela, o que favorece o legado).
+`core/hybrid_supplement_dataset.json` acrescenta só 3 casos de famílias ausentes ("não, o outro"
+×2 e "volta pro <projeto>"), com ground truth proposto na D.2 e pendente de revisão humana.
+
+**Evidência (36 cenários, 2026-09-26):**
+- Legacy: 4 corretos; rota certa em 5/28; decidiu nos 10/10 casos que exigiam abstenção.
+- Fast: 11 corretos + 8 abstenções seguras = 19 seguros sem LLM; 17 `DEFER`; 0 erros e 0
+  decisões em caso ambíguo. Corrigiu 10 casos em que o legado errou; o legado acertou 3 em que o
+  Fast adiou (primeiro turno explícito e troca de assunto com palavra-chave).
+- Semantic `qwen2.5:7b`, execução real: com o timeout de produção (1,5 s) 36/36 timeout. Com 60 s
+  (duas execuções, resultado não determinístico): 2–4 corretos, 4–8 errados, 25/36 falhas (24
+  saídas rejeitadas pelo parser fail-closed + 1 JSON inválido; nenhuma por timeout), p50 ≈ 19–22 s,
+  p95 ≈ 31 s. Nos 17 `DEFER` do Fast, acertou 1.
+- Todos falham em 14 casos: pronomes, demonstrativos genéricos, pedidos implícitos e parte das
+  trocas de assunto sem alvo explícito.
+- Latência p50/p95: Fast ≈ 0,04/0,07 ms; Legacy ≈ 0,3/0,5 ms.
+
+**Por família:** Fast confiável em ordinal (2/2), continuidade (5/5, com abstenção segura sem
+contexto), "o anterior/o outro" (5/5), referência ambígua (4/5) e alvo explícito nomeado (1/1).
+Fast deve seguir adiando pronome, demonstrativo genérico, pedido implícito, alvo desconhecido e
+pergunta nova. O legado continua melhor em pergunta nova explícita e em troca de assunto com
+palavra-chave.
+
+**Conclusão:** a evidência sustenta, como arquitetura futura, colocar o Fast antes de qualquer
+camada semântica, restrito a contexto/referência e com o legado mantendo a rota. O Semantic
+atual não oferece benefício no caminho crítico. O próximo gargalo real é pronome/demonstrativo/
+pedido implícito, que nenhum candidato resolve hoje.
+
+**Limitações:** amostra pequena e sintética; o Golden NÃO é cego para o Fast (usado no hardening,
+DEC-035) e o suplemento também não — a taxa de 0 erro é otimista; o legado real tem Reference
+Resolver de vagas, memória de estudo e modo de conversa que não foram reproduzidos; "rota errada
+= core" não implica resposta ruim ao usuário.
+
+**Consequência:** nada muda em produção. Runtime, router, Fast, Semantic, Approval Gate e
+Developer permanecem inalterados. D.3 (shadow em produção real), D.4 (Promotion Gate) e qualquer
+autoridade continuam bloqueados e exigem decisão humana.
+
+**Alternativas rejeitadas:** "winner score" único (esconderia as diferenças por família); usar o
+legado ou o Semantic como verdade; ampliar o dataset com dezenas de casos (as famílias já estavam
+cobertas); ajustar prompt, modelo ou regras durante a medição.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

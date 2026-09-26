@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "name": "jarvis-hybrid-d2-supplement-ptbr-v1",
+  "description": "Fase D.2: somente famílias cotidianas ausentes do Golden (\"não, o outro\" e retorno a projeto nomeado). Ground truth proposto na D.2, pendente de revisão humana; NÃO é cego para o Fast Resolver (regras análogas foram endurecidas nos Blind Challenges).",
+  "scenarios": [
+    {
+      "id": "S01-other-of-two",
+      "split": "holdout",
+      "categories": ["D2", "G"],
+      "current_input": "Não, o outro.",
+      "context": {"recent_turns": [{"role": "assistant", "text": "Comparei dois cursos: Docker e Kubernetes. Começando pelo Docker."}], "entities": [{"id": "course-docker", "type": "list_item", "label": "Docker", "ordinal": 1, "binding_id": "courses-pair"}, {"id": "course-k8s", "type": "list_item", "label": "Kubernetes", "ordinal": 2, "binding_id": "courses-pair"}], "focus": {"active_artifact_id": "course-docker", "active_topic": "cursos", "active_specialist": "study"}},
+      "expected": {"domain": "study", "continuation": true, "reference_type": {"acceptable_values": ["deictic", "other"]}, "target_id": "course-k8s", "specialist_candidate": "study", "ambiguity": false, "abstention": false}
+    },
+    {
+      "id": "S02-other-of-three",
+      "split": "holdout",
+      "categories": ["D2", "L"],
+      "current_input": "Não, o outro.",
+      "context": {"recent_turns": [{"role": "assistant", "text": "Separei Linux, SQL e Docker. Falando agora de SQL."}], "entities": [{"id": "course-linux", "type": "list_item", "label": "Linux", "ordinal": 1, "binding_id": "courses-three"}, {"id": "course-sql", "type": "list_item", "label": "SQL", "ordinal": 2, "binding_id": "courses-three"}, {"id": "course-docker", "type": "list_item", "label": "Docker", "ordinal": 3, "binding_id": "courses-three"}], "focus": {"active_artifact_id": "course-sql", "active_topic": "cursos", "active_specialist": "study"}},
+      "expected": {"continuation": true, "reference_type": {"acceptable_values": ["deictic", "other"]}, "ambiguity": true, "abstention": true}
+    },
+    {
+      "id": "S03-return-named-project",
+      "split": "holdout",
+      "categories": ["D2", "K", "O"],
+      "current_input": "Volta pro TechBridge.",
+      "context": {"recent_turns": [{"role": "assistant", "text": "Fechamos a revisão de funções em Python."}], "entities": [{"id": "topic-python", "type": "study_topic", "label": "funções em Python"}, {"id": "proj-techbridge", "type": "project", "label": "TechBridge"}], "focus": {"active_topic": "funções em Python", "active_specialist": "study"}},
+      "expected": {"domain": {"acceptable_values": ["developer", "development"]}, "continuation": false, "target_id": "proj-techbridge", "specialist_candidate": "developer", "ambiguity": false, "abstention": false}
+    }
+  ]
+}
