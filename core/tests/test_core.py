@@ -24751,3 +24751,239 @@ class TestFastContextResolverExperiment(unittest.TestCase):
         second = self._run("E o segundo?", self._LIST, {"active_artifact_id": "L"})
         self.assertEqual(first, second)
         self.assertEqual(first.fields["target_id"], "c2")
+
+
+class TestHybridShadowPhaseD1(unittest.TestCase):
+    """D.1: legado, Fast Resolver e Semantic lado a lado; só observação, legado autoritativo."""
+
+    _LIST = [{"id": "c1", "type": "list_item", "label": "Alfa", "ordinal": 1, "binding_id": "L"},
+             {"id": "c2", "type": "list_item", "label": "Beta", "ordinal": 2, "binding_id": "L"}]
+    _PROJECT = [{"id": "tb", "type": "project", "label": "TechBridge"}]
+
+    @staticmethod
+    def _snapshot(text, entities, focus):
+        from core.semantic_evaluation import GoldenScenario, GoldenSnapshotFactory
+        scenario = GoldenScenario(
+            "d1", "holdout", ("X",), "d1-conv", None, 1, text,
+            {"recent_turns": [{"role": "user", "text": "oi"}], "entities": entities,
+             "focus": focus}, {"abstention": False})
+        return GoldenSnapshotFactory().build(scenario)
+
+    @staticmethod
+    def _signature(inter):
+        s, r = inter.solicitacao, inter.resposta
+        return (s.modulo, s.nivel_risco, s.necessidade_aprovacao, r.status,
+                (r.resultado or {}).get("tipo") if isinstance(r.resultado, dict) else None)
+
+    @staticmethod
+    def _intent(**over):
+        from core.semantic_contract import StructuredIntent
+        data = dict(intent="continue", domain="study", action="select", entity_ids=(),
+                    references=(), continuation=True, clarification_needed=False,
+                    ambiguity=False, confidence=0.9, context_used=(),
+                    rationale_summary="fake", model="fake", latency_ms=1200.0,
+                    parse_status="understood")
+        data.update(over)
+        return StructuredIntent(**data)
+
+    def _semantic(self, snapshot, legacy, intent):
+        from core.context_shadow import SemanticShadowRunner
+        return SemanticShadowRunner.compare(snapshot, intent, legacy, legacy)
+
+    def _turn(self, text, snapshot, *, fast, semantic_intent=None, semantic=None):
+        """Sequência shadow: o legado decide primeiro; a observação vem depois."""
+        from core.hybrid_shadow import observe_hybrid
+        baseline = self._signature(JarvisCore().processar(text))
+        core = JarvisCore()
+        inter = core.processar(text)
+        route = inter.solicitacao.modulo
+        if semantic is None and semantic_intent is not None:
+            semantic = self._semantic(snapshot, route, semantic_intent)
+        obs = observe_hybrid(snapshot, route, fast_resolver=fast, semantic=semantic)
+        after = self._signature(inter)
+        self.assertEqual(baseline, after)
+        self.assertEqual(len(core.aprovacao._registros), 0)
+        return inter, obs
+
+    class _Boom:
+        def resolve(self, text, snapshot):
+            raise RuntimeError("fast quebrou com segredo=abc")
+
+    class _Fixed:
+        def __init__(self, decision, fields=None, hints=None):
+            from core.fast_context_resolver import FastResolution
+            self.result = FastResolution(decision, "fixo", dict(fields or {}), dict(hints or {}))
+        def resolve(self, text, snapshot):
+            return self.result
+
+    def test_e_o_segundo_fast_resolve_contexto_sem_mudar_decisao(self):
+        from core.fast_context_resolver import FastContextResolver
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        inter, obs = self._turn(text, snap, fast=FastContextResolver(),
+                                semantic_intent=self._intent(parse_status="timeout",
+                                                             confidence=0.0))
+        self.assertEqual(obs.legacy_route, inter.solicitacao.modulo)
+        self.assertEqual((obs.fast.status, obs.fast.target_id, obs.fast.continuation),
+                         ("resolved", "c2", True))
+        self.assertEqual(obs.fast.reason, "ordinal")
+        self.assertEqual(obs.semantic.status, "timeout")
+        self.assertIsNone(obs.target_agrees)
+        self.assertLess(obs.fast.latency_ms, 50.0)
+
+    def test_agora_outra_coisa_registra_troca_de_assunto_sem_autoridade(self):
+        from core.fast_context_resolver import FastContextResolver
+        text = "agora outra coisa"
+        snap = self._snapshot(text, self._PROJECT,
+                              {"active_project_id": "tb", "active_specialist": "developer"})
+        inter, obs = self._turn(text, snap, fast=FastContextResolver(),
+                                semantic_intent=self._intent(continuation=False,
+                                                             domain="core"))
+        self.assertEqual(obs.fast.status, "defer")
+        self.assertIs(obs.fast.continuation, False)
+        self.assertIsNone(obs.fast.target_id)
+        self.assertIs(obs.semantic.continuation, False)
+        self.assertIs(obs.continuation_agrees, True)
+        self.assertIsNone(obs.fast_route_agrees)  # defer não compete pela rota
+
+    def test_legacy_funciona_se_fast_falhar_e_excecao_e_contida(self):
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        _, obs = self._turn(text, snap, fast=self._Boom())
+        self.assertEqual((obs.fast.status, obs.fast.reason),
+                         ("failed", "exception:RuntimeError"))
+        self.assertNotIn("segredo", repr(obs))
+        self.assertEqual(obs.semantic.status, "unavailable")
+
+    def test_legacy_funciona_se_semantic_falhar(self):
+        from core.context_shadow import SemanticShadowRunner
+
+        class _BrokenInterpreter:
+            model = "broken"
+            def interpret(self, text, snapshot):
+                raise ValueError("modelo caiu")
+
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        decision = SemanticShadowRunner(_BrokenInterpreter()).evaluate(
+            snap, legacy_module="core", legacy_specialist="core")
+        _, obs = self._turn(text, snap, fast=None, semantic=decision)
+        self.assertEqual(obs.semantic.status, "failed")
+        self.assertEqual(obs.semantic.reason, "shadow_exception:ValueError")
+        self.assertEqual(obs.fast.status, "unavailable")
+        # Objeto semântico malformado também é contido.
+        _, bad = self._turn(text, snap, fast=None, semantic=object())
+        self.assertEqual(bad.semantic.status, "failed")
+
+    def test_fast_resolved_abstain_defer_nao_alteram_rota(self):
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        cases = {
+            "resolved": self._Fixed("resolved", {"target_id": "c2", "continuation": True,
+                                                 "specialist_candidate": "developer"}),
+            "abstain": self._Fixed("abstain", {"ambiguity": True, "abstention": True}),
+            "defer": self._Fixed("defer", hints={"continuation": False}),
+        }
+        for expected, fast in cases.items():
+            inter, obs = self._turn(text, snap, fast=fast)
+            self.assertEqual(obs.fast.status, expected)
+            self.assertEqual(obs.legacy_route, inter.solicitacao.modulo)
+        # Candidato resolveu com rota diferente: vira divergência observada, não rota.
+        inter, obs = self._turn(text, snap, fast=cases["resolved"])
+        self.assertEqual((inter.solicitacao.modulo, obs.fast.route), ("core", "developer"))
+        self.assertIs(obs.fast_route_agrees, False)
+
+    def test_semantic_divergente_e_timeout_nao_alteram_rota(self):
+        from core.semantic_interpreter import SemanticInterpreter
+        import time as _t
+
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        inter, diverge = self._turn(text, snap, fast=None, semantic_intent=self._intent(
+            domain="research", suggested_specialist="research"))
+        self.assertEqual(diverge.semantic.status, "resolved")
+        self.assertEqual(inter.solicitacao.modulo, "core")
+        self.assertIs(diverge.semantic_route_agrees, False)
+
+        class _Slow:
+            def generate(self, prompt, num_predict=None):
+                _t.sleep(0.5)
+                return "{}"
+
+        slow = SemanticInterpreter(client=_Slow(), model="slow", timeout=0.05)
+        from core.context_shadow import SemanticShadowRunner
+        decision = SemanticShadowRunner(slow).evaluate(snap, legacy_module="core",
+                                                       legacy_specialist="core")
+        _, timed = self._turn(text, snap, fast=None, semantic=decision)
+        self.assertEqual(timed.semantic.status, "timeout")
+        self.assertIsNone(timed.semantic_route_agrees)
+
+    def test_concordancia_de_alvo_quando_comparavel(self):
+        from core.fast_context_resolver import FastContextResolver
+        from core.hybrid_shadow import observe_hybrid
+        from core.semantic_contract import SemanticReferenceCandidate
+        text = "e o segundo?"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        ref = lambda eid: SemanticReferenceCandidate(  # noqa: E731
+            "ordinal", "segundo", "resolved", 0.9, resolved_entity_id=eid, ordinal=2)
+        # A lista em foco como target_artifact_id não mascara a referência resolvida.
+        same = self._semantic(snap, "core", self._intent(references=(ref("c2"),),
+                                                         target_artifact_id="L"))
+        other = self._semantic(snap, "core", self._intent(references=(ref("c1"),)))
+        fast = FastContextResolver()
+        self.assertIs(observe_hybrid(snap, "core", fast_resolver=fast,
+                                     semantic=same).target_agrees, True)
+        self.assertIs(observe_hybrid(snap, "core", fast_resolver=fast,
+                                     semantic=other).target_agrees, False)
+
+    def test_observacao_bounded_sanitizada_sem_conteudo_bruto(self):
+        import copy
+        import dataclasses
+        from core.context_shadow import ShadowObserver
+        from core.fast_context_resolver import FastContextResolver
+        from core.hybrid_shadow import CANDIDATE_STATUS, observe_hybrid
+        text = "e o segundo? meu cpf 123.456.789-00"
+        snap = self._snapshot(text, self._LIST, {"active_artifact_id": "L"})
+        semantic = self._semantic(snap, "core", self._intent(
+            rationale_summary="texto livre do modelo que não pode vazar"))
+        before = copy.deepcopy(snap)
+        obs = observe_hybrid(snap, "core", fast_resolver=FastContextResolver(),
+                             semantic=semantic)
+        dump = repr(obs)
+        for raw in ("123.456", "segundo?", "Alfa", "Beta", "não pode vazar", "fake"):
+            self.assertNotIn(raw, dump, raw)
+        self.assertIn(obs.fast.status, CANDIDATE_STATUS)
+        self.assertIsInstance(obs.fast.latency_ms, float)
+        self.assertEqual(obs.semantic.latency_ms, 1200.0)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            obs.legacy_route = "developer"
+        # Armazenamento reusa o ShadowObserver bounded da Fase B.
+        observer = ShadowObserver(max_records=2)
+        for _ in range(3):
+            observer.record(obs)
+        self.assertEqual(len(observer.records), 2)
+        # O snapshot recebido não é alterado.
+        self.assertEqual(snap, before)
+
+    def test_sem_dependencia_de_autoridade_e_nao_ligado_ao_runtime(self):
+        import ast
+        import re
+        import core.hybrid_shadow as hybrid
+        tree = ast.parse(Path(hybrid.__file__).read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add("core." + node.module if node.level else node.module)
+        self.assertLessEqual(imported, {"__future__", "dataclasses", "time", "typing",
+                                        "core.context_contract", "core.context_shadow"})
+        calls = {n.func.id for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertFalse(calls & {"open", "exec", "eval", "__import__"})
+        core_dir = Path(__file__).resolve().parents[1]
+        importers = [p.name for p in core_dir.rglob("*.py")
+                     if "tests" not in p.parts and p.name != "hybrid_shadow.py"
+                     and re.search(r"hybrid_shadow|observe_hybrid",
+                                   p.read_text(encoding="utf-8"))]
+        self.assertEqual(importers, [])

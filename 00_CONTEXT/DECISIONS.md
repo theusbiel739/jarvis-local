@@ -442,6 +442,51 @@ arquitetural. A Fase D não foi iniciada.
 cobertura com heurísticas para `ele/ela` e `isso` (risco de alvo errado); ligar o resultado ao
 router durante o experimento.
 
+## JARVIS-DEC-036 — Fase D.1: Hybrid Shadow Contract observa legado, Fast e Semantic lado a lado
+
+**Status:** Proposta — Contextual Intelligence, Fase D.1; aguarda QA e checkpoint humano
+
+**Problema real:** no uso diário o Jarvis precisa entender "e o segundo?", "continua", "agora
+outra coisa" e "volta pro projeto X" sem inventar referência e sem levar dezenas de segundos.
+Hoje não existe como ver, para a mesma mensagem, o que o router legado decidiu, o que o Fast
+Context Resolver resolveria e o que o Semantic Interpreter sugeriu — e portanto não há evidência
+para decidir se algum mecanismo merece promoção.
+
+**Por que não LLM em toda mensagem:** o benchmark da Fase C (DEC-034/DEC-035) mostrou que nenhum
+modelo local testado combina qualidade, estrutura confiável e latência para o caminho síncrono;
+o `qwen2.5:7b` segue fail-open e apenas observacional.
+
+**Por que o Fast Resolver sozinho não substitui o router:** ele resolve só contexto/referência
+(continuação, alvo, tipo de referência), nunca intent/action, tem cobertura deliberadamente baixa
+(≈ 48% no Golden) e adia (`DEFER`) tudo que não é simples. Ele não decide rota de produção.
+
+**Decisão:** `core/hybrid_shadow.py` define `observe_hybrid(...)`, que recebe o snapshot, a rota
+JÁ decidida pelo legado, o resolver rápido (injetado, sem import) e o `ShadowDecision` semântico
+existente, e devolve uma `HybridShadowObservation` imutável com, por candidato, desfecho
+(`resolved`/`abstain`/`defer`/`failed`/`timeout`/`unavailable`), latência, código de motivo, alvo,
+continuação e rota normalizada, além de concordância quando comparável (rota vs legado, alvo e
+continuação entre Fast e Semantic). Os contratos nativos não foram unificados: o detalhe de cada
+um fica no `reason`. Reusa `ContextSnapshot`, `ShadowDecision`, `normalize_route` e o
+`ShadowObserver` bounded. Única mudança em contrato existente: `ShadowDecision.continuation`
+(aditivo, default `None`), necessário para comparar continuação/troca de assunto.
+
+**Ausência de autoridade:** o legado continua a única autoridade; a observação nunca volta ao
+request, a especialistas, ao Approval Gate, ao Developer ou a executores. Falhas e exceções dos
+candidatos viram observação. A observação só guarda IDs, enums, códigos curtos e tempos — nada
+de input, prompt, snapshot, labels ou resposta bruta do modelo. Heurísticas do Fast Resolver e
+prompt/modelo do Semantic Interpreter não foram alterados.
+
+**Escopo da D.1:** contrato + função pura + testes. A camada NÃO está ligada ao Runtime nem ao
+router (teste garante que nenhum módulo produtivo a importa).
+
+**Próximos gates ainda bloqueados:** D.2 Hybrid Evaluator; D.3 Shadow Runtime em produção real;
+D.4 Promotion Gate; qualquer autoridade do Fast Resolver ou da semântica; substituição do
+router legado. Cada um exige decisão humana separada.
+
+**Alternativas rejeitadas:** um contrato único para os três sistemas (fingiria que fazem a mesma
+coisa); ligar a observação ao Runtime já na D.1 (é a D.3); métricas/analytics genéricos sem uso
+imediato.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

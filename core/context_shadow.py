@@ -52,6 +52,8 @@ class ShadowDecision:
     latency_ms: float
     parse_status: str
     fallback_reason: Optional[str] = None
+    # D.1: permite comparar "continua"/troca de assunto com o Fast Resolver.
+    continuation: Optional[bool] = None
 
 
 class ShadowObserver:
@@ -176,4 +178,4 @@ class SemanticShadowRunner:
             entity_ids=semantic.entity_ids, reference_entity_ids=resolved,
             context_source_ids=semantic.context_used, model=semantic.model,
             latency_ms=semantic.latency_ms, parse_status=semantic.parse_status,
-            fallback_reason=semantic.fallback_reason)
+            fallback_reason=semantic.fallback_reason, continuation=semantic.continuation)

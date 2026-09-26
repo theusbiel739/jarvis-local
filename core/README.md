@@ -153,6 +153,15 @@ nunca é ignorado pela regra genérica de continuidade. `core/fast_context_evalu
 resolver contra o Golden Dataset. O protótipo não é importado pelo Runtime nem pelo router e não
 tem autoridade; qualquer integração exige decisão arquitetural separada (DEC-035).
 
+## Hybrid Shadow Contract (Fase D.1 — observação, sem autoridade)
+
+`core/hybrid_shadow.py` registra, para o mesmo request, a rota já decidida pelo router legado,
+o resultado do Fast Context Resolver (injetado) e o `ShadowDecision` do Semantic Interpreter:
+desfecho de cada candidato (`resolved`/`abstain`/`defer`/`failed`/`timeout`/`unavailable`),
+latência, código de motivo, alvo, continuação e concordância quando comparável. Serve para medir
+casos reais como "e o segundo?" e "agora outra coisa". Guarda só IDs, enums e tempos; exceções
+viram observação. Não está ligado ao Runtime/router e não muda nenhuma decisão (DEC-036).
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,
