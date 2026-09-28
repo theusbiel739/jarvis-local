@@ -679,6 +679,36 @@ mesmo assunto. O router legado não mudou: no modo Automático esses follow-ups 
 `core`. Fast, Hybrid Shadow, Semantic, Approval Gate e Developer inalterados. Remove a condição
 (1) da DEC-040; as condições (2) e (3) continuam pendentes e o gate não foi reaberto.
 
+## JARVIS-DEC-042 — Follow-up e troca de assunto nunca viram assunto (blocker nº 2 da DEC-040)
+
+**Status:** Proposta — correção na Context Foundation; aguarda QA. NÃO reabre o Promotion Gate.
+
+**Causa:** o `ContextBuilder` derivava `active_topic` (e a entidade `study_topic`) de
+`ConversationMemory.foco()`, cuja âncora é o último turno que o `eh_continuacao` do LEGADO não
+reconhece como continuação. Esse critério foi feito para reescrita de rota, não para definir
+assunto: "continua, fale mais sobre o assunto", "continua daí", "conte mais", "continua no
+Atlas" e "beleza, continua" viravam âncora. No modo Estudos (turno atendido) o tópico passava a
+ser a própria frase, e o Fast resolvia o "continua" seguinte por `entidade_nomeada` para ela.
+Trocas de assunto também contaminavam: "agora outra coisa" virava tópico, e "deixa isso, vamos
+falar de Docker" era anexada como refinamento do tópico anterior.
+
+**Decisão:** no ContextBuilder, só para o cálculo do assunto (o `ConversationMemory` do legado
+não muda):
+- turno do usuário que é follow-up (alguma oração começa com cue de continuação) nunca é âncora;
+- troca explícita de assunto é barreira: nada antes dela é elegível; ela só vira assunto se
+  nomear um depois do sinal ("deixa isso, vamos falar de Docker"); sem isso, não há assunto.
+Os cues (`CONTINUATION_CUE_RE`, `MORE_CUE_RE`) foram movidos sem mudança do resolver rápido para
+`context_contract`, como fonte única; o Fast usa os mesmos objetos e seu comportamento não mudou.
+
+**Consequência:** o assunto representa "sobre o que estamos falando", não a última frase.
+Métricas do Fast no Golden idênticas (9 resolvidos, 7 abstenções, 17 DEFER, 0 inventados).
+`entidade_nomeada` continua bloqueada e não ficou mais permissiva (falsos positivos da D.4
+inalterados). Remove a condição (2) da DEC-040; a condição (3) segue pendente.
+
+**Limitações conhecidas:** resposta a um pedido de esclarecimento que o legado não lê como
+continuação (ex.: "uma explicação" após "quero estudar Docker") ainda vira âncora; o rótulo do
+assunto continua sendo a frase do pedido ("quero estudar SQL"), não o assunto extraído.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

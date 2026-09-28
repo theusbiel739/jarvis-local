@@ -130,7 +130,9 @@ budgets e redação. No Runtime ele opera apenas em **shadow mode**: registra me
 em RAM, falha aberto e não entrega o snapshot ao router nem aos especialistas. Esta fundação
 não usa LLM, não resolve referências e não altera decisões. O foco do snapshot vem do último turno
 atendido: um follow-up que o legado marcou como `intencao_nao_reconhecida` não apaga o assunto,
-salvo sinal explícito de troca de assunto (DEC-039).
+salvo sinal explícito de troca de assunto (DEC-039). Frases de follow-up ("continua", "fale mais sobre o
+assunto", "continua no Atlas") nunca viram assunto, e uma troca explícita apaga o assunto
+anterior (DEC-042).
 
 ## Semantic Interpreter (Contextual Intelligence v1 — Fase B)
 

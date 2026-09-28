@@ -21,6 +21,14 @@ REFERENCE_STATUS = ("unresolved", "resolved")
 EXPLICIT_TOPIC_SWITCH_RE = re.compile(
     r"\b(agora\s+(outra\s+coisa|quero|preciso|vamos|vou)|esquece\s+isso|deixa\s+isso|"
     r"mudando\s+de\s+assunto|outro\s+assunto|outra\s+coisa)\b")
+# Cue de CONTINUAÇÃO no início de uma frase ("continua", "e depois", "fale/explique/conte
+# mais"): o usuário se refere ao assunto atual, não nomeia um assunto novo. Fonte única para o
+# ContextBuilder (follow-up nunca vira assunto) e o resolver rápido de contexto.
+CONTINUATION_CUE_RE = re.compile(
+    r"^(e\s+)?(continua|continue|segue|prossiga|prossegue|proximo|proxima|e\s+depois|"
+    r"e\s+agora|e\s+ai|pode\s+continuar|vai\s+em\s+frente)\b")
+MORE_CUE_RE = re.compile(
+    r"^(e\s+)?(me\s+)?(fal[ae]|explique|explica|conte|conta|detalhe|detalha)\s+mais\b")
 
 
 @dataclass(frozen=True)

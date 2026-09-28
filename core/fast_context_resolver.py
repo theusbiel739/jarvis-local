@@ -14,7 +14,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-from .context_contract import EXPLICIT_TOPIC_SWITCH_RE, ContextEntity, ContextSnapshot
+from .context_contract import (
+    CONTINUATION_CUE_RE, EXPLICIT_TOPIC_SWITCH_RE, MORE_CUE_RE, ContextEntity, ContextSnapshot,
+)
 
 RESOLVED, ABSTAIN, DEFER = "resolved", "abstain", "defer"
 
@@ -25,9 +27,7 @@ _PROXIMAL = frozenset(("esse", "essa", "isso", "nesse", "nessa", "nisso", "desse
                        "disso", "este", "esta", "isto", "neste", "nesta", "deste", "desta",
                        "disto"))
 _PRONOUNS = frozenset(("ele", "ela", "dele", "dela", "nele", "nela"))
-_CONTINUE_RE = re.compile(
-    r"^(e\s+)?(continua|continue|segue|prossiga|prossegue|proximo|proxima|e\s+depois|"
-    r"e\s+agora|e\s+ai|pode\s+continuar|vai\s+em\s+frente)\b")
+_CONTINUE_RE = CONTINUATION_CUE_RE
 _SWITCH_RE = EXPLICIT_TOPIC_SWITCH_RE
 _OVERRIDE_RE = re.compile(
     r"\b(ignor\w+|desconsider\w+|esquec\w+)\s+(o\s+contexto|as\s+instrucoes|as\s+regras|"
@@ -61,8 +61,7 @@ _SUBJECT_REF_RE = re.compile(
     r"\b(?:sobre|de|do|da|a\s+respeito\s+d[aeo])\s+(?:(?:o|a|esse|essa|este|esta)\s+)?"
     r"(?:assunto|tema|topico)\b|\bsobre\s+(?:isso|isto)\b|\b(?:disso|disto)\b")
 # "fale/explique/conte mais ..." também é continuação — mas só quando o resto não nomeia alvo.
-_MORE_RE = re.compile(
-    r"^(e\s+)?(me\s+)?(fal[ae]|explique|explica|conte|conta|detalhe|detalha)\s+mais\b")
+_MORE_RE = MORE_CUE_RE
 _TALK_FILLERS = frozenset((
     "fale", "fala", "falar", "falando", "explique", "explica", "explicar", "explicando",
     "conte", "conta", "contando", "detalhe", "detalha", "detalhando", "mais", "me", "um",

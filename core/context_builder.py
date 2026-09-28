@@ -15,8 +15,8 @@ from typing import Optional
 
 from .audit import redigir
 from .context_contract import (
-    CONTEXT_SCHEMA_VERSION, EXPLICIT_TOPIC_SWITCH_RE, ContextBudget, ContextDecision,
-    ContextEntity, ContextFocus,
+    CONTEXT_SCHEMA_VERSION, CONTINUATION_CUE_RE, EXPLICIT_TOPIC_SWITCH_RE, MORE_CUE_RE,
+    ContextBudget, ContextDecision, ContextEntity, ContextFocus,
     ContextLongTermMemory, ContextOperationalState, ContextRecommendation, ContextShortTerm,
     ContextSnapshot, ContextSourceRef, ContextTurn,
 )
@@ -72,6 +72,25 @@ def _unserved(solicitacao, resposta) -> bool:
 def _norm(text) -> str:
     text = unicodedata.normalize("NFKD", str(text or "").lower())
     return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _is_follow_up(text) -> bool:
+    """Frase de continuação ("continua", "beleza, continua", "fale mais sobre o assunto",
+    "continua no Atlas"): refere-se ao assunto atual ou a um alvo a resolver, e por isso
+    nunca é o assunto. Troca explícita de assunto não é follow-up."""
+    norm = _norm(text)
+    if EXPLICIT_TOPIC_SWITCH_RE.search(norm):
+        return False
+    clauses = (c.strip() for c in re.split(r"[,;.!?]", norm))
+    return any(CONTINUATION_CUE_RE.search(c) or MORE_CUE_RE.search(c) for c in clauses)
+
+
+def _is_bare_switch(text) -> bool:
+    """Troca explícita SEM assunto depois do sinal ("agora outra coisa", "esquece isso"):
+    invalida o assunto anterior e também não é, ela própria, um assunto."""
+    norm = _norm(text)
+    match = EXPLICIT_TOPIC_SWITCH_RE.search(norm)
+    return bool(match) and not re.findall(r"[a-z0-9]+", norm[match.end():])
 
 
 @dataclass(frozen=True)
@@ -370,6 +389,17 @@ class ContextBuilder:
                 flags.append("recommendation_chars")
 
         focus_messages = messages if focus_cut is None else messages[:focus_cut]
+        # Assunto = "sobre o que estamos falando", não a última frase: follow-ups do usuário
+        # nunca são âncora (o critério do legado é para reescrita de rota, não para assunto).
+        topic_messages = []
+        for msg in focus_messages:
+            text = msg.get("texto")
+            if msg.get("role") == "user" and EXPLICIT_TOPIC_SWITCH_RE.search(_norm(text)):
+                # Barreira: nada antes da troca é elegível; ela só vira assunto se nomear um.
+                topic_messages = [] if _is_bare_switch(text) else [msg]
+            elif msg.get("role") != "user" or not _is_follow_up(text):
+                topic_messages.append(msg)
+        focus_messages = topic_messages
         if focus_messages:
             focus_state = ConversationMemory(focus_messages, limite=b.max_turns).foco()
             topic, cut = _safe_text(getattr(focus_state, "assunto", None), b.max_label_chars)

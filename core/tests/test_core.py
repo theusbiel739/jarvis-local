@@ -25672,3 +25672,110 @@ class TestStudyContinuation(unittest.TestCase):
         self.assertEqual(run("study")[2:], [("study", "sucesso", "resumo")] * 2)
         # Router legado intocado: no modo automático os follow-ups ainda caem em core.
         self.assertEqual([m for m, _, _ in run(None)[2:]], ["core", "core"])
+
+
+class TestFollowUpNeverBecomesTopic(unittest.TestCase):
+    """Blocker nº 2 da DEC-040: frase de follow-up/troca nunca vira assunto nem alvo."""
+
+    @staticmethod
+    def _gen(self_, prompt, *a, **k):
+        p = prompt.lower()
+        return ("Docker empacota aplicações em containers." if "docker" in p and "sql" not in p
+                else "SQL: SELECT, WHERE e JOIN.")
+
+    def _flow(self, turns, mode="study"):
+        import json
+        import os as _os
+        import tempfile as _tf
+        from core.context_shadow import ShadowObserver
+        from core.fast_context_resolver import FastContextResolver
+        from core.persistence import PersistenceStore
+        from core.runtime import processar_requisicao
+        store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "fu.db")).inicializar()
+        store.criar_conversa("c", origem="dashboard")
+        if mode:
+            store.conversa_definir_modo("c", mode)
+        core = JarvisCore()
+        core.fast_resolver, core.hybrid_observer = FastContextResolver(), ShadowObserver()
+        snaps, build = [], core.context_builder.build
+        core.context_builder.build = lambda **kw: snaps.append(build(**kw)) or snaps[-1]
+        with mock.patch("core.ollama.OllamaClient.generate", self._gen):
+            for i, text in enumerate(turns):
+                processar_requisicao(core, json.dumps({"texto": text, "request_id": "f%d" % i,
+                                                       "conversation_id": "c"}).encode(),
+                                     store=store)
+        store.fechar()
+        rows = []
+        for snap, obs in zip(snaps, core.hybrid_observer.records):
+            short = snap.short_term_context
+            labels = {e.entity_id: e.label for e in short.entities}
+            topics = [e.label for e in short.entities if e.entity_type == "study_topic"]
+            rows.append((short.focus.active_topic, topics, obs.fast.status, obs.fast.reason,
+                         labels.get(obs.fast.target_id)))
+        return rows
+
+    _SQL = ["quero estudar SQL", "um resumo"]
+
+    def test_follow_ups_nao_substituem_topico_valido(self):
+        for mode in ("study", None):
+            rows = self._flow(self._SQL + ["continua, fale mais sobre o assunto", "continua",
+                                           "continua daí"], mode)
+            for topic, topics, status, reason, target in rows[2:]:
+                self.assertEqual((topic, topics), ("quero estudar SQL", ["quero estudar SQL"]),
+                                 mode)
+                self.assertEqual((status, target), ("resolved", "quero estudar SQL"), mode)
+                self.assertNotEqual(reason, "entidade_nomeada")
+
+    def test_explique_mais_mantem_docker(self):
+        rows = self._flow(["quero estudar Docker", "um resumo", "explique mais", "conte mais",
+                           "continua"])
+        for topic, _, status, _, target in rows[2:]:
+            self.assertEqual((topic, status, target),
+                             ("quero estudar Docker", "resolved", "quero estudar Docker"))
+
+    def test_troca_explicita_elimina_topico_anterior(self):
+        for switch in ("agora outra coisa", "beleza, agora outra coisa", "esquece isso"):
+            topic, topics, status, _, target = self._flow(self._SQL + [switch, "continua"])[3]
+            self.assertEqual((topic, topics, status, target), (None, [], "defer", None), switch)
+        topic, _, _, _, target = self._flow(self._SQL + ["deixa isso, vamos falar de Docker",
+                                                         "continua"])[3]
+        self.assertNotIn("SQL", topic)
+        self.assertIn("Docker", topic)
+
+    def test_novo_assunto_atendido_substitui_anterior(self):
+        topic, _, status, _, target = self._flow(
+            self._SQL + ["quero estudar Docker", "um resumo", "continua"])[4]
+        self.assertEqual((topic, status, target),
+                         ("quero estudar Docker", "resolved", "quero estudar Docker"))
+
+    def test_alvo_desconhecido_defer_e_frase_nunca_vira_topico(self):
+        for phrase in ("continua no Atlas", "continua a explicação do Mercúrio"):
+            rows = self._flow(self._SQL + [phrase, "continua"])
+            self.assertEqual((rows[2][2], rows[2][4]), ("defer", None), phrase)
+            topic, topics, status, _, target = rows[3]
+            self.assertEqual((topic, topics, target),
+                             ("quero estudar SQL", ["quero estudar SQL"], "quero estudar SQL"))
+
+    def test_predicados_de_follow_up_e_troca(self):
+        from core.context_builder import _is_bare_switch, _is_follow_up
+        for text in ("continua", "continua daí", "continua, fale mais sobre o assunto",
+                     "fale mais sobre o assunto", "explique mais", "conte mais",
+                     "beleza, continua", "continua no Atlas", "E depois?"):
+            self.assertTrue(_is_follow_up(text), text)
+        for text in ("quero estudar SQL", "um resumo", "agora outra coisa",
+                     "Por que um JOIN duplica linhas?", "me explica Docker"):
+            self.assertFalse(_is_follow_up(text), text)
+        self.assertTrue(_is_bare_switch("Beleza, agora outra coisa."))
+        self.assertFalse(_is_bare_switch("deixa isso, vamos falar de Docker"))
+        self.assertFalse(_is_bare_switch("continua"))
+
+    def test_fast_usa_os_mesmos_cues_e_nao_fica_mais_permissivo(self):
+        import core.fast_context_resolver as fast
+        from core.context_contract import CONTINUATION_CUE_RE, MORE_CUE_RE
+        self.assertIs(fast._CONTINUE_RE, CONTINUATION_CUE_RE)
+        self.assertIs(fast._MORE_RE, MORE_CUE_RE)
+        from core.fast_context_evaluation import evaluate
+        from core.semantic_evaluation import load_golden_dataset
+        summary = evaluate(load_golden_dataset()[1], repeats=1)["summary"]
+        self.assertEqual((summary["resolved"], summary["abstained"], summary["deferred"],
+                          summary["hallucinated_references"]), (9, 7, 17, 0))  # = baseline
