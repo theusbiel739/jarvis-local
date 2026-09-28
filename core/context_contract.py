@@ -5,6 +5,7 @@ Ele não decide rota, não executa ferramentas e não concede autoridade.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
@@ -15,6 +16,11 @@ ENTITY_TYPES = (
     "list_item", "study_topic", "job", "vacancy",
 )
 REFERENCE_STATUS = ("unresolved", "resolved")
+# Sinal EXPLÍCITO de troca de assunto (texto minúsculo e sem acento). Fonte única para o
+# ContextBuilder (invalidar foco) e o resolver rápido de contexto (não continuar o foco).
+EXPLICIT_TOPIC_SWITCH_RE = re.compile(
+    r"\b(agora\s+(outra\s+coisa|quero|preciso|vamos|vou)|esquece\s+isso|deixa\s+isso|"
+    r"mudando\s+de\s+assunto|outro\s+assunto|outra\s+coisa)\b")
 
 
 @dataclass(frozen=True)

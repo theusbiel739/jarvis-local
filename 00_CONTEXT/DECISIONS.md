@@ -579,6 +579,35 @@ Irrelevante.
 **Próximos gates bloqueados:** D.4 (Promotion Gate) e qualquer autoridade do Fast ou da
 semântica exigem QA real e decisão humana.
 
+## JARVIS-DEC-039 — Hardening pós-D.3: foco atendido sobrevive a follow-up não entendido
+
+**Status:** Proposta — hardening de continuidade pós-D.3; aguarda QA manual. Não inicia D.4.
+
+**Problema real (QA):** em "quero estudar SQL" → "um resumo" → "continua, fale mais sobre o
+assunto" → "continua", o 3º turno não foi entendido (Legacy e Fast leram "fale mais sobre o
+assunto" como conteúdo novo) e, por isso, o ContextBuilder passou a usar essa tentativa
+fracassada como foco; no 4º turno o assunto SQL tinha sumido do snapshot.
+
+**Decisão:**
+1. ContextBuilder: o foco (especialista, artefato/projeto/arquivos, decisão e assunto) vem do
+   último turno ATENDIDO. Uma sequência final de turnos marcados pelo próprio legado como
+   `intencao_nao_reconhecida` (verificada na execution persistida) não apaga o foco. Turnos
+   recentes, resumo e recomendação continuam mostrando a última tentativa. Sinal explícito de
+   troca de assunto (`EXPLICIT_TOPIC_SWITCH_RE`, agora definido uma vez em `context_contract` e
+   compartilhado com o Fast) invalida o foco antigo. Sem evidência persistida, o comportamento
+   anterior é mantido. Pedido de esclarecimento de um domínio identificado continua sendo foco.
+2. FastContextResolver: "fale/explique/conte mais", "sobre o assunto/tema", "sobre isso" são
+   referência ao assunto atual (`continuacao_do_assunto`), resolvidas só com âncora única. Nome
+   desconhecido (Atlas, Mercúrio), alvo conhecido diferente do foco, `ele/ela` e demonstrativos
+   genéricos mantêm o comportamento anterior.
+
+**Consequência:** o legado não muda (`eh_continuacao` e o router seguem errando o 3º turno; isso
+é registrado, não corrigido). O Fast continua só em Shadow. Os números da D.2 no Golden não
+mudaram (Fast 11 corretos, 8 abstenções seguras, 17 DEFER, 0 inseguros).
+
+**Limitação conhecida:** fora de estudo, o ContextBuilder não cria entidade de assunto, então
+"continua" em pesquisa/carreira sem projeto ou artefato ativo segue sem âncora.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

@@ -25418,3 +25418,127 @@ class TestLiveHybridShadowPhaseD3(unittest.TestCase):
                 srv.jarvis_store.fechar()
             except Exception:
                 pass
+
+
+class TestContextContinuityHardening(unittest.TestCase):
+    """Pós-D.3: o foco atendido sobrevive a um follow-up não entendido; Fast segue Shadow."""
+
+    _RESUMO = "Resumo sobre SQL: SELECT, WHERE e JOIN."
+
+    def _flow(self, turns, hybrid=True):
+        import json
+        import os as _os
+        import tempfile as _tf
+        from core.context_shadow import ShadowObserver
+        from core.fast_context_resolver import FastContextResolver
+        from core.persistence import PersistenceStore
+        from core.runtime import processar_requisicao
+        store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "cont.db")).inicializar()
+        store.criar_conversa("conv-cont", origem="dashboard")
+        core = JarvisCore()
+        if hybrid:
+            core.fast_resolver, core.hybrid_observer = FastContextResolver(), ShadowObserver()
+        snaps, build = [], core.context_builder.build
+        core.context_builder.build = lambda **kw: snaps.append(build(**kw)) or snaps[-1]
+        out = []
+        with mock.patch("core.ollama.OllamaClient.generate", return_value=self._RESUMO):
+            for i, text in enumerate(turns):
+                env, _ = processar_requisicao(core, json.dumps({
+                    "texto": text, "request_id": "cont-%d" % i,
+                    "conversation_id": "conv-cont"}).encode(), store=store)
+                obs = core.hybrid_observer.latest() if hybrid else None
+                out.append((TestLiveHybridShadowPhaseD3._signature(env), snaps[-1], obs))
+        store.fechar()
+        return out
+
+    _SQL = ["quero estudar SQL", "um resumo"]
+
+    @staticmethod
+    def _topic(snap):
+        return snap.short_term_context.focus.active_topic
+
+    def test_fluxo_real_sql_foco_sobrevive_e_fast_continua(self):
+        turns = self._SQL + ["continua, fale mais sobre o assunto", "continua"]
+        on, off = self._flow(turns), self._flow(turns, hybrid=False)
+        # Rota real idêntica com o Shadow ligado/desligado; Legacy ainda erra (esperado).
+        self.assertEqual([sig for sig, _, _ in on], [sig for sig, _, _ in off])
+        self.assertEqual([sig["module"] for sig, _, _ in on], ["study", "study", "core", "core"])
+        topic_id = next(e.entity_id for e in on[2][1].short_term_context.entities
+                        if e.entity_type == "study_topic")
+        for idx in (2, 3):
+            _, snap, obs = on[idx]
+            self.assertEqual(snap.short_term_context.focus.active_specialist, "study")
+            self.assertIn("SQL", self._topic(snap))
+            self.assertEqual((obs.fast.status, obs.fast.target_id, obs.fast.continuation),
+                             ("resolved", topic_id, True))
+            self.assertEqual(obs.legacy_route, "core")  # Fast não mudou a rota
+        self.assertEqual(on[2][2].fast.reason, "continuacao_do_assunto")
+        # A última tentativa continua visível: o foco é que não é sobrescrito.
+        last = on[3][1].short_term_context
+        self.assertEqual(last.recent_turns[-2].text, "continua, fale mais sobre o assunto")
+        self.assertIn("Reescreva", last.last_recommendation.text)
+
+    def test_troca_explicita_invalida_o_foco_antigo(self):
+        out = self._flow(self._SQL + ["agora outra coisa", "continua"])
+        switch = out[2][2]  # snapshot do próprio turno ainda tem SQL; o Fast não o continua
+        self.assertEqual((switch.fast.status, switch.fast.continuation), ("defer", False))
+        _, snap, obs = out[3]  # depois da troca explícita, o foco antigo não volta
+        self.assertNotIn("SQL", self._topic(snap) or "")
+        self.assertNotEqual(obs.fast.status, "resolved")
+
+    def test_alvo_desconhecido_nao_volta_para_sql(self):
+        out = self._flow(self._SQL + ["continua no Atlas",
+                                      "continua a explicação do Mercúrio"])
+        for _, _, obs in out[2:]:
+            self.assertEqual((obs.fast.status, obs.fast.target_id), ("defer", None))
+
+    def test_turno_atendido_em_outro_dominio_muda_o_foco(self):
+        out = self._flow(self._SQL + ["Analise minha carreira profissional", "continua"])
+        self.assertEqual(out[2][0]["module"], "career")
+        snap = out[3][1]
+        self.assertEqual(snap.short_term_context.focus.active_specialist, "career")
+        self.assertNotIn("SQL", self._topic(snap) or "")
+        self.assertFalse(any(e.entity_type == "study_topic"
+                             for e in snap.short_term_context.entities))
+
+    def test_sem_evidencia_persistida_mantem_comportamento_anterior(self):
+        from core.context_builder import ContextBuilder
+        from core.jarvis_core import Interacao
+        wm = WorkingMemory()
+        ok = Solicitacao("apoio a estudos", {}, "study", [], "baixo", False, id="s1")
+        bad = Solicitacao("intencao_nao_reconhecida", {}, "core", [], "baixo", False, id="s2")
+        resp = lambda sid, lac: Resposta(  # noqa: E731
+            id=sid, status="sucesso" if not lac else "erro", confianca="baixa", fontes=[],
+            evidencias=[], lacunas=lac, proxima_acao_sugerida={"acao": "x"},
+            resultado={"tipo": "t"} if not lac else None)
+        wm.registrar_turno(Interacao(ok, resp("s1", [])))
+        wm.registrar_turno(Interacao(bad, resp("s2", ["intencao_nao_reconhecida"])))
+        snap = ContextBuilder(clock=lambda: 1.0).build(
+            request_id="r", conversation_id=None, current_input="continua", working=wm)
+        self.assertEqual(snap.short_term_context.focus.active_specialist, "core")
+        self.assertIsNone(ContextBuilder._last_served_turn(WorkingMemory()))
+        self.assertEqual(ContextBuilder._last_served_turn(wm).solicitacao.id, "s1")
+
+    def test_fast_frases_de_continuacao_do_assunto(self):
+        run = TestFastContextResolverExperiment._run
+        topic = [{"id": "t-sql", "type": "study_topic", "label": "SQL"},
+                 {"id": "nebula", "type": "project", "label": "Projeto Nebula"}]
+        focus = {"active_topic": "SQL", "active_specialist": "study"}
+        for text in ("continua, fale mais sobre o assunto", "fale mais sobre isso",
+                     "continua falando sobre o tema", "explique mais sobre o assunto"):
+            r = run(text, topic, focus)
+            self.assertEqual((r.decision, r.fields.get("target_id"), r.reason),
+                             ("resolved", "t-sql", "continuacao_do_assunto"), text)
+        for text in ("continua no Atlas", "continua a explicação do Mercúrio",
+                     "fale mais sobre ele", "continua falando dele", "fale mais sobre esse",
+                     "Dá uma olhada nisso", "fale mais sobre Docker",
+                     "conte mais sobre o tema da reunião"):
+            r = run(text, topic, focus)
+            self.assertEqual((r.decision, r.fields.get("target_id")), ("defer", None), text)
+        r = run("fale mais sobre o Nebula", topic, focus)  # alvo conhecido vence o foco
+        self.assertEqual((r.decision, r.fields.get("target_id")), ("resolved", "nebula"))
+        r = run("fale mais sobre isso", [], {})
+        self.assertEqual(r.decision, "abstain")
+        two = [{"id": "a", "type": "project", "label": "Alfa"},
+               {"id": "b", "type": "project", "label": "Beta"}]
+        self.assertEqual(run("fale mais sobre o assunto", two, {}).decision, "defer")

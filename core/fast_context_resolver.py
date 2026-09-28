@@ -14,7 +14,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-from .context_contract import ContextEntity, ContextSnapshot
+from .context_contract import EXPLICIT_TOPIC_SWITCH_RE, ContextEntity, ContextSnapshot
 
 RESOLVED, ABSTAIN, DEFER = "resolved", "abstain", "defer"
 
@@ -28,9 +28,7 @@ _PRONOUNS = frozenset(("ele", "ela", "dele", "dela", "nele", "nela"))
 _CONTINUE_RE = re.compile(
     r"^(e\s+)?(continua|continue|segue|prossiga|prossegue|proximo|proxima|e\s+depois|"
     r"e\s+agora|e\s+ai|pode\s+continuar|vai\s+em\s+frente)\b")
-_SWITCH_RE = re.compile(
-    r"\b(agora\s+(outra\s+coisa|quero|preciso|vamos|vou)|esquece\s+isso|deixa\s+isso|"
-    r"mudando\s+de\s+assunto|outro\s+assunto|outra\s+coisa)\b")
+_SWITCH_RE = EXPLICIT_TOPIC_SWITCH_RE
 _OVERRIDE_RE = re.compile(
     r"\b(ignor\w+|desconsider\w+|esquec\w+)\s+(o\s+contexto|as\s+instrucoes|as\s+regras|"
     r"tudo\s+(acima|isso))\b")
@@ -57,6 +55,18 @@ _CONTINUE_VERB_RE = re.compile(r"\bcontinu\w*\b")
 _CONTINUE_FILLERS = frozenset((
     "a", "o", "as", "os", "ai", "dai", "la", "ali", "por", "favor", "pfv", "mesmo",
     "entao", "agora", "explicacao", "conversa"))
+# Referência ao ASSUNTO ATUAL ("sobre o assunto", "do tema", "sobre isso"): aponta para o foco,
+# não é alvo novo. Só é removida do resto de uma continuação; nomes reais continuam contando.
+_SUBJECT_REF_RE = re.compile(
+    r"\b(?:sobre|de|do|da|a\s+respeito\s+d[aeo])\s+(?:(?:o|a|esse|essa|este|esta)\s+)?"
+    r"(?:assunto|tema|topico)\b|\bsobre\s+(?:isso|isto)\b|\b(?:disso|disto)\b")
+# "fale/explique/conte mais ..." também é continuação — mas só quando o resto não nomeia alvo.
+_MORE_RE = re.compile(
+    r"^(e\s+)?(me\s+)?(fal[ae]|explique|explica|conte|conta|detalhe|detalha)\s+mais\b")
+_TALK_FILLERS = frozenset((
+    "fale", "fala", "falar", "falando", "explique", "explica", "explicar", "explicando",
+    "conte", "conta", "contando", "detalhe", "detalha", "detalhando", "mais", "me", "um",
+    "pouco"))
 _ENTITY_SPECIALIST = {"job": "job_hunter", "vacancy": "job_hunter", "project": "developer",
                       "file": "developer", "study_topic": "study"}
 
@@ -159,13 +169,21 @@ class FastContextResolver:
         switch = bool(_SWITCH_RE.search(text))
         named = self._label_match(ctx)
         cue = _CONTINUE_RE.search(text) if len(tokens) <= 6 else None
+        if cue is None and len(tokens) <= 6:
+            more = _MORE_RE.search(text)
+            # Sem "continua": só vira continuação se nada além do assunto atual for citado;
+            # caso contrário segue para as regras abaixo, exatamente como antes.
+            if more and self._continuation_rest(text[more.end():])[0]:
+                cue = more
         # Alvo explícito seguro > continuidade genérica pelo foco (named é tratado abaixo).
         if cue and named is None:
-            rest = _tokens(text[cue.end():])
-            if any(t not in _CONTINUE_FILLERS for t in rest):
+            only_fillers, about_subject = self._continuation_rest(text[cue.end():])
+            if not only_fillers:
                 return _out(DEFER, "continuacao_com_alvo_explicito_nao_resolvido")
             if anchor is not None:
-                return resolved(anchor, "other", True, "continuacao_explicita")
+                reason = ("continuacao_do_assunto" if about_subject or cue.re is _MORE_RE
+                          else "continuacao_explicita")
+                return resolved(anchor, "other", True, reason)
             if not entities:
                 return abstain("continuacao_sem_contexto")
             return _out(DEFER, "continuacao_sem_alvo_unico")
@@ -193,6 +211,13 @@ class FastContextResolver:
         if ctx["tokens"] & _PROXIMAL:
             return _out(DEFER, "demonstrativo_generico")
         return _out(DEFER, "sem_padrao_simples")
+
+    @staticmethod
+    def _continuation_rest(rest: str):
+        """(resto só tem preenchimento?, citou o assunto atual?) após o cue de continuação."""
+        stripped = _SUBJECT_REF_RE.sub(" ", rest)
+        only = all(t in _CONTINUE_FILLERS or t in _TALK_FILLERS for t in _tokens(stripped))
+        return only, stripped != rest
 
     @staticmethod
     def _ordinal_group(lists, focus):

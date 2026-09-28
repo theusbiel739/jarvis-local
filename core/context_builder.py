@@ -8,13 +8,15 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
 from .audit import redigir
 from .context_contract import (
-    CONTEXT_SCHEMA_VERSION, ContextBudget, ContextDecision, ContextEntity, ContextFocus,
+    CONTEXT_SCHEMA_VERSION, EXPLICIT_TOPIC_SWITCH_RE, ContextBudget, ContextDecision,
+    ContextEntity, ContextFocus,
     ContextLongTermMemory, ContextOperationalState, ContextRecommendation, ContextShortTerm,
     ContextSnapshot, ContextSourceRef, ContextTurn,
 )
@@ -51,6 +53,25 @@ def _first_text(mapping, keys):
         if isinstance(value, str) and value.strip():
             return value
     return None
+
+
+# Marcador explícito do legado para turno que o Jarvis NÃO entendeu (rota core + erro).
+_UNSERVED_MARKER = "intencao_nao_reconhecida"
+
+
+def _field(obj, name):
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _unserved(solicitacao, resposta) -> bool:
+    """Turno não atendido: o próprio legado o marcou como intenção não reconhecida."""
+    return (_field(solicitacao, "intencao") == _UNSERVED_MARKER
+            or _UNSERVED_MARKER in (_field(resposta, "lacunas") or ()))
+
+
+def _norm(text) -> str:
+    text = unicodedata.normalize("NFKD", str(text or "").lower())
+    return "".join(c for c in text if not unicodedata.combining(c))
 
 
 @dataclass(frozen=True)
@@ -117,6 +138,41 @@ class ContextBuilder:
         self.budget = budget or ContextBudget()
         self._clock = clock or time.time
 
+    def _trailing_unserved(self, messages, store) -> Optional[int]:
+        """Índice da 1ª mensagem da sequência FINAL de turnos não atendidos, ou None.
+
+        None também quando não há evidência persistida (execution) ou quando alguma dessas
+        tentativas traz sinal explícito de troca de assunto — aí o foco antigo é invalidado.
+        """
+        if store is None or not hasattr(store, "buscar_execucao"):
+            return None
+        cut, checked = None, 0
+        try:
+            for index in range(len(messages) - 1, -1, -1):
+                msg = messages[index]
+                if msg.get("role") != "user":
+                    continue
+                checked += 1
+                execution = store.buscar_execucao(msg.get("request_id")) \
+                    if msg.get("request_id") and checked <= self.budget.max_turns else None
+                if not execution or not _unserved(execution.get("solicitacao"),
+                                                  execution.get("resposta")):
+                    break
+                if EXPLICIT_TOPIC_SWITCH_RE.search(_norm(msg.get("texto"))):
+                    return None
+                cut = index
+        except Exception:  # noqa: BLE001 — sem evidência confiável, mantém o comportamento
+            return None
+        return cut
+
+    @staticmethod
+    def _last_served_turn(working):
+        """Interação mais recente da WorkingMemory que o Jarvis de fato atendeu."""
+        for turn in reversed(list(getattr(working, "turnos", None) or ())):
+            if not _unserved(getattr(turn, "solicitacao", None), getattr(turn, "resposta", None)):
+                return turn
+        return None
+
     def build(self, *, request_id: str, conversation_id: Optional[str], current_input: str,
               working=None, store=None, project_catalog=None) -> ContextSnapshot:
         b = self.budget
@@ -140,6 +196,9 @@ class ContextBuilder:
             conv = store.buscar_conversa(conversation_id)
             if isinstance(conv, dict):
                 messages = list(conv.get("mensagens") or ())
+        # Foco = último turno ATENDIDO. Tentativas finais não entendidas (sem sinal explícito
+        # de troca de assunto) não apagam o assunto; sem evidência persistida, nada muda.
+        focus_cut = self._trailing_unserved(messages, store)
 
         recent = []
         remaining = b.max_recent_chars
@@ -170,6 +229,17 @@ class ContextBuilder:
         if isinstance(prior_response, Resposta):
             response_source = source("working_memory", "response:" + prior_response.id,
                                      prior_response.id, "ultima_resposta")
+        focus_sol = getattr(working, "ultima_solicitacao", None) if working is not None else None
+        focus_response, focus_source, sol_field = prior_response, response_source, \
+            "ultima_solicitacao.modulo"
+        if focus_cut is not None:
+            served = self._last_served_turn(working)
+            focus_sol = getattr(served, "solicitacao", None)
+            focus_response = getattr(served, "resposta", None)
+            focus_source, sol_field = None, "turno_atendido.modulo"
+            if isinstance(focus_response, Resposta):
+                focus_source = source("working_memory", "response:" + focus_response.id,
+                                      focus_response.id, "turno_atendido")
 
         last_summary = None
         if recent:
@@ -207,11 +277,11 @@ class ContextBuilder:
                     source_id=catalog_sid, introduced_by=input_id,
                     mentions=(label,) if label else (), salience=100, recency=100))
 
-        last_sol = getattr(working, "ultima_solicitacao", None) if working is not None else None
+        last_sol = focus_sol
         if last_sol is not None and getattr(last_sol, "modulo", None):
             active_specialist = str(last_sol.modulo)
             sol_sid = source("working_memory", "request:" + str(last_sol.id),
-                             str(last_sol.id), "ultima_solicitacao.modulo")
+                             str(last_sol.id), sol_field)
             focus_sources.append(sol_sid)
             entities.append(ContextEntity(
                 entity_id="specialist:" + active_specialist, entity_type="specialist",
@@ -219,17 +289,17 @@ class ContextBuilder:
                 salience=70, recency=90))
 
         artifact = None
-        if isinstance(prior_response, Resposta):
+        if isinstance(focus_response, Resposta):
             try:
-                artifact = artifact_de_resposta(prior_response)
+                artifact = artifact_de_resposta(focus_response)
             except ConversationStateError:
                 artifact = None
-        if artifact is not None and response_source:
+        if artifact is not None and focus_source:
             active_artifact_id = artifact.artifact_id
-            focus_sources.append(response_source)
+            focus_sources.append(focus_source)
             entities.append(ContextEntity(
                 entity_id=artifact.artifact_id, entity_type="artifact", label=artifact.kind,
-                source_id=response_source, introduced_by=response_source,
+                source_id=focus_source, introduced_by=focus_source,
                 salience=90, recency=95))
             for ordinal, item in enumerate(artifact.itens, 1):
                 data = item.to_dict()
@@ -237,24 +307,24 @@ class ContextBuilder:
                 label, _ = _safe_text(raw_label, b.max_label_chars)
                 entities.append(ContextEntity(
                     entity_id=item.item_id, entity_type="list_item", label=label or item.item_id,
-                    source_id=response_source, introduced_by=response_source, ordinal=ordinal,
+                    source_id=focus_source, introduced_by=focus_source, ordinal=ordinal,
                     binding_id=artifact.artifact_id, subtype="vacancy", salience=60,
                     recency=max(1, 90 - ordinal)))
 
-        result = prior_response.resultado if isinstance(prior_response, Resposta) else None
+        result = focus_response.resultado if isinstance(focus_response, Resposta) else None
         if active_project_id is None and isinstance(result, dict):
             pid = result.get("project_id")
-            if isinstance(pid, str) and pid.startswith("proj-") and response_source:
+            if isinstance(pid, str) and pid.startswith("proj-") and focus_source:
                 active_project_id = pid
-                focus_sources.append(response_source)
+                focus_sources.append(focus_source)
                 entities.append(ContextEntity(
                     entity_id=pid, entity_type="project", label=pid,
-                    source_id=response_source, introduced_by=response_source,
+                    source_id=focus_source, introduced_by=focus_source,
                     salience=95, recency=95))
 
         # Arquivos só entram quando uma Resposta real Developer já os observou. Caminho
         # absoluto é reduzido ao basename; caminho relativo é preservado e redigido.
-        if isinstance(result, dict) and response_source:
+        if isinstance(result, dict) and focus_source:
             files = result.get("arquivos_reais")
             if isinstance(files, list):
                 for raw_path in files:
@@ -268,20 +338,20 @@ class ContextBuilder:
                         continue
                     entities.append(ContextEntity(
                         entity_id=_id("file", active_project_id, label), entity_type="file",
-                        label=label, source_id=response_source, introduced_by=response_source,
+                        label=label, source_id=focus_source, introduced_by=focus_source,
                         binding_id=active_project_id, mentions=(label,), salience=45, recency=80))
 
         decision = None
         recommendation = None
-        if isinstance(result, dict) and response_source:
+        if isinstance(result, dict) and focus_source:
             raw_decision = _first_text(result, ("decisao", "decision"))
             text, cut = _safe_text(raw_decision, b.max_summary_chars)
             if text:
-                decision = ContextDecision(_id("decision", response_source, text), text,
-                                           response_source)
+                decision = ContextDecision(_id("decision", focus_source, text), text,
+                                           focus_source)
                 entities.append(ContextEntity(
                     entity_id=decision.decision_id, entity_type="decision", label=text,
-                    source_id=response_source, introduced_by=response_source,
+                    source_id=focus_source, introduced_by=focus_source,
                     salience=80, recency=90))
             if cut:
                 flags.append("decision_chars")
@@ -299,8 +369,9 @@ class ContextBuilder:
             if cut:
                 flags.append("recommendation_chars")
 
-        if messages:
-            focus_state = ConversationMemory(messages, limite=b.max_turns).foco()
+        focus_messages = messages if focus_cut is None else messages[:focus_cut]
+        if focus_messages:
+            focus_state = ConversationMemory(focus_messages, limite=b.max_turns).foco()
             topic, cut = _safe_text(getattr(focus_state, "assunto", None), b.max_label_chars)
             if topic:
                 active_topic = topic

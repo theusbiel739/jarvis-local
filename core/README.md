@@ -121,7 +121,9 @@ engine está presente. O `JarvisCore` continua agnóstico à persistência.
 coleta, de forma determinística e somente leitura, contexto já existente com proveniência,
 budgets e redação. No Runtime ele opera apenas em **shadow mode**: registra metadados bounded
 em RAM, falha aberto e não entrega o snapshot ao router nem aos especialistas. Esta fundação
-não usa LLM, não resolve referências e não altera decisões.
+não usa LLM, não resolve referências e não altera decisões. O foco do snapshot vem do último turno
+atendido: um follow-up que o legado marcou como `intencao_nao_reconhecida` não apaga o assunto,
+salvo sinal explícito de troca de assunto (DEC-039).
 
 ## Semantic Interpreter (Contextual Intelligence v1 — Fase B)
 
@@ -149,7 +151,8 @@ e latência. A Fase C não altera rota, resposta, permissões ou execução; o b
 `ContextSnapshot`, casos conversacionais simples (continuidade, ordinais, "o anterior"/"o outro",
 nome explícito, demonstrativo com tipo compatível) e responde `RESOLVED`, `ABSTAIN` ou `DEFER`.
 Na dúvida, adia: `ele/ela`, `isso` e `pasta` nunca viram alvo, e um alvo escrito pelo usuário
-nunca é ignorado pela regra genérica de continuidade. `core/fast_context_evaluation.py` mede o
+nunca é ignorado pela regra genérica de continuidade. "Fale mais sobre o assunto/isso" é tratado como
+continuação do assunto atual, nunca como alvo novo (DEC-039). `core/fast_context_evaluation.py` mede o
 resolver contra o Golden Dataset. O resolver não tem autoridade (DEC-035): o router nunca o
 importa, e desde a D.3 o Runtime só o executa em shadow, sem efeito na rota (DEC-038).
 
