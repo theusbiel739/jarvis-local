@@ -24742,7 +24742,8 @@ class TestFastContextResolverExperiment(unittest.TestCase):
             if re.search(r"fast_context_(resolver|evaluation)|FastContextResolver",
                          path.read_text(encoding="utf-8")):
                 importers.append(path.name)
-        self.assertEqual(importers, [])
+        # D.3: só o Runtime liga o resolver, em shadow (criar_servidor); router/Core nunca.
+        self.assertEqual(importers, ["runtime.py"])
         # Também não depende do SemanticInterpreter nem persiste conteúdo.
         source = (core_dir / "fast_context_resolver.py").read_text(encoding="utf-8")
         for forbidden in ("semantic_interpreter", "SemanticInterpreter", "audit",
@@ -24992,7 +24993,8 @@ class TestHybridShadowPhaseD1(unittest.TestCase):
                      and p.name not in ("hybrid_shadow.py", "hybrid_evaluation.py")
                      and re.search(r"hybrid_shadow|observe_hybrid",
                                    p.read_text(encoding="utf-8"))]
-        self.assertEqual(importers, [])
+        # D.3: único ponto vivo é o hook shadow do Runtime.
+        self.assertEqual(importers, ["runtime.py"])
 
 
 class TestHybridEvaluatorPhaseD2(unittest.TestCase):
@@ -25150,3 +25152,269 @@ class TestHybridEvaluatorPhaseD2(unittest.TestCase):
                      if "tests" not in p.parts and p.name != "hybrid_evaluation.py"
                      and re.search(r"hybrid_evaluation", p.read_text(encoding="utf-8"))]
         self.assertEqual(importers, [])
+
+
+class TestLiveHybridShadowPhaseD3(unittest.TestCase):
+    """D.3: Legacy × Fast no fluxo real (processar_requisicao). Só observa; legado manda."""
+
+    _VAGAS = [{"titulo": "Dev Python Alfa", "empresa": "Alfa", "link": "https://ex.com/a"},
+              {"titulo": "Dev Python Beta", "empresa": "Beta", "link": "https://ex.com/b"},
+              {"titulo": "Dev Python Gama", "empresa": "Gama", "link": "https://ex.com/c"}]
+
+    @staticmethod
+    def _body(text, rid="d3"):
+        import json
+        return json.dumps({"texto": text, "request_id": rid}).encode()
+
+    @staticmethod
+    def _signature(env):
+        sig = TestSemanticShadowRuntimePhaseB._route_signature(env)
+        sig["message"] = (env["resposta"].get("resultado") or {}).get("mensagem")
+        return sig
+
+    def _core(self, hybrid=True, builder=None, vagas=False, **kw):
+        from core.context_shadow import ShadowObserver
+        from core.contract import Resposta, Solicitacao
+        from core.conversation_state import ARTIFACT_KIND_VAGAS
+        from core.fast_context_resolver import FastContextResolver
+        core = JarvisCore(**kw)
+        if vagas:
+            core.working.ultima_solicitacao = Solicitacao(
+                "buscar vagas", {}, "job_hunter", [], "baixo", False, id="sol-vagas")
+            core.working.ultima_resposta = Resposta(
+                id="sol-vagas", status="sucesso", confianca="alta", fontes=[], evidencias=[],
+                lacunas=[], proxima_acao_sugerida={"acao": "nenhuma"},
+                resultado={"tipo": ARTIFACT_KIND_VAGAS, "vagas": self._VAGAS})
+        if builder is not None:
+            core.context_builder = builder
+        if hybrid:
+            core.fast_resolver = FastContextResolver()
+            core.hybrid_observer = ShadowObserver()
+        return core
+
+    class _Fixture:
+        """ContextBuilder de teste: devolve um snapshot controlado para o request real."""
+
+        def __init__(self, entities, focus):
+            self.entities, self.focus = entities, focus
+
+        def build(self, *, request_id, conversation_id, current_input, **_):
+            import dataclasses
+            from core.semantic_evaluation import GoldenScenario, GoldenSnapshotFactory
+            scenario = GoldenScenario("d3", "holdout", ("X",), conversation_id or "d3-conv",
+                                      None, 1, current_input,
+                                      {"recent_turns": [], "entities": self.entities,
+                                       "focus": self.focus}, {"abstention": False})
+            snap = GoldenSnapshotFactory(clock=lambda: 1.0).build(scenario)
+            return dataclasses.replace(snap, request_id=request_id)
+
+    _THREE = [{"id": "c-linux", "type": "list_item", "label": "Linux", "ordinal": 1,
+               "binding_id": "L"},
+              {"id": "c-sql", "type": "list_item", "label": "SQL", "ordinal": 2,
+               "binding_id": "L"},
+              {"id": "c-docker", "type": "list_item", "label": "Docker", "ordinal": 3,
+               "binding_id": "L"}]
+    _TOPIC = [{"id": "topic-sql", "type": "study_topic", "label": "SQL"}]
+    _PROJ = [{"id": "proj-aurora", "type": "project", "label": "Projeto Aurora"}]
+
+    def _pair(self, text, builder=None, vagas=False, rid="d3", **kw):
+        """Mesmo request com Hybrid Shadow desligado e ligado; devolve (on_core, sig_off, sig_on)."""
+        from core.runtime import processar_requisicao
+        off, s_off = processar_requisicao(self._core(False, builder, vagas, **kw),
+                                          self._body(text, rid))
+        core = self._core(True, builder, vagas, **kw)
+        on, s_on = processar_requisicao(core, self._body(text, rid))
+        self.assertEqual((s_off, self._signature(off)), (s_on, self._signature(on)), text)
+        return core, on
+
+    # ---- casos cotidianos no fluxo integrado ----
+    def test_1_ordinal_e_o_segundo_com_context_builder_real(self):
+        core, env = self._pair("e o segundo?", vagas=True)
+        obs = core.hybrid_observer.latest()
+        self.assertEqual(obs.legacy_route, env["solicitacao"]["modulo"])
+        self.assertEqual((obs.fast.status, obs.fast.reason, obs.fast.continuation),
+                         ("resolved", "ordinal", True))
+        self.assertTrue(obs.fast.target_id.startswith("vaga-"))  # ID opaco do snapshot
+        self.assertEqual(obs.semantic.status, "unavailable")
+
+    def test_2_continua_com_foco_valido(self):
+        core, _ = self._pair("continua", self._Fixture(
+            self._TOPIC, {"active_topic": "SQL", "active_specialist": "study"}))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual((obs.fast.status, obs.fast.target_id, obs.fast.continuation),
+                         ("resolved", "topic-sql", True))
+
+    def test_3_nao_o_outro_com_tres_opcoes_abstem(self):
+        core, _ = self._pair("não, o outro", self._Fixture(
+            self._THREE, {"active_artifact_id": "c-sql", "active_specialist": "study"}))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual((obs.fast.status, obs.fast.target_id), ("abstain", None))
+
+    def test_4_pronome_adia(self):
+        core, _ = self._pair("ele já respondeu?", self._Fixture(
+            self._PROJ, {"active_project_id": "proj-aurora"}))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual((obs.fast.status, obs.fast.reason, obs.fast.target_id),
+                         ("defer", "pronome_pessoal_sem_tipo", None))
+
+    def test_5_agora_outra_coisa_marca_troca_sem_rota(self):
+        core, _ = self._pair("agora outra coisa", self._Fixture(
+            self._PROJ, {"active_project_id": "proj-aurora", "active_specialist": "developer"}))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual((obs.fast.status, obs.fast.continuation, obs.fast.target_id),
+                         ("defer", False, None))
+        self.assertIsNone(obs.fast_route_agrees)
+
+    def test_6_alvo_desconhecido_nunca_cai_no_foco(self):
+        core, _ = self._pair("continua no Atlas", self._Fixture(
+            self._PROJ, {"active_project_id": "proj-aurora"}))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual((obs.fast.status, obs.fast.target_id), ("defer", None))
+
+    # ---- isolamento ----
+    def test_excecao_no_fast_nao_altera_producao(self):
+        from core.runtime import processar_requisicao
+
+        class _Boom:
+            def resolve(self, *a):
+                raise RuntimeError("fast quebrou")
+
+        _, off = self._pair("e o segundo?", vagas=True)
+        core = self._core(True, vagas=True); core.fast_resolver = _Boom()
+        env, status = processar_requisicao(core, self._body("e o segundo?"))
+        self.assertEqual((status, self._signature(env)), (200, self._signature(off)))
+        self.assertEqual(core.hybrid_observer.latest().fast.status, "failed")
+
+    def test_excecao_em_observe_hybrid_e_no_observer_nao_altera_producao(self):
+        from core.runtime import processar_requisicao
+        _, ref = self._pair("e o segundo?", vagas=True)
+        core = self._core(True, vagas=True)
+        with mock.patch("core.hybrid_shadow.observe_hybrid", side_effect=RuntimeError("x")):
+            env, status = processar_requisicao(core, self._body("e o segundo?"))
+        self.assertEqual((status, self._signature(env)), (200, self._signature(ref)))
+        self.assertEqual(core.hybrid_observer.records, [])
+
+        class _BrokenObserver:
+            def record(self, _):
+                raise MemoryError("cheio")
+
+        core = self._core(True, vagas=True); core.hybrid_observer = _BrokenObserver()
+        env, status = processar_requisicao(core, self._body("e o segundo?"))
+        self.assertEqual((status, self._signature(env)), (200, self._signature(ref)))
+
+    def test_semantic_reusado_so_se_ja_existir_e_nunca_chamado(self):
+        from core.context_shadow import ShadowObserver, SemanticShadowRunner
+        from core.runtime import processar_requisicao
+
+        class _Ready:
+            """Runner fake que já deixa um ShadowDecision registrado no submit."""
+            def __init__(self):
+                self.observer, self.calls = ShadowObserver(), 0
+            def submit(self, snapshot, **legacy):
+                self.calls += 1
+                self.observer.record(SemanticShadowRunner.compare(
+                    snapshot, TestHybridShadowPhaseD1._intent(domain="job_hunter"),
+                    legacy["legacy_module"], legacy["legacy_specialist"]))
+                return True
+
+        runner = _Ready()
+        core = self._core(True, vagas=True, semantic_shadow=runner)
+        processar_requisicao(core, self._body("e o segundo?", "d3-sem"))
+        obs = core.hybrid_observer.latest()
+        self.assertEqual(runner.calls, 1)  # a submissão é da Fase B, não da D.3
+        self.assertEqual((obs.semantic.status, obs.semantic.route), ("resolved", "job_hunter"))
+        # Sem resultado disponível: unavailable, sem esperar.
+        core = self._core(True, vagas=True)
+        processar_requisicao(core, self._body("e o segundo?"))
+        self.assertEqual(core.hybrid_observer.latest().semantic.status, "unavailable")
+
+    def test_zero_chamadas_adicionais_de_llm(self):
+        from core.context_shadow import SemanticShadowRunner
+        from core.runtime import processar_requisicao
+        from core.semantic_interpreter import SemanticInterpreter
+
+        def run(hybrid, text):
+            fake = _SemanticClientFake(response="{}")
+            runner = SemanticShadowRunner(SemanticInterpreter(client=fake, timeout=1.0))
+            with mock.patch("core.ollama.OllamaClient.generate",
+                            side_effect=OllamaError("offline")) as gen:
+                core = self._core(hybrid, vagas=True, semantic_shadow=runner)
+                processar_requisicao(core, self._body(text, "d3-llm"))
+                runner.observer.wait_for("d3-llm", timeout=5.0)
+            return gen.call_count, fake.calls
+
+        for text in ("e o segundo?", "Explique recursão para meus estudos"):
+            self.assertEqual(run(False, text), run(True, text), text)
+
+    def test_approval_e_developer_intocados(self):
+        from core.developer_runtime import DeveloperRuntime
+        from core.runtime import processar_requisicao
+        cores = []
+        for hybrid in (False, True):
+            core = self._core(hybrid)
+            processar_requisicao(core, self._body("Envie minha candidatura para esta vaga"))
+            cores.append(core)
+        self.assertEqual(len(cores[0].aprovacao._registros), len(cores[1].aprovacao._registros))
+        self.assertEqual(cores[0].working.tem_pendencia(), cores[1].working.tem_pendencia())
+        self._pair("No projeto Desconhecido, liste os arquivos do projeto",
+                   developer=DeveloperRuntime(ollama=None))
+
+    def test_hook_nao_executa_nada_e_legado_roda_uma_vez(self):
+        import inspect
+        import core.runtime as runtime
+        from core.runtime import processar_requisicao
+        source = inspect.getsource(runtime._hybrid_shadow_passivo)
+        for forbidden in ("processar", "submit", "aprovacao", "developer", "executor",
+                          "Supervisor", "generate", "store", "wait_for"):
+            self.assertNotIn(forbidden, source, forbidden)
+        core = self._core(True, vagas=True)
+        with mock.patch.object(core, "processar", wraps=core.processar) as spy:
+            processar_requisicao(core, self._body("e o segundo?"))
+        self.assertEqual(spy.call_count, 1)
+
+    def test_sem_conteudo_bruto_e_observer_bounded(self):
+        from core.context_shadow import ShadowObserver
+        from core.runtime import processar_requisicao
+        core = self._core(True, vagas=True)
+        core.hybrid_observer = ShadowObserver(max_records=3)
+        for i in range(5):
+            processar_requisicao(core, self._body("e o segundo? cpf 123.456.789-00", "b%d" % i))
+        self.assertEqual([o.request_id for o in core.hybrid_observer.records],
+                         ["b2", "b3", "b4"])
+        dump = repr(core.hybrid_observer.records)
+        for raw in ("segundo", "123.456", "Alfa", "Beta", "Dev Python", "ex.com"):
+            self.assertNotIn(raw, dump, raw)
+
+    def test_servidor_liga_por_padrao_e_diagnostics_expoe_so_ids(self):
+        import http.client
+        import json as _j
+        import os as _os
+        import tempfile as _tf
+        import threading as _th
+        from core.runtime import criar_servidor
+        core = JarvisCore(semantic_shadow=TestSemanticShadowRuntimePhaseB._CaptureRunner())
+        srv = criar_servidor("127.0.0.1", 0, core=core,
+                             db_path=_os.path.join(_tf.mkdtemp(), "d3.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            self.assertIsNotNone(core.fast_resolver)
+            self.assertEqual(core.hybrid_observer.records, [])
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("POST", "/process", body=self._body("continua daqui, Alfa", "d3-http"),
+                      headers={"Host": "127.0.0.1", "Content-Type": "application/json"})
+            c.getresponse().read(); c.close()
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            r = c.getresponse(); raw = r.read().decode(); c.close()
+            self.assertEqual(r.status, 200)
+            items = _j.loads(raw)["hybrid_shadow"]
+            self.assertEqual(items[-1]["request_id"], "d3-http")
+            self.assertIn(items[-1]["fast"]["status"], ("resolved", "abstain", "defer"))
+            self.assertNotIn("continua daqui", raw)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass

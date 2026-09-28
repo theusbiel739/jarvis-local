@@ -270,6 +270,32 @@ def _semantic_shadow_passivo(core, snapshot, inter) -> None:
         pass
 
 
+def _hybrid_shadow_passivo(core, snapshot, inter) -> None:
+    """Fase D.3 — observa Legacy × Fast (× Semantic, se JÁ existir) no tráfego real.
+
+    Roda depois da decisão legada, com o snapshot imutável. O Fast é determinístico e
+    leva microssegundos; o Semantic NUNCA é chamado aqui: só se reusa um ShadowDecision
+    já registrado para este request (hoje, em geral, ainda na fila → `unavailable`). A
+    observação fica só em RAM bounded e não volta ao request, à rota ou aos especialistas.
+    """
+    resolver = getattr(core, "fast_resolver", None)
+    observer = getattr(core, "hybrid_observer", None)
+    if resolver is None or observer is None or snapshot is None:
+        return
+    try:
+        from .hybrid_shadow import observe_hybrid
+        route = getattr(getattr(inter, "solicitacao", None), "modulo", None)
+        semantic_observer = getattr(core, "semantic_observer", None)
+        semantic = None
+        if semantic_observer is not None:
+            semantic = next((r for r in reversed(semantic_observer.records)
+                             if r.request_id == snapshot.request_id), None)
+        observer.record(observe_hybrid(snapshot, route, fast_resolver=resolver,
+                                       semantic=semantic))
+    except Exception:  # noqa: BLE001 — shadow jamais interfere no fluxo real
+        pass
+
+
 # Sprint 9 — capabilities de FERRAMENTA (read-only) cuja execução viva passa pelo Orchestrator.
 # Minimal por design: o caso homologado é o Job Hunter (busca read-only na web).
 _CAPS_ORQUESTRADAS = {"job_hunter"}
@@ -399,6 +425,8 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             # Fase B — SEMANTIC INTERPRETER EM SHADOW MODE. Só agora, com a decisão
             # legada já concluída, enfileiramos a comparação observacional assíncrona.
             _semantic_shadow_passivo(core, context_snapshot, inter)
+            # Fase D.3 — HYBRID SHADOW ao vivo: mesmo ponto, mesma garantia (só observa).
+            _hybrid_shadow_passivo(core, context_snapshot, inter)
             if store is not None:
                 novos = hist.eventos[ev_antes:] if hist is not None else []
                 aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
@@ -869,6 +897,11 @@ class _Handler(BaseHTTPRequestHandler):
                 d["eventos_recentes"] = len(store.listar_eventos(limite=200))
             except PersistenceError:
                 pass
+        # Fase D.3 — QA manual: últimas observações híbridas (só IDs/enums/tempos, RAM).
+        hybrid = getattr(getattr(self.server, "jarvis_core", None), "hybrid_observer", None)
+        if hybrid is not None:
+            from dataclasses import asdict
+            d["hybrid_shadow"] = [asdict(o) for o in hybrid.records[-20:]]
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:
@@ -1255,6 +1288,12 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         servidor.jarvis_core.semantic_shadow = SemanticShadowRunner(
             SemanticInterpreter(), observer=observer)
         servidor.jarvis_core.semantic_observer = observer
+    # Fase D.3: Fast Context Resolver em shadow (sem LLM) + observer bounded em RAM.
+    if getattr(servidor.jarvis_core, "hybrid_observer", None) is None:
+        from .context_shadow import ShadowObserver
+        from .fast_context_resolver import FastContextResolver
+        servidor.jarvis_core.fast_resolver = FastContextResolver()
+        servidor.jarvis_core.hybrid_observer = ShadowObserver()
     # Fase 5.3 — PROJECT CATALOG persistido (nome/alias → caminho conhecido). Só quando NÓS
     # criamos o Core (core injetado mantém o próprio catálogo, p.ex. testes herméticos). O
     # catálogo é config local (JSON); catalogado ≠ autorizado para mutação (só workspace.read).

@@ -542,6 +542,43 @@ autoridade continuam bloqueados e exigem decisão humana.
 legado ou o Semantic como verdade; ampliar o dataset com dezenas de casos (as famílias já estavam
 cobertas); ajustar prompt, modelo ou regras durante a medição.
 
+## JARVIS-DEC-038 — Fase D.3: Hybrid Shadow ao vivo, Legacy continua autoridade
+
+**Status:** Proposta — Contextual Intelligence, Fase D.3; aguarda QA manual e checkpoint humano
+
+**Motivo:** a D.2 (DEC-037) mostrou valor do Fast em ordinal, continuidade, "o anterior/o outro"
+e abstenção segura, mas só em dados sintéticos e não cegos. Falta evidência do uso real.
+
+**Decisão:** `processar_requisicao` chama `_hybrid_shadow_passivo` num único ponto: logo depois
+de `_semantic_shadow_passivo`, quando o `ContextSnapshot` já existe e a decisão legada (`inter`)
+já foi produzida, e antes da persistência e da resposta. O hook roda o `FastContextResolver`
+sobre o snapshot, chama `observe_hybrid` e grava a `HybridShadowObservation` num `ShadowObserver`
+bounded (100 registros, RAM). `criar_servidor` liga isso por padrão (mesmo padrão da Fase B);
+um Core sem `fast_resolver`/`hybrid_observer` simplesmente não observa.
+
+**Semantic:** nunca é chamado pela D.3. Se um `ShadowDecision` deste request JÁ estiver no
+observer da Fase B, é reusado; senão fica `unavailable`, sem espera. Na prática o worker
+assíncrono termina depois, então o valor usual é `unavailable`. Juntar resultados tardios exigiria
+reconciliação assíncrona e fica como item futuro (D.4), não implementado.
+
+**Ausência de autoridade:** a rota, a mensagem, os argumentos, o especialista, o Approval Gate,
+o Developer e as ferramentas continuam 100% legados. Mesmo `RESOLVED` do Fast é só observação.
+O hook é fail-open (exceção no Fast, no `observe_hybrid` ou no observer é engolida) e não
+chama Core, runner semântico, store, executores ou LLM. Testes provam assinatura legada
+idêntica com o shadow ligado/desligado, zero chamadas adicionais ao Ollama e observer bounded.
+
+**Observabilidade:** só IDs (request/conversation id existentes, IDs opacos de entidade),
+enums, códigos curtos e tempos; nada de input, snapshot, prompt ou resposta de modelo; sem
+persistência nova. Para QA manual, o `GET /diagnostics` já existente (host local, redigido)
+passa a incluir `hybrid_shadow` com as 20 observações mais recentes. Não há endpoint, dashboard
+ou log novo.
+
+**Overhead medido:** o hook custa ≈ 0,02–0,06 ms; no request sem LLM o p50 sobe ≈ 0,03–0,06 ms.
+Irrelevante.
+
+**Próximos gates bloqueados:** D.4 (Promotion Gate) e qualquer autoridade do Fast ou da
+semântica exigem QA real e decisão humana.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

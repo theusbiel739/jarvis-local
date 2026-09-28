@@ -150,8 +150,8 @@ e latência. A Fase C não altera rota, resposta, permissões ou execução; o b
 nome explícito, demonstrativo com tipo compatível) e responde `RESOLVED`, `ABSTAIN` ou `DEFER`.
 Na dúvida, adia: `ele/ela`, `isso` e `pasta` nunca viram alvo, e um alvo escrito pelo usuário
 nunca é ignorado pela regra genérica de continuidade. `core/fast_context_evaluation.py` mede o
-resolver contra o Golden Dataset. O protótipo não é importado pelo Runtime nem pelo router e não
-tem autoridade; qualquer integração exige decisão arquitetural separada (DEC-035).
+resolver contra o Golden Dataset. O resolver não tem autoridade (DEC-035): o router nunca o
+importa, e desde a D.3 o Runtime só o executa em shadow, sem efeito na rota (DEC-038).
 
 ## Hybrid Shadow Contract (Fase D.1 — observação, sem autoridade)
 
@@ -160,7 +160,16 @@ o resultado do Fast Context Resolver (injetado) e o `ShadowDecision` do Semantic
 desfecho de cada candidato (`resolved`/`abstain`/`defer`/`failed`/`timeout`/`unavailable`),
 latência, código de motivo, alvo, continuação e concordância quando comparável. Serve para medir
 casos reais como "e o segundo?" e "agora outra coisa". Guarda só IDs, enums e tempos; exceções
-viram observação. Não está ligado ao Runtime/router e não muda nenhuma decisão (DEC-036).
+viram observação. Nunca muda decisão (DEC-036); desde a D.3 é usado só pelo hook shadow do
+Runtime (DEC-038).
+
+## Hybrid Shadow ao vivo (Fase D.3 — observação, Legacy continua autoridade)
+
+`core/runtime.py::_hybrid_shadow_passivo` roda, depois da decisão legada, o Fast Context
+Resolver sobre o `ContextSnapshot` do request e grava uma `HybridShadowObservation` em RAM
+bounded. O Semantic nunca é chamado aqui (só é reusado se já houver resultado). Falha é
+fail-open e a rota/resposta não mudam. Para QA: `GET /diagnostics` → `hybrid_shadow` (últimas
+20 observações, só IDs/enums/tempos). Detalhes em DEC-038.
 
 ## Hybrid Evaluator (Fase D.2 — offline, sem autoridade)
 

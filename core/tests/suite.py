@@ -57,6 +57,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestContextFoundationRuntimePhaseA",
     # Contextual Intelligence B — integração do shadow após a rota legada.
     "TestSemanticShadowRuntimePhaseB",
+    # Contextual Intelligence D.3 — Hybrid Shadow ao vivo no processar_requisicao/HTTP local.
+    "TestLiveHybridShadowPhaseD3",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
