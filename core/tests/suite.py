@@ -61,6 +61,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestLiveHybridShadowPhaseD3",
     # Hardening pós-D.3 — fluxo real com persistência local (foco atendido).
     "TestContextContinuityHardening",
+    # Continuação de estudo (blocker DEC-040) — inclui fluxo real com persistência local.
+    "TestStudyContinuation",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

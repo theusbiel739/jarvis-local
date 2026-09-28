@@ -25542,3 +25542,133 @@ class TestContextContinuityHardening(unittest.TestCase):
         two = [{"id": "a", "type": "project", "label": "Alfa"},
                {"id": "b", "type": "project", "label": "Beta"}]
         self.assertEqual(run("fale mais sobre o assunto", two, {}).decision, "defer")
+
+
+class TestStudyContinuation(unittest.TestCase):
+    """Blocker nº 1 da DEC-040: o Study continua a MESMA atividade já atendida."""
+
+    _SQL = "SQL (Structured Query Language): SELECT, WHERE, JOIN e GROUP BY."
+    _DOCKER = "Docker empacota aplicações em containers isolados."
+
+    class _Ollama:
+        def __init__(self): self.prompts = []
+        def generate(self, prompt, num_predict=None):
+            self.prompts.append(prompt); return "Mais conteúdo."
+
+    @staticmethod
+    def _turn(modulo, tipo=None, conteudo=None, status="sucesso", intencao="apoio a estudos"):
+        from core.jarvis_core import Interacao
+        sol = Solicitacao(intencao, {}, modulo, [], "baixo", False)
+        resultado = {"tipo": tipo, "conteudo": conteudo, "mensagem": "m"} if tipo else None
+        if status == "sucesso" and resultado is None:
+            resultado = {"tipo": "outro", "mensagem": "m"}
+        lacunas = ["intencao_nao_reconhecida"] if intencao == "intencao_nao_reconhecida" else []
+        return Interacao(sol, Resposta(id=sol.id, status=status, confianca="media", fontes=[],
+                                       evidencias=[], lacunas=lacunas, resultado=resultado,
+                                       proxima_acao_sugerida={"acao": "x"}))
+
+    def _study(self, *turns):
+        wm = WorkingMemory()
+        for t in turns:
+            wm.registrar_turno(t)
+        llm = self._Ollama()
+        return StudySpecialist(llm, working=wm), llm
+
+    def _ask(self, text, *turns):
+        study, llm = self._study(*turns)
+        sol = Solicitacao("apoio a estudos", {}, "study", [], "baixo", False)
+        return study.atender(sol, text), llm
+
+    def _assert_continues(self, text, tipo, conteudo, *turns):
+        resp, llm = self._ask(text, *turns)
+        self.assertEqual((resp.status, resp.resultado["tipo"]), ("sucesso", tipo), text)
+        self.assertEqual(len(llm.prompts), 1)
+        self.assertIn("continuação do", llm.prompts[0])
+        self.assertIn(conteudo[:40], llm.prompts[0])  # histórico = a atividade continuada
+        self.assertTrue(resp.resultado["historico_utilizado"])
+
+    def _assert_refuses(self, text, *turns):
+        resp, llm = self._ask(text, *turns)
+        self.assertEqual((resp.status, resp.resultado["tipo"]), ("erro", "indefinido"), text)
+        self.assertEqual(llm.prompts, [])
+
+    def test_a_continuacao_de_resumo(self):
+        for text in ("continua", "Continua quero estudar SQL.",
+                     "continua, fale mais sobre o assunto"):
+            self._assert_continues(text, "resumo", self._SQL,
+                                   self._turn("study", "resumo", self._SQL))
+
+    def test_b_continuacao_de_explicacao(self):
+        self._assert_continues("fale mais sobre o assunto", "explicacao", self._SQL,
+                               self._turn("study", "explicacao", self._SQL))
+
+    def test_c_erro_intermediario_do_legacy_nao_apaga_estudo(self):
+        self._assert_continues("continua", "resumo", self._SQL,
+                               self._turn("study", "resumo", self._SQL),
+                               self._turn("core", status="erro",
+                                          intencao="intencao_nao_reconhecida"))
+
+    def test_sem_contexto_nao_continua(self):
+        self._assert_refuses("continua")
+        resp = StudySpecialist(self._Ollama(), working=None).atender(
+            Solicitacao("apoio a estudos", {}, "study", [], "baixo", False), "continua")
+        self.assertEqual(resp.resultado["tipo"], "indefinido")
+
+    def test_troca_explicita_de_assunto(self):
+        for text in ("agora outra coisa, continua", "esquece isso, continua"):
+            self._assert_refuses(text, self._turn("study", "resumo", self._SQL))
+
+    def test_novo_assunto_explicito(self):
+        for text in ("continua com Docker", "fale mais sobre Kubernetes"):
+            self._assert_refuses(text, self._turn("study", "resumo", self._SQL))
+
+    def test_multiplos_assuntos_so_o_mais_recente_e_nenhum_outro(self):
+        sql = self._turn("study", "resumo", self._SQL)
+        docker = self._turn("study", "explicacao", self._DOCKER)
+        self._assert_refuses("continua sobre SQL", sql, docker)  # volta a assunto anterior
+        self._assert_continues("continua", "explicacao", self._DOCKER, sql, docker)
+
+    def test_acao_nova_explicita_nao_reaproveita(self):
+        resp, llm = self._ask("faz um questionário", self._turn("study", "resumo", self._SQL))
+        self.assertEqual(resp.resultado["tipo"], "questionario")
+        self.assertNotIn("continuação do", llm.prompts[0])
+
+    def test_ultimo_dominio_atendido_diferente(self):
+        self._assert_refuses("continua", self._turn("study", "resumo", self._SQL),
+                             self._turn("career", "analise", "Carreira."))
+
+    def test_study_sem_atividade_valida(self):
+        self._assert_refuses("continua", self._turn("study", "indefinido", status="erro"))
+        # Erro Study recente: sem saber se foi troca de assunto, não ressuscita o anterior.
+        self._assert_refuses("continua", self._turn("study", "resumo", self._SQL),
+                             self._turn("study", "indefinido", status="erro"))
+        self._assert_refuses("continua", self._turn("study", "plano_estudos", "Plano."))
+
+    def test_fluxo_real_modo_estudos_e_automatico_inalterado(self):
+        import json
+        import os as _os
+        import tempfile as _tf
+        from core.persistence import PersistenceStore
+        from core.runtime import processar_requisicao
+        turns = ["quero estudar SQL", "um resumo", "continua, fale mais sobre o assunto",
+                 "continua"]
+
+        def run(mode):
+            store = PersistenceStore(_os.path.join(_tf.mkdtemp(), "st.db")).inicializar()
+            store.criar_conversa("c", origem="dashboard")
+            if mode:
+                store.conversa_definir_modo("c", mode)
+            core, out = JarvisCore(), []
+            with mock.patch("core.ollama.OllamaClient.generate", return_value=self._SQL):
+                for i, text in enumerate(turns):
+                    env, _ = processar_requisicao(core, json.dumps({
+                        "texto": text, "request_id": "s%d" % i,
+                        "conversation_id": "c"}).encode(), store=store)
+                    out.append((env["solicitacao"]["modulo"], env["resposta"]["status"],
+                                (env["resposta"].get("resultado") or {}).get("tipo")))
+            store.fechar()
+            return out
+
+        self.assertEqual(run("study")[2:], [("study", "sucesso", "resumo")] * 2)
+        # Router legado intocado: no modo automático os follow-ups ainda caem em core.
+        self.assertEqual([m for m, _, _ in run(None)[2:]], ["core", "core"])

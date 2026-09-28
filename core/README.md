@@ -100,6 +100,13 @@ os endpoints **só-leitura** `GET /study/plans?conversation_id=` e
 responde ancorada nas fontes. O Dashboard mostra um painel só-leitura do plano ativo
 dentro da conversa (o acompanhamento é por linguagem natural, sem botão de edição).
 
+Continuação de estudo (DEC-041): um follow-up sem ação ("continua", "fale mais sobre o
+assunto") que hoje cairia em "Não identifiquei o tipo de estudo" continua a MESMA atividade
+já atendida (resumo, explicação ou questionário), usando como histórico o conteúdo desse
+turno da Working Memory. Recusa (mantém a clarificação) sem atividade válida, com troca
+explícita de assunto, assunto novo escrito, ação explícita diferente ou último domínio
+atendido fora de Study.
+
 ## Memory Engine (Sprint 9.4)
 
 `core/memory_engine.py` é a **única interface pública de memória**. Não substitui nada:

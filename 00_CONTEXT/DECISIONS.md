@@ -653,6 +653,32 @@ nomeada: casamento só por rótulo inteiro e tipo compatível, revalidado com da
 resposta continua ruim); promover o ordinal (sem ganho sobre o legado); tratar dataset aprovado
 como prontidão para produção.
 
+## JARVIS-DEC-041 — Study continua a última atividade de estudo atendida (blocker nº 1 da DEC-040)
+
+**Status:** Proposta — correção no domínio Study; aguarda QA. NÃO reabre o Promotion Gate.
+
+**Causa:** `StudySpecialist.atender` escolhe a ação só pelo texto atual; "continua" não tem
+resumo/explicação/questionário/plano e cai em `_indefinido` ("Não identifiquei o tipo de
+estudo"), mesmo quando o turno anterior foi um estudo atendido com sucesso.
+
+**Decisão:** somente no caminho que hoje termina em `_indefinido`, um follow-up com sinal de
+continuação (os mesmos cues que o Study já usava para histórico) reaproveita a última atividade
+atendida, se houver evidência inequívoca:
+- ação: `resultado.tipo` do turno Study mais recente da Working Memory, com status sucesso e
+  tipo em {resumo, explicação, questionário} (plano segue com a memória de estudo da Sprint 9.3);
+- assunto: o conteúdo entregue nesse turno, injetado como histórico pelo mecanismo existente
+  do prompt — sem schema novo e sem `tema`;
+- tentativas marcadas pelo legado como `intencao_nao_reconhecida` são ignoradas; qualquer
+  outro domínio atendido ou um erro Study mais recente bloqueiam a continuação;
+- troca explícita de assunto (`EXPLICIT_TOPIC_SWITCH_RE`) ou palavra de conteúdo ausente do
+  conteúdo anterior (assunto novo/outro) bloqueiam. Ação explícita segue o caminho normal.
+
+**Consequência:** com a rota `study` (hoje: conversation mode Estudos, mecanismo existente),
+"continua" e "continua, fale mais sobre o assunto" geram mais conteúdo do mesmo tipo sobre o
+mesmo assunto. O router legado não mudou: no modo Automático esses follow-ups ainda caem em
+`core`. Fast, Hybrid Shadow, Semantic, Approval Gate e Developer inalterados. Remove a condição
+(1) da DEC-040; as condições (2) e (3) continuam pendentes e o gate não foi reaberto.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

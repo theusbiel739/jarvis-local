@@ -20,6 +20,7 @@ import re
 import unicodedata
 
 from .contract import Solicitacao, Resposta
+from .context_contract import EXPLICIT_TOPIC_SWITCH_RE
 from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, Limite)
 from .ollama import OllamaError
 from .prompts import (
@@ -268,6 +269,15 @@ class StudySpecialist:
         # detalhamento quando o pedido é realmente vago/incompleto ("me ajuda a estudar").
         if self._eh_pergunta_academica(texto_usuario):
             return self._responder_academico(solicitacao, texto_usuario)
+        # Follow-up sem ação ("continua", "fale mais sobre o assunto"): continua a MESMA
+        # atividade de estudo já atendida, se houver evidência inequívoca; senão, clarifica.
+        anterior = self._atividade_para_continuar(texto_usuario, norm)
+        if anterior is not None:
+            acao_anterior, conteudo_anterior = anterior
+            pedido = (f"continuação do {self._ROTULO[acao_anterior]} anterior, trazendo pontos "
+                      "novos sobre o mesmo assunto, sem repetir o que já foi dito")
+            return self._via_ollama(solicitacao, acao_anterior, pedido,
+                                    historico=[conteudo_anterior[:300]])
         return self._indefinido(solicitacao)
 
     # -- identificação ----------------------------------------------------
@@ -319,6 +329,51 @@ class StudySpecialist:
             if _detectar_referencia(t) is not None:
                 return True
         return False
+
+    # Ações cujo conteúdo pode ser continuado (já existentes no contrato do Study). Plano de
+    # estudos fica de fora: seus follow-ups já são da memória de estudo (Sprint 9.3).
+    _ACOES_CONTINUAVEIS = ("resumo", "explicacao", "questionario")
+    # Palavras de um follow-up que NÃO nomeiam assunto (cues, preenchimento, "o assunto").
+    _SEM_ASSUNTO = frozenset((
+        "continua", "continue", "continuar", "continuando", "segue", "prossiga", "fale",
+        "fala", "falar", "falando", "explique", "explica", "explicar", "explicando", "conte",
+        "conta", "detalhe", "detalha", "aprofunde", "aprofundar", "elabore", "mais", "sobre",
+        "assunto", "tema", "topico", "isso", "disso", "nisso", "esse", "essa", "este", "esta",
+        "desse", "dessa", "deste", "desta", "ponto", "conceito", "quero", "queria", "estudar",
+        "estudo", "estudando", "aprender", "por", "favor", "entao", "dai", "aqui", "mesmo",
+        "pouco", "novo", "novamente", "melhor", "caso", "quanto", "respeito", "como", "assim",
+        "pode", "podes", "voce", "pra", "para", "com", "uma", "uns", "umas", "dos", "das"))
+
+    def _atividade_para_continuar(self, texto: str, norm: str):
+        """(ação, conteúdo) da ÚLTIMA atividade de estudo atendida, ou None.
+
+        Só quando: há sinal de continuação; não há troca explícita de assunto; o turno mais
+        recente do domínio study (tentativas não reconhecidas pelo legado são ignoradas) foi
+        um resumo/explicação/questionário bem-sucedido; e toda palavra de conteúdo do
+        follow-up já aparece nesse conteúdo (senão é assunto novo ou outro assunto).
+        """
+        if not self.working or not self._eh_continuacao(texto):
+            return None
+        if EXPLICIT_TOPIC_SWITCH_RE.search(norm):
+            return None
+        for inter in reversed(self.working.turnos):
+            sol, resp = inter.solicitacao, inter.resposta
+            if getattr(sol, "intencao", None) == "intencao_nao_reconhecida":
+                continue                    # tentativa não entendida não apaga o estudo
+            if sol.modulo != self.modulo:
+                return None                 # último domínio atendido não é Study
+            res = resp.resultado if isinstance(resp.resultado, dict) else {}
+            conteudo = res.get("conteudo")
+            if (resp.status != "sucesso" or res.get("tipo") not in self._ACOES_CONTINUAVEIS
+                    or not isinstance(conteudo, str) or not conteudo.strip()):
+                return None                 # último Study não é atividade válida
+            anterior = _normalizar(conteudo)
+            palavras = [p for p in re.findall(r"[a-z0-9]+", norm)
+                        if len(p) >= 3 and p not in self._SEM_ASSUNTO]
+            if any(p not in anterior for p in palavras):
+                return None                 # assunto novo/diferente escrito no follow-up
+            return res["tipo"], conteudo
+        return None
 
     def _historico_conversa(self, texto: str) -> list:
         """Histórico do domínio study — apenas quando a mensagem é uma CONTINUAÇÃO, e SÓ o
@@ -435,13 +490,15 @@ class StudySpecialist:
             proxima_acao_sugerida={"acao": "revisar_ou_detalhar_plano", "necessidade_aprovacao": False},
         )
 
-    def _via_ollama(self, sol: Solicitacao, tipo: str, texto_usuario: str, caminho_doc=None) -> Resposta:
+    def _via_ollama(self, sol: Solicitacao, tipo: str, texto_usuario: str, caminho_doc=None,
+                    historico=None) -> Resposta:
         if self.ollama is None:
             return self._ia_nao_conectada(sol, tipo)
         itens = _contexto_mkb(sol)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
-        historico = self._historico_conversa(texto_usuario)
+        if historico is None:
+            historico = self._historico_conversa(texto_usuario)
 
         doc_texto, doc_meta = None, None
         if caminho_doc:
