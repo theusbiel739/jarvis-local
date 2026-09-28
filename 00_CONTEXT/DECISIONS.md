@@ -340,7 +340,7 @@ Finalidade: preservar decisões que orientam a evolução do produto
 
 ## JARVIS-DEC-032 — Context Foundation nasce passiva e sem autoridade de decisão
 
-**Status:** Proposta — implementação da Contextual Intelligence v1, Fase A; aguarda revisão e checkpoint humano
+**Status:** Aceita — Contextual Intelligence v1, Fase A; checkpoint `1bbee45`
 
 **Decisão:** `ContextBuilder` produz um `ContextSnapshot` imutável, bounded e com proveniência,
 separando contexto curto, referências de memória longa e estado operacional. A integração no
@@ -363,7 +363,7 @@ copiar memória/estado operacional integralmente (mistura de autoridade e reten�
 
 ## JARVIS-DEC-033 — Semantic Interpreter observa em shadow mode sem autoridade
 
-**Status:** Proposta — implementação da Contextual Intelligence v1, Fase B; aguarda revisão e checkpoint humano
+**Status:** Aceita — Contextual Intelligence v1, Fase B; checkpoint `0c69715`
 
 **Decisão:** um `SemanticInterpreter` consulta somente o Ollama local já configurado e produz
 um `StructuredIntent` imutável, bounded e validado de forma fail-closed. A interpretação roda
@@ -387,7 +387,7 @@ snapshots (retenção desnecessária e risco de privacidade).
 
 ## JARVIS-DEC-034 — Fase C mede sem transformar métrica em autoridade
 
-**Status:** Proposta — implementação da Contextual Intelligence v1, Fase C; aguarda revisão humana
+**Status:** Aceita — Contextual Intelligence v1, Fase C; checkpoint `caf844d`
 
 **Decisão:** um evaluator offline compara o `StructuredIntent` com um Golden Dataset pt-BR de
 ground truth humano, separado em calibration e holdout. O legado é outro candidato observado,
@@ -409,7 +409,8 @@ suíte; promover o Semantic Interpreter a router durante a avaliação.
 
 ## JARVIS-DEC-035 — Fast Context Resolver: protótipo de laboratório, sem autoridade
 
-**Status:** Protótipo validado em laboratório — NÃO integrado; qualquer integração exige decisão separada
+**Status:** Aceita como protótipo de laboratório (checkpoint `cc5d153`). O trecho "NÃO integrado" foi
+superado pela DEC-038, que passou a executar o resolver no Runtime, somente em shadow e sem autoridade.
 
 **Contexto:** o benchmark comparativo da Fase C (qwen2.5:7b, gemma3:4b, llama3.2:3b, qwen3:8b) mostrou
 que nenhum LLM local testado combinava qualidade, confiabilidade estrutural e latência para
@@ -444,7 +445,7 @@ router durante o experimento.
 
 ## JARVIS-DEC-036 — Fase D.1: Hybrid Shadow Contract observa legado, Fast e Semantic lado a lado
 
-**Status:** Proposta — Contextual Intelligence, Fase D.1; aguarda QA e checkpoint humano
+**Status:** Aceita — Contextual Intelligence, Fase D.1; checkpoint `431af51`
 
 **Problema real:** no uso diário o Jarvis precisa entender "e o segundo?", "continua", "agora
 outra coisa" e "volta pro projeto X" sem inventar referência e sem levar dezenas de segundos.
@@ -489,8 +490,8 @@ imediato.
 
 ## JARVIS-DEC-037 — Fase D.2: evidência por família sustenta Fast antes do Semantic (sem autoridade)
 
-**Status:** Proposta — Contextual Intelligence, Fase D.2; aguarda QA e checkpoint humano. Conclusão
-arquitetural, NÃO autorização de integração.
+**Status:** Aceita — Contextual Intelligence, Fase D.2; checkpoint `b6123d5`. Conclusão arquitetural,
+NÃO autorização de integração.
 
 **Pergunta:** em quais situações reais o Fast Context Resolver melhora a interpretação do Jarvis
 em relação ao Legacy e ao Semantic?
@@ -544,7 +545,7 @@ cobertas); ajustar prompt, modelo ou regras durante a medição.
 
 ## JARVIS-DEC-038 — Fase D.3: Hybrid Shadow ao vivo, Legacy continua autoridade
 
-**Status:** Proposta — Contextual Intelligence, Fase D.3; aguarda QA manual e checkpoint humano
+**Status:** Aceita — Contextual Intelligence, Fase D.3; checkpoint `2c8506a`, aprovada em QA real
 
 **Motivo:** a D.2 (DEC-037) mostrou valor do Fast em ordinal, continuidade, "o anterior/o outro"
 e abstenção segura, mas só em dados sintéticos e não cegos. Falta evidência do uso real.
@@ -581,7 +582,7 @@ semântica exigem QA real e decisão humana.
 
 ## JARVIS-DEC-039 — Hardening pós-D.3: foco atendido sobrevive a follow-up não entendido
 
-**Status:** Proposta — hardening de continuidade pós-D.3; aguarda QA manual. Não inicia D.4.
+**Status:** Aceita — hardening de continuidade pós-D.3; checkpoint `4dbe2ab`, aprovado em QA real
 
 **Problema real (QA):** em "quero estudar SQL" → "um resumo" → "continua, fale mais sobre o
 assunto" → "continua", o 3º turno não foi entendido (Legacy e Fast leram "fale mais sobre o
@@ -607,6 +608,50 @@ mudaram (Fast 11 corretos, 8 abstenções seguras, 17 DEFER, 0 inseguros).
 
 **Limitação conhecida:** fora de estudo, o ContextBuilder não cria entidade de assunto, então
 "continua" em pesquisa/carreira sem projeto ou artefato ativo segue sem âncora.
+
+## JARVIS-DEC-040 — Fase D.4: Promotion Gate NÃO aprovado; nenhuma capability do Fast promovida
+
+**Status:** Proposta — Promotion Gate D.4 (decisão de produto/arquitetura); aguarda decisão humana
+
+**Pergunta:** quais capacidades do Fast Context Resolver têm evidência para influenciar o
+contexto real com risco baixo? Cada capability foi avaliada separadamente, distinguindo
+evidência sintética (Golden, suplemento D.2 e testes derivados das regras), evidência cega (só o
+Blind Challenge 3, relatado na DEC-035: 12 casos de continuidade + alvo escrito, dataset fora do
+repositório) e evidência de uso real (uma conversa de QA pós-D.3, 6 observações).
+
+**Decisões por capability:**
+- Continuação explícita com foco único: MANTER EM SHADOW. Tem as três evidências, mas a real é
+  n=1 e promover só a rota não resolve o problema: com a rota travada em `study` (conversation
+  mode existente), o Study responde "Não identifiquei o tipo de estudo", porque não tem ação
+  "continuar". Além disso, com o 3º turno atendido como esclarecimento, a entidade de tópico
+  passa a ter como rótulo a própria frase ("continua, fale mais sobre o assunto") e o Fast a
+  resolve por `entidade_nomeada`: alvo presente no snapshot, mas semanticamente errado.
+- Continuação natural do assunto: MANTER EM SHADOW. Criada no hardening, depois do BC3; tem
+  só evidência derivada das regras + real n=1.
+- Ordinal em lista: MANTER EM SHADOW. Sem evidência cega nem real. Com o builder real só dispara
+  em listas de vagas, que o Reference Resolver legado já resolve ("e o segundo?", "o último").
+- "o anterior" e "o outro" com duas opções: MANTER EM SHADOW. Só sintéticos; com o builder real
+  nunca disparam, porque o foco real é o artefato-lista, não um item com ordinal.
+- Entidade explicitamente nomeada: BLOQUEADO. Falsos alvos reproduzidos com o builder real:
+  "me explica python" e "quero estudar python" resolvem para a vaga "Desenvolvedor Python
+  Júnior"; "como funciona engenharia de software?" resolve para outra vaga. O casamento por token
+  distintivo erra com rótulos em texto livre.
+- `ele/ela`, pronome sem tipo, demonstrativo genérico, pedido implícito, alvo inexistente,
+  referência ambígua, `DEFER`, `ABSTAIN` e qualquer decisão dependente do Semantic: BLOQUEADO.
+
+**Consequência:** nada muda em produção. O Legacy segue como única autoridade; Fast e Semantic
+seguem em shadow; nenhum contrato de promoção foi aprovado e nenhuma feature flag foi criada.
+Contexto continua separado de permissão.
+
+**Condições para reabrir o gate (continuidade):** (1) o Study atender um follow-up de
+continuação reaproveitando a última ação e o assunto atendidos (autorização própria); (2) o
+alvo de continuidade não poder ser uma entidade de tópico cujo rótulo é uma frase de
+continuação; (3) evidência real de mais de uma conversa e mais de um domínio. Para entidade
+nomeada: casamento só por rótulo inteiro e tipo compatível, revalidado com dados reais.
+
+**Alternativas rejeitadas:** promover o Fast inteiro; promover a continuidade só pela rota (a
+resposta continua ruim); promover o ordinal (sem ganho sobre o legado); tratar dataset aprovado
+como prontidão para produção.
 
 ## Como registrar novas decisões
 
