@@ -143,7 +143,9 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 - **Sprint 0 — Fechamento e congelamento da Contextual Intelligence** (DEC-043): concluída.
 - **Sprint 1 — Brain Gateway híbrido, etapa 1.0 (Contract Gate):** contrato proposto em
   [BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044). Sem
-  código, sem provider cloud, sem chave e sem gasto. Voz e Morning Briefing não foram iniciados.
+  código, sem provider cloud, sem chave e sem gasto.
+- **Sprint 1.1 — Brain Gateway local / cloud desligada** (DEC-045): Study passa pelo Gateway com
+  provider local; cloud inexistente. Voz e Morning Briefing não foram iniciados.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

@@ -65,6 +65,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestStudyContinuation",
     # Blocker nº 2 DEC-040 — fluxo real com persistência local (follow-up nunca vira assunto).
     "TestFollowUpNeverBecomesTopic",
+    # Sprint 1.1 Brain Gateway — /diagnostics real via servidor HTTP local (sem rede externa).
+    "TestBrainGatewaySprint11",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

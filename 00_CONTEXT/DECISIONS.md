@@ -797,8 +797,8 @@ fechamento (DECISIONS, MODULES, ROADMAP e 06_TESTS são suficientes).
 
 ## JARVIS-DEC-044 — Brain Gateway: inteligência interpreta, governança autoriza (Sprint 1.0)
 
-**Status:** Proposta — Contract Gate da Sprint 1 (Roadmap Canônico 2026 v2.0); aguarda decisão
-humana. Sem implementação.
+**Status:** Aceita — Contract Gate da Sprint 1 (Roadmap Canônico 2026 v2.0); checkpoint
+`539fcdc`. Subconjunto local implementado na DEC-045.
 
 **Decisão:** o acesso a modelos passa, no futuro, por um Brain Gateway com contrato próprio
 (`BrainRequest` → `BrainResult`), definido em
@@ -825,6 +825,30 @@ estruturado nos chamadores.
 perda do modo offline); deixar um LLM decidir a própria rota ou a sensibilidade (autoridade para
 o modelo e o Semantic no caminho crítico); fallback automático local → cloud (vazamento
 silencioso de dados e custo); framework genérico de providers e plugins (sem necessidade atual).
+
+## JARVIS-DEC-045 — Sprint 1.1: Brain Gateway local, cloud inexistente
+
+**Status:** Proposta — implementação da Sprint 1.1; aguarda QA/checkpoint.
+
+**Decisão:** `core/brain_contract.py` e `core/brain_gateway.py` introduzem o fluxo
+`Especialista → BrainClient → BrainGateway → provider local (OllamaClient)`. A rota é sempre
+`local` (sem LLM decidindo); `allow_cloud=True` só muda o motivo para `cloud_unavailable`. Custo
+estimado local = 0. Não existe provider, flag, chave, SDK ou HTTP de cloud. O adapter mantém a
+assinatura `generate(prompt, num_predict, format_json) -> str`, repassa os argumentos só quando
+informados (payload do Ollama idêntico), relança a exceção original em falha do provider e, se o
+Gateway falhar antes do provider, chama o cliente local direto (fail-open local, nunca cloud).
+
+**Integração incremental:** só o Study foi migrado; demais especialistas, Developer e Semantic
+seguem no `OllamaClient` direto. `GET /diagnostics` expõe `brain` (últimas 20 observações:
+caller, classe, provider, motivo, status, latência, custo, erro; sem prompt nem resposta).
+
+**Autoridade:** o Gateway só importa `brain_contract`, `ollama` e `audit`; testes provam que ele
+não importa Approval Gate, policy, Developer, executores ou rede, não abre socket/processo/
+arquivo e não tem campo de proof, tool, permissão ou segredo.
+
+**Consequência:** comportamento visível do Jarvis equivalente (testes comparam Study direto ×
+via Gateway em sucesso e falha). Cloud continua bloqueada pelos três itens da DEC-044: ledger
+durável, redação completa e contexto estruturado.
 
 ## Como registrar novas decisões
 

@@ -192,6 +192,16 @@ Execução manual: `python3 -m core.hybrid_evaluation` (sem LLM) ou com
 `--semantic-model qwen2.5:7b [--semantic-timeout 60]` (Ollama local). Imprime só enums,
 códigos e tempos. Resultados e limitações estão em DEC-037.
 
+## Brain Gateway (Sprint 1.1 — local, cloud inexistente)
+
+`core/brain_gateway.py` põe uma camada entre especialista e modelo:
+`BrainClient.generate(prompt, num_predict, format_json)` → `BrainGateway.think(BrainRequest)` →
+provider local (`OllamaClient`, payload inalterado) → `BrainResult` (provider, status, motivo,
+latência, custo 0, erro seguro). Só o Study está ligado; os demais seguem no `OllamaClient`
+direto. Não existe provider cloud, e o Gateway não tem autoridade (não chama tool, não aprova,
+não executa). Para QA: `GET /diagnostics` → `brain`. Contrato:
+[BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044, DEC-045).
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

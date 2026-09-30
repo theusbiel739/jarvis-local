@@ -902,6 +902,11 @@ class _Handler(BaseHTTPRequestHandler):
         if hybrid is not None:
             from dataclasses import asdict
             d["hybrid_shadow"] = [asdict(o) for o in hybrid.records[-20:]]
+        # Sprint 1.1 — Brain Gateway: provider/motivo/status/latência/custo (sem prompt/resposta).
+        brain = getattr(getattr(self.server, "jarvis_core", None), "brain", None)
+        if brain is not None:
+            from dataclasses import asdict
+            d["brain"] = [asdict(o) for o in brain.observations[-20:]]
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:

@@ -25779,3 +25779,271 @@ class TestFollowUpNeverBecomesTopic(unittest.TestCase):
         summary = evaluate(load_golden_dataset()[1], repeats=1)["summary"]
         self.assertEqual((summary["resolved"], summary["abstained"], summary["deferred"],
                           summary["hallucinated_references"]), (9, 7, 17, 0))  # = baseline
+
+
+class TestBrainGatewaySprint11(unittest.TestCase):
+    """Sprint 1.1 (DEC-044): Brain Gateway local; cloud inexistente; sem autoridade."""
+
+    class _Local:
+        """Provider local fake: só `generate`, registra a forma exata de cada chamada."""
+        modelo = "fake-local"
+
+        def __init__(self, text="ok", exc=None):
+            self.text, self.exc, self.calls = text, exc, []
+
+        def generate(self, prompt, **kwargs):
+            self.calls.append((prompt, kwargs))
+            if self.exc is not None:
+                raise self.exc
+            return self.text
+
+    def _req(self, **kw):
+        from core.brain_contract import BrainRequest
+        kw.setdefault("task", "explique JOIN")
+        kw.setdefault("caller", "study")
+        return BrainRequest(**kw)
+
+    def _gw(self, **kw):
+        from core.brain_gateway import BrainGateway
+        local = self._Local(**kw)
+        return BrainGateway(local), local
+
+    # 1-6: rota sempre local
+    def test_pedido_simples_vai_para_local(self):
+        gw, local = self._gw(text="resposta")
+        r = gw.think(self._req())
+        self.assertEqual((r.status, r.provider, r.text, r.reason), ("success", "local", "resposta", "local_only"))
+        self.assertEqual(r.model, "fake-local")
+        self.assertFalse(r.fallback_used)
+        self.assertEqual(local.calls, [("explique JOIN", {})])
+
+    def test_todas_as_classes_de_tarefa_vao_para_local(self):
+        for task_class in ("light", "standard", "heavy"):
+            gw, _ = self._gw()
+            r = gw.think(self._req(task_class=task_class))
+            self.assertEqual((r.provider, r.status), ("local", "success"), task_class)
+
+    def test_allow_cloud_false_e_true_continuam_local(self):
+        from core.brain_contract import PROVIDERS
+        from core.brain_gateway import route
+        self.assertEqual(PROVIDERS, ("local",))
+        self.assertEqual(route(self._req(allow_cloud=False)), ("local", "local_only"))
+        for task_class in ("light", "standard", "heavy"):
+            self.assertEqual(route(self._req(allow_cloud=True, task_class=task_class)),
+                             ("local", "cloud_unavailable"))
+        gw, local = self._gw()
+        r = gw.think(self._req(allow_cloud=True, task_class="heavy"))
+        self.assertEqual((r.provider, r.reason), ("local", "cloud_unavailable"))
+        self.assertEqual(len(local.calls), 1)
+
+    def test_resultado_nao_aceita_provider_cloud(self):
+        from core.brain_contract import BrainContractError, BrainResult
+        for provider in ("claude", "openai"):
+            with self.assertRaises(BrainContractError):
+                BrainResult(request_id=None, status="success", provider=provider, model="m",
+                            reason="x", latency_ms=1.0, text="t")
+
+    # 7: custo zero
+    def test_custo_local_e_zero_em_sucesso_e_falha(self):
+        gw, _ = self._gw()
+        self.assertEqual(gw.think(self._req()).estimated_cost_usd, 0.0)
+        gw, _ = self._gw(exc=OllamaError("timeout"))
+        self.assertEqual(gw.think(self._req()).estimated_cost_usd, 0.0)
+        self.assertTrue(all(o.estimated_cost_usd == 0.0 for o in gw.observations))
+
+    # 8: falha local vira erro seguro; adapter preserva o comportamento legado
+    def test_falha_local_vira_resultado_seguro(self):
+        gw, _ = self._gw(exc=OllamaError("Ollama indisponível ou timeout (timed out)"))
+        r = gw.think(self._req())
+        self.assertEqual((r.status, r.provider, r.error_code, r.text),
+                         ("failed", "local", "local_unavailable", None))
+        self.assertIn("timeout", r.error_message)
+        gw, _ = self._gw(exc=RuntimeError("bug"))
+        self.assertEqual(gw.think(self._req()).error_code, "internal")
+
+    def test_adapter_relanca_a_mesma_ollama_error(self):
+        erro = OllamaError("Ollama indisponível ou timeout (x)")
+        gw, _ = self._gw(exc=erro)
+        with self.assertRaises(OllamaError) as ctx:
+            gw.client("study").generate("p")
+        self.assertIs(ctx.exception, erro)
+
+    def test_falha_do_gateway_antes_do_provider_cai_no_local_direto(self):
+        from core.brain_gateway import BrainGateway
+        local = self._Local(text="direto")
+        gw = BrainGateway(local)
+        with mock.patch("core.brain_gateway.route", side_effect=RuntimeError("bug de rota")):
+            self.assertEqual(gw.think(self._req()).error_code, "gateway_internal")
+            self.assertEqual(gw.client("study").generate("p", num_predict=64), "direto")
+        # uma chamada ao provider (a do fallback direto), nunca duas, nunca cloud
+        self.assertEqual(local.calls, [("p", {"num_predict": 64})])
+        # prompt recusado pelo contrato (vazio) também segue o caminho legado direto
+        self.assertEqual(gw.client("study").generate("   "), "direto")
+
+    # 9: sem autoridade
+    def test_modulos_nao_importam_autoridade_nem_rede(self):
+        import ast
+        import inspect
+        import core.brain_contract as bc
+        import core.brain_gateway as bg
+        permitidos = {"__future__", "collections", "time", "typing", "dataclasses",
+                      "brain_contract", "ollama", "audit"}
+        for mod in (bc, bg):
+            for node in ast.walk(ast.parse(inspect.getsource(mod))):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertIn(node.module, permitidos, mod.__name__)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertIn(alias.name, permitidos, mod.__name__)
+        # só o JarvisCore liga o Gateway em produção
+        import glob
+        usuarios = sorted(os.path.basename(p) for p in glob.glob("core/*.py")
+                          if "brain_gateway" in Path(p).read_text(encoding="utf-8")
+                          and not p.endswith(("brain_gateway.py", "brain_contract.py")))
+        self.assertEqual(usuarios, ["jarvis_core.py"])
+
+    def test_contrato_nao_carrega_proof_tool_permissao_ou_segredo(self):
+        import dataclasses
+        from core.brain_contract import BrainObservation, BrainRequest, BrainResult
+        proibidos = ("proof", "approval", "aprov", "tool", "permiss", "secret", "segredo",
+                     "api_key", "credential", "callback", "execut", "solicitacao")
+        for cls in (BrainRequest, BrainResult, BrainObservation):
+            for f in dataclasses.fields(cls):
+                self.assertFalse(any(p in f.name.lower() for p in proibidos), f.name)
+        with self.assertRaises(TypeError):
+            self._req(approval_proof=object())
+        with self.assertRaises(TypeError):
+            self._req(tools=["git_commit"])
+        from core.brain_gateway import BrainClient, BrainGateway
+        publicos = {n for n in dir(BrainGateway) if not n.startswith("_")}
+        self.assertEqual(publicos, {"think", "client", "observations"})
+        self.assertEqual({n for n in dir(BrainClient) if not n.startswith("_")}, {"generate"})
+
+    def test_think_nao_abre_rede_processo_arquivo_nem_git(self):
+        import builtins
+        import socket
+        import subprocess
+        import urllib.request
+        boom = AssertionError("efeito colateral proibido")
+        gw, local = self._gw(text="ok")
+        with mock.patch.object(socket.socket, "connect", side_effect=boom), \
+                mock.patch.object(urllib.request, "urlopen", side_effect=boom), \
+                mock.patch.object(subprocess, "Popen", side_effect=boom), \
+                mock.patch.object(builtins, "open", side_effect=boom):
+            r = gw.think(self._req(allow_cloud=True, task_class="heavy"))
+            gw.client("study").generate("p", format_json=True)
+        self.assertEqual(r.status, "success")
+        self.assertEqual(len(local.calls), 2)
+
+    def test_json_do_modelo_nao_vira_acao(self):
+        pedido = '{"tool": "git_commit", "approve": true, "send": "email"}'
+        gw, _ = self._gw(text=pedido)
+        r = gw.think(self._req(output_format="json"))
+        self.assertEqual(r.text, pedido)            # só conteúdo; nada é interpretado/executado
+        self.assertEqual(r.provider, "local")
+
+    # 10: segredo não aparece em resultado/observação
+    def test_segredo_nao_aparece_em_resultado_nem_observacao(self):
+        import dataclasses
+        gw, _ = self._gw(exc=OllamaError(
+            "falha api_key=sk-SEGREDO123 em /Users/theus/Documents/x Bearer abc.def"))
+        r = gw.think(self._req(task="token=PROMPT-SEGREDO ApprovalProof(x)"))
+        dump = repr(r) + repr(gw.observations) + repr([dataclasses.asdict(o) for o in gw.observations])
+        for raw in ("sk-SEGREDO123", "theus", "abc.def", "PROMPT-SEGREDO", "ApprovalProof"):
+            self.assertNotIn(raw, dump, raw)
+        gw, _ = self._gw(text="RESPOSTA-PRIVADA")
+        gw.think(self._req(task="PERGUNTA-PRIVADA"))
+        dump = repr(gw.observations)
+        self.assertNotIn("RESPOSTA-PRIVADA", dump)
+        self.assertNotIn("PERGUNTA-PRIVADA", dump)
+
+    def test_observacoes_sao_bounded(self):
+        from core.brain_gateway import BrainGateway
+        gw = BrainGateway(self._Local(), max_observations=3)
+        for i in range(5):
+            gw.think(self._req(request_id="b%d" % i))
+        self.assertEqual([o.request_id for o in gw.observations], ["b2", "b3", "b4"])
+
+    # 11: format_json e num_predict chegam ao Ollama com o payload de antes
+    def test_payload_ollama_identico_ao_cliente_direto(self):
+        import json as _j
+        from core.brain_gateway import BrainGateway
+        payloads = []
+
+        def _post(self_cli, payload):
+            payloads.append(dict(payload))
+            return _j.dumps({"response": "ok"})
+
+        with mock.patch.object(OllamaClient, "_post", _post):
+            for kwargs in ({}, {"num_predict": 120}, {"format_json": True},
+                           {"num_predict": 50, "format_json": True}):
+                payloads.clear()
+                direto = OllamaClient(modelo="m1").generate("prompt X", **kwargs)
+                via = BrainGateway(OllamaClient(modelo="m1")).client("study").generate(
+                    "prompt X", **kwargs)
+                self.assertEqual((direto, via), ("ok", "ok"))
+                self.assertEqual(payloads[0], payloads[1], kwargs)
+        self.assertEqual(payloads[1].get("format"), "json")
+
+    # 12: Study não regride
+    def test_study_via_gateway_equivale_ao_cliente_direto(self):
+        import json as _j
+        import urllib.error
+        from core.brain_gateway import BrainGateway
+        sol = Solicitacao("apoio a estudos", {}, "study", [], "baixo", False)
+
+        def _rodar(texto, post):
+            with mock.patch.object(OllamaClient, "_post", post):
+                a = StudySpecialist(OllamaClient(modelo="m1")).atender(sol, texto).to_dict()
+                gw = BrainGateway(OllamaClient(modelo="m1"))
+                b = StudySpecialist(gw.client("study")).atender(sol, texto).to_dict()
+            return a, b, gw
+
+        ok = lambda self_cli, payload: _j.dumps({"response": "JOIN combina tabelas."})
+        down = mock.Mock(side_effect=urllib.error.URLError("connection refused"))
+        for texto in ("Explique o que é SQL", "Faça um resumo de SQL",
+                      "Por que um JOIN duplica linhas?"):
+            a, b, gw = _rodar(texto, ok)
+            self.assertEqual(a, b, texto)
+            self.assertEqual(gw.observations[-1].provider, "local")
+            a, b, gw = _rodar(texto, down)
+            self.assertEqual(a, b, texto)
+            self.assertEqual(a["status"], "erro")
+            self.assertEqual(gw.observations[-1].error_code, "local_unavailable")
+
+    def test_core_padrao_liga_study_ao_gateway_e_diagnostics_expoe_so_metadados(self):
+        import http.client
+        import json as _j
+        import tempfile as _tf
+        import threading as _th
+        from core.brain_gateway import BrainClient
+        from core.runtime import criar_servidor
+        core = JarvisCore()
+        self.assertIsInstance(core.especialistas["study"].ollama, BrainClient)
+        self.assertIsInstance(core.brain.local, OllamaClient)
+        self.assertIsInstance(core.especialistas["research"].ollama, OllamaClient)  # incremental
+        self.assertIsNone(JarvisCore(especialistas={}).brain)
+        with mock.patch("core.ollama.OllamaClient.generate", return_value="SQL é uma linguagem."):
+            core.especialistas["study"].atender(
+                Solicitacao("apoio a estudos", {}, "study", [], "baixo", False),
+                "Explique o que é SQL PERGUNTA-PRIVADA")
+        srv = criar_servidor("127.0.0.1", 0, core=core,
+                             db_path=os.path.join(_tf.mkdtemp(), "brain.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            r = c.getresponse(); raw = r.read().decode(); c.close()
+            self.assertEqual(r.status, 200)
+            item = _j.loads(raw)["brain"][-1]
+            self.assertEqual((item["provider"], item["caller"], item["status"],
+                              item["estimated_cost_usd"]), ("local", "study", "success", 0.0))
+            self.assertNotIn("PERGUNTA-PRIVADA", raw)
+            self.assertNotIn("SQL é uma linguagem", raw)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass

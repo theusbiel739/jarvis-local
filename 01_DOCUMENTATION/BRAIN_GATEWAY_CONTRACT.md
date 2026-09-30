@@ -1,6 +1,7 @@
 # Jarvis Local — Contrato do Brain Gateway (Sprint 1.0 — Contract Gate)
 
-Status: Proposta — contrato mínimo, sem implementação; decisão em [DEC-044](../00_CONTEXT/DECISIONS.md)
+Status: Aceito (Sprint 1.0, DEC-044); subconjunto local implementado na Sprint 1.1 (DEC-045) —
+ver "Estado implementado" no fim. Cloud: inexistente.
 Versão do contrato: 0.1 (rascunho normativo)
 Fonte de prioridade: Roadmap Jarvis Canônico 2026 — v2.0, Sprint 1 (Brain Gateway híbrido)
 
@@ -306,3 +307,22 @@ v10); override do usuário por pedido ("usa o Claude nisso"); fallback automáti
 classificação de tarefa ou sensibilidade por LLM; streaming; tool use ou function calling;
 embeddings; alertas por mensagem; dashboard novo; passar Developer ou Semantic pelo Gateway; mudar
 router, Approval Gate, `policy.py` ou especialistas.
+
+## Estado implementado (Sprint 1.1, DEC-045)
+
+Implementado só o necessário para tornar o provider substituível sem mudar comportamento:
+
+- `core/brain_contract.py`: `BrainRequest` (`task`, `caller`, `task_class`, `request_id`,
+  `max_output_tokens`, `output_format`, `allow_cloud`), `BrainResult`, `BrainObservation` e
+  `safe_error()` (reusa `audit.redigir`). `PROVIDERS = ("local",)`.
+- `core/brain_gateway.py`: `route()` (sempre `local`; motivo `cloud_unavailable` quando
+  `allow_cloud=True`), `BrainGateway.think()` com observações bounded em RAM e o adapter
+  `BrainClient.generate(prompt, num_predict, format_json)`.
+- Integração incremental: só o **Study** usa o Gateway (`JarvisCore._especialistas_padrao`);
+  Research, Career, candidatura assistida, Developer e Semantic continuam no `OllamaClient`
+  direto. `GET /diagnostics` ganhou a seção `brain` (metadados, sem prompt/resposta).
+
+Ainda **não** implementados (dependem do gate de cloud): `Sensitivity` e `BrainContextItem`,
+limites de custo e ledger, deadline próprio, retry, circuit breaker, flags de provider, auditoria
+de cloud e classificação por chamada (o adapter usa `standard` fixo). Os três bloqueios de
+ativação cloud da seção 10 continuam abertos.

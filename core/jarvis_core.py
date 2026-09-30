@@ -30,6 +30,7 @@ from .approval import ApprovalGate, ApprovalParser, RegistroAprovacao
 from .specialists import (
     Specialist, StudySpecialist, ResearchSpecialist, CareerSpecialist, JobHunterSpecialist,
 )
+from .brain_gateway import BrainGateway
 from .ollama import OllamaClient
 from .web_search import WebSearcher
 from .document_reader import DocumentReader
@@ -112,6 +113,9 @@ class JarvisCore:
         except Exception:   # noqa: BLE001
             pass
         self.actor = actor
+        # Sprint 1.1 (DEC-044): Brain Gateway local. Criado só com os especialistas padrão;
+        # especialistas injetados (testes) mantêm os próprios clientes.
+        self.brain = None
         # Especialistas conectados por interface. Só o Study está ligado, com o
         # Ollama injetado e acesso à working memory (que ainda não usa).
         self.especialistas: dict = (
@@ -442,8 +446,11 @@ class JarvisCore:
         # 2048 fixo); o timeout herda OLLAMA_TIMEOUT sem depender de 600s.
         assistente = AssistedApplication(
             OllamaClient(timeout=120.0), DocumentReader(), research, self.working)
+        # Sprint 1.1: o Study chama a IA via Brain Gateway (provider local = mesmo OllamaClient,
+        # payload inalterado). Os demais seguem no OllamaClient direto (migração incremental).
+        self.brain = BrainGateway(OllamaClient())
         return {
-            "study": StudySpecialist(OllamaClient(), working=self.working),
+            "study": StudySpecialist(self.brain.client("study"), working=self.working),
             "research": research,
             "career": career,
             "job_hunter": JobHunterSpecialist(searcher=searcher, working=self.working,
