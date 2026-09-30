@@ -128,12 +128,21 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   (Change Planning) **não** são a Fase 3 (Conhecimento) nem a Fase 4 (Especialistas) desta
   página.
 
+### Contextual Intelligence
+
+- **Estado: congelada** (Fases A–C, D.1–D.4 e hardenings DEC-039/041/042). D.4 não aprovada;
+  Legacy é a única autoridade; Fast/Hybrid em shadow; Semantic fora do caminho crítico.
+- Estado canônico, QA multi-domínio, baseline, riscos, rollback, condições de reabertura e
+  backlog de hipóteses: DEC-043 em [DECISIONS.md](DECISIONS.md).
+
 ## Foco atual
 
-- A trilha Developer **deixou de ser o foco principal imediato** do Jarvis.
-- **Próxima etapa do Jarvis: a definir pelo humano.** Nenhuma trilha nova foi iniciada — em
-  particular, a trilha de voz (Sprint 12) **não** foi iniciada e nenhuma feature seguinte foi
-  escolhida automaticamente.
+- **Fonte de prioridade e sequência (desde 2026-09-30): Roadmap Jarvis Canônico 2026 — v2.0.**
+  Ele substitui esta página como fonte principal de prioridade; as fases acima ficam como
+  histórico e critério de escopo.
+- **Sprint 0 — Fechamento e congelamento da Contextual Intelligence** (DEC-043). A Sprint 1
+  (Brain Gateway) **não** foi iniciada; voz e Morning Briefing também não.
+- A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução
 

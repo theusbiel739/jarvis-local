@@ -611,7 +611,8 @@ mudaram (Fast 11 corretos, 8 abstenções seguras, 17 DEFER, 0 inseguros).
 
 ## JARVIS-DEC-040 — Fase D.4: Promotion Gate NÃO aprovado; nenhuma capability do Fast promovida
 
-**Status:** Proposta — Promotion Gate D.4 (decisão de produto/arquitetura); aguarda decisão humana
+**Status:** Aceita — Promotion Gate D.4 fechado como NÃO aprovado; confirmado no congelamento da
+Contextual Intelligence (Sprint 0, DEC-043)
 
 **Pergunta:** quais capacidades do Fast Context Resolver têm evidência para influenciar o
 contexto real com risco baixo? Cada capability foi avaliada separadamente, distinguindo
@@ -655,7 +656,8 @@ como prontidão para produção.
 
 ## JARVIS-DEC-041 — Study continua a última atividade de estudo atendida (blocker nº 1 da DEC-040)
 
-**Status:** Proposta — correção no domínio Study; aguarda QA. NÃO reabre o Promotion Gate.
+**Status:** Aceita — correção no domínio Study; checkpoint `8a2610a`, validada no QA real multi-domínio
+(DEC-043). NÃO reabre o Promotion Gate.
 
 **Causa:** `StudySpecialist.atender` escolhe a ação só pelo texto atual; "continua" não tem
 resumo/explicação/questionário/plano e cai em `_indefinido` ("Não identifiquei o tipo de
@@ -681,7 +683,8 @@ mesmo assunto. O router legado não mudou: no modo Automático esses follow-ups 
 
 ## JARVIS-DEC-042 — Follow-up e troca de assunto nunca viram assunto (blocker nº 2 da DEC-040)
 
-**Status:** Proposta — correção na Context Foundation; aguarda QA. NÃO reabre o Promotion Gate.
+**Status:** Aceita — correção na Context Foundation; checkpoint `c2416c7`, validada no QA real
+multi-domínio com a limitação abaixo reproduzida (DEC-043). NÃO reabre o Promotion Gate.
 
 **Causa:** o `ContextBuilder` derivava `active_topic` (e a entidade `study_topic`) de
 `ConversationMemory.foco()`, cuja âncora é o último turno que o `eh_continuacao` do LEGADO não
@@ -708,6 +711,89 @@ inalterados). Remove a condição (2) da DEC-040; a condição (3) segue pendent
 **Limitações conhecidas:** resposta a um pedido de esclarecimento que o legado não lê como
 continuação (ex.: "uma explicação" após "quero estudar Docker") ainda vira âncora; o rótulo do
 assunto continua sendo a frase do pedido ("quero estudar SQL"), não o assunto extraído.
+
+## JARVIS-DEC-043 — Contextual Intelligence congelada (Sprint 0 do Roadmap Canônico 2026 v2.0)
+
+**Status:** Aceita — Sprint 0 (fechamento e congelamento); baseline `c2416c7`, 2026-09-30.
+
+**Decisão:** o ciclo atual de Contextual Intelligence (Fases A, B, C, D.1–D.4 e hardenings
+DEC-039, DEC-041, DEC-042) é encerrado e **congelado**. O Legacy segue como única autoridade
+de rota, especialista, permissão e efeitos. Fast Context Resolver e Hybrid Shadow continuam em
+shadow; Semantic Interpreter continua fora do caminho crítico; nenhuma capability recebeu
+autoridade; Approval Gate e Developer Agent v1 (DEC-031, congelado) não mudaram. Correção de
+defeito que quebre invariante existente é permitida; novo refinamento contextual, promoção ou
+novo edge case NÃO entram sem nova decisão humana. A trilha seguinte (Brain Gateway) avança sem
+depender de refinamento contextual.
+
+**Estado verificado no código (`c2416c7`):** `ContextSnapshot` só chega a `_semantic_shadow_passivo`,
+`_hybrid_shadow_passivo` e ao `GET /diagnostics`; nenhum módulo de rota, especialista, Approval
+Gate ou Developer lê o resultado do Fast, do Hybrid ou do Semantic.
+
+**QA real multi-domínio (evidência, pós-DEC-042):**
+- Study / SQL e Corinthians: continuidade segura observada.
+- Study / Docker: o pedido de esclarecimento "uma explicação" contaminou o assunto e os
+  follow-ups seguintes continuaram o contexto errado (limitação já registrada na DEC-042).
+- Developer / TechBridge: "continua" resolveu o projeto corretamente por continuidade explícita;
+  "fale mais sobre o assunto" NÃO foi seguro e mostrou risco de `entidade_nomeada`.
+- Career: evidência incompleta/inconclusiva, com timeout observado.
+
+Conclusão: a condição (3) da DEC-040 (evidência real em mais de uma conversa e domínio) **não**
+está satisfeita com segurança. D.4 segue fechado; `entidade_nomeada` segue bloqueada; Fast
+segue Shadow; promoção geral continua não madura. Nenhum patch novo foi feito.
+
+**Baseline de testes (2026-09-30, Python 3.9.6, `c2416c7`):** suíte offline completa
+(`python3 -m core.tests.suite`) 248 classes, 2036 testes, OK (2 skipped), ≈ 191 s. Classes da
+Contextual Intelligence (Foundation A, Semantic B, Evaluation C, Fast, Hybrid D.1/D.2/D.3,
+Continuity Hardening, Study Continuation, FollowUp Never Becomes Topic): 133 testes OK.
+Regressões Study/follow-up/Reference Resolver/Conversation Mode: 104 testes OK. `compileall`
+e `git diff --check` limpos. O ruído de `ConnectionResetError`/"invalid pdf header" no log é
+esperado dos testes de servidor local e PDF inválido, não falha.
+
+**Riscos residuais:**
+- P1 — resposta a pedido de esclarecimento ("uma explicação") ainda vira âncora de assunto no
+  ContextBuilder; hoje só afeta a observação shadow, mas bloqueia qualquer promoção.
+- P1 — `entidade_nomeada` produz falsos alvos com rótulos em texto livre (vagas × "python",
+  TechBridge × "fale mais sobre o assunto"); bloqueada.
+- P1 — o router legado segue lendo "continua, fale mais…" como conteúdo novo no modo Automático
+  (cai em `core`); a continuação de estudo (DEC-041) só vale com a rota `study`.
+- P2 — fora de Study e Developer não há entidade de assunto; Career sem evidência conclusiva e
+  com timeout observado.
+- P2 — Semantic `qwen2.5:7b` inviável no caminho síncrono (timeout de 1,5 s em 36/36, D.2).
+- P2 — evidências D.2/Golden não são cegas para o Fast; amostra real pequena.
+- P2 — o Roadmap Canônico 2026 v2.0 não está versionado neste repositório.
+
+**Feature flags e rollback:** não existe feature flag de Contextual Intelligence (a D.4 não
+criou nenhuma). Os componentes são ligados por injeção: `JarvisCore.__init__` cria
+`context_builder`/`context_observer`; `criar_servidor` cria `semantic_shadow`/`semantic_observer`
+e `fast_resolver`/`hybrid_observer` quando ausentes. Todos os hooks são fail-open e sem
+autoridade, então desligá-los não é necessário para segurança. Rollback é por checkpoint:
+`c2416c7` (DEC-042, baseline Sprint 0) → `8a2610a` (DEC-041, único que muda comportamento
+visível: Study) → `29f2ef1` (DEC-040) → `4dbe2ab` (DEC-039) → `2c8506a` (D.3, hook ao vivo) →
+`b6123d5` (D.2) → `431af51` (D.1) → `cc5d153` (Fast) → `caf844d` (C) → `0c69715` (B) →
+`1bbee45` (A) → `aac2170` (Developer v1 congelado, antes da Contextual Intelligence).
+
+**Condições para reabrir a D.4 (todas, com decisão humana explícita):**
+1. esclarecimento de domínio ("uma explicação", "um resumo") não substituir o assunto ativo,
+   com teste de regressão do caso Docker;
+2. `entidade_nomeada` casar só por rótulo inteiro e tipo compatível, sem falso alvo nos casos
+   python/vaga, engenharia de software e TechBridge × "fale mais sobre o assunto";
+3. QA real em ≥ 3 domínios (Study, Developer, Career) e mais de uma conversa por domínio, com
+   0 alvo errado/inventado e sem timeout inconclusivo;
+4. capability avaliada isoladamente, com feature flag desligável e rollback identificado antes
+   de qualquer autoridade; contexto continua separado de permissão.
+
+**Backlog de hipóteses (sem implementação, sem prioridade implícita):**
+- H1 — tratar resposta curta a pergunta de esclarecimento como refinamento do assunto anterior;
+- H2 — rótulo de assunto extraído (ex.: "SQL") em vez da frase do pedido;
+- H3 — entidade de assunto para Career/Research;
+- H4 — reconciliação assíncrona do `ShadowDecision` tardio com a observação híbrida;
+- H5 — ação "continuar" no router legado do modo Automático;
+- H6 — novo Blind Challenge cego para continuação natural, ordinal e "o anterior/o outro".
+
+**Alternativas rejeitadas:** corrigir o caso Docker/TechBridge antes do congelamento (seria novo
+refinamento contextual); promover a continuidade explícita com base no TechBridge "continua"
+(n=1 por domínio, e o mesmo domínio mostrou falha em "fale mais"); criar documento paralelo de
+fechamento (DECISIONS, MODULES, ROADMAP e 06_TESTS são suficientes).
 
 ## Como registrar novas decisões
 
