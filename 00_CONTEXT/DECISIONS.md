@@ -828,7 +828,8 @@ silencioso de dados e custo); framework genérico de providers e plugins (sem ne
 
 ## JARVIS-DEC-045 — Sprint 1.1: Brain Gateway local, cloud inexistente
 
-**Status:** Proposta — implementação da Sprint 1.1; aguarda QA/checkpoint.
+**Status:** Aceita — Sprint 1.1; checkpoint `94dd1d1`. A lista de imports do Gateway foi ampliada
+pela DEC-046 (barreira de dados).
 
 **Decisão:** `core/brain_contract.py` e `core/brain_gateway.py` introduzem o fluxo
 `Especialista → BrainClient → BrainGateway → provider local (OllamaClient)`. A rota é sempre
@@ -849,6 +850,56 @@ arquivo e não tem campo de proof, tool, permissão ou segredo.
 **Consequência:** comportamento visível do Jarvis equivalente (testes comparam Study direto ×
 via Gateway em sucesso e falha). Cloud continua bloqueada pelos três itens da DEC-044: ledger
 durável, redação completa e contexto estruturado.
+
+## JARVIS-DEC-046 — Sprint 1.2: barreira de dados do Brain Gateway (privacidade e minimização)
+
+**Status:** Proposta — implementação da Sprint 1.2; aguarda QA/checkpoint.
+
+**Decisão:** `core/brain_privacy.py` classifica cada pedido em `public`, `personal` ou
+`restricted` e devolve `cloud_eligible`, motivo, tipos de achado, contagens e o payload
+minimizado/redigido que PODERIA sair. Local é o padrão; cloud precisa provar que pode receber os
+dados. Prompt opaco, origem desconhecida ou falha da barreira = `restricted`; nunca
+`unknown → cloud`. A barreira não escolhe provider: a rota continua sempre `local`.
+
+**Classificação:**
+- `restricted`: segredo em forma de credencial (`api_key=`, `senha:`, `Authorization:`, Bearer com
+  dígitos, prefixos `sk-`, `ghp_`, `AKIA`, `xox*-`, `AIza`, JWT, chave privada), valor real de
+  segredo local (`SecretProvider`), `ApprovalProof`, **CPF** (identificador governamental: nenhum
+  uso legítimo para um modelo e vazamento irreversível; formatado vale pela forma, 11 dígitos
+  soltos só com dígito verificador válido), item declarado `restricted` (local-only), origem
+  desconhecida, prompt opaco e, por origem (motivo `restricted_origin`, como no contrato 1.0):
+  documento enviado pelo usuário (`document_excerpt`, inclui currículo) e qualquer pedido de
+  `caller` `career` ou `job_hunter`. O chamador não consegue rebaixar essas origens. Um único
+  achado restrito bloqueia o pedido inteiro.
+- `personal`: e-mail, telefone BR, caminho local absoluto e itens `turn` e `mkb_excerpt`.
+  Continua local e cloud-ineligible até existir opt-in por categoria (não implementado).
+- `public`: texto sem esses sinais e `web_snippet`.
+
+**Contrato:** `BrainRequest` ganhou `task_origin` (`opaque_prompt` padrão | `user_request`) e
+`context` (`BrainContextItem`: `kind`, `text`, `sensitivity` que só eleva); máximo 16 itens e 8000
+caracteres por item (trecho, nunca MKB/arquivo inteiros). O adapter do Study continua opaco,
+portanto `restricted`. Pedidos estruturados chegam inteiros só ao provider local.
+
+**Minimização do payload candidato:** só `(kind, texto)`, sem metadados; últimos 4 turnos; 1500
+caracteres por item; 6000 no total; e-mail → `[EMAIL]`, telefone → `[TELEFONE]`, CPF → `[CPF]`,
+caminho → `[CAMINHO_LOCAL]`. Pedido restrito não gera payload.
+
+**Reuso:** padrões de `ApprovalProof` e caminho idênticos aos do Semantic e do ContextBuilder
+(teste garante); `SecretProvider` para detectar valores reais; `redigir` segue em erros e
+diagnostics. `audit.redigir` NÃO foi estendido: é usado por ContextBuilder/Semantic e Developer
+(congelados) e pela UI, e seus padrões de log (ex.: "authorization", "bearer <palavra>") destruiriam
+conteúdo normal.
+
+**Observabilidade:** a observação e o `GET /diagnostics` → `brain` ganharam `sensitivity`,
+`cloud_eligible`, `privacy_reason`, `privacy_findings` (tipos), `context_items`,
+`context_items_dropped` e `texts_redacted`; nunca valores, prompt ou resposta.
+
+**Limitações:** nomes, endereços e contexto pessoal em texto livre não são detectáveis por padrão
+(por isso conversa e MKB já nascem `personal`, e documento/Career `restricted`);
+`Token:`/`Senha:` seguidos de palavra comum
+são tratados como segredo (falso positivo no sentido seguro); cartão de crédito, RG e CNPJ não são
+detectados. Cloud segue bloqueada: falta ledger durável, opt-in por categoria e migração dos
+especialistas para contexto estruturado.
 
 ## Como registrar novas decisões
 

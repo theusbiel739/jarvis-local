@@ -1,8 +1,9 @@
-"""Contrato mínimo do Brain Gateway (Sprint 1.1 — local, cloud desligada; DEC-044).
+"""Contrato mínimo do Brain Gateway (Sprints 1.1 e 1.2 — local, cloud desligada; DEC-044).
 
-Fonte: 01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md. Só o subconjunto usado nesta Sprint:
-pedido ao cérebro, resultado e observação. Sem I/O, sem autoridade: nenhum campo carrega
-ApprovalProof, Solicitação, segredo, tool, callback ou objeto operacional.
+Fonte: 01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md. Só o subconjunto em uso: pedido ao cérebro
+(com contexto opcional em itens classificáveis, Sprint 1.2), resultado e observação. Sem I/O,
+sem autoridade: nenhum campo carrega ApprovalProof, Solicitação, segredo, tool, callback ou
+objeto operacional.
 
 Cloud não existe nesta Sprint: `PROVIDERS` contém apenas `local`. `allow_cloud` é aceito para
 o contrato ser estável, mas não torna nenhum provider cloud candidato.
@@ -10,7 +11,7 @@ o contrato ser estável, mas não torna nenhum provider cloud candidato.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 from .audit import redigir
 
@@ -20,6 +21,22 @@ PROVIDERS = (PROVIDER_LOCAL,)   # cloud entra só com gate humano próprio (DEC-
 
 TASK_CLASSES = ("light", "standard", "heavy")
 OUTPUT_FORMATS = ("text", "json")
+
+# Sprint 1.2 — sensibilidade (ordem = gravidade). public: pode ser elegível a cloud no futuro;
+# personal: só com minimização/redação e opt-in futuro; restricted: nunca sai da máquina.
+SENSITIVITIES = ("public", "personal", "restricted")
+
+# Origem do `task`. `opaque_prompt` (padrão): prompt montado pelo chamador, com MKB/histórico/
+# documento embutidos — conteúdo desconhecido, logo restricted. `user_request`: só o pedido do
+# usuário; o contexto vem em `context`, item a item, classificável.
+TASK_ORIGIN_OPAQUE = "opaque_prompt"
+TASK_ORIGIN_USER = "user_request"
+TASK_ORIGINS = (TASK_ORIGIN_OPAQUE, TASK_ORIGIN_USER)
+
+# O Gateway recebe trechos, nunca MKB/arquivo/histórico inteiros. 8000 = teto de documento que o
+# Study já usa (`StudySpecialist.max_doc_chars`).
+MAX_CONTEXT_ITEMS = 16
+MAX_CONTEXT_ITEM_CHARS = 8000
 
 STATUS_SUCCESS = "success"
 STATUS_FAILED = "failed"
@@ -42,8 +59,29 @@ class BrainContractError(ValueError):
 
 
 @dataclass(frozen=True)
+class BrainContextItem:
+    """Um trecho de contexto com origem declarada. `sensitivity` do chamador só pode ELEVAR a
+    classificação (ex.: marcar local-only com `restricted`); nunca rebaixa."""
+
+    kind: str
+    text: str
+    sensitivity: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or not self.kind.strip() or len(self.kind) > 40:
+            raise BrainContractError("kind é obrigatório (string curta)")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise BrainContractError("text é obrigatório (string não vazia)")
+        if len(self.text) > MAX_CONTEXT_ITEM_CHARS:
+            raise BrainContractError("text excede %d caracteres: envie um trecho"
+                                     % MAX_CONTEXT_ITEM_CHARS)
+        if self.sensitivity is not None and self.sensitivity not in SENSITIVITIES:
+            raise BrainContractError("sensitivity inválida: %r" % (self.sensitivity,))
+
+
+@dataclass(frozen=True)
 class BrainRequest:
-    """Pedido ao cérebro. `task` é o prompt já montado pelo chamador (opaco nesta Sprint)."""
+    """Pedido ao cérebro. Por padrão `task` é um prompt opaco montado pelo chamador."""
 
     task: str
     caller: str
@@ -52,8 +90,19 @@ class BrainRequest:
     max_output_tokens: Optional[int] = None
     output_format: str = "text"
     allow_cloud: bool = False
+    task_origin: str = TASK_ORIGIN_OPAQUE
+    context: Tuple[BrainContextItem, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.task_origin not in TASK_ORIGINS:
+            raise BrainContractError("task_origin inválido: %r" % (self.task_origin,))
+        if not isinstance(self.context, tuple) or not all(
+                isinstance(i, BrainContextItem) for i in self.context):
+            raise BrainContractError("context deve ser tupla de BrainContextItem")
+        if len(self.context) > MAX_CONTEXT_ITEMS:
+            raise BrainContractError("context excede %d itens" % MAX_CONTEXT_ITEMS)
+        if self.context and self.task_origin != TASK_ORIGIN_USER:
+            raise BrainContractError("context exige task_origin=user_request")
         if not isinstance(self.task, str) or not self.task.strip():
             raise BrainContractError("task é obrigatória (string não vazia)")
         if not isinstance(self.caller, str) or not self.caller.strip():
@@ -114,15 +163,29 @@ class BrainObservation:
     fallback_used: bool
     estimated_cost_usd: float
     error_code: Optional[str]
+    # Sprint 1.2 — barreira de dados: só classificação e contagens, nunca conteúdo.
+    sensitivity: str
+    cloud_eligible: bool
+    privacy_reason: str
+    privacy_findings: Tuple[str, ...]
+    context_items: int
+    context_items_dropped: int
+    texts_redacted: int
 
     @classmethod
-    def from_result(cls, request: BrainRequest, result: BrainResult) -> "BrainObservation":
+    def from_result(cls, request: BrainRequest, result: BrainResult,
+                    privacy) -> "BrainObservation":
         return cls(request_id=result.request_id, caller=request.caller,
                    task_class=request.task_class, output_format=request.output_format,
                    allow_cloud=request.allow_cloud, provider=result.provider,
                    model=result.model, reason=result.reason, status=result.status,
                    latency_ms=result.latency_ms, fallback_used=result.fallback_used,
-                   estimated_cost_usd=result.estimated_cost_usd, error_code=result.error_code)
+                   estimated_cost_usd=result.estimated_cost_usd, error_code=result.error_code,
+                   sensitivity=privacy.sensitivity, cloud_eligible=privacy.cloud_eligible,
+                   privacy_reason=privacy.reason, privacy_findings=privacy.findings,
+                   context_items=privacy.items_received,
+                   context_items_dropped=privacy.items_dropped,
+                   texts_redacted=privacy.texts_redacted)
 
 
 def safe_error(message) -> str:

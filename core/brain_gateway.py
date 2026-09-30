@@ -11,8 +11,9 @@ não aprova, não escreve arquivo, não faz Git, não envia mensagem e não abre
 própria (a única I/O é a do `OllamaClient` local injetado).
 
 Não existe provider cloud: a rota é sempre `local`, inclusive com `allow_cloud=True`. Ativar
-cloud exige gate humano e resolve antes três bloqueios (ledger durável de custo, redação
-completa, contexto estruturado em vez de prompt opaco). Nenhum deles está resolvido aqui.
+cloud exige gate humano e resolve antes os bloqueios da DEC-044. Sprint 1.2: cada pedido passa
+pela barreira de dados (`brain_privacy.assess`), que só informa sensibilidade e
+`cloud_eligible` — não escolhe provider nem altera a rota. Falha da barreira = restricted.
 """
 from __future__ import annotations
 
@@ -23,9 +24,11 @@ from typing import Optional, Tuple
 from .brain_contract import (
     ERROR_GATEWAY, ERROR_INTERNAL, ERROR_LOCAL_UNAVAILABLE, PROVIDER_LOCAL,
     REASON_CLOUD_UNAVAILABLE, REASON_LOCAL_ONLY, STATUS_FAILED, STATUS_SUCCESS,
-    BrainObservation, BrainRequest, BrainResult, safe_error,
+    TASK_ORIGIN_USER, BrainObservation, BrainRequest, BrainResult, safe_error,
 )
+from .brain_privacy import REASON_ERROR, PrivacyAssessment, assess
 from .ollama import OllamaError
+from .secrets import SecretProvider
 
 
 def route(request: BrainRequest) -> Tuple[str, str]:
@@ -33,12 +36,23 @@ def route(request: BrainRequest) -> Tuple[str, str]:
     return PROVIDER_LOCAL, (REASON_CLOUD_UNAVAILABLE if request.allow_cloud else REASON_LOCAL_ONLY)
 
 
+def _local_prompt(request: BrainRequest) -> str:
+    """O provider local vê tudo (não sai da máquina). Pedido estruturado: trechos + pedido."""
+    if not request.context:
+        return request.task
+    blocos = ["[%s]\n%s" % (item.kind, item.text) for item in request.context]
+    return "\n\n".join(blocos + [request.task])
+
+
 class BrainGateway:
     """Encaminha um `BrainRequest` ao provider local e registra metadados bounded em RAM."""
 
-    def __init__(self, local_client, max_observations: int = 100) -> None:
+    def __init__(self, local_client, max_observations: int = 100, secrets=None) -> None:
         self.local = local_client
         self._observations = deque(maxlen=max(1, int(max_observations)))
+        # Valores reais de segredos locais (JARVIS_SECRET_*) só para detecção por conteúdo;
+        # nunca guardados no resultado nem na observação.
+        self._secrets = secrets if secrets is not None else SecretProvider()
 
     @property
     def observations(self) -> list:
@@ -57,6 +71,7 @@ class BrainGateway:
         provider_called = False
         exc = None
         reason = REASON_LOCAL_ONLY
+        privacy = self._assess(request)
         try:
             provider, reason = route(request)
             kwargs = {}
@@ -65,7 +80,7 @@ class BrainGateway:
             if request.output_format == "json":
                 kwargs["format_json"] = True
             provider_called = True
-            text = self.local.generate(request.task, **kwargs)
+            text = self.local.generate(_local_prompt(request), **kwargs)
             result = self._result(request, started, reason, STATUS_SUCCESS, text=text)
         except OllamaError as e:
             exc = e
@@ -77,10 +92,20 @@ class BrainGateway:
             result = self._result(request, started, reason, STATUS_FAILED,
                                   error_code=code, error=e)
         try:
-            self._observations.append(BrainObservation.from_result(request, result))
+            self._observations.append(BrainObservation.from_result(request, result, privacy))
         except Exception:  # noqa: BLE001 — observabilidade nunca afeta a resposta
             pass
         return result, exc
+
+    def _assess(self, request: BrainRequest) -> PrivacyAssessment:
+        """Fail-closed: qualquer falha da barreira vira restricted; o pedido local segue."""
+        try:
+            known = ()
+            if request.task_origin == TASK_ORIGIN_USER:
+                known = tuple(self._secrets.get(n) for n in self._secrets.nomes())
+            return assess(request, known_secrets=known)
+        except Exception:  # noqa: BLE001
+            return PrivacyAssessment.blocked(REASON_ERROR, len(request.context))
 
     def _result(self, request, started, reason, status, text=None, error_code=None,
                 error=None) -> BrainResult:

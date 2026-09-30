@@ -202,6 +202,12 @@ direto. Não existe provider cloud, e o Gateway não tem autoridade (não chama 
 não executa). Para QA: `GET /diagnostics` → `brain`. Contrato:
 [BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044, DEC-045).
 
+Barreira de dados (Sprint 1.2, DEC-046): `core/brain_privacy.py::assess` classifica cada pedido
+em `public`/`personal`/`restricted` e diz se ele seria `cloud_eligible`, com o payload
+minimizado/redigido que poderia sair. Prompt opaco (o caso do Study hoje), origem desconhecida ou
+falha = `restricted`. Não escolhe provider; a rota segue `local`. O diagnostics mostra só
+classificação, tipos de achado e contagens.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

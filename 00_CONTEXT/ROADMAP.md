@@ -145,7 +145,10 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   [BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044). Sem
   código, sem provider cloud, sem chave e sem gasto.
 - **Sprint 1.1 — Brain Gateway local / cloud desligada** (DEC-045): Study passa pelo Gateway com
-  provider local; cloud inexistente. Voz e Morning Briefing não foram iniciados.
+  provider local; cloud inexistente.
+- **Sprint 1.2 — Data Privacy, Minimization & Redaction** (DEC-046): barreira de dados
+  (`public`/`personal`/`restricted`, `cloud_eligible`) sem provider cloud. Voz e Morning Briefing
+  não foram iniciados.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

@@ -1,7 +1,7 @@
 # Jarvis Local — Contrato do Brain Gateway (Sprint 1.0 — Contract Gate)
 
-Status: Aceito (Sprint 1.0, DEC-044); subconjunto local implementado na Sprint 1.1 (DEC-045) —
-ver "Estado implementado" no fim. Cloud: inexistente.
+Status: Aceito (Sprint 1.0, DEC-044); subconjunto local implementado nas Sprints 1.1 (DEC-045) e
+1.2 (DEC-046, barreira de dados) — ver "Estado implementado" no fim. Cloud: inexistente.
 Versão do contrato: 0.1 (rascunho normativo)
 Fonte de prioridade: Roadmap Jarvis Canônico 2026 — v2.0, Sprint 1 (Brain Gateway híbrido)
 
@@ -322,7 +322,26 @@ Implementado só o necessário para tornar o provider substituível sem mudar co
   Research, Career, candidatura assistida, Developer e Semantic continuam no `OllamaClient`
   direto. `GET /diagnostics` ganhou a seção `brain` (metadados, sem prompt/resposta).
 
-Ainda **não** implementados (dependem do gate de cloud): `Sensitivity` e `BrainContextItem`,
-limites de custo e ledger, deadline próprio, retry, circuit breaker, flags de provider, auditoria
-de cloud e classificação por chamada (o adapter usa `standard` fixo). Os três bloqueios de
-ativação cloud da seção 10 continuam abertos.
+Ainda **não** implementados (dependem do gate de cloud): limites de custo e ledger, deadline
+próprio, retry, circuit breaker, flags de provider, auditoria de cloud e classificação por chamada
+(o adapter usa `standard` fixo).
+
+## Estado implementado (Sprint 1.2, DEC-046) — barreira de dados
+
+- `core/brain_privacy.py`: `detect()`, `redact()`, `assess()` → `PrivacyAssessment`
+  (sensibilidade, `cloud_eligible`, motivo, tipos de achado, contagens e payload candidato). Não
+  escolhe provider, não faz rede, não lê arquivo.
+- `BrainRequest` ganhou `task_origin` (`opaque_prompt` padrão | `user_request`) e `context`
+  (`BrainContextItem`). A seção 5 fica implementada como aprovada: documento enviado
+  (`document_excerpt`, inclui currículo) e origem Career/Job Hunter (`caller`) são `restricted`
+  (`restricted_origin`); MKB e conversa são `personal` e cloud-ineligible sem opt-in;
+  `web_snippet` é `public`; prompt opaco e origem desconhecida são `restricted`. Duas
+  especificações da DEC-046: **CPF é `restricted`**, e o texto do pedido é classificado pelo
+  conteúdo (público se não houver sinal).
+- O Study continua com prompt opaco, logo `restricted`. Nenhum especialista foi migrado.
+
+Bloqueios de ativação cloud após a Sprint 1.2:
+1. ledger durável de custo: aberto;
+2. redação e minimização: **barreira implementada**, mas falta opt-in por categoria e há
+   limitações conhecidas (nomes/endereços em texto livre, cartão, RG);
+3. contexto estruturado: contrato pronto; os especialistas ainda mandam prompt opaco.

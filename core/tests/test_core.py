@@ -25886,9 +25886,12 @@ class TestBrainGatewaySprint11(unittest.TestCase):
         import inspect
         import core.brain_contract as bc
         import core.brain_gateway as bg
-        permitidos = {"__future__", "collections", "time", "typing", "dataclasses",
-                      "brain_contract", "ollama", "audit"}
-        for mod in (bc, bg):
+        import core.brain_privacy as bp
+        # Sprint 1.2: + re (detectores), brain_privacy (barreira) e secrets (SecretProvider,
+        # só leitura de valores locais para detecção).
+        permitidos = {"__future__", "collections", "time", "typing", "dataclasses", "re",
+                      "brain_contract", "brain_privacy", "ollama", "audit", "secrets"}
+        for mod in (bc, bg, bp):
             for node in ast.walk(ast.parse(inspect.getsource(mod))):
                 if isinstance(node, ast.ImportFrom):
                     self.assertIn(node.module, permitidos, mod.__name__)
@@ -25899,7 +25902,8 @@ class TestBrainGatewaySprint11(unittest.TestCase):
         import glob
         usuarios = sorted(os.path.basename(p) for p in glob.glob("core/*.py")
                           if "brain_gateway" in Path(p).read_text(encoding="utf-8")
-                          and not p.endswith(("brain_gateway.py", "brain_contract.py")))
+                          and not p.endswith(("brain_gateway.py", "brain_contract.py",
+                                              "brain_privacy.py")))
         self.assertEqual(usuarios, ["jarvis_core.py"])
 
     def test_contrato_nao_carrega_proof_tool_permissao_ou_segredo(self):
@@ -26041,6 +26045,357 @@ class TestBrainGatewaySprint11(unittest.TestCase):
                               item["estimated_cost_usd"]), ("local", "study", "success", 0.0))
             self.assertNotIn("PERGUNTA-PRIVADA", raw)
             self.assertNotIn("SQL é uma linguagem", raw)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass
+
+
+class TestBrainPrivacySprint12(unittest.TestCase):
+    """Sprint 1.2 (DEC-046): barreira de dados do Brain Gateway. Cloud continua inexistente."""
+
+    _JWT = ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U")
+    _SEGREDOS = (
+        "api_key=abc123456",
+        'config {"api_key": "zz-9f8e7d6c"}',
+        "OPENAI_API_KEY=sk-proj-abcdefghijklmnop1234",
+        "N8N_TOKEN=abcd1234efgh",
+        "access_token: 9f8e7d6c5b4a",
+        "senha: hunter22",
+        "password=Correct-Horse-9",
+        "Authorization: Bearer abcdefgh12345678",
+        "curl -H 'x-api-key: 1234abcd5678'",
+        "use ghp_" + "a1" * 18,
+        "chave AKIAABCDEFGHIJKLMNOP",
+        "-----BEGIN RSA PRIVATE KEY-----",
+    )
+
+    def _req(self, task, context=(), **kw):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        return BrainRequest(task=task, caller="study", task_origin=TASK_ORIGIN_USER,
+                            context=tuple(context), **kw)
+
+    def _item(self, kind, text, sensitivity=None):
+        from core.brain_contract import BrainContextItem
+        return BrainContextItem(kind=kind, text=text, sensitivity=sensitivity)
+
+    def _assess(self, task, context=(), known=()):
+        from core.brain_privacy import assess
+        return assess(self._req(task, context), known_secrets=known)
+
+    def _assert_restricted(self, a, reason=None):
+        self.assertEqual((a.sensitivity, a.cloud_eligible), ("restricted", False))
+        self.assertIsNone(a.cloud_task)          # nada restrito gera payload
+        self.assertEqual(a.cloud_context, ())
+        if reason:
+            self.assertEqual(a.reason, reason)
+
+    # 1
+    def test_texto_publico_simples_e_public_e_elegivel(self):
+        a = self._assess("Explique o que é um JOIN em SQL, com exemplo.")
+        self.assertEqual((a.sensitivity, a.cloud_eligible, a.reason, a.findings),
+                         ("public", True, "eligible", ()))
+        self.assertEqual(a.cloud_task, "Explique o que é um JOIN em SQL, com exemplo.")
+        self.assertEqual(a.texts_redacted, 0)
+
+    # 2
+    def test_email_vira_personal_e_redigido(self):
+        for email in ("joao.silva+jobs@empresa.com.br", "ANA_2@exemplo.org"):
+            a = self._assess("Revise a mensagem para %s, por favor" % email)
+            self.assertEqual((a.sensitivity, a.cloud_eligible, a.reason),
+                             ("personal", False, "personal_requires_opt_in"), email)
+            self.assertEqual(a.findings, ("email",))
+            self.assertIn("[EMAIL]", a.cloud_task)
+            self.assertNotIn(email, a.cloud_task)
+            self.assertEqual(a.texts_redacted, 1)
+
+    # 3
+    def test_telefone_br_vira_personal_e_redigido(self):
+        for tel in ("(11) 91234-5678", "+55 11 91234-5678", "+5511912345678",
+                    "11 3456-7890", "(21)3456-7890", "11912345678"):
+            a = self._assess("Me ligue no %s amanhã" % tel)
+            self.assertEqual((a.sensitivity, a.cloud_eligible), ("personal", False), tel)
+            self.assertIn("phone", a.findings, tel)
+            self.assertIn("[TELEFONE]", a.cloud_task, tel)
+            self.assertNotIn(tel, a.cloud_task, tel)
+
+    # 4 — decisão documentada: CPF é restricted (identificador governamental)
+    def test_cpf_e_restricted_e_nunca_sai_bruto(self):
+        for cpf in ("123.456.789-09", "529.982.247-25", "123.456.789-00", "52998224725"):
+            a = self._assess("Meu CPF é %s, monte meu currículo" % cpf)
+            self._assert_restricted(a, reason="cpf")
+        from core.brain_privacy import redact
+        self.assertNotIn("52998224725", redact("cpf 52998224725"))
+        self.assertIn("[CPF]", redact("cpf 529.982.247-25"))
+
+    # 5
+    def test_api_key_token_senha_e_chaves_sao_restricted(self):
+        for s in self._SEGREDOS + ("Bearer " + self._JWT, self._JWT):
+            a = self._assess("Configure isto: " + s)
+            self._assert_restricted(a, reason="secret")
+            self.assertEqual(a.findings, ("secret",), s)
+
+    # 6
+    def test_approval_proof_e_restricted(self):
+        for s in ("ApprovalProof(op='write', id='x')", "prova=approvalproof:abc"):
+            self._assert_restricted(self._assess("Reuse " + s), reason="approval_proof")
+
+    # 7
+    def test_caminho_home_nao_sai_bruto(self):
+        a = self._assess("Resuma /Users/theus/Documents/curriculo_final.pdf para mim")
+        self.assertEqual((a.sensitivity, a.cloud_eligible), ("personal", False))
+        self.assertEqual(a.findings, ("local_path",))
+        self.assertIn("[CAMINHO_LOCAL]", a.cloud_task)
+        for raw in ("/Users", "theus", "curriculo_final"):
+            self.assertNotIn(raw, a.cloud_task)
+
+    # 8
+    def test_origem_desconhecida_opaca_ou_local_only_e_restricted(self):
+        from core.brain_contract import BrainRequest
+        from core.brain_privacy import assess
+        a = assess(BrainRequest(task="Explique SQL", caller="study"))   # padrão: prompt opaco
+        self._assert_restricted(a, reason="opaque_prompt")
+        a = self._assess("Explique SQL", [self._item("clipboard", "texto qualquer")])
+        self._assert_restricted(a, reason="unknown_origin")
+        a = self._assess("Explique SQL", [self._item("web_snippet", "SQL é...", "restricted")])
+        self._assert_restricted(a, reason="declared_restricted")
+
+    # 9
+    def test_segredo_misturado_a_texto_publico_bloqueia_o_pedido_inteiro(self):
+        a = self._assess("Explique JOINs em SQL. Ah, minha api_key=zz99aa88bb77 caso precise.")
+        self._assert_restricted(a, reason="secret")
+        publicos = [self._item("web_snippet", "JOIN combina linhas de tabelas.")] * 3
+        a = self._assess("Explique JOINs em SQL.", publicos + [
+            self._item("web_snippet", "exemplo: senha: hunter22")])
+        self._assert_restricted(a, reason="secret")
+        # o item declarado personal não rebaixa para public
+        a = self._assess("Explique JOINs", [self._item("web_snippet", "texto", "personal")])
+        self.assertEqual((a.sensitivity, a.cloud_eligible), ("personal", False))
+
+    # falsos positivos
+    def test_falsos_positivos_nao_bloqueiam_conteudo_normal(self):
+        for texto in ("Em 2024 foram 1.234 alunos; nota 9,5; versão 3.12.1; 1.234,56 reais",
+                      "pedido 12345678901 e protocolo 10203040506 e 2024-000123",
+                      "medidas 1.52998224725 e 52998224725.5 e faixa 52998224725-1",
+                      "O que é tokenização e por que os tokens de acesso expiram?",
+                      "Explique o fluxo authorization code do OAuth e o que é um bearer token",
+                      "a senha deve ter 12 caracteres; API key rotation é boa prática",
+                      "Veja https://docs.python.org/3/library/re.html e a pasta src/core",
+                      "Contato já redigido: [EMAIL], [TELEFONE] e <redacted>"):
+            a = self._assess(texto)
+            self.assertEqual((a.sensitivity, a.cloud_eligible, a.findings),
+                             ("public", True, ()), texto)
+            self.assertEqual(a.cloud_task, texto)
+
+    # política por origem reconciliada com o contrato 1.0 (seção 5)
+    def test_politica_por_origem_reconciliada_com_contrato_1_0(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        from core.brain_privacy import assess
+        curriculo = "Experiência: 5 anos com Python e SQL. Formação: Engenharia."
+        # 1 e 3 — documento enviado / currículo: restricted mesmo sem PII detectável, e o
+        # chamador não consegue rebaixar declarando public/personal
+        for declarado in (None, "public", "personal"):
+            a = self._assess("Resuma meu currículo",
+                             [self._item("document_excerpt", curriculo, declarado)])
+            self._assert_restricted(a, reason="restricted_origin")
+        # 2 — origem Career / Job Hunter: restricted mesmo com texto e trecho públicos
+        for caller in ("career", "job_hunter"):
+            a = assess(BrainRequest(task="Explique o que é um JOIN", caller=caller,
+                                    task_origin=TASK_ORIGIN_USER,
+                                    context=(self._item("web_snippet", "JOIN une tabelas"),)))
+            self._assert_restricted(a, reason="restricted_origin")
+        # 4 — MKB continua personal e cloud-ineligible (sem opt-in)
+        a = self._assess("Resuma", [self._item("mkb_excerpt", "trecho da base")])
+        self.assertEqual((a.sensitivity, a.cloud_eligible, a.reason),
+                         ("personal", False, "personal_requires_opt_in"))
+        # 5 — web_snippet público continua public
+        a = self._assess("Resuma", [self._item("web_snippet", "fonte pública")])
+        self.assertEqual((a.sensitivity, a.cloud_eligible), ("public", True))
+        # 6 — prompt opaco e origem desconhecida continuam restricted
+        self._assert_restricted(assess(BrainRequest(task="x", caller="study")), "opaque_prompt")
+        self._assert_restricted(self._assess("x", [self._item("clipboard", "y")]),
+                                "unknown_origin")
+
+    def test_gateway_registra_origem_restrita_sem_expor_conteudo(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        from core.brain_gateway import BrainGateway
+        gw = BrainGateway(TestBrainGatewaySprint11._Local())
+        gw.think(BrainRequest(task="Adapte CURRICULO-PRIVADO", caller="career",
+                              task_origin=TASK_ORIGIN_USER,
+                              context=(self._item("document_excerpt", "DOC-PRIVADO"),)))
+        obs = gw.observations[-1]
+        self.assertEqual((obs.sensitivity, obs.cloud_eligible, obs.privacy_reason, obs.provider),
+                         ("restricted", False, "restricted_origin", "local"))
+        for bruto in ("CURRICULO-PRIVADO", "DOC-PRIVADO"):
+            self.assertNotIn(bruto, repr(gw.observations))
+
+    # minimização
+    def test_minimizacao_turnos_trechos_orcamento_e_sem_metadados(self):
+        from core.brain_privacy import (MAX_CLOUD_ITEM_CHARS, MAX_CLOUD_TOTAL_CHARS,
+                                        MAX_CLOUD_TURNS)
+        turnos = [self._item("turn", "turno %d" % i) for i in range(10)]
+        a = self._assess("continua", turnos)
+        self.assertEqual(a.cloud_context, tuple(("turn", "turno %d" % i) for i in range(6, 10)))
+        self.assertEqual((a.items_received, a.items_dropped), (10, 10 - MAX_CLOUD_TURNS))
+        a = self._assess("resuma", [self._item("mkb_excerpt", "x" * 5000),
+                                    self._item("mkb_excerpt", "ver /Users/theus/a/b.pdf")])
+        (k1, t1), (k2, t2) = a.cloud_context
+        self.assertEqual(len(t1), MAX_CLOUD_ITEM_CHARS)
+        self.assertTrue(t1.endswith("…"))
+        self.assertEqual(t2, "ver [CAMINHO_LOCAL]")
+        self.assertEqual(a.texts_redacted, 2)
+        a = self._assess("compare", [self._item("web_snippet", "y" * 1400)] * 8)
+        self.assertLessEqual(sum(len(t) for _, t in a.cloud_context), MAX_CLOUD_TOTAL_CHARS)
+        self.assertEqual(a.items_dropped, 8 - len(a.cloud_context))
+        self.assertGreater(a.items_dropped, 0)
+        for kind, text in a.cloud_context:      # só (kind, texto): sem origem, id ou flags
+            self.assertIsInstance(text, str)
+
+    def test_contrato_recusa_arquivo_inteiro_excesso_de_itens_e_contexto_opaco(self):
+        from core.brain_contract import (MAX_CONTEXT_ITEM_CHARS, MAX_CONTEXT_ITEMS,
+                                         BrainContractError, BrainRequest)
+        with self.assertRaises(BrainContractError):
+            self._item("mkb_excerpt", "z" * (MAX_CONTEXT_ITEM_CHARS + 1))
+        with self.assertRaises(BrainContractError):
+            self._req("x", [self._item("turn", "t")] * (MAX_CONTEXT_ITEMS + 1))
+        with self.assertRaises(BrainContractError):
+            BrainRequest(task="x", caller="study", context=(self._item("turn", "t"),))
+        with self.assertRaises(BrainContractError):
+            self._item("turn", "t", sensitivity="secret")
+
+    def test_segredo_local_real_do_secret_provider_e_restricted(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        from core.brain_gateway import BrainGateway
+        from core.secrets import SecretProvider
+        valor = "valor-n8n-9x8y7z"
+        gw = BrainGateway(TestBrainGatewaySprint11._Local(),
+                          secrets=SecretProvider(fonte={"JARVIS_SECRET_N8N_WEBHOOK": valor}))
+        gw.think(BrainRequest(task="use %s no fluxo" % valor, caller="study",
+                              task_origin=TASK_ORIGIN_USER))
+        obs = gw.observations[-1]
+        self.assertEqual((obs.sensitivity, obs.privacy_reason), ("restricted", "known_secret"))
+        self.assertNotIn(valor, repr(gw.observations))
+
+    def test_detectores_iguais_aos_padroes_existentes(self):
+        import core.brain_privacy as bp
+        import core.context_builder as cb
+        import core.semantic_interpreter as si
+        self.assertEqual(bp._PROOF_RE.pattern, si._PROOF_RE.pattern)
+        self.assertEqual(bp._PATH_RE.pattern, si._PATH_RE.pattern)
+        self.assertEqual(bp._PATH_RE.pattern, cb._ABS_PATH_RE.pattern)
+
+    def test_cobre_os_segredos_reais_que_o_redigir_mascara(self):
+        from core.audit import redigir
+        for s in ("api_key=abc123456", "token=9f8e7d6c", "password=Hunter22",
+                  "senha: hunter22", "Authorization: Bearer abcdefgh12345678"):
+            self.assertNotEqual(redigir(s), s, s)     # o redigir de log já mascarava
+            self._assert_restricted(self._assess("veja " + s))   # a barreira também bloqueia
+
+    # 10
+    def test_resultado_e_observacao_nao_contem_valor_sensivel(self):
+        import dataclasses
+        from core.brain_gateway import BrainGateway
+        brutos = ("ana@x.com.br", "(11) 91234-5678", "529.982.247-25", "sk-proj-abcdefghijklmnop1234",
+                  "/Users/theus/Documents", "ApprovalProof(op='w')")
+        gw = BrainGateway(TestBrainGatewaySprint11._Local(text="resposta"))
+        for bruto in brutos:
+            gw.think(self._req("processe " + bruto, [self._item("turn", "de novo " + bruto)]))
+        dump = repr(gw.observations) + repr([dataclasses.asdict(o) for o in gw.observations])
+        for bruto in brutos:
+            self.assertNotIn(bruto, dump, bruto)
+        self.assertEqual({o.sensitivity for o in gw.observations}, {"personal", "restricted"})
+
+    # 11
+    def test_allow_cloud_true_nao_ativa_cloud_nem_com_pedido_elegivel(self):
+        from core.brain_contract import PROVIDERS
+        from core.brain_gateway import BrainGateway
+        local = TestBrainGatewaySprint11._Local()
+        gw = BrainGateway(local)
+        r = gw.think(self._req("Explique JOIN", [self._item("web_snippet", "JOIN une tabelas")],
+                               allow_cloud=True, task_class="heavy"))
+        obs = gw.observations[-1]
+        self.assertEqual((r.provider, r.reason, r.estimated_cost_usd),
+                         ("local", "cloud_unavailable", 0.0))
+        self.assertEqual((obs.cloud_eligible, obs.sensitivity, obs.provider),
+                         (True, "public", "local"))
+        self.assertEqual(PROVIDERS, ("local",))
+        self.assertEqual(len(local.calls), 1)
+        import dataclasses
+        from core.brain_privacy import PrivacyAssessment
+        self.assertNotIn("provider", {f.name for f in dataclasses.fields(PrivacyAssessment)})
+
+    def test_pedido_estruturado_chega_inteiro_so_ao_local(self):
+        from core.brain_gateway import BrainGateway
+        local = TestBrainGatewaySprint11._Local()
+        BrainGateway(local).think(self._req(
+            "Resuma", [self._item("turn", "falei com ana@x.com.br"),
+                       self._item("web_snippet", "fonte pública")]))
+        prompt, _ = local.calls[0]
+        self.assertEqual(prompt, "[turn]\nfalei com ana@x.com.br\n\n[web_snippet]\nfonte pública"
+                                 "\n\nResuma")
+
+    def test_falha_da_barreira_vira_restricted_e_o_local_segue(self):
+        from core.brain_gateway import BrainGateway
+        local = TestBrainGatewaySprint11._Local(text="ok")
+        gw = BrainGateway(local)
+        with mock.patch("core.brain_gateway.assess", side_effect=RuntimeError("bug")):
+            r = gw.think(self._req("Explique JOIN", allow_cloud=True))
+        obs = gw.observations[-1]
+        self.assertEqual((r.status, r.provider, r.text), ("success", "local", "ok"))
+        self.assertEqual((obs.sensitivity, obs.cloud_eligible, obs.privacy_reason),
+                         ("restricted", False, "privacy_error"))
+
+    def test_barreira_nao_abre_rede_processo_nem_arquivo(self):
+        import builtins
+        import socket
+        import subprocess
+        import urllib.request
+        boom = AssertionError("efeito colateral proibido")
+        with mock.patch.object(socket.socket, "connect", side_effect=boom), \
+                mock.patch.object(urllib.request, "urlopen", side_effect=boom), \
+                mock.patch.object(subprocess, "Popen", side_effect=boom), \
+                mock.patch.object(builtins, "open", side_effect=boom):
+            a = self._assess("mande para ana@x.com.br",
+                             [self._item("mkb_excerpt", "trecho"), self._item("turn", "oi")])
+        self.assertEqual(a.sensitivity, "personal")
+
+    # 12 + diagnostics
+    def test_study_segue_local_opaco_e_diagnostics_so_metadados(self):
+        import http.client
+        import json as _j
+        import tempfile as _tf
+        import threading as _th
+        from core.runtime import criar_servidor
+        core = JarvisCore()
+        with mock.patch("core.ollama.OllamaClient.generate", return_value="SQL é uma linguagem."):
+            r = core.especialistas["study"].atender(
+                Solicitacao("apoio a estudos", {}, "study", [], "baixo", False),
+                "Explique o que é SQL")
+            core.brain.think(self._req("Explique SQL para ana@x.com.br",
+                                       [self._item("turn", "cpf 529.982.247-25")]))
+        self.assertEqual(r.status, "sucesso")
+        study = core.brain.observations[0]
+        self.assertEqual((study.caller, study.provider, study.sensitivity, study.cloud_eligible,
+                          study.privacy_reason, study.context_items),
+                         ("study", "local", "restricted", False, "opaque_prompt", 0))
+        srv = criar_servidor("127.0.0.1", 0, core=core,
+                             db_path=os.path.join(_tf.mkdtemp(), "brain12.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            resp = c.getresponse(); raw = resp.read().decode(); c.close()
+            self.assertEqual(resp.status, 200)
+            item = _j.loads(raw)["brain"][-1]
+            self.assertEqual((item["sensitivity"], item["cloud_eligible"], item["privacy_reason"],
+                              item["privacy_findings"], item["context_items"]),
+                             ("restricted", False, "cpf", ["cpf", "email"], 1))
+            for bruto in ("ana@x.com.br", "529.982.247-25", "Explique SQL", "SQL é uma"):
+                self.assertNotIn(bruto, raw, bruto)
         finally:
             srv.shutdown(); srv.server_close()
             try:

@@ -67,6 +67,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestFollowUpNeverBecomesTopic",
     # Sprint 1.1 Brain Gateway — /diagnostics real via servidor HTTP local (sem rede externa).
     "TestBrainGatewaySprint11",
+    # Sprint 1.2 Brain privacy — /diagnostics real via servidor HTTP local (sem rede externa).
+    "TestBrainPrivacySprint12",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
