@@ -140,8 +140,10 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 - **Fonte de prioridade e sequência (desde 2026-09-30): Roadmap Jarvis Canônico 2026 — v2.0.**
   Ele substitui esta página como fonte principal de prioridade; as fases acima ficam como
   histórico e critério de escopo.
-- **Sprint 0 — Fechamento e congelamento da Contextual Intelligence** (DEC-043). A Sprint 1
-  (Brain Gateway) **não** foi iniciada; voz e Morning Briefing também não.
+- **Sprint 0 — Fechamento e congelamento da Contextual Intelligence** (DEC-043): concluída.
+- **Sprint 1 — Brain Gateway híbrido, etapa 1.0 (Contract Gate):** contrato proposto em
+  [BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044). Sem
+  código, sem provider cloud, sem chave e sem gasto. Voz e Morning Briefing não foram iniciados.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

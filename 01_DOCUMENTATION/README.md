@@ -5,6 +5,7 @@
 ## Documentos disponíveis
 
 - [CORE_CONTRACT.md](CORE_CONTRACT.md) — contrato oficial de comunicação (Solicitação e Resposta) entre Chat Gateway, Core, especialistas e n8n.
+- [BRAIN_GATEWAY_CONTRACT.md](BRAIN_GATEWAY_CONTRACT.md) — Sprint 1.0 (proposta): contrato mínimo do Brain Gateway híbrido (local, Claude, OpenAI) sem autoridade operacional; routing, dados, custo, fallback e observabilidade.
 
 ### Trilha Jarvis Developer / Autonomous Workspace
 

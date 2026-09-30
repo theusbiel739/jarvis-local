@@ -795,6 +795,37 @@ refinamento contextual); promover a continuidade explícita com base no TechBrid
 (n=1 por domínio, e o mesmo domínio mostrou falha em "fale mais"); criar documento paralelo de
 fechamento (DECISIONS, MODULES, ROADMAP e 06_TESTS são suficientes).
 
+## JARVIS-DEC-044 — Brain Gateway: inteligência interpreta, governança autoriza (Sprint 1.0)
+
+**Status:** Proposta — Contract Gate da Sprint 1 (Roadmap Canônico 2026 v2.0); aguarda decisão
+humana. Sem implementação.
+
+**Decisão:** o acesso a modelos passa, no futuro, por um Brain Gateway com contrato próprio
+(`BrainRequest` → `BrainResult`), definido em
+[BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md). Ele escolhe entre
+local, Claude e OpenAI por uma função pura e determinística sobre classe da tarefa (`light`,
+`standard`, `heavy`), sensibilidade (`public`, `personal`, `restricted`), flags, segredo,
+orçamento e circuit breaker. Local é o padrão e o fallback terminal. O Gateway só gera
+texto/estrutura: não executa tool, não concede permissão, não aprova mutação, não faz commit, não
+envia mensagem, não compra e não publica; não importa Approval Gate, `policy.py`, Developer ou
+executores.
+
+**Motivo:** permitir qualidade de modelo cloud em tarefas difíceis sem violar local primeiro
+(DEC-004), sem dependência paga obrigatória (DEC-007) e sem mover dados pessoais para fora sem
+necessidade e autorização (princípio 13).
+
+**Consequência:** com cloud desligada (padrão), o comportamento é idêntico ao atual. `light`
+nunca vai para cloud; `standard` exige justificativa registrada; `restricted` nunca sai; orçamento
+padrão é 0 com hard stop. Claude como provider opcional de modelo não altera a DEC-008 (Claude
+Code segue só ferramenta de desenvolvimento). Ativar qualquer provider cloud exige gate humano
+separado, ledger de custo durável, redação ampliada (e-mail, telefone, CPF) e contexto
+estruturado nos chamadores.
+
+**Alternativas rejeitadas:** trocar o `OllamaClient` por um cliente cloud (dependência paga e
+perda do modo offline); deixar um LLM decidir a própria rota ou a sensibilidade (autoridade para
+o modelo e o Semantic no caminho crítico); fallback automático local → cloud (vazamento
+silencioso de dados e custo); framework genérico de providers e plugins (sem necessidade atual).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
