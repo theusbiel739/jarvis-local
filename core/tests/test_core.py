@@ -25887,11 +25887,14 @@ class TestBrainGatewaySprint11(unittest.TestCase):
         import core.brain_contract as bc
         import core.brain_gateway as bg
         import core.brain_privacy as bp
+        import core.brain_provider as bpr
         # Sprint 1.2: + re (detectores), brain_privacy (barreira) e secrets (SecretProvider,
-        # só leitura de valores locais para detecção).
+        # só leitura de valores locais para detecção). Sprint 1.4: + brain_provider (contrato
+        # de provider, simulado e circuit breaker) e threading (locks em memória).
         permitidos = {"__future__", "collections", "time", "typing", "dataclasses", "re",
-                      "brain_contract", "brain_privacy", "ollama", "audit", "secrets"}
-        for mod in (bc, bg, bp):
+                      "threading", "brain_contract", "brain_privacy", "brain_provider",
+                      "ollama", "audit", "secrets"}
+        for mod in (bc, bg, bp, bpr):
             for node in ast.walk(ast.parse(inspect.getsource(mod))):
                 if isinstance(node, ast.ImportFrom):
                     self.assertIn(node.module, permitidos, mod.__name__)
@@ -26802,6 +26805,505 @@ class TestBrainBudgetSprint13(unittest.TestCase):
                              (True, False, True, "0.000000", "0.000000", {}))
             for bruto in ("PERGUNTA-PRIVADA", "CONTEUDO-PRIVADO", "SQL é uma"):
                 self.assertNotIn(bruto, raw)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass
+
+
+class TestBrainProviderSprint14(unittest.TestCase):
+    """Sprint 1.4 (DEC-048): providers SIMULADOS, cobrança, retry, circuit breaker, fallback."""
+
+    class _Crash(BaseException):
+        """Simula o processo morrendo no meio da chamada (não é capturado pelo Gateway)."""
+
+    def setUp(self):
+        from datetime import datetime, timezone
+        self._db = os.path.join(tempfile.mkdtemp(), "b14.db")
+        self.agora = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+        self.t = 1000.0                                    # relógio do circuit breaker
+
+    def _store(self):
+        from core.persistence import PersistenceStore
+        return PersistenceStore(self._db).inicializar()
+
+    def _catalog(self):
+        from core.brain_budget import ModelPrice, PriceCatalog
+        return PriceCatalog({
+            ("sim-cloud", "fake-model-cheap"): ModelPrice(1_000_000, 2_000_000),
+            ("sim-cloud", "fake-model-expensive"): ModelPrice(50_000_000, 100_000_000)})
+
+    def _limits(self, **kw):
+        from core.brain_budget import BudgetLimits, usd
+        base = dict(per_call=usd("0.10"), per_task=usd("1"), daily=usd("1"), monthly=usd("15"),
+                    provider_monthly={"sim-cloud": usd("15")})
+        base.update(kw)
+        return BudgetLimits(**base)
+
+    def _budget(self, limits=None, store=None, audit=None):
+        from core.brain_budget import CostBudget
+        return CostBudget(store or self._store(), limits=limits or self._limits(),
+                          catalog=self._catalog(), clock=lambda: self.agora, audit=audit)
+
+    def _gw(self, script=("success",), budget=None, local=None, threshold=3, **prov_kw):
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider import CircuitBreaker, SimulatedProvider
+        local = local or TestBrainGatewaySprint11._Local(text="resposta local")
+        prov = SimulatedProvider(script, **prov_kw)
+        gw = BrainGateway(local, budget=budget if budget is not None else self._budget(),
+                          cloud_provider=prov,
+                          circuit=CircuitBreaker(threshold, 60.0, clock=lambda: self.t))
+        return gw, prov, local
+
+    def _req(self, task="Explique JOIN em SQL", context=(), max_out=200, **kw):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        kw.setdefault("allow_cloud", True)
+        kw.setdefault("request_id", "req-14")
+        return BrainRequest(task=task, caller=kw.pop("caller", "study"),
+                            task_origin=TASK_ORIGIN_USER, context=tuple(context),
+                            max_output_tokens=max_out, **kw)
+
+    def _item(self, kind, text):
+        from core.brain_contract import BrainContextItem
+        return BrainContextItem(kind=kind, text=text)
+
+    def _payload(self, req):
+        from core.brain_privacy import assess
+        from core.brain_provider import CloudPayload
+        a = assess(req)
+        return CloudPayload(a.cloud_task, a.cloud_context, req.output_format, req.max_output_tokens)
+
+    def _est(self, req, model="fake-model-cheap"):
+        p = self._payload(req)
+        return self._catalog().worst_case_micros("sim-cloud", model, p.input_tokens_upper_bound(),
+                                                 req.max_output_tokens)
+
+    def _ledger(self):
+        return self._store().brain_ledger_resumo("2026-10-01", "2026-10")
+
+    def _rows(self):
+        import sqlite3
+        conn = sqlite3.connect(self._db)
+        rows = conn.execute("SELECT state, reason, estimated_micros, actual_micros "
+                            "FROM brain_cost_ledger ORDER BY rowid").fetchall()
+        conn.close()
+        return rows
+
+    def _cloud(self, r):
+        return (r.provider, r.reason, r.fallback_used, r.cloud_attempts, r.cloud_billing,
+                r.cloud_cost_micros)
+
+    # 1 e 23
+    def test_sem_provider_continua_igual_a_1_3(self):
+        from core.brain_gateway import BrainGateway
+        gw = BrainGateway(TestBrainGatewaySprint11._Local(), budget=self._budget())
+        r = gw.think(self._req())
+        obs = gw.observations[-1]
+        self.assertEqual(self._cloud(r) + (r.estimated_cost_usd, r.simulated),
+                         ("local", "cloud_unavailable", False, 0, "none", 0, 0.0, False))
+        self.assertEqual((obs.cloud_gate, obs.cloud_provider, obs.circuit_state),
+                         ("no_provider", None, None))
+        self.assertEqual(self._ledger()["states"], {})
+        self.assertIsNone(JarvisCore().brain.cloud_provider)
+
+    # 2 e 3
+    def test_sucesso_reserva_complete_e_libera_a_diferenca(self):
+        req = self._req()
+        est = self._est(req)
+        gw, prov, local = self._gw([("success", 300)])
+        r = gw.think(req)
+        self.assertEqual(self._cloud(r), ("sim-cloud", "cloud_success", False, 1, "reconciled", 300))
+        self.assertEqual((r.model, r.text, r.simulated, r.cloud_reserved_micros),
+                         ("fake-model-cheap", "resposta simulada", True, est))
+        self.assertGreater(est, 300)
+        self.assertEqual(local.calls, [])                               # local não foi usado
+        led = self._ledger()
+        self.assertEqual((led["month_spent"], led["month_reserved"], led["states"]),
+                         (300, 0, {"completed": 1}))
+        self.assertEqual(self._rows(), [("completed", "completed", est, 300)])
+
+    # 4
+    def test_custo_igual_a_reserva(self):
+        req = self._req()
+        est = self._est(req)
+        gw, _, _ = self._gw([("success", est)])
+        self.assertEqual(gw.think(req).cloud_cost_micros, est)
+        self.assertEqual(self._rows(), [("completed", "completed", est, est)])
+
+    # 5
+    def test_custo_acima_da_reserva_e_contabilizado_e_auditado(self):
+        from core.audit import AuditTrail
+        trilha = AuditTrail()
+        req = self._req()
+        est = self._est(req)
+        gw, _, _ = self._gw([("success", est + 500)], budget=self._budget(audit=trilha))
+        r = gw.think(req)
+        self.assertEqual((r.cloud_billing, r.cloud_cost_micros), ("reconciled", est + 500))
+        self.assertEqual(self._rows(), [("completed", "over_estimate", est, est + 500)])
+        self.assertEqual(self._ledger()["month_spent"], est + 500)
+        self.assertIn("over_estimate", [e.status for e in trilha.eventos])
+
+    # 6
+    def test_timeout_antes_do_dispatch_custa_zero_e_libera(self):
+        gw, prov, _ = self._gw(["timeout_before_dispatch"])
+        r = gw.think(self._req())
+        self.assertEqual(self._cloud(r),
+                         ("local", "provider_timeout", True, 2, "released", 0))   # 1 retry
+        self.assertEqual(r.text, "resposta local")
+        self.assertEqual(len(prov.calls), 2)
+        led = self._ledger()
+        self.assertEqual((led["states"], led["month_used"]), ({"failed": 2}, 0))
+
+    # 7
+    def test_timeout_depois_do_dispatch_nao_apaga_a_reserva(self):
+        req = self._req()
+        est = self._est(req)
+        gw, prov, _ = self._gw(["timeout_after_dispatch", "success"])
+        r = gw.think(req)
+        self.assertEqual(self._cloud(r),
+                         ("local", "provider_timeout", True, 1, "uncertain", est))  # sem retry
+        self.assertEqual(len(prov.calls), 1)
+        self.assertEqual(self._rows(), [("completed", "cost_uncertain", est, None)])
+        self.assertEqual(self._ledger()["month_used"], est)
+
+    # 8
+    def test_falha_com_custo_zero_conhecido_libera(self):
+        gw, prov, _ = self._gw(["known_zero_failure"])
+        r = gw.think(self._req())
+        self.assertEqual(self._cloud(r), ("local", "provider_error", True, 1, "released", 0))
+        self.assertEqual(len(prov.calls), 1)                      # erro não transitório: sem retry
+        self.assertEqual(self._rows()[0][:2], ("failed", "error"))
+        self.assertEqual(self._ledger()["month_used"], 0)
+
+    # 9
+    def test_falha_com_custo_desconhecido_conserva_o_valor(self):
+        req = self._req()
+        est = self._est(req)
+        gw, _, _ = self._gw(["unknown_cost_failure"])
+        r = gw.think(req)
+        self.assertEqual(self._cloud(r), ("local", "provider_error", True, 1, "uncertain", est))
+        self.assertEqual(self._ledger()["month_used"], est)
+
+    # 10
+    def test_rate_limit_sem_cobranca_permite_um_unico_retry(self):
+        gw, prov, _ = self._gw(["rate_limit", ("success", 100)])
+        r = gw.think(self._req())
+        self.assertEqual(self._cloud(r), ("sim-cloud", "cloud_success", False, 2, "reconciled", 100))
+        self.assertEqual(self._ledger()["states"], {"failed": 1, "completed": 1})
+        self._db = os.path.join(tempfile.mkdtemp(), "rl.db")
+        gw, prov, _ = self._gw(["rate_limit"])
+        r = gw.think(self._req())
+        self.assertEqual(self._cloud(r),
+                         ("local", "provider_rate_limited", True, 2, "released", 0))
+        self.assertEqual(len(prov.calls), 2)                       # nunca mais que 1 retry
+
+    # 11 e 13
+    def test_custo_incerto_nunca_tem_retry(self):
+        req = self._req()
+        est = self._est(req)
+        for cenario in ("server_error", "unknown_cost_failure", "timeout_after_dispatch",
+                        "malformed_response"):
+            self._db = os.path.join(tempfile.mkdtemp(), "%s.db" % cenario)
+            gw, prov, _ = self._gw([cenario, ("success", 1)])
+            r = gw.think(req)
+            self.assertEqual((r.cloud_attempts, r.cloud_billing, len(prov.calls), r.fallback_used),
+                             (1, "uncertain", 1, True), cenario)
+            self.assertEqual(self._rows(), [("completed", "cost_uncertain", est, None)], cenario)
+
+    # 12
+    def test_resposta_malformada_apos_dispatch_e_contabilizada(self):
+        gw, _, _ = self._gw([("malformed_response", 250)])
+        r = gw.think(self._req())
+        self.assertEqual(self._cloud(r),
+                         ("local", "provider_invalid_response", True, 1, "reconciled", 250))
+        self._db = os.path.join(tempfile.mkdtemp(), "m2.db")
+        gw, _, _ = self._gw(["malformed_response"])
+        self.assertEqual(gw.think(self._req()).cloud_billing, "uncertain")
+
+    # 14 e 15
+    def test_circuit_breaker_abre_e_nao_cria_reserva(self):
+        gw, prov, local = self._gw(["known_zero_failure"], threshold=3)
+        for i in range(3):
+            gw.think(self._req(request_id="r%d" % i))
+        self.assertEqual(gw.circuit.state, "open")
+        r = gw.think(self._req(request_id="r3"))
+        obs = gw.observations[-1]
+        self.assertEqual(self._cloud(r), ("local", "circuit_open", False, 0, "none", 0))
+        self.assertEqual((obs.cloud_gate, obs.circuit_state), ("circuit_open", "open"))
+        self.assertEqual(len(prov.calls), 3)
+        self.assertEqual(len(self._rows()), 3)                     # nenhuma reserva nova
+        self.assertEqual(len(local.calls), 4)                      # todos respondidos no local
+
+    # 16
+    def test_circuit_breaker_half_open_fecha_com_sucesso_e_reabre_com_falha(self):
+        gw, prov, _ = self._gw(["known_zero_failure"] * 3 + [("success", 10)], threshold=3)
+        for i in range(3):
+            gw.think(self._req(request_id="a%d" % i))
+        self.t += 30
+        self.assertEqual(gw.think(self._req(request_id="a3")).reason, "circuit_open")
+        self.t += 31                                                # janela de 60 s venceu
+        r = gw.think(self._req(request_id="a4"))
+        self.assertEqual((r.reason, gw.circuit.state), ("cloud_success", "closed"))
+        self._db = os.path.join(tempfile.mkdtemp(), "ho.db")
+        gw, prov, _ = self._gw(["known_zero_failure"], threshold=3)
+        for i in range(3):
+            gw.think(self._req(request_id="b%d" % i))
+        self.t += 61
+        gw.think(self._req(request_id="b3"))                        # tentativa half-open falha
+        self.assertEqual(gw.circuit.state, "open")
+        self.assertEqual(gw.think(self._req(request_id="b4")).reason, "circuit_open")
+        self.assertEqual(len(prov.calls), 4)
+
+    # 17
+    def test_falha_do_provider_cai_no_local_e_registra_fallback(self):
+        gw, _, local = self._gw(["server_error"])
+        r = gw.think(self._req())
+        self.assertEqual((r.status, r.provider, r.text, r.fallback_used),
+                         ("success", "local", "resposta local", True))
+        self.assertEqual(gw.observations[-1].cloud_provider, "sim-cloud")
+        self._db = os.path.join(tempfile.mkdtemp(), "lf.db")
+        quebrado = TestBrainGatewaySprint11._Local(exc=OllamaError("ollama fora"))
+        gw, _, _ = self._gw(["server_error"], local=quebrado)
+        r = gw.think(self._req())
+        self.assertEqual((r.status, r.error_code, r.reason, r.fallback_used, r.cloud_billing),
+                         ("failed", "local_unavailable", "provider_error", True, "uncertain"))
+
+    # 18, 19 e 20
+    def test_privacidade_decide_o_que_chega_ao_provider(self):
+        from core.brain_contract import BrainRequest
+        bloqueados = {
+            "restricted_cpf": self._req("Meu CPF é 529.982.247-25"),
+            "personal_email": self._req("mande para ana@x.com.br"),
+            "personal_mkb": self._req("Resuma", [self._item("mkb_excerpt", "nota pessoal")]),
+            "opaco": BrainRequest(task="prompt opaco", caller="study", allow_cloud=True,
+                                  max_output_tokens=200),
+            "career": self._req("Explique JOIN", caller="career"),
+            "job_hunter": self._req("Explique JOIN", caller="job_hunter"),
+            "curriculo": self._req("Resuma", [self._item("document_excerpt", "Experiência")]),
+        }
+        for nome, req in bloqueados.items():
+            gw, prov, local = self._gw([("success", 1)])
+            r = gw.think(req)
+            self.assertEqual((prov.calls, r.reason, r.provider, r.cloud_attempts),
+                             ([], "privacy_blocked", "local", 0), nome)
+            self.assertEqual(gw.observations[-1].cloud_gate, "privacy_blocked", nome)
+        self.assertEqual(self._ledger()["states"], {})
+        publico = self._req("Explique JOIN", [self._item("web_snippet", "JOIN une tabelas")])
+        gw, prov, _ = self._gw([("success", 1)])
+        gw.think(publico)
+        self.assertEqual(prov.calls, [self._payload(publico)])     # exatamente o payload minimizado
+        self.assertEqual(prov.calls[0].context, (("web_snippet", "JOIN une tabelas"),))
+
+    # 21 e 22
+    def test_orcamento_bloqueia_antes_do_provider(self):
+        from core.brain_budget import CostBudget
+        gw, prov, _ = self._gw(budget=CostBudget(self._store()))            # padrão = 0
+        r = gw.think(self._req())
+        self.assertEqual((r.reason, gw.observations[-1].cloud_gate, prov.calls),
+                         ("budget_blocked", "budget_zero", []))
+        est = self._est(self._req())
+        for limite, motivo in ((dict(per_call=est - 1), "per_call_limit"),
+                               (dict(per_task=est - 1), "task_limit"),
+                               (dict(daily=est - 1), "daily_limit"),
+                               (dict(monthly=est - 1), "monthly_limit"),
+                               (dict(provider_monthly={"sim-cloud": est - 1}), "provider_limit")):
+            self._db = os.path.join(tempfile.mkdtemp(), "%s.db" % motivo)
+            gw, prov, _ = self._gw(budget=self._budget(limits=self._limits(**limite)))
+            r = gw.think(self._req())
+            obs = gw.observations[-1]
+            self.assertEqual((r.reason, obs.cloud_gate, obs.budget_reason, prov.calls),
+                             ("budget_blocked", "budget_denied", motivo, []), motivo)
+            self.assertEqual(self._ledger()["states"], {}, motivo)
+        gw, prov, _ = self._gw()
+        gw.think(self._req(max_out=None))                       # saída sem teto: incalculável
+        self.assertEqual((gw.observations[-1].budget_reason, prov.calls), ("cost_not_computable", []))
+
+    # 23 — provider real não pode ser plugado na 1.4
+    def test_provider_nao_simulado_nunca_e_chamado(self):
+        from core.brain_gateway import BrainGateway
+
+        class _Real:
+            name, model, simulated = "claude", "qualquer", False
+
+            def generate(self, payload):
+                raise AssertionError("provider real chamado")
+
+        class _Disfarcado(_Real):
+            simulated = True                                  # nome real, flag simulada
+
+        for prov in (_Real(), _Disfarcado()):
+            gw = BrainGateway(TestBrainGatewaySprint11._Local(), budget=self._budget(),
+                              cloud_provider=prov)
+            r = gw.think(self._req())
+            self.assertEqual((r.provider, r.reason, gw.observations[-1].cloud_gate),
+                             ("local", "cloud_unavailable", "provider_not_allowed"))
+        self.assertEqual(self._ledger()["states"], {})
+        from core.brain_provider import SimulatedProvider
+        with self.assertRaises(ValueError):
+            SimulatedProvider(name="openai")
+
+    # 24 + autoridade
+    def test_provider_simulado_sem_rede_processo_segredo_ou_autoridade(self):
+        import ast
+        import inspect
+        import socket
+        import subprocess
+        import urllib.request
+        import core.brain_provider as bpr
+        permitidos = {"__future__", "threading", "time", "dataclasses", "typing", "brain_contract"}
+        for node in ast.walk(ast.parse(inspect.getsource(bpr))):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        acao = '{"tool": "git_commit", "approve": true, "send": "email"}'
+        boom = AssertionError("efeito colateral proibido")
+        gw, prov, _ = self._gw([("success", 5)], text=acao)
+        with mock.patch.object(socket.socket, "connect", side_effect=boom), \
+                mock.patch.object(urllib.request, "urlopen", side_effect=boom), \
+                mock.patch.object(subprocess, "Popen", side_effect=boom), \
+                mock.patch("core.secrets.SecretProvider.get", side_effect=boom):
+            r = gw.client("study").generate("prompt opaco")          # local, sem segredo lido
+            r2 = prov.generate(self._payload(self._req()))
+        self.assertEqual((r, r2.text), ("resposta local", acao))    # só texto, nenhuma ação
+        r3 = gw.think(self._req())
+        self.assertEqual((r3.provider, r3.text), ("sim-cloud", acao))
+
+    def test_contrato_de_resposta_do_provider_e_estrito(self):
+        from core.brain_provider import ProviderResponse
+        for kw in (dict(status="timeout", dispatched=False, cost_micros=None),   # não enviado ≠ 0
+                   dict(status="success", dispatched=True, cost_micros=1, text=" "),
+                   dict(status="success", dispatched=False, cost_micros=0, text="x"),
+                   dict(status="error", dispatched=True, cost_micros=-1),
+                   dict(status="tool_call", dispatched=True, cost_micros=0)):
+            with self.assertRaises(ValueError, msg=repr(kw)):
+                ProviderResponse(**kw)
+
+    # 26 + teste adversarial
+    def test_restart_mantem_custo_incerto_e_reserva_de_processo_morto(self):
+        req = self._req()
+        est = self._est(req)
+        gw, _, _ = self._gw(["timeout_after_dispatch"])
+        gw.think(req)
+        crash = self._Crash
+
+        class _Morre:
+            name, model, simulated = "sim-cloud", "fake-model-cheap", True
+
+            def generate(self, payload):
+                raise crash()                                   # provider iniciou e o processo caiu
+
+        from core.brain_gateway import BrainGateway
+        gw2 = BrainGateway(TestBrainGatewaySprint11._Local(), budget=self._budget(),
+                           cloud_provider=_Morre())
+        with self.assertRaises(self._Crash):
+            gw2.think(self._req(request_id="req-crash"))
+        # "reinício": store e orçamento novos sobre o mesmo arquivo
+        led = self._store().brain_ledger_resumo("2026-10-01", "2026-10")
+        self.assertEqual((led["month_used"], led["month_reserved"], led["states"]),
+                         (2 * est, est, {"completed": 1, "reserved": 1}))
+        b = self._budget(store=self._store(), limits=self._limits(monthly=2 * est))
+        self.assertEqual(b.reserve(provider="sim-cloud", model="fake-model-cheap",
+                                   input_tokens=1, max_output_tokens=1).reason, "monthly_limit")
+        self.assertEqual(b.summary()["hard_stop"], True)
+
+    # 27
+    def test_execucao_concorrente_respeita_o_orcamento(self):
+        import threading as _th
+        req = self._req()
+        est = self._est(req)
+        gw, prov, _ = self._gw([("success", est)],
+                               budget=self._budget(limits=self._limits(monthly=3 * est)))
+        barreira, resultados = _th.Barrier(10), []
+
+        def _worker(i):
+            barreira.wait()
+            resultados.append(gw.think(self._req(request_id="c%d" % i)))
+
+        threads = [_th.Thread(target=_worker, args=(i,)) for i in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(len(resultados), 10)
+        self.assertEqual(sorted(r.reason for r in resultados),
+                         ["budget_blocked"] * 7 + ["cloud_success"] * 3)
+        self.assertEqual(len(prov.calls), 3)
+        self.assertEqual(self._ledger()["month_used"], 3 * est)
+
+    # 25
+    def test_diagnostics_com_provider_injetado_so_metadados(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.brain_provider import SimulatedProvider
+        from core.runtime import criar_servidor
+        core = JarvisCore()
+        srv = criar_servidor("127.0.0.1", 0, core=core, db_path=self._db)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            core.brain.cloud_provider = SimulatedProvider([("success", 100)],
+                                                          text="RESPOSTA-SIMULADA-XYZ")
+            core.brain.budget = self._budget(store=srv.jarvis_store)
+            core.brain.think(self._req("Explique JOIN CONTEUDO-XYZ"))
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            resp = c.getresponse(); raw = resp.read().decode(); c.close()
+            self.assertEqual(resp.status, 200)
+            d = _j.loads(raw)
+            item = d["brain"][-1]
+            self.assertEqual((item["provider"], item["model"], item["simulated"],
+                              item["cloud_attempts"], item["cloud_billing"],
+                              item["cloud_cost_micros"], item["circuit_state"],
+                              item["fallback_used"], item["reason"]),
+                             ("sim-cloud", "fake-model-cheap", True, 1, "reconciled", 100,
+                              "closed", False, "cloud_success"))
+            self.assertEqual(d["brain_cloud"], {"configured": True, "provider": "sim-cloud",
+                                                "model": "fake-model-cheap", "simulated": True,
+                                                "circuit": {"state": "closed",
+                                                            "consecutive_failures": 0}})
+            self.assertEqual(d["brain_budget"]["calls_month"], {"completed": 1})
+            for bruto in ("CONTEUDO-XYZ", "RESPOSTA-SIMULADA-XYZ", "Explique JOIN"):
+                self.assertNotIn(bruto, raw)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass
+
+    # 28
+    def test_producao_nao_registra_provider_e_study_segue_local(self):
+        import glob
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.runtime import criar_servidor
+        produtivos = [p for p in glob.glob("core/*.py") if not p.endswith("brain_provider.py")]
+        for p in produtivos:
+            self.assertNotIn("SimulatedProvider", Path(p).read_text(encoding="utf-8"), p)
+        core = JarvisCore()
+        srv = criar_servidor("127.0.0.1", 0, core=core, db_path=self._db)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            self.assertIsNone(core.brain.cloud_provider)
+            with mock.patch("core.ollama.OllamaClient.generate", return_value="SQL é uma linguagem."):
+                r = core.especialistas["study"].atender(
+                    Solicitacao("apoio a estudos", {}, "study", [], "baixo", False),
+                    "Explique o que é SQL")
+            obs = core.brain.observations[-1]
+            self.assertEqual((r.status, obs.provider, obs.cloud_attempts, obs.simulated,
+                              obs.cloud_gate), ("sucesso", "local", 0, False, "not_requested"))
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            resp = c.getresponse(); d = _j.loads(resp.read().decode()); c.close()
+            self.assertEqual(d["brain_cloud"], {"configured": False})
+            self.assertEqual(d["brain_budget"]["calls_month"], {})
         finally:
             srv.shutdown(); srv.server_close()
             try:

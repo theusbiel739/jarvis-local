@@ -17,7 +17,10 @@ from .audit import redigir
 
 PROVIDER_LOCAL = "local"
 PROVIDER_NONE = "none"          # nenhum provider produziu conteúdo
-PROVIDERS = (PROVIDER_LOCAL,)   # cloud entra só com gate humano próprio (DEC-044)
+PROVIDERS = (PROVIDER_LOCAL,)   # cloud real entra só com gate humano próprio (Sprint 1.5)
+# Sprint 1.4 — o único provider "cloud" aceito é SIMULADO, com nome neste prefixo. Nomes reais
+# (claude, openai...) continuam recusados pelo contrato até a Sprint 1.5.
+SIMULATED_PREFIX = "sim-"
 
 TASK_CLASSES = ("light", "standard", "heavy")
 OUTPUT_FORMATS = ("text", "json")
@@ -45,6 +48,23 @@ BRAIN_STATUS = (STATUS_SUCCESS, STATUS_FAILED)
 # Motivos de rota (códigos curtos, sem conteúdo).
 REASON_LOCAL_ONLY = "local_only"                 # único caminho existente
 REASON_CLOUD_UNAVAILABLE = "cloud_unavailable"   # allow_cloud=True, mas não há provider cloud
+# Sprint 1.4 — caminho cloud (só com provider simulado injetado).
+REASON_CLOUD_SUCCESS = "cloud_success"
+REASON_PRIVACY_BLOCKED = "privacy_blocked"
+REASON_BUDGET_BLOCKED = "budget_blocked"
+REASON_CIRCUIT_OPEN = "circuit_open"
+REASON_PROVIDER_TIMEOUT = "provider_timeout"
+REASON_PROVIDER_RATE_LIMITED = "provider_rate_limited"
+REASON_PROVIDER_ERROR = "provider_error"
+REASON_PROVIDER_INVALID = "provider_invalid_response"
+REASON_PROVIDER_UNAVAILABLE = "provider_unavailable"
+
+# Estado da cobrança cloud do pedido (pior caso entre as tentativas).
+BILLING_NONE = "none"              # nenhuma reserva
+BILLING_RELEASED = "released"      # certeza de custo zero: reserva devolvida
+BILLING_RECONCILED = "reconciled"  # custo conhecido gravado (menor, igual ou acima da reserva)
+BILLING_UNCERTAIN = "uncertain"    # custo desconhecido: contado pelo estimado, nunca apagado
+BILLING_STATES = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UNCERTAIN)
 
 # Erros seguros.
 ERROR_LOCAL_UNAVAILABLE = "local_unavailable"    # OllamaError: desligado, timeout, resposta inválida
@@ -131,15 +151,24 @@ class BrainResult:
     latency_ms: float
     text: Optional[str] = None
     fallback_used: bool = False
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: float = 0.0   # só exibição; decisões usam micro-USD inteiros
     error_code: Optional[str] = None
     error_message: Optional[str] = None
+    # Sprint 1.4 — caminho cloud (zeros quando não houve tentativa).
+    simulated: bool = False
+    cloud_attempts: int = 0
+    cloud_billing: str = BILLING_NONE
+    cloud_reserved_micros: int = 0
+    cloud_cost_micros: int = 0        # o que segue contado no ledger para este pedido
 
     def __post_init__(self) -> None:
         if self.status not in BRAIN_STATUS:
             raise BrainContractError("status inválido: %r" % (self.status,))
-        if self.provider not in PROVIDERS + (PROVIDER_NONE,):
+        if (self.provider not in PROVIDERS + (PROVIDER_NONE,)
+                and not str(self.provider).startswith(SIMULATED_PREFIX)):
             raise BrainContractError("provider inválido: %r" % (self.provider,))
+        if self.cloud_billing not in BILLING_STATES:
+            raise BrainContractError("cloud_billing inválido: %r" % (self.cloud_billing,))
         if self.status == STATUS_SUCCESS and self.text is None:
             raise BrainContractError("text é obrigatório quando status é success")
         if self.status == STATUS_FAILED and not self.error_code:
@@ -174,10 +203,21 @@ class BrainObservation:
     # Sprint 1.3 — até onde um pedido de cloud chegaria: not_requested | privacy_blocked |
     # budget_unavailable | budget_zero | no_provider. Nunca seleciona provider.
     cloud_gate: str = "not_requested"
+    # Sprint 1.4 — tentativa cloud simulada: só metadados (nunca payload nem resposta).
+    cloud_provider: Optional[str] = None
+    simulated: bool = False
+    cloud_attempts: int = 0
+    cloud_billing: str = BILLING_NONE
+    cloud_reserved_micros: int = 0
+    cloud_cost_micros: int = 0
+    circuit_state: Optional[str] = None
+    budget_reason: Optional[str] = None
 
     @classmethod
     def from_result(cls, request: BrainRequest, result: BrainResult,
-                    privacy, cloud_gate: str = "not_requested") -> "BrainObservation":
+                    privacy, cloud_gate: str = "not_requested", *,
+                    cloud_provider: Optional[str] = None, circuit_state: Optional[str] = None,
+                    budget_reason: Optional[str] = None) -> "BrainObservation":
         return cls(request_id=result.request_id, caller=request.caller,
                    task_class=request.task_class, output_format=request.output_format,
                    allow_cloud=request.allow_cloud, provider=result.provider,
@@ -188,7 +228,12 @@ class BrainObservation:
                    privacy_reason=privacy.reason, privacy_findings=privacy.findings,
                    context_items=privacy.items_received,
                    context_items_dropped=privacy.items_dropped,
-                   texts_redacted=privacy.texts_redacted, cloud_gate=cloud_gate)
+                   texts_redacted=privacy.texts_redacted, cloud_gate=cloud_gate,
+                   cloud_provider=cloud_provider, simulated=result.simulated,
+                   cloud_attempts=result.cloud_attempts, cloud_billing=result.cloud_billing,
+                   cloud_reserved_micros=result.cloud_reserved_micros,
+                   cloud_cost_micros=result.cloud_cost_micros, circuit_state=circuit_state,
+                   budget_reason=budget_reason)
 
 
 def safe_error(message) -> str:

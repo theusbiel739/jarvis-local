@@ -904,7 +904,7 @@ especialistas para contexto estruturado.
 
 ## JARVIS-DEC-047 — Sprint 1.3: Budget Policy + Cost Ledger (hard stop financeiro)
 
-**Status:** Proposta — implementação da Sprint 1.3; aguarda QA/checkpoint.
+**Status:** Aceita — Sprint 1.3; checkpoint `97a041d`. `complete()` ganhou `reason` na DEC-048.
 
 **Decisão:** `core/brain_budget.py` (`CostBudget`, `BudgetLimits`, `PriceCatalog`) decide se uma
 FUTURA chamada cloud pode começar e registra, de forma persistente, só metadados financeiros na
@@ -959,6 +959,65 @@ reconciliação manual.
   cobrada);
 - custo incerto permanece contabilizado de forma conservadora — reserva aberta ou `complete()`
   pelo estimado — e nunca é apagado.
+
+## JARVIS-DEC-048 — Sprint 1.4: providers SIMULADOS e Reliability Gate do caminho cloud
+
+**Status:** Proposta — implementação da Sprint 1.4; aguarda QA/checkpoint.
+
+**Decisão:** `core/brain_provider.py` define o menor contrato que um provider real terá de
+cumprir (`BrainProvider`: `name`, `model`, `simulated`, `generate(CloudPayload) ->
+ProviderResponse`), um `SimulatedProvider` determinístico guiado por roteiro e um
+`CircuitBreaker` em memória. Com um provider injetado explicitamente, o Gateway segue
+`Privacy → orçamento ligado → circuito → reserve() → provider → reconciliação → fallback local`.
+O runtime nunca injeta provider (sem variável de ambiente): produção continua só local.
+
+**Trava da 1.4:** o contrato só aceita provider simulado (`simulated=True` e nome `sim-*`); um
+objeto com nome real ou `simulated=False` nunca é chamado (`provider_not_allowed`) e
+`BrainResult` continua recusando `claude`/`openai`. Provider real só na Sprint 1.5, com gate humano.
+
+**Custo por tentativa (DEC-047):** `ProviderResponse.cost_micros` = `None` (desconhecido), `0`
+(certeza de custo zero; obrigatório quando nada foi enviado) ou `> 0` (conhecido).
+- conhecido → `complete(real)`: menor que a reserva libera a diferença; igual fecha; maior grava
+  `over_estimate` e audita;
+- certeza de custo zero → `fail()` (reserva devolvida): timeout antes do dispatch, rate limit
+  recusado sem cobrança, provider indisponível, falha com zero declarado;
+- desconhecido → `complete()` pelo ESTIMADO com motivo `cost_uncertain` (timeout depois do
+  dispatch, 5xx, resposta malformada, exceção do provider). Escolhido em vez de deixar a
+  reserva aberta porque fecha o pedido de forma determinística, distingue de uma chamada em voo
+  ou órfã e mantém o valor contado e auditável — nunca é apagado;
+- se o ledger não fechar a reserva, ela fica aberta contando o pior caso (tratado como incerto).
+
+**Retry:** no máximo 1, só depois de falha transitória (`timeout`, `rate_limited`,
+`unavailable`) COM custo zero certo; cada tentativa tem a própria reserva. Custo incerto ou
+cobrado nunca tem retry (evita cobrança duplicada). Sem backoff nesta Sprint.
+
+**Circuit breaker:** 3 falhas seguidas abrem o circuito por 60 s; checado ANTES da reserva
+(chamada bloqueada não cria reserva); depois da janela, uma tentativa half-open fecha com sucesso
+ou reabre com falha. Estado só em memória; o ledger segue persistente.
+
+**Fallback:** só cloud → local, sem nova cobrança; nunca cloud A → cloud B (há no máximo um
+provider). Resultado: `reason` (`cloud_success`, `privacy_blocked`, `budget_blocked`,
+`circuit_open`, `provider_timeout`, `provider_rate_limited`, `provider_error`,
+`provider_invalid_response`, `provider_unavailable`), `fallback_used`, `simulated`,
+`cloud_attempts`, `cloud_billing` (`none`, `released`, `reconciled`, `uncertain`),
+`cloud_reserved_micros` e `cloud_cost_micros`. Sem provider, comportamento idêntico à 1.3.
+
+**Privacidade:** o provider recebe só o `CloudPayload` (payload minimizado da Privacy Barrier).
+`personal` sem opt-in, `restricted`, prompt opaco, Career/Job Hunter e documento nunca chegam a
+ele; a reserva de entrada usa bytes UTF-8 + 64 como teto de tokens (nunca subestima).
+
+**Observabilidade:** observação e `GET /diagnostics` ganharam `cloud_provider`, `simulated`,
+`cloud_attempts`, `cloud_billing`, `cloud_reserved_micros`, `cloud_cost_micros`,
+`circuit_state` e `budget_reason`; `brain_cloud` mostra provider configurado (produção:
+`configured: false`), modelo, simulado e circuito. Nunca payload, resposta ou segredo.
+
+**Evidência:** os testes também foram executados contra três bugs injetados (custo incerto
+liberado, retry com custo incerto, reserva antes do circuito); todos falham como esperado.
+Restart após processo morto no meio da chamada mantém a reserva aberta contando.
+
+**Limitações:** sem backoff/`Retry-After`; half-open aceita tentativas concorrentes (runtime
+serializado por `jarvis_lock`); `SimulatedProvider` não mede latência de rede real; o custo de
+um retry conta como tentativa nova no limite por tarefa.
 
 ## Como registrar novas decisões
 

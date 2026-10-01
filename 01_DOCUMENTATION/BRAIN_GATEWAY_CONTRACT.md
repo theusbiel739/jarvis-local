@@ -369,3 +369,22 @@ Bloqueios de ativação cloud após a Sprint 1.3:
 4. não existe provider cloud: a Sprint 1.4 traz só providers simulados/fake, sem chave e sem
    tráfego real; o primeiro provider real, com chave e preço real, é a Sprint 1.5 e depende de
    novo gate humano.
+
+## Estado implementado (Sprint 1.4, DEC-048) — providers simulados e confiabilidade
+
+- `core/brain_provider.py`: `CloudPayload`, `ProviderResponse` (custo `None` | `0` | `> 0`),
+  `BrainProvider` (Protocol), `SimulatedProvider` (cenários: success, timeout antes/depois do
+  dispatch, rate limit, 5xx, resposta malformada, falha com custo zero, falha com custo
+  desconhecido, indisponível) e `CircuitBreaker`.
+- Gateway com provider injetado: Privacy → orçamento ligado → circuito → `reserve()` → provider
+  → reconciliação (`complete`/`fail`/`cost_uncertain`) → fallback local; no máximo 1 retry, só
+  com custo zero certo. A seção 7 fica implementada, exceto flags de provider e modo offline
+  (sem provider real, não há o que ligar).
+- Produção: nenhum provider registrado; o contrato aceita só provider simulado (`sim-*`).
+
+Bloqueios para a Sprint 1.5 (primeiro provider real, com novo gate humano):
+1. chave via `SecretProvider`, adapter HTTP e tabela de preços reais definidos e revisados;
+2. limites de orçamento > 0 e catálogo de preços injetados explicitamente (hoje 0 e vazio);
+3. opt-in por categoria de dado pessoal (hoje `personal` nunca sai);
+4. especialistas ainda mandam prompt opaco (nenhum pedido produtivo é elegível);
+5. backoff/`Retry-After` e timeout por tentativa do provider real.

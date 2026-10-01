@@ -16,21 +16,37 @@ pela barreira de dados (`brain_privacy.assess`), que só informa sensibilidade e
 `cloud_eligible` — não escolhe provider nem altera a rota. Falha da barreira = restricted.
 Sprint 1.3: `cloud_gate` registra até onde um pedido de cloud chegaria (Privacy → Budget →
 provider inexistente). O Budget (`brain_budget.CostBudget`, injetado pelo runtime) só é
-consultado para pedidos elegíveis e nunca reserva aqui: sem provider não há o que reservar.
-Pedido local não passa por orçamento (custo 0).
+consultado para pedidos elegíveis. Pedido local não passa por orçamento (custo 0).
+
+Sprint 1.4 (DEC-048): com um provider SIMULADO injetado explicitamente (`cloud_provider`; o
+runtime nunca injeta), um pedido com `allow_cloud=True` segue
+Privacy → orçamento ligado → circuit breaker → `reserve()` → provider → reconciliação →
+fallback local. Regras de cobrança: custo conhecido → `complete(real)`; certeza de custo zero →
+`fail()` (devolve a reserva); custo desconhecido → `complete()` pelo estimado
+(`cost_uncertain`), nunca apagado. Retry: no máximo 1, só após falha transitória com custo
+zero certo. Fallback só cloud → local. Provider não simulado nunca é chamado.
 """
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Optional, Tuple
 
 from .brain_contract import (
-    ERROR_GATEWAY, ERROR_INTERNAL, ERROR_LOCAL_UNAVAILABLE, PROVIDER_LOCAL,
-    REASON_CLOUD_UNAVAILABLE, REASON_LOCAL_ONLY, STATUS_FAILED, STATUS_SUCCESS,
-    TASK_ORIGIN_USER, BrainObservation, BrainRequest, BrainResult, safe_error,
+    BILLING_NONE, BILLING_RECONCILED, BILLING_RELEASED, BILLING_UNCERTAIN, ERROR_GATEWAY,
+    ERROR_INTERNAL, ERROR_LOCAL_UNAVAILABLE, PROVIDER_LOCAL, REASON_BUDGET_BLOCKED,
+    REASON_CIRCUIT_OPEN, REASON_CLOUD_SUCCESS, REASON_CLOUD_UNAVAILABLE, REASON_LOCAL_ONLY,
+    REASON_PRIVACY_BLOCKED, REASON_PROVIDER_ERROR, REASON_PROVIDER_INVALID,
+    REASON_PROVIDER_RATE_LIMITED, REASON_PROVIDER_TIMEOUT, REASON_PROVIDER_UNAVAILABLE,
+    SIMULATED_PREFIX, STATUS_FAILED, STATUS_SUCCESS, TASK_ORIGIN_USER, BrainObservation,
+    BrainRequest, BrainResult, safe_error,
 )
 from .brain_privacy import REASON_ERROR, PrivacyAssessment, assess
+from .brain_provider import (
+    ERROR, INVALID_RESPONSE, MAX_ATTEMPTS, RATE_LIMITED, RETRYABLE, SERVER_ERROR, SUCCESS,
+    TIMEOUT, UNAVAILABLE, CircuitBreaker, CloudPayload, ProviderResponse,
+)
 from .ollama import OllamaError
 from .secrets import SecretProvider
 
@@ -40,6 +56,19 @@ GATE_PRIVACY_BLOCKED = "privacy_blocked"
 GATE_BUDGET_UNAVAILABLE = "budget_unavailable"
 GATE_BUDGET_ZERO = "budget_zero"
 GATE_NO_PROVIDER = "no_provider"
+# Sprint 1.4 — só com provider simulado injetado.
+GATE_PROVIDER_NOT_ALLOWED = "provider_not_allowed"
+GATE_CIRCUIT_OPEN = "circuit_open"
+GATE_BUDGET_DENIED = "budget_denied"
+GATE_DISPATCHED = "dispatched"
+
+_FAILURE_REASON = {
+    TIMEOUT: REASON_PROVIDER_TIMEOUT, RATE_LIMITED: REASON_PROVIDER_RATE_LIMITED,
+    SERVER_ERROR: REASON_PROVIDER_ERROR, ERROR: REASON_PROVIDER_ERROR,
+    INVALID_RESPONSE: REASON_PROVIDER_INVALID, UNAVAILABLE: REASON_PROVIDER_UNAVAILABLE,
+}
+_BILLING_ORDER = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UNCERTAIN)
+COST_UNCERTAIN = "cost_uncertain"
 
 
 def route(request: BrainRequest) -> Tuple[str, str]:
@@ -55,11 +84,26 @@ def _local_prompt(request: BrainRequest) -> str:
     return "\n\n".join(blocos + [request.task])
 
 
+@dataclass
+class _CloudTrace:
+    """Rastro interno de uma tentativa cloud (só metadados)."""
+
+    gate: str
+    reason: Optional[str] = None       # sobrescreve o motivo local quando há provider
+    text: Optional[str] = None         # resposta cloud em caso de sucesso
+    fallback: bool = False
+    attempts: int = 0
+    billing: str = BILLING_NONE
+    reserved: int = 0
+    cost: int = 0
+    budget_reason: Optional[str] = None
+
+
 class BrainGateway:
     """Encaminha um `BrainRequest` ao provider local e registra metadados bounded em RAM."""
 
     def __init__(self, local_client, max_observations: int = 100, secrets=None,
-                 budget=None) -> None:
+                 budget=None, cloud_provider=None, circuit=None) -> None:
         self.local = local_client
         self._observations = deque(maxlen=max(1, int(max_observations)))
         # Valores reais de segredos locais (JARVIS_SECRET_*) só para detecção por conteúdo;
@@ -67,6 +111,9 @@ class BrainGateway:
         self._secrets = secrets if secrets is not None else SecretProvider()
         # Budget Gate (Sprint 1.3). Ausente = cloud negada (fail-closed).
         self.budget = budget
+        # Sprint 1.4 — no máximo UM provider cloud, só por injeção explícita (testes/QA).
+        self.cloud_provider = cloud_provider
+        self.circuit = circuit or CircuitBreaker()
 
     @property
     def observations(self) -> list:
@@ -86,38 +133,131 @@ class BrainGateway:
         exc = None
         reason = REASON_LOCAL_ONLY
         privacy = self._assess(request)
+        cloud = self._cloud(request, privacy)
+        if cloud.text is not None:
+            result = self._cloud_result(request, started, cloud)
+        else:
+            try:
+                provider, reason = route(request)
+                reason = cloud.reason or reason
+                kwargs = {}
+                if request.max_output_tokens is not None:
+                    kwargs["num_predict"] = request.max_output_tokens
+                if request.output_format == "json":
+                    kwargs["format_json"] = True
+                provider_called = True
+                text = self.local.generate(_local_prompt(request), **kwargs)
+                result = self._result(request, started, reason, STATUS_SUCCESS, text=text,
+                                      cloud=cloud)
+            except OllamaError as e:
+                exc = e
+                result = self._result(request, started, reason, STATUS_FAILED,
+                                      error_code=ERROR_LOCAL_UNAVAILABLE, error=e, cloud=cloud)
+            except Exception as e:  # noqa: BLE001 — falha vira resultado seguro
+                exc = e
+                code = ERROR_INTERNAL if provider_called else ERROR_GATEWAY
+                result = self._result(request, started, reason, STATUS_FAILED,
+                                      error_code=code, error=e, cloud=cloud)
         try:
-            provider, reason = route(request)
-            kwargs = {}
-            if request.max_output_tokens is not None:
-                kwargs["num_predict"] = request.max_output_tokens
-            if request.output_format == "json":
-                kwargs["format_json"] = True
-            provider_called = True
-            text = self.local.generate(_local_prompt(request), **kwargs)
-            result = self._result(request, started, reason, STATUS_SUCCESS, text=text)
-        except OllamaError as e:
-            exc = e
-            result = self._result(request, started, reason, STATUS_FAILED,
-                                  error_code=ERROR_LOCAL_UNAVAILABLE, error=e)
-        except Exception as e:  # noqa: BLE001 — falha vira resultado seguro
-            exc = e
-            code = ERROR_INTERNAL if provider_called else ERROR_GATEWAY
-            result = self._result(request, started, reason, STATUS_FAILED,
-                                  error_code=code, error=e)
-        try:
+            prov = self.cloud_provider
             self._observations.append(BrainObservation.from_result(
-                request, result, privacy, self._cloud_gate(request, privacy)))
+                request, result, privacy, cloud.gate,
+                cloud_provider=getattr(prov, "name", None) if cloud.attempts else None,
+                circuit_state=self.circuit.state if prov is not None else None,
+                budget_reason=cloud.budget_reason))
         except Exception:  # noqa: BLE001 — observabilidade nunca afeta a resposta
             pass
         return result, exc
 
-    def _cloud_gate(self, request: BrainRequest, privacy: PrivacyAssessment) -> str:
-        """Ordem fixa: Privacy antes de Budget. Pedido restrito nunca chega ao orçamento."""
+    # -- caminho cloud (Sprint 1.4) ----------------------------------------------------
+    def _cloud(self, request: BrainRequest, privacy: PrivacyAssessment) -> _CloudTrace:
+        provider = self.cloud_provider
+        if provider is None:
+            return _CloudTrace(gate=self._cloud_gate(request, privacy))     # igual à 1.3
         if not request.allow_cloud:
-            return GATE_NOT_REQUESTED
+            return _CloudTrace(GATE_NOT_REQUESTED)
+        if not (getattr(provider, "simulated", False) is True
+                and str(getattr(provider, "name", "")).startswith(SIMULATED_PREFIX)):
+            return _CloudTrace(GATE_PROVIDER_NOT_ALLOWED)                    # real: só na 1.5
         if not privacy.cloud_eligible:
-            return GATE_PRIVACY_BLOCKED
+            return _CloudTrace(GATE_PRIVACY_BLOCKED, REASON_PRIVACY_BLOCKED)
+        gate = self._budget_gate()
+        if gate is not None:
+            return _CloudTrace(gate, REASON_BUDGET_BLOCKED)
+        trace = _CloudTrace(GATE_DISPATCHED)
+        try:
+            self._attempts(request, privacy, provider, trace)
+        except Exception:  # noqa: BLE001 — bug no caminho cloud: reservas abertas seguem contando
+            trace.reason, trace.text = REASON_PROVIDER_ERROR, None
+            trace.billing = BILLING_UNCERTAIN if trace.attempts else trace.billing
+        if trace.text is None and trace.attempts:
+            trace.fallback = True                                            # cloud → local
+        return trace
+
+    def _attempts(self, request, privacy, provider, trace: _CloudTrace) -> None:
+        payload = CloudPayload(task=privacy.cloud_task, context=privacy.cloud_context,
+                               output_format=request.output_format,
+                               max_output_tokens=request.max_output_tokens)
+        for _ in range(MAX_ATTEMPTS):
+            if not self.circuit.allow():                 # antes da reserva: nada é reservado
+                if not trace.attempts:
+                    trace.gate, trace.reason = GATE_CIRCUIT_OPEN, REASON_CIRCUIT_OPEN
+                return
+            decision = self.budget.reserve(
+                provider=provider.name, model=provider.model,
+                input_tokens=payload.input_tokens_upper_bound(),
+                max_output_tokens=request.max_output_tokens, request_id=request.request_id)
+            if not decision.allowed:
+                trace.budget_reason = decision.reason
+                if not trace.attempts:
+                    trace.gate, trace.reason = GATE_BUDGET_DENIED, REASON_BUDGET_BLOCKED
+                return
+            trace.attempts += 1
+            trace.reserved += decision.estimated_micros
+            response = self._call(provider, payload)
+            billing, counted = self._reconcile(decision, response)
+            trace.cost += counted
+            trace.billing = max(trace.billing, billing, key=_BILLING_ORDER.index)
+            if response.status == SUCCESS:
+                self.circuit.record_success()
+                trace.reason, trace.text = REASON_CLOUD_SUCCESS, response.text
+                return
+            self.circuit.record_failure()
+            trace.reason = _FAILURE_REASON[response.status]
+            if not (response.status in RETRYABLE and response.cost_micros == 0):
+                return                                   # custo incerto/cobrado: sem retry
+
+    @staticmethod
+    def _call(provider, payload: CloudPayload) -> ProviderResponse:
+        """Exceção do provider = não sabemos se cobrou → custo desconhecido."""
+        try:
+            response = provider.generate(payload)
+            if isinstance(response, ProviderResponse):
+                return response
+        except Exception:  # noqa: BLE001
+            pass
+        return ProviderResponse(status=ERROR, dispatched=True, cost_micros=None)
+
+    def _reconcile(self, decision, response: ProviderResponse):
+        """DEC-047: conhecido → complete(real); zero certo → fail(); desconhecido →
+        complete(estimado, cost_uncertain). Se o ledger não fechar, a reserva fica aberta
+        (contando o pior caso) e o pedido é tratado como incerto."""
+        rid, cost = decision.reservation_id, response.cost_micros
+        tokens = dict(input_tokens=response.input_tokens, output_tokens=response.output_tokens)
+        if cost is None:
+            ok = self.budget.complete(rid, reason=COST_UNCERTAIN, **tokens)
+            billing, counted = BILLING_UNCERTAIN, decision.estimated_micros
+        elif cost == 0 and response.status != SUCCESS:
+            ok = self.budget.fail(rid, reason=response.status)
+            billing, counted = BILLING_RELEASED, 0
+        else:
+            ok = self.budget.complete(rid, actual_micros=cost, **tokens)
+            billing, counted = BILLING_RECONCILED, cost
+        if not ok:
+            return BILLING_UNCERTAIN, decision.estimated_micros
+        return billing, counted
+
+    def _budget_gate(self) -> Optional[str]:
         try:
             if self.budget is None:
                 return GATE_BUDGET_UNAVAILABLE
@@ -125,7 +265,15 @@ class BrainGateway:
                 return GATE_BUDGET_ZERO
         except Exception:  # noqa: BLE001 — falha do orçamento = cloud negada
             return GATE_BUDGET_UNAVAILABLE
-        return GATE_NO_PROVIDER
+        return None
+
+    def _cloud_gate(self, request: BrainRequest, privacy: PrivacyAssessment) -> str:
+        """Sem provider (Sprint 1.3): Privacy antes de Budget; restrito nunca chega ao orçamento."""
+        if not request.allow_cloud:
+            return GATE_NOT_REQUESTED
+        if not privacy.cloud_eligible:
+            return GATE_PRIVACY_BLOCKED
+        return self._budget_gate() or GATE_NO_PROVIDER
 
     def _assess(self, request: BrainRequest) -> PrivacyAssessment:
         """Fail-closed: qualquer falha da barreira vira restricted; o pedido local segue."""
@@ -137,16 +285,31 @@ class BrainGateway:
         except Exception:  # noqa: BLE001
             return PrivacyAssessment.blocked(REASON_ERROR, len(request.context))
 
+    def _cloud_fields(self, cloud: _CloudTrace) -> dict:
+        return dict(simulated=bool(cloud.attempts), cloud_attempts=cloud.attempts,
+                    cloud_billing=cloud.billing, cloud_reserved_micros=cloud.reserved,
+                    cloud_cost_micros=cloud.cost)
+
+    def _cloud_result(self, request, started, cloud: _CloudTrace) -> BrainResult:
+        provider = self.cloud_provider
+        return BrainResult(
+            request_id=request.request_id, status=STATUS_SUCCESS, provider=provider.name,
+            model=provider.model, reason=REASON_CLOUD_SUCCESS,
+            latency_ms=round((perf_counter() - started) * 1000, 3), text=cloud.text,
+            estimated_cost_usd=cloud.cost / 1_000_000, **self._cloud_fields(cloud))
+
     def _result(self, request, started, reason, status, text=None, error_code=None,
-                error=None) -> BrainResult:
+                error=None, cloud: _CloudTrace = None) -> BrainResult:
         failed = status == STATUS_FAILED
+        cloud = cloud or _CloudTrace(GATE_NOT_REQUESTED)
         return BrainResult(
             request_id=request.request_id, status=status,
             provider=PROVIDER_LOCAL, model=getattr(self.local, "modelo", None),
             reason=reason, latency_ms=round((perf_counter() - started) * 1000, 3),
-            text=text, fallback_used=False, estimated_cost_usd=0.0,
+            text=text, fallback_used=cloud.fallback, estimated_cost_usd=cloud.cost / 1_000_000,
             error_code=error_code if failed else None,
-            error_message=(safe_error(error) or error_code) if failed else None)
+            error_message=(safe_error(error) or error_code) if failed else None,
+            **self._cloud_fields(cloud))
 
 
 class BrainClient:

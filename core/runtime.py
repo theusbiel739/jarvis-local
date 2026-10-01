@@ -911,6 +911,13 @@ class _Handler(BaseHTTPRequestHandler):
             budget = getattr(brain, "budget", None)
             if budget is not None:
                 d["brain_budget"] = budget.summary()
+            # Sprint 1.4 — provider cloud: em produção nenhum é injetado (configured=False).
+            prov = getattr(brain, "cloud_provider", None)
+            d["brain_cloud"] = {"configured": False} if prov is None else {
+                "configured": True, "provider": getattr(prov, "name", None),
+                "model": getattr(prov, "model", None),
+                "simulated": getattr(prov, "simulated", False) is True,
+                "circuit": brain.circuit.snapshot()}
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:

@@ -4,7 +4,7 @@ Hard stop financeiro persistente e auditável para uma FUTURA chamada cloud. Nã
 provider cloud: nada aqui chama modelo, rede ou ferramenta. O provider local custa 0 e nunca
 passa por aqui.
 
-Fluxo previsto (o provider entra só na Sprint 1.4):
+Fluxo (provider SIMULADO desde a Sprint 1.4; provider real só na 1.5, com gate humano):
     pedido → Privacy Barrier → `reserve()` (pior custo, atômico) → provider
            → `complete()` (custo real) | `release()` / `fail()` (devolve o saldo)
 
@@ -204,9 +204,11 @@ class CostBudget:
         return BudgetDecision(True, RESERVED, reservation_id, estimated)
 
     def complete(self, reservation_id: str, *, actual_micros: int = None,
-                 input_tokens: int = None, output_tokens: int = None) -> bool:
-        """Reconcilia com o custo real. Sem custo real conhecido, conta o estimado. Custo
-        acima do reservado é gravado (motivo `over_estimate`), nunca escondido."""
+                 input_tokens: int = None, output_tokens: int = None,
+                 reason: str = None) -> bool:
+        """Reconcilia com o custo real. Sem custo real conhecido, conta o estimado (use
+        `reason="cost_uncertain"` para registrar por quê). Custo acima do reservado é gravado
+        (motivo `over_estimate`), nunca escondido."""
         if actual_micros is not None and (isinstance(actual_micros, bool)
                                           or not isinstance(actual_micros, int)
                                           or actual_micros < 0):
@@ -216,7 +218,8 @@ class CostBudget:
             if not row:
                 return False
             reason = ("over_estimate" if actual_micros is not None
-                      and actual_micros > int(row["estimated_micros"]) else "completed")
+                      and actual_micros > int(row["estimated_micros"])
+                      else (reason or "completed"))
             ok = self.store.brain_ledger_settle(
                 reservation_id, "completed", actual_micros=actual_micros,
                 input_tokens=input_tokens, output_tokens=output_tokens, reason=reason)

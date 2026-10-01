@@ -149,7 +149,11 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 - **Sprint 1.2 — Data Privacy, Minimization & Redaction** (DEC-046): barreira de dados
   (`public`/`personal`/`restricted`, `cloud_eligible`) sem provider cloud.
 - **Sprint 1.3 — Budget + Cost Ledger** (DEC-047): hard stop financeiro persistente (schema v10),
-  limites padrão 0; nenhum provider cloud, nenhum gasto. Voz e Morning Briefing não foram iniciados.
+  limites padrão 0; nenhum provider cloud, nenhum gasto.
+- **Sprint 1.4 — Simulated Cloud Providers & Reliability Gate** (DEC-048): caminho cloud completo
+  só com provider simulado injetado (cobrança, retry, circuit breaker, fallback); produção segue
+  local. Sprint 1.5 (primeiro provider real) depende de novo gate humano. Voz e Morning Briefing
+  não foram iniciados.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

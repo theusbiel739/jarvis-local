@@ -214,6 +214,13 @@ metadados financeiros em micro-USD) e nega por limite por chamada, tarefa, dia, 
 preço desconhecido ou falha do ledger. Limites padrão 0: gastar é impossível. O local nunca
 passa por aqui. Para QA: `GET /diagnostics` → `brain_budget`.
 
+Providers simulados (Sprint 1.4, DEC-048): `core/brain_provider.py` define o contrato de
+provider (`CloudPayload` → `ProviderResponse`), um `SimulatedProvider` determinístico e um
+`CircuitBreaker`. Só com provider injetado explicitamente (`BrainGateway(cloud_provider=...)`)
+o Gateway tenta cloud: reserva, chama, reconcilia o custo (conhecido, zero certo ou incerto) e
+cai no local se falhar. O runtime nunca injeta provider; só `sim-*` é aceito. Para QA:
+`GET /diagnostics` → `brain_cloud` e campos `cloud_*` em `brain`.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,
