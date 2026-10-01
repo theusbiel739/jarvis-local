@@ -962,7 +962,7 @@ reconciliação manual.
 
 ## JARVIS-DEC-048 — Sprint 1.4: providers SIMULADOS e Reliability Gate do caminho cloud
 
-**Status:** Proposta — implementação da Sprint 1.4; aguarda QA/checkpoint.
+**Status:** Aceita — Sprint 1.4; checkpoint `0c31599`. Allowlist de provider ampliada na DEC-049.
 
 **Decisão:** `core/brain_provider.py` define o menor contrato que um provider real terá de
 cumprir (`BrainProvider`: `name`, `model`, `simulated`, `generate(CloudPayload) ->
@@ -1018,6 +1018,56 @@ Restart após processo morto no meio da chamada mantém a reserva aberta contand
 **Limitações:** sem backoff/`Retry-After`; half-open aceita tentativas concorrentes (runtime
 serializado por `jarvis_lock`); `SimulatedProvider` não mede latência de rede real; o custo de
 um retry conta como tentativa nova no limite por tarefa.
+
+## JARVIS-DEC-049 — Sprint 1.5.1: Claude Code CLI pela assinatura como provider externo
+
+**Status:** Proposta — implementação da Sprint 1.5.1; aguarda decisão humana antes de qualquer
+teste real da assinatura. Adapter isolado: não ligado ao uso cotidiano.
+
+**Contexto:** a viabilidade (Sprint 1.5.0) mostrou caminho oficial para usar a assinatura Claude
+em projeto próprio: o binário oficial `claude` sem modificação, em modo `-p`, autenticado pelo
+fluxo da Anthropic. A API paga por token segue em backlog e exige decisão humana separada.
+
+**Decisão:** `core/brain_provider_claude.py` (`ClaudeSubscriptionProvider`) cumpre o mesmo
+contrato do `SimulatedProvider` (`generate(CloudPayload) -> ProviderResponse`):
+- executável por configuração explícita ou `shutil.which("claude")`; `subprocess` sem shell;
+  diretório temporário vazio, fora do repositório; pedido pelo stdin;
+- flags fixas: `-p --safe-mode --tools "" --disallowedTools "*" --max-turns 1
+  --no-session-persistence --output-format json`; `--model` só se configurado (senão, default da
+  conta);
+- ambiente por lista permitida (`HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TMPDIR`):
+  `ANTHROPIC_*`, `CLAUDE_CODE_*` e credenciais do host nunca chegam ao CLI;
+- verificação prévia `claude auth status --json`: só segue com `loggedIn=true`,
+  `authMethod=claude.ai`, `apiProvider=firstParty`; Console/API key, Bedrock/Vertex, não logado
+  ou falha da verificação = recusa sem enviar nada;
+- só o JSON final é lido; `result` é a resposta. Erros mapeados: CLI ausente, timeout, não
+  logado, limite de uso, JSON inválido, resposta vazia, erro de processo, tentativa de tool.
+
+**Contrato (menor mudança necessária):** `BrainProvider.billing_mode` distingue
+`pay_as_you_go` (simulado; passa por Budget/Ledger com todas as invariantes da DEC-047/048) de
+`subscription` (cota do plano; custo monetário incremental 0). Sem isso, o Gateway não teria
+como saber que a assinatura não deve entrar no ledger monetário, que recusa preço 0 por desenho.
+A allowlist aceita, além de `sim-*`, só `claude_subscription` com `simulated=False` e
+`billing_mode="subscription"`; real pay-as-you-go continua `provider_not_allowed`.
+`ProviderResponse` ganhou `model`, `usage_equivalent_usd` e `error` (código curto), opcionais.
+
+**Gateway com assinatura:** Privacy → circuito → UMA tentativa (retry gastaria cota de novo) →
+fallback local. Sem reserva e sem linha no ledger: `total_cost_usd` vira `usage_equivalent_usd`,
+só observabilidade, nunca gasto. `cloud_billing="subscription"`.
+
+**Observabilidade:** `billing_mode`, `cloud_model` (modelo retornado), `cloud_latency_ms`,
+tokens, `usage_equivalent_usd` e `cloud_error`; `brain_cloud` mostra `billing_mode`. Nunca
+prompt, resposta, e-mail da conta ou segredo.
+
+**Gate:** produção continua local; o provider só existe por injeção explícita
+(`BrainGateway(cloud_provider=ClaudeSubscriptionProvider(...))`); nenhum especialista migrado.
+A suíte usa CLI falso; nenhuma chamada real ao Claude.
+
+**Limitações:** com `--output-format json` o uso de overage (usage credits) não é observável —
+pré-condição humana: usage credits desligados; sem teto de chamadas para a cota (backlog);
+timeout encerra o processo com SIGKILL (sem SIGINT gracioso); `max_output_tokens` e
+`output_format=json` do pedido não são repassados ao CLI; o system prompt padrão do Claude Code
+continua ativo (sem ferramentas).
 
 ## Como registrar novas decisões
 

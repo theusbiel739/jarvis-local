@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Protocol, Tuple
 
-from .brain_contract import SIMULATED_PREFIX
+from .brain_contract import BILLING_MODE_PAY_AS_YOU_GO, SIMULATED_PREFIX
 
 # Status de uma tentativa.
 SUCCESS = "success"
@@ -66,6 +66,10 @@ class ProviderResponse:
     text: Optional[str] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
+    # Sprint 1.5.1 — metadados opcionais para observabilidade (nunca decisão financeira).
+    model: Optional[str] = None                   # modelo efetivamente usado, se informado
+    usage_equivalent_usd: Optional[float] = None  # estimativa do provider; NÃO é cobrança
+    error: Optional[str] = None                   # código curto e seguro (sem texto do provider)
 
     def __post_init__(self) -> None:
         if self.status not in PROVIDER_STATUSES:
@@ -84,6 +88,7 @@ class BrainProvider(Protocol):
     name: str
     model: str
     simulated: bool
+    billing_mode: str          # "pay_as_you_go" (Budget/Ledger) | "subscription" (DEC-049)
 
     def generate(self, payload: CloudPayload) -> ProviderResponse: ...
 
@@ -107,6 +112,7 @@ class SimulatedProvider:
     cada item é `"cenário"` ou `("cenário", custo_micros)`. Registra o payload recebido."""
 
     simulated = True
+    billing_mode = BILLING_MODE_PAY_AS_YOU_GO     # simula um provider cobrado por chamada
 
     def __init__(self, script=("success",), *, name: str = "sim-cloud",
                  model: str = "fake-model-cheap", text: str = "resposta simulada") -> None:

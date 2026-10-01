@@ -917,6 +917,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "configured": True, "provider": getattr(prov, "name", None),
                 "model": getattr(prov, "model", None),
                 "simulated": getattr(prov, "simulated", False) is True,
+                "billing_mode": getattr(prov, "billing_mode", None),
                 "circuit": brain.circuit.snapshot()}
         return self._redigir(d)
 

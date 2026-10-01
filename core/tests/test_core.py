@@ -3,7 +3,9 @@
 Rodar da raiz do repositório:
     python3 -m unittest discover -s core/tests -p 'test_*.py' -v
 """
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -27264,6 +27266,7 @@ class TestBrainProviderSprint14(unittest.TestCase):
                               "closed", False, "cloud_success"))
             self.assertEqual(d["brain_cloud"], {"configured": True, "provider": "sim-cloud",
                                                 "model": "fake-model-cheap", "simulated": True,
+                                                "billing_mode": "pay_as_you_go",   # 1.5.1
                                                 "circuit": {"state": "closed",
                                                             "consecutive_failures": 0}})
             self.assertEqual(d["brain_budget"]["calls_month"], {"completed": 1})
@@ -27310,3 +27313,331 @@ class TestBrainProviderSprint14(unittest.TestCase):
                 srv.jarvis_store.fechar()
             except Exception:
                 pass
+
+
+class TestClaudeSubscriptionProviderSprint151(unittest.TestCase):
+    """Sprint 1.5.1 (DEC-049): Claude Code CLI pela assinatura. NUNCA chama o Claude real:
+    o `subprocess.run` é substituído por um CLI falso determinístico."""
+
+    _EXE = "/opt/fake/bin/claude"
+
+    class _FakeCLI:
+        def __init__(self, auth=None, result=None, rc=0, stdout=None, exc=None, auth_exc=None,
+                     auth_stdout=None):
+            self.auth = auth if auth is not None else {
+                "loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                "subscriptionType": "pro", "email": "ana@exemplo.org"}
+            self.result = result if result is not None else {
+                "type": "result", "subtype": "success", "is_error": False, "result": "JARVIS_OK",
+                "num_turns": 1, "total_cost_usd": 0.0123, "session_id": "s-1",
+                "usage": {"input_tokens": 12, "output_tokens": 3},
+                "modelUsage": {"claude-sonnet-5": {"inputTokens": 12}}, "permission_denials": []}
+            self.rc, self.stdout, self.exc = rc, stdout, exc
+            self.auth_exc, self.auth_stdout = auth_exc, auth_stdout
+            self.calls = []
+
+        def __call__(self, argv, **kw):
+            self.calls.append((list(argv), dict(kw), os.path.isdir(kw.get("cwd", ""))))
+            if list(argv[1:3]) == ["auth", "status"]:
+                if self.auth_exc:
+                    raise self.auth_exc
+                out = self.auth_stdout if self.auth_stdout is not None else json.dumps(self.auth)
+                return subprocess.CompletedProcess(argv, 0 if self.auth.get("loggedIn") else 1,
+                                                   out, "")
+            if self.exc:
+                raise self.exc
+            out = self.stdout if self.stdout is not None else json.dumps(self.result)
+            return subprocess.CompletedProcess(argv, self.rc, out, "")
+
+        @property
+        def prompt_calls(self):
+            return [c for c in self.calls if "-p" in c[0]]
+
+    def _prov(self, fake=None, **kw):
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        fake = fake or self._FakeCLI()
+        kw.setdefault("executable", self._EXE)
+        return ClaudeSubscriptionProvider(runner=fake, **kw), fake
+
+    def _payload(self, task="Responda somente com a palavra: JARVIS_OK", context=()):
+        from core.brain_provider import CloudPayload
+        return CloudPayload(task, tuple(context), "text", 200)
+
+    def _req(self, task="Explique o que é uma API REST", context=(), **kw):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        kw.setdefault("allow_cloud", True)
+        return BrainRequest(task=task, caller=kw.pop("caller", "study"),
+                            task_origin=TASK_ORIGIN_USER, context=tuple(context),
+                            max_output_tokens=300, **kw)
+
+    def _gw(self, fake=None, local=None, budget="zero"):
+        from core.brain_budget import CostBudget
+        from core.brain_gateway import BrainGateway
+        from core.persistence import PersistenceStore
+        self._db = os.path.join(tempfile.mkdtemp(), "s151.db")
+        store = PersistenceStore(self._db).inicializar()
+        prov, fake = self._prov(fake)
+        local = local or TestBrainGatewaySprint11._Local(text="resposta local")
+        gw = BrainGateway(local, cloud_provider=prov,
+                          budget=CostBudget(store) if budget == "zero" else budget)
+        return gw, fake, local, store
+
+    # sucesso + flags obrigatórias + stdin + cwd temporário + sem shell
+    def test_sucesso_com_flags_obrigatorias_stdin_e_cwd_temporario(self):
+        from core.brain_provider_claude import REQUIRED_FLAGS
+        prov, fake = self._prov()
+        r = prov.generate(self._payload())
+        self.assertEqual((r.status, r.text, r.dispatched, r.cost_micros, r.input_tokens,
+                          r.output_tokens, r.model, r.usage_equivalent_usd, r.error),
+                         ("success", "JARVIS_OK", True, 0, 12, 3, "claude-sonnet-5", 0.0123, None))
+        self.assertEqual([c[0][1:3] for c in fake.calls][0], ["auth", "status"])  # verificação antes
+        argv, kw, cwd_existia = fake.prompt_calls[0]
+        self.assertEqual(argv, [self._EXE, *REQUIRED_FLAGS])
+        self.assertEqual(REQUIRED_FLAGS, ("-p", "--safe-mode", "--tools", "", "--disallowedTools",
+                                          "*", "--max-turns", "1", "--no-session-persistence",
+                                          "--output-format", "json"))
+        self.assertNotIn("shell", kw)                                    # nunca shell=True
+        self.assertEqual(kw["input"], "Responda somente com a palavra: JARVIS_OK")  # via stdin
+        self.assertFalse(any("JARVIS_OK" in a for a in argv))            # prompt fora do argv
+        repo = os.path.abspath(".")
+        self.assertTrue(cwd_existia)
+        self.assertFalse(os.path.abspath(kw["cwd"]).startswith(repo))    # fora do repositório
+        self.assertFalse(os.path.exists(kw["cwd"]))                     # apagado ao fim
+        self.assertEqual((kw["timeout"], kw["check"]), (120.0, False))
+
+    def test_modelo_opcional_e_executavel_por_which(self):
+        prov, fake = self._prov(model="sonnet")
+        prov.generate(self._payload())
+        self.assertEqual(fake.prompt_calls[0][0][-2:], ["--model", "sonnet"])
+        prov, fake = self._prov()
+        prov.generate(self._payload())
+        self.assertNotIn("--model", fake.prompt_calls[0][0])            # default da conta
+        self.assertEqual(prov.model, "default")
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        fake = self._FakeCLI()
+        prov = ClaudeSubscriptionProvider(runner=fake, which=lambda nome: "/x/bin/" + nome)
+        prov.generate(self._payload())
+        self.assertEqual(fake.calls[0][0][0], "/x/bin/claude")
+        import core.brain_provider_claude as mod
+        import inspect
+        fonte = inspect.getsource(mod)
+        self.assertNotIn("/Users/", fonte)                               # nada hardcoded
+        self.assertNotIn("shell=True", fonte)
+
+    # ambiente sanitizado
+    def test_ambiente_sanitizado_sem_credenciais(self):
+        from core.brain_provider_claude import ENV_ALLOWLIST
+        segredos = {"ANTHROPIC_API_KEY": "sk-ant-SEGREDO-1", "ANTHROPIC_AUTH_TOKEN": "tok-SEGREDO-2",
+                    "CLAUDE_CODE_OAUTH_TOKEN": "oauth-SEGREDO-3", "CLAUDE_CODE_USE_BEDROCK": "1",
+                    "ANTHROPIC_BASE_URL": "https://proxy.exemplo", "CLAUDECODE": "1",
+                    "AWS_SECRET_ACCESS_KEY": "aws-SEGREDO-4", "JARVIS_SECRET_N8N": "n8n-SEGREDO-5"}
+        with mock.patch.dict(os.environ, segredos):
+            prov, fake = self._prov()
+            prov.generate(self._payload())
+        for _, kw, _ in fake.calls:
+            env = kw["env"]
+            self.assertTrue(set(env) <= set(ENV_ALLOWLIST), set(env) - set(ENV_ALLOWLIST))
+            self.assertIn("HOME", env)
+            for valor in segredos.values():
+                self.assertNotIn(valor, env.values())
+
+    def test_configuracao_incompativel_com_assinatura_e_recusada(self):
+        casos = {
+            "not_logged_in": dict(auth={"loggedIn": False, "authMethod": "none"}),
+            "auth_not_subscription": dict(auth={"loggedIn": True, "authMethod": "console",
+                                                "apiProvider": "firstParty"}),
+            "auth_not_subscription_bedrock": dict(auth={"loggedIn": True, "authMethod": "claude.ai",
+                                                        "apiProvider": "bedrock"}),
+            "auth_check_failed": dict(auth_stdout="isto não é json"),
+            "auth_check_timeout": dict(auth_exc=subprocess.TimeoutExpired("claude", 15)),
+            "cli_missing": dict(auth_exc=FileNotFoundError("claude")),
+        }
+        for esperado, kw in casos.items():
+            prov, fake = self._prov(self._FakeCLI(**kw))
+            r = prov.generate(self._payload())
+            self.assertEqual((r.status, r.dispatched, r.cost_micros, r.error),
+                             ("unavailable", False, 0, esperado.replace("_bedrock", "")), esperado)
+            self.assertEqual(fake.prompt_calls, [], esperado)            # nada foi enviado
+
+    def test_cli_ausente_timeout_e_nao_autenticado(self):
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        fake = self._FakeCLI()
+        r = ClaudeSubscriptionProvider(runner=fake, which=lambda nome: None).generate(self._payload())
+        self.assertEqual((r.status, r.error, fake.calls), ("unavailable", "cli_missing", []))
+        prov, _ = self._prov(self._FakeCLI(exc=FileNotFoundError("claude")))
+        self.assertEqual(prov.generate(self._payload()).error, "cli_missing")
+        prov, _ = self._prov(self._FakeCLI(exc=subprocess.TimeoutExpired("claude", 120)))
+        r = prov.generate(self._payload())
+        self.assertEqual((r.status, r.dispatched, r.cost_micros, r.error),
+                         ("timeout", True, 0, "timeout"))
+        nao_logado = {"type": "result", "subtype": "success", "is_error": True,
+                      "result": "Not logged in · Please run /login"}
+        prov, _ = self._prov(self._FakeCLI(result=nao_logado, rc=1))
+        r = prov.generate(self._payload())
+        self.assertEqual((r.status, r.dispatched, r.error), ("unavailable", False, "not_logged_in"))
+
+    def test_json_invalido_resposta_vazia_e_erros_de_processo(self):
+        def _r(**kw):
+            base = {"type": "result", "subtype": "success", "is_error": False, "result": "ok",
+                    "permission_denials": []}
+            base.update(kw)
+            return base
+        casos = [
+            (dict(stdout="isto não é json", rc=0), ("invalid_response", "malformed_json")),
+            (dict(stdout="Traceback: boom", rc=1), ("error", "process_error")),
+            (dict(stdout="", rc=0), ("invalid_response", "malformed_json")),
+            (dict(result=_r(result="   ")), ("invalid_response", "empty_result")),
+            (dict(result=_r(result=None)), ("invalid_response", "empty_result")),
+            (dict(result=_r(is_error=True, result="API Error: 500"), rc=1), ("error", "process_error")),
+            (dict(result=_r(subtype="error_max_turns", is_error=True)), ("error", "error_max_turns")),
+            (dict(result=_r(is_error=True, result="You've hit your session limit · resets 3:45pm"),
+                  rc=1), ("rate_limited", "usage_limit")),
+            (dict(result=_r(permission_denials=[{"tool_name": "Bash"}])),
+             ("invalid_response", "tool_attempted")),
+        ]
+        for kw, esperado in casos:
+            prov, _ = self._prov(self._FakeCLI(**kw))
+            r = prov.generate(self._payload())
+            self.assertEqual((r.status, r.error), esperado, kw)
+            self.assertEqual(r.cost_micros, 0, kw)
+            self.assertIsNone(r.text, kw)
+
+    def test_resposta_com_pedido_de_acao_e_so_texto(self):
+        acao = '{"tool": "git_commit", "approve": true}'
+        r = self._prov(self._FakeCLI(result={"type": "result", "subtype": "success",
+                                             "is_error": False, "result": acao,
+                                             "permission_denials": []}))[0].generate(self._payload())
+        self.assertEqual((r.status, r.text), ("success", acao))
+
+    # Gateway
+    def test_gateway_usa_assinatura_sem_ledger_monetario(self):
+        gw, fake, local, store = self._gw()
+        r = gw.think(self._req())
+        obs = gw.observations[-1]
+        self.assertEqual((r.provider, r.model, r.reason, r.text, r.simulated, r.cloud_attempts,
+                          r.cloud_billing, r.cloud_cost_micros, r.estimated_cost_usd),
+                         ("claude_subscription", "claude-sonnet-5", "cloud_success", "JARVIS_OK",
+                          False, 1, "subscription", 0, 0.0))
+        self.assertEqual((obs.billing_mode, obs.cloud_model, obs.cloud_input_tokens,
+                          obs.cloud_output_tokens, obs.usage_equivalent_usd, obs.cloud_error),
+                         ("subscription", "claude-sonnet-5", 12, 3, 0.0123, None))
+        self.assertGreaterEqual(obs.cloud_latency_ms, 0)
+        self.assertEqual(local.calls, [])
+        self.assertEqual(store.brain_ledger_resumo("2026-10-01", "2026-10")["states"], {})
+        self.assertEqual(gw.budget.summary()["calls_month"], {})          # nada lançado como gasto
+
+    def test_gateway_falha_cai_no_local_sem_retry_e_abre_circuito(self):
+        gw, fake, local, _ = self._gw(self._FakeCLI(exc=subprocess.TimeoutExpired("claude", 120)))
+        for i in range(3):
+            r = gw.think(self._req(request_id="r%d" % i))
+            self.assertEqual((r.provider, r.reason, r.fallback_used, r.cloud_attempts, r.text),
+                             ("local", "provider_timeout", True, 1, "resposta local"))
+        self.assertEqual(len(fake.prompt_calls), 3)                       # nunca retry
+        self.assertEqual(gw.circuit.state, "open")
+        r = gw.think(self._req(request_id="r3"))
+        self.assertEqual((r.reason, len(fake.prompt_calls)), ("circuit_open", 3))
+        self.assertEqual(gw.observations[-1].cloud_gate, "circuit_open")
+
+    def test_privacidade_bloqueia_antes_do_cli(self):
+        from core.brain_contract import BrainContextItem, BrainRequest
+        bloqueados = [self._req("Meu CPF é 529.982.247-25"), self._req("mande para ana@x.com.br"),
+                      BrainRequest(task="prompt opaco", caller="study", allow_cloud=True),
+                      self._req("Explique REST", caller="career"),
+                      self._req("Resuma", [BrainContextItem("document_excerpt", "currículo")])]
+        for req in bloqueados:
+            gw, fake, _, _ = self._gw()
+            r = gw.think(req)
+            self.assertEqual((r.reason, r.provider, fake.calls), ("privacy_blocked", "local", []))
+        gw, fake, _, _ = self._gw()
+        gw.think(self._req(allow_cloud=False))                             # sem pedido de cloud
+        self.assertEqual((fake.calls, gw.observations[-1].cloud_gate), ([], "not_requested"))
+
+    def test_so_a_assinatura_da_allowlist_e_aceita_e_pay_as_you_go_segue_no_budget(self):
+        from core.brain_gateway import BrainGateway
+
+        class _Imitacao:
+            name, model, simulated, billing_mode = "claude_subscription", "x", False, "pay_as_you_go"
+
+            def generate(self, payload):
+                raise AssertionError("não deveria ser chamado")
+
+        class _OutroNome(_Imitacao):
+            name, billing_mode = "claude", "subscription"
+
+        class _SimuladoComNomeReal(_Imitacao):
+            simulated, billing_mode = True, "subscription"
+
+        for prov in (_Imitacao(), _OutroNome(), _SimuladoComNomeReal()):
+            gw = BrainGateway(TestBrainGatewaySprint11._Local(), cloud_provider=prov)
+            r = gw.think(self._req())
+            self.assertEqual((r.provider, gw.observations[-1].cloud_gate),
+                             ("local", "provider_not_allowed"))
+        from core.brain_provider import SimulatedProvider
+        self.assertEqual(SimulatedProvider().billing_mode, "pay_as_you_go")
+
+    # diagnostics + produção
+    def test_diagnostics_sem_prompt_resposta_ou_segredo(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.runtime import criar_servidor
+        core = JarvisCore()
+        db = os.path.join(tempfile.mkdtemp(), "d151.db")
+        srv = criar_servidor("127.0.0.1", 0, core=core, db_path=db)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        resultado = {"type": "result", "subtype": "success", "is_error": False,
+                     "result": "RESPOSTA-XYZ", "usage": {"input_tokens": 5, "output_tokens": 2},
+                     "modelUsage": {"claude-sonnet-5": {}}, "permission_denials": []}
+        try:
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-SEGREDO-9"}):
+                core.brain.cloud_provider = ClaudeSubscriptionProvider(
+                    executable=self._EXE, runner=self._FakeCLI(result=resultado))
+                r = core.brain.think(self._req("Explique REST CONTEUDO-XYZ"))
+            self.assertEqual((r.provider, r.text), ("claude_subscription", "RESPOSTA-XYZ"))
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            resp = c.getresponse(); raw = resp.read().decode(); c.close()
+            d = _j.loads(raw)
+            self.assertEqual(d["brain_cloud"]["billing_mode"], "subscription")
+            self.assertIs(d["brain_cloud"]["simulated"], False)
+            item = d["brain"][-1]
+            self.assertEqual((item["provider"], item["billing_mode"], item["cloud_billing"],
+                              item["cloud_input_tokens"]),
+                             ("claude_subscription", "subscription", "subscription", 5))
+            for bruto in ("CONTEUDO-XYZ", "RESPOSTA-XYZ", "sk-ant-SEGREDO-9", "ana@exemplo.org"):
+                self.assertNotIn(bruto, raw, bruto)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass
+
+    def test_producao_continua_local_sem_autoridade_nem_mudanca_de_rota(self):
+        import ast
+        import glob
+        import inspect
+        import core.brain_provider_claude as mod
+        from core.brain_gateway import route
+        permitidos = {"__future__", "json", "os", "re", "shutil", "subprocess", "tempfile",
+                      "typing", "brain_contract", "brain_provider"}
+        for node in ast.walk(ast.parse(inspect.getsource(mod))):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        for p in glob.glob("core/*.py"):
+            if not p.endswith("brain_provider_claude.py"):
+                fonte = Path(p).read_text(encoding="utf-8")
+                self.assertNotIn("ClaudeSubscriptionProvider", fonte, p)
+                self.assertNotIn("brain_provider_claude", fonte, p)
+        core = JarvisCore()
+        self.assertIsNone(core.brain.cloud_provider)
+        self.assertEqual(route(self._req()), ("local", "cloud_unavailable"))
+        with mock.patch("core.ollama.OllamaClient.generate", return_value="SQL é uma linguagem."):
+            r = core.especialistas["study"].atender(
+                Solicitacao("apoio a estudos", {}, "study", [], "baixo", False), "Explique SQL")
+        self.assertEqual((r.status, core.brain.observations[-1].provider), ("sucesso", "local"))

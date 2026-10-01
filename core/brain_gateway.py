@@ -24,7 +24,12 @@ Privacy → orçamento ligado → circuit breaker → `reserve()` → provider �
 fallback local. Regras de cobrança: custo conhecido → `complete(real)`; certeza de custo zero →
 `fail()` (devolve a reserva); custo desconhecido → `complete()` pelo estimado
 (`cost_uncertain`), nunca apagado. Retry: no máximo 1, só após falha transitória com custo
-zero certo. Fallback só cloud → local. Provider não simulado nunca é chamado.
+zero certo. Fallback só cloud → local.
+
+Sprint 1.5.1 (DEC-049): além dos simulados, só um provider real é aceito — o da allowlist
+`claude_subscription`, com `billing_mode="subscription"` (cota da assinatura, sem dinheiro).
+Ele não passa por Budget/Ledger, tem UMA tentativa e segue Privacy, circuito e fallback local.
+Provider real pay-as-you-go continua recusado (`provider_not_allowed`).
 """
 from __future__ import annotations
 
@@ -34,7 +39,8 @@ from time import perf_counter
 from typing import Optional, Tuple
 
 from .brain_contract import (
-    BILLING_NONE, BILLING_RECONCILED, BILLING_RELEASED, BILLING_UNCERTAIN, ERROR_GATEWAY,
+    BILLING_MODE_SUBSCRIPTION, BILLING_NONE, BILLING_RECONCILED, BILLING_RELEASED,
+    BILLING_SUBSCRIPTION, BILLING_UNCERTAIN, ERROR_GATEWAY, SUBSCRIPTION_PROVIDERS,
     ERROR_INTERNAL, ERROR_LOCAL_UNAVAILABLE, PROVIDER_LOCAL, REASON_BUDGET_BLOCKED,
     REASON_CIRCUIT_OPEN, REASON_CLOUD_SUCCESS, REASON_CLOUD_UNAVAILABLE, REASON_LOCAL_ONLY,
     REASON_PRIVACY_BLOCKED, REASON_PROVIDER_ERROR, REASON_PROVIDER_INVALID,
@@ -67,8 +73,23 @@ _FAILURE_REASON = {
     SERVER_ERROR: REASON_PROVIDER_ERROR, ERROR: REASON_PROVIDER_ERROR,
     INVALID_RESPONSE: REASON_PROVIDER_INVALID, UNAVAILABLE: REASON_PROVIDER_UNAVAILABLE,
 }
-_BILLING_ORDER = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UNCERTAIN)
+_BILLING_ORDER = (BILLING_NONE, BILLING_SUBSCRIPTION, BILLING_RELEASED, BILLING_RECONCILED,
+                  BILLING_UNCERTAIN)
 COST_UNCERTAIN = "cost_uncertain"
+
+
+def _is_subscription(provider) -> bool:
+    """Sprint 1.5.1: só o provider da allowlist, real e declarado `subscription`."""
+    return (getattr(provider, "simulated", None) is False
+            and getattr(provider, "billing_mode", None) == BILLING_MODE_SUBSCRIPTION
+            and str(getattr(provider, "name", "")) in SUBSCRIPTION_PROVIDERS)
+
+
+def _provider_allowed(provider) -> bool:
+    """Simulado `sim-*` (1.4) ou assinatura da allowlist (1.5.1). Real pay-as-you-go: não."""
+    simulado = (getattr(provider, "simulated", False) is True
+                and str(getattr(provider, "name", "")).startswith(SIMULATED_PREFIX))
+    return simulado or _is_subscription(provider)
 
 
 def route(request: BrainRequest) -> Tuple[str, str]:
@@ -97,6 +118,7 @@ class _CloudTrace:
     reserved: int = 0
     cost: int = 0
     budget_reason: Optional[str] = None
+    meta: Optional[dict] = None        # metadados seguros da última resposta (1.5.1)
 
 
 class BrainGateway:
@@ -164,7 +186,7 @@ class BrainGateway:
                 request, result, privacy, cloud.gate,
                 cloud_provider=getattr(prov, "name", None) if cloud.attempts else None,
                 circuit_state=self.circuit.state if prov is not None else None,
-                budget_reason=cloud.budget_reason))
+                budget_reason=cloud.budget_reason, cloud_meta=cloud.meta))
         except Exception:  # noqa: BLE001 — observabilidade nunca afeta a resposta
             pass
         return result, exc
@@ -176,17 +198,21 @@ class BrainGateway:
             return _CloudTrace(gate=self._cloud_gate(request, privacy))     # igual à 1.3
         if not request.allow_cloud:
             return _CloudTrace(GATE_NOT_REQUESTED)
-        if not (getattr(provider, "simulated", False) is True
-                and str(getattr(provider, "name", "")).startswith(SIMULATED_PREFIX)):
-            return _CloudTrace(GATE_PROVIDER_NOT_ALLOWED)                    # real: só na 1.5
+        if not _provider_allowed(provider):
+            return _CloudTrace(GATE_PROVIDER_NOT_ALLOWED)
         if not privacy.cloud_eligible:
             return _CloudTrace(GATE_PRIVACY_BLOCKED, REASON_PRIVACY_BLOCKED)
-        gate = self._budget_gate()
-        if gate is not None:
-            return _CloudTrace(gate, REASON_BUDGET_BLOCKED)
+        subscription = _is_subscription(provider)
+        if not subscription:                     # assinatura não gasta dinheiro: sem Budget
+            gate = self._budget_gate()
+            if gate is not None:
+                return _CloudTrace(gate, REASON_BUDGET_BLOCKED)
         trace = _CloudTrace(GATE_DISPATCHED)
         try:
-            self._attempts(request, privacy, provider, trace)
+            if subscription:
+                self._subscription_attempt(request, privacy, provider, trace)
+            else:
+                self._attempts(request, privacy, provider, trace)
         except Exception:  # noqa: BLE001 — bug no caminho cloud: reservas abertas seguem contando
             trace.reason, trace.text = REASON_PROVIDER_ERROR, None
             trace.billing = BILLING_UNCERTAIN if trace.attempts else trace.billing
@@ -214,7 +240,7 @@ class BrainGateway:
                 return
             trace.attempts += 1
             trace.reserved += decision.estimated_micros
-            response = self._call(provider, payload)
+            response = self._call_noted(provider, payload, trace)
             billing, counted = self._reconcile(decision, response)
             trace.cost += counted
             trace.billing = max(trace.billing, billing, key=_BILLING_ORDER.index)
@@ -226,6 +252,34 @@ class BrainGateway:
             trace.reason = _FAILURE_REASON[response.status]
             if not (response.status in RETRYABLE and response.cost_micros == 0):
                 return                                   # custo incerto/cobrado: sem retry
+
+    def _subscription_attempt(self, request, privacy, provider, trace: _CloudTrace) -> None:
+        """DEC-049: assinatura = cota, não dinheiro. Sem reserva nem ledger; UMA tentativa
+        (retry gastaria cota de novo); circuito, privacidade e fallback local valem igual."""
+        if not self.circuit.allow():
+            trace.gate, trace.reason = GATE_CIRCUIT_OPEN, REASON_CIRCUIT_OPEN
+            return
+        payload = CloudPayload(task=privacy.cloud_task, context=privacy.cloud_context,
+                               output_format=request.output_format,
+                               max_output_tokens=request.max_output_tokens)
+        trace.attempts, trace.billing = 1, BILLING_SUBSCRIPTION
+        response = self._call_noted(provider, payload, trace)
+        if response.status == SUCCESS:
+            self.circuit.record_success()
+            trace.reason, trace.text = REASON_CLOUD_SUCCESS, response.text
+            return
+        self.circuit.record_failure()
+        trace.reason = _FAILURE_REASON[response.status]
+
+    def _call_noted(self, provider, payload: CloudPayload, trace: _CloudTrace):
+        started = perf_counter()
+        response = self._call(provider, payload)
+        trace.meta = dict(
+            billing_mode=getattr(provider, "billing_mode", None), cloud_model=response.model,
+            cloud_latency_ms=round((perf_counter() - started) * 1000, 3),
+            cloud_input_tokens=response.input_tokens, cloud_output_tokens=response.output_tokens,
+            usage_equivalent_usd=response.usage_equivalent_usd, cloud_error=response.error)
+        return response
 
     @staticmethod
     def _call(provider, payload: CloudPayload) -> ProviderResponse:
@@ -286,15 +340,17 @@ class BrainGateway:
             return PrivacyAssessment.blocked(REASON_ERROR, len(request.context))
 
     def _cloud_fields(self, cloud: _CloudTrace) -> dict:
-        return dict(simulated=bool(cloud.attempts), cloud_attempts=cloud.attempts,
+        simulado = getattr(self.cloud_provider, "simulated", False) is True
+        return dict(simulated=bool(cloud.attempts) and simulado, cloud_attempts=cloud.attempts,
                     cloud_billing=cloud.billing, cloud_reserved_micros=cloud.reserved,
                     cloud_cost_micros=cloud.cost)
 
     def _cloud_result(self, request, started, cloud: _CloudTrace) -> BrainResult:
         provider = self.cloud_provider
+        modelo = (cloud.meta or {}).get("cloud_model") or provider.model
         return BrainResult(
             request_id=request.request_id, status=STATUS_SUCCESS, provider=provider.name,
-            model=provider.model, reason=REASON_CLOUD_SUCCESS,
+            model=modelo, reason=REASON_CLOUD_SUCCESS,
             latency_ms=round((perf_counter() - started) * 1000, 3), text=cloud.text,
             estimated_cost_usd=cloud.cost / 1_000_000, **self._cloud_fields(cloud))
 

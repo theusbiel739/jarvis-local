@@ -218,8 +218,13 @@ Providers simulados (Sprint 1.4, DEC-048): `core/brain_provider.py` define o con
 provider (`CloudPayload` → `ProviderResponse`), um `SimulatedProvider` determinístico e um
 `CircuitBreaker`. Só com provider injetado explicitamente (`BrainGateway(cloud_provider=...)`)
 o Gateway tenta cloud: reserva, chama, reconcilia o custo (conhecido, zero certo ou incerto) e
-cai no local se falhar. O runtime nunca injeta provider; só `sim-*` é aceito. Para QA:
+cai no local se falhar. O runtime nunca injeta provider. Para QA:
 `GET /diagnostics` → `brain_cloud` e campos `cloud_*` em `brain`.
+
+Claude pela assinatura (Sprint 1.5.1, DEC-049): `core/brain_provider_claude.py` executa o
+`claude` oficial em `-p` (sem ferramentas, sem sessão salva, ambiente sanitizado, só login
+`claude.ai`) como provider `billing_mode="subscription"`: sem Budget/Ledger, uma tentativa,
+fallback local. Só existe por injeção explícita; produção e Study continuam locais.
 
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 

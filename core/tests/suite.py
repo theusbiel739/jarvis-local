@@ -73,6 +73,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestBrainBudgetSprint13",
     # Sprint 1.4 providers simulados — SQLite real + /diagnostics via HTTP local (sem rede externa).
     "TestBrainProviderSprint14",
+    # Sprint 1.5.1 Claude por assinatura — CLI FALSO (nunca o real) + /diagnostics via HTTP local.
+    "TestClaudeSubscriptionProviderSprint151",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

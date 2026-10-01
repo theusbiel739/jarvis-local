@@ -388,3 +388,20 @@ Bloqueios para a Sprint 1.5 (primeiro provider real, com novo gate humano):
 3. opt-in por categoria de dado pessoal (hoje `personal` nunca sai);
 4. especialistas ainda mandam prompt opaco (nenhum pedido produtivo é elegível);
 5. backoff/`Retry-After` e timeout por tentativa do provider real.
+
+## Estado implementado (Sprint 1.5.1, DEC-049) — Claude Code CLI pela assinatura
+
+- `core/brain_provider_claude.py`: `ClaudeSubscriptionProvider` (`name="claude_subscription"`,
+  `simulated=False`, `billing_mode="subscription"`). Executa `claude -p --safe-mode --tools ""
+  --disallowedTools "*" --max-turns 1 --no-session-persistence --output-format json` sem shell,
+  em diretório temporário, com ambiente por lista permitida e verificação prévia de login por
+  assinatura (`auth status`: `claude.ai` + `firstParty`). Lê só o JSON final.
+- Contrato: `BrainProvider.billing_mode` (`pay_as_you_go` | `subscription`); allowlist
+  `SUBSCRIPTION_PROVIDERS`; `BILLING_SUBSCRIPTION`; `ProviderResponse.model`,
+  `usage_equivalent_usd` e `error`.
+- Gateway: assinatura não passa por Budget/Ledger (dinheiro incremental 0), uma tentativa,
+  circuito e fallback local. Pay-as-you-go real segue bloqueado.
+- Produção: nenhum provider injetado; Study e demais especialistas seguem no local.
+
+Antes de qualquer uso real (decisão humana): confirmar usage credits desligados; autorizar o
+teste real isolado; decidir teto de chamadas por dia para a cota (backlog).

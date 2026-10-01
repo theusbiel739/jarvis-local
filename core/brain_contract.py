@@ -18,9 +18,17 @@ from .audit import redigir
 PROVIDER_LOCAL = "local"
 PROVIDER_NONE = "none"          # nenhum provider produziu conteúdo
 PROVIDERS = (PROVIDER_LOCAL,)   # cloud real entra só com gate humano próprio (Sprint 1.5)
-# Sprint 1.4 — o único provider "cloud" aceito é SIMULADO, com nome neste prefixo. Nomes reais
-# (claude, openai...) continuam recusados pelo contrato até a Sprint 1.5.
+# Sprint 1.4 — provider "cloud" SIMULADO, com nome neste prefixo. Nomes reais (claude, openai...)
+# continuam recusados pelo contrato.
 SIMULATED_PREFIX = "sim-"
+# Sprint 1.5.1 — modo de cobrança do provider (DEC-049). `pay_as_you_go`: custo monetário por
+# chamada, passa por Budget/Ledger (invariantes da DEC-047/048). `subscription`: consome a cota
+# da assinatura do usuário; custo monetário incremental 0, nunca lançado no ledger como gasto.
+BILLING_MODE_PAY_AS_YOU_GO = "pay_as_you_go"
+BILLING_MODE_SUBSCRIPTION = "subscription"
+# Único provider externo real aceito: Claude Code CLI autenticado pela assinatura Claude.
+PROVIDER_CLAUDE_SUBSCRIPTION = "claude_subscription"
+SUBSCRIPTION_PROVIDERS = (PROVIDER_CLAUDE_SUBSCRIPTION,)
 
 TASK_CLASSES = ("light", "standard", "heavy")
 OUTPUT_FORMATS = ("text", "json")
@@ -64,7 +72,9 @@ BILLING_NONE = "none"              # nenhuma reserva
 BILLING_RELEASED = "released"      # certeza de custo zero: reserva devolvida
 BILLING_RECONCILED = "reconciled"  # custo conhecido gravado (menor, igual ou acima da reserva)
 BILLING_UNCERTAIN = "uncertain"    # custo desconhecido: contado pelo estimado, nunca apagado
-BILLING_STATES = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UNCERTAIN)
+BILLING_SUBSCRIPTION = "subscription"  # cota da assinatura; sem ledger monetário (DEC-049)
+BILLING_STATES = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UNCERTAIN,
+                  BILLING_SUBSCRIPTION)
 
 # Erros seguros.
 ERROR_LOCAL_UNAVAILABLE = "local_unavailable"    # OllamaError: desligado, timeout, resposta inválida
@@ -164,7 +174,7 @@ class BrainResult:
     def __post_init__(self) -> None:
         if self.status not in BRAIN_STATUS:
             raise BrainContractError("status inválido: %r" % (self.status,))
-        if (self.provider not in PROVIDERS + (PROVIDER_NONE,)
+        if (self.provider not in PROVIDERS + (PROVIDER_NONE,) + SUBSCRIPTION_PROVIDERS
                 and not str(self.provider).startswith(SIMULATED_PREFIX)):
             raise BrainContractError("provider inválido: %r" % (self.provider,))
         if self.cloud_billing not in BILLING_STATES:
@@ -212,12 +222,21 @@ class BrainObservation:
     cloud_cost_micros: int = 0
     circuit_state: Optional[str] = None
     budget_reason: Optional[str] = None
+    # Sprint 1.5.1 — metadados seguros da última tentativa externa (nunca prompt/resposta).
+    billing_mode: Optional[str] = None
+    cloud_model: Optional[str] = None
+    cloud_latency_ms: Optional[float] = None
+    cloud_input_tokens: Optional[int] = None
+    cloud_output_tokens: Optional[int] = None
+    usage_equivalent_usd: Optional[float] = None   # só observabilidade; NÃO é cobrança
+    cloud_error: Optional[str] = None              # código curto, nunca texto do provider
 
     @classmethod
     def from_result(cls, request: BrainRequest, result: BrainResult,
                     privacy, cloud_gate: str = "not_requested", *,
                     cloud_provider: Optional[str] = None, circuit_state: Optional[str] = None,
-                    budget_reason: Optional[str] = None) -> "BrainObservation":
+                    budget_reason: Optional[str] = None,
+                    cloud_meta: Optional[dict] = None) -> "BrainObservation":
         return cls(request_id=result.request_id, caller=request.caller,
                    task_class=request.task_class, output_format=request.output_format,
                    allow_cloud=request.allow_cloud, provider=result.provider,
@@ -233,7 +252,7 @@ class BrainObservation:
                    cloud_attempts=result.cloud_attempts, cloud_billing=result.cloud_billing,
                    cloud_reserved_micros=result.cloud_reserved_micros,
                    cloud_cost_micros=result.cloud_cost_micros, circuit_state=circuit_state,
-                   budget_reason=budget_reason)
+                   budget_reason=budget_reason, **(cloud_meta or {}))
 
 
 def safe_error(message) -> str:
