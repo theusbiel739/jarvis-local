@@ -1021,8 +1021,9 @@ um retry conta como tentativa nova no limite por tarefa.
 
 ## JARVIS-DEC-049 — Sprint 1.5.1: Claude Code CLI pela assinatura como provider externo
 
-**Status:** Proposta — implementação da Sprint 1.5.1; aguarda decisão humana antes de qualquer
-teste real da assinatura. Adapter isolado: não ligado ao uso cotidiano.
+**Status:** Aceita — Sprint 1.5.1; checkpoint `00d9ab4`. QA real isolado do provider (1.5.1) e
+canário real pelo Brain Gateway completo (Sprint 1.5.2) aprovados — ver "Evidência real" abaixo.
+Uso pelo Runtime controlado na DEC-050.
 
 **Contexto:** a viabilidade (Sprint 1.5.0) mostrou caminho oficial para usar a assinatura Claude
 em projeto próprio: o binário oficial `claude` sem modificação, em modo `-p`, autenticado pelo
@@ -1068,6 +1069,54 @@ pré-condição humana: usage credits desligados; sem teto de chamadas para a co
 timeout encerra o processo com SIGKILL (sem SIGINT gracioso); `max_output_tokens` e
 `output_format=json` do pedido não são repassados ao CLI; o system prompt padrão do Claude Code
 continua ativo (sem ferramentas).
+
+**Evidência real (2026-10-01, CLI 2.1.286, login `claude.ai`/`firstParty`, plano Pro, usage
+credits desligados, sem API key):**
+- QA isolado do provider: `JARVIS_PROVIDER_OK` exato; 1 geração; 1 turno; 0 negações de
+  permissão; nenhuma sessão salva; nenhum lançamento monetário; árvore inalterada.
+- Sprint 1.5.2 — canário pelo Gateway completo (`BrainRequest → Privacy → BrainGateway →
+  ClaudeSubscriptionProvider → CLI → BrainResult`): **PASS**. Privacy `public`; provider
+  `claude_subscription`; `billing_mode=subscription`; `JARVIS_GATEWAY_OK` exato; modelo retornado
+  `claude-opus-5-5` (default da conta); ≈ 3,6 s; tokens 2/17; `usage_equivalent_usd` ≈ 0,004 só
+  na observação; ledger monetário vazio antes e depois; diagnostics sem prompt, resposta ou
+  segredo; 1 geração real; nenhuma alteração de código.
+
+## JARVIS-DEC-050 — Sprint 1.5.3: canário controlado do Claude pela assinatura no Runtime
+
+**Status:** Proposta — implementação da Sprint 1.5.3; QA real pelo Runtime aguarda autorização
+humana. Claude NÃO é rota automática.
+
+**Decisão:** o Runtime só injeta o `ClaudeSubscriptionProvider` quando a configuração é explícita e
+válida, e o Gateway só o usa quando TODAS valem: flag master ligada; provider configurado;
+`allow_cloud=True`; Privacy elegível; cota diária disponível; login de assinatura válido. Ollama
+continua o padrão; sem seleção por complexidade, sem Claude como fallback geral.
+- Configuração (variáveis de ambiente, padrão do projeto): `JARVIS_BRAIN_CLAUDE_SUBSCRIPTION`
+  (flag master, desligada por padrão), `JARVIS_BRAIN_CLAUDE_MODEL` (OBRIGATÓRIA no Runtime — sem
+  ela o provider não é injetado; o modelo não é fixo no código), `JARVIS_BRAIN_CLAUDE_DAILY_LIMIT`
+  (padrão 5) e `JARVIS_BRAIN_CLAUDE_CLI` (caminho opcional; o app aberto pelo Finder tem PATH
+  mínimo). Valor inválido = desligado (`invalid_model`, `invalid_daily_limit`).
+- Cota (`ClaudeDailyQuota`): cada geração ENVIADA ao CLI vira um evento
+  `brain_claude_generation` em `operational_events` (só provider, modelo, status e erro), contado
+  desde a meia-noite local; sem schema novo e fora do ledger monetário. A verificação de login
+  (pedido não enviado) não conta; uma falha após o envio conta uma vez e não tem retry. Um lock
+  em memória serializa verificar → gerar → registrar. Falha ao contar ou registrar = sem Claude
+  (`quota_unavailable`, `quota_record_failed`).
+- Gateway (assinatura): circuito → cota → geração. Cota esgotada = `quota_exhausted`, caminho
+  local existente, sem tentativa escondida.
+- Nenhum caller produtivo passa `allow_cloud=True`: o Study e os demais seguem com prompt opaco
+  e local. Com a flag ligada, só um pedido explícito, público e com `allow_cloud=True` chega ao
+  Claude.
+- Diagnostics: `brain_claude` = `enabled`, `config_blocked_reason`, `model`, `daily_limit`,
+  `used_today`, `remaining`, `last_block_reason`; nunca prompt, resposta, login, e-mail ou token.
+- A suíte oficial remove as variáveis da flag antes de rodar: nenhum teste liga o Claude real.
+
+**Alternativas rejeitadas:** tabela/sistema de quota novo (schema v11 sem ganho); lançar as
+chamadas no `brain_cost_ledger` (misturaria cota com dinheiro); endpoint de canário (o QA usa o
+Gateway do próprio Runtime); fixar o modelo da conta (`claude-opus-5-5`) no código.
+
+**Limitações:** o lock da cota é por processo (dois runtimes simultâneos poderiam exceder o
+limite; o Jarvis roda um runtime); o overage segue não observável com `--output-format json`
+(usage credits devem continuar desligados).
 
 ## Como registrar novas decisões
 

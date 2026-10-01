@@ -403,5 +403,18 @@ Bloqueios para a Sprint 1.5 (primeiro provider real, com novo gate humano):
   circuito e fallback local. Pay-as-you-go real segue bloqueado.
 - Produção: nenhum provider injetado; Study e demais especialistas seguem no local.
 
-Antes de qualquer uso real (decisão humana): confirmar usage credits desligados; autorizar o
-teste real isolado; decidir teto de chamadas por dia para a cota (backlog).
+Evidência real: QA isolado do provider e canário pelo Gateway completo (Sprint 1.5.2) — PASS
+(DEC-049).
+
+## Estado implementado (Sprint 1.5.3, DEC-050) — uso controlado pelo Runtime
+
+- Flag master `JARVIS_BRAIN_CLAUDE_SUBSCRIPTION` (desligada por padrão) + modelo obrigatório
+  `JARVIS_BRAIN_CLAUDE_MODEL` + limite `JARVIS_BRAIN_CLAUDE_DAILY_LIMIT` (padrão 5) + caminho
+  opcional `JARVIS_BRAIN_CLAUDE_CLI`. Sem flag, modelo ou limite válidos, o Runtime não injeta o
+  provider.
+- `ClaudeDailyQuota`: uma geração enviada = um evento `brain_claude_generation` em
+  `operational_events`; auth check não conta; checada entre circuito e geração; esgotada =
+  `quota_exhausted` → local.
+- Ainda nenhum caller produtivo usa `allow_cloud=True`; Claude não é rota nem fallback automático.
+- `GET /diagnostics` → `brain_claude` (habilitado, motivo de configuração, modelo, limite, usadas
+  hoje, restantes, último bloqueio).

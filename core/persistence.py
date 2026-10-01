@@ -500,6 +500,14 @@ class PersistenceStore:
         self._transacao(lambda c: self._insert_evento(
             c, request_id, solicitacao_id, modulo, evento, detalhe))
 
+    def contar_eventos(self, evento: str, desde: str) -> int:
+        """Quantos eventos `evento` desde o instante ISO `desde` (Sprint 1.5.3: cota diária
+        de gerações Claude por assinatura)."""
+        row = self._consultar_um(
+            "SELECT COUNT(*) FROM operational_events WHERE evento = ? AND criado_em >= ?",
+            (evento, desde))
+        return int(row[0]) if row else 0
+
     def listar_eventos(self, request_id=None, limite: int = 200) -> list:
         if request_id is None:
             rows = self._consultar(

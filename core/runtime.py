@@ -919,6 +919,15 @@ class _Handler(BaseHTTPRequestHandler):
                 "simulated": getattr(prov, "simulated", False) is True,
                 "billing_mode": getattr(prov, "billing_mode", None),
                 "circuit": brain.circuit.snapshot()}
+            # Sprint 1.5.3 — Claude pela assinatura: estado e cota (sem prompt, login ou e-mail).
+            cfg = getattr(brain, "subscription_settings", None)
+            quota = getattr(brain, "subscription_quota", None)
+            if cfg is not None and quota is not None:
+                ativo = (cfg.blocked_reason is None
+                         and getattr(prov, "billing_mode", None) == "subscription")
+                d["brain_claude"] = dict(quota.snapshot(), enabled=ativo,
+                                         config_blocked_reason=cfg.blocked_reason,
+                                         model=cfg.model)
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:
@@ -1325,6 +1334,18 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         from .brain_budget import CostBudget
         brain.budget = CostBudget(servidor.jarvis_store,
                                   audit=getattr(servidor.jarvis_core, "auditoria", None))
+    # Sprint 1.5.3 (DEC-050) — Claude pela assinatura SÓ com flag master ligada, modelo explícito
+    # e limite diário válido. Desligado por padrão: produção segue 100% local. Mesmo ligado, só
+    # pedidos com allow_cloud=True e Privacy elegível chegam a ele (nenhum caller produtivo hoje).
+    if brain is not None and getattr(brain, "subscription_quota", None) is None:
+        from .brain_provider_claude import (ClaudeDailyQuota, ClaudeSubscriptionProvider,
+                                            SubscriptionSettings)
+        cfg = SubscriptionSettings.from_env()
+        brain.subscription_settings = cfg
+        brain.subscription_quota = ClaudeDailyQuota(servidor.jarvis_store, cfg.daily_limit)
+        if cfg.blocked_reason is None and getattr(brain, "cloud_provider", None) is None:
+            brain.cloud_provider = ClaudeSubscriptionProvider(executable=cfg.executable,
+                                                              model=cfg.model)
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
     # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB

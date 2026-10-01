@@ -75,6 +75,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestBrainProviderSprint14",
     # Sprint 1.5.1 Claude por assinatura — CLI FALSO (nunca o real) + /diagnostics via HTTP local.
     "TestClaudeSubscriptionProviderSprint151",
+    # Sprint 1.5.3 Runtime canary — executável FALSO + servidor HTTP local (nunca Claude real).
+    "TestClaudeRuntimeCanarySprint153",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
@@ -134,6 +136,10 @@ def _forcar_offline(bucket: str) -> None:
     """
     if bucket in _BUCKETS_OFFLINE:
         os.environ["OLLAMA_HOST"] = _OLLAMA_OFFLINE
+        # Sprint 1.5.3: a suíte nunca liga o Claude real, mesmo com a flag exportada no shell.
+        for nome in ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
+                     "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI"):
+            os.environ.pop(nome, None)
 
 
 def _todas_classes():

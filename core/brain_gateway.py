@@ -136,6 +136,9 @@ class BrainGateway:
         # Sprint 1.4 — no máximo UM provider cloud, só por injeção explícita (testes/QA).
         self.cloud_provider = cloud_provider
         self.circuit = circuit or CircuitBreaker()
+        # Sprint 1.5.3 — cota diária da assinatura (`ClaudeDailyQuota`), injetada pelo runtime.
+        # Ausente = sem limite, só em uso isolado/testes com provider injetado à mão.
+        self.subscription_quota = None
 
     @property
     def observations(self) -> list:
@@ -156,6 +159,7 @@ class BrainGateway:
         reason = REASON_LOCAL_ONLY
         privacy = self._assess(request)
         cloud = self._cloud(request, privacy)
+        self._note_subscription_block(request, cloud)
         if cloud.text is not None:
             result = self._cloud_result(request, started, cloud)
         else:
@@ -262,14 +266,36 @@ class BrainGateway:
         payload = CloudPayload(task=privacy.cloud_task, context=privacy.cloud_context,
                                output_format=request.output_format,
                                max_output_tokens=request.max_output_tokens)
+        quota = self.subscription_quota
+        if quota is None:
+            self._subscription_generate(request, payload, provider, trace, None)
+            return
+        with quota.slot() as bloqueio:             # DEC-050: verificar → gerar → registrar
+            if bloqueio:                           # quota_exhausted | _unavailable | _record_failed
+                trace.gate, trace.reason = bloqueio, bloqueio
+                return
+            self._subscription_generate(request, payload, provider, trace, quota)
+
+    def _subscription_generate(self, request, payload, provider, trace, quota) -> None:
         trace.attempts, trace.billing = 1, BILLING_SUBSCRIPTION
         response = self._call_noted(provider, payload, trace)
+        if quota is not None and response.dispatched:   # só geração enviada consome cota
+            quota.record(request.request_id, response.model, response.status, response.error)
         if response.status == SUCCESS:
             self.circuit.record_success()
             trace.reason, trace.text = REASON_CLOUD_SUCCESS, response.text
             return
         self.circuit.record_failure()
         trace.reason = _FAILURE_REASON[response.status]
+
+    def _note_subscription_block(self, request: BrainRequest, cloud: _CloudTrace) -> None:
+        """Último motivo seguro (código curto) que impediu uma resposta da assinatura."""
+        quota = self.subscription_quota
+        if (quota is None or not request.allow_cloud or cloud.text is not None
+                or not _is_subscription(self.cloud_provider)):
+            return
+        erro = (cloud.meta or {}).get("cloud_error")
+        quota.note_block(erro or (cloud.reason if cloud.gate == GATE_DISPATCHED else cloud.gate))
 
     def _call_noted(self, provider, payload: CloudPayload, trace: _CloudTrace):
         started = perf_counter()

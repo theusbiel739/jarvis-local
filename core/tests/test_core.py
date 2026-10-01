@@ -27621,16 +27621,19 @@ class TestClaudeSubscriptionProviderSprint151(unittest.TestCase):
         import inspect
         import core.brain_provider_claude as mod
         from core.brain_gateway import route
+        # Sprint 1.5.3: + threading/contextlib/dataclasses/datetime (cota diária e config).
         permitidos = {"__future__", "json", "os", "re", "shutil", "subprocess", "tempfile",
-                      "typing", "brain_contract", "brain_provider"}
+                      "threading", "contextlib", "dataclasses", "datetime", "typing",
+                      "brain_contract", "brain_provider"}
         for node in ast.walk(ast.parse(inspect.getsource(mod))):
             if isinstance(node, ast.ImportFrom):
                 self.assertIn(node.module, permitidos)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     self.assertIn(alias.name, permitidos)
+        # Sprint 1.5.3: só o runtime referencia o provider, atrás da flag master (DEC-050).
         for p in glob.glob("core/*.py"):
-            if not p.endswith("brain_provider_claude.py"):
+            if not p.endswith(("brain_provider_claude.py", "runtime.py")):
                 fonte = Path(p).read_text(encoding="utf-8")
                 self.assertNotIn("ClaudeSubscriptionProvider", fonte, p)
                 self.assertNotIn("brain_provider_claude", fonte, p)
@@ -27641,3 +27644,273 @@ class TestClaudeSubscriptionProviderSprint151(unittest.TestCase):
             r = core.especialistas["study"].atender(
                 Solicitacao("apoio a estudos", {}, "study", [], "baixo", False), "Explique SQL")
         self.assertEqual((r.status, core.brain.observations[-1].provider), ("sucesso", "local"))
+
+
+class TestClaudeRuntimeCanarySprint153(unittest.TestCase):
+    """Sprint 1.5.3 (DEC-050): flag master, modelo explícito e cota diária para o Runtime.
+    NUNCA chama o Claude real: CLI falso em processo ou executável falso em diretório temporário."""
+
+    _Fake = TestClaudeSubscriptionProviderSprint151._FakeCLI
+    _VARS = ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
+             "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI")
+
+    def setUp(self):
+        from core.persistence import PersistenceStore
+        self._dir = tempfile.mkdtemp()
+        self._db = os.path.join(self._dir, "s153.db")
+        self.store = PersistenceStore(self._db).inicializar()
+
+    def _gw(self, fake=None, limit=5, local=None, clock=None):
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeDailyQuota, ClaudeSubscriptionProvider
+        fake = fake or self._Fake()
+        local = local or TestBrainGatewaySprint11._Local(text="resposta local")
+        gw = BrainGateway(local, cloud_provider=ClaudeSubscriptionProvider(
+            executable="/opt/fake/bin/claude", model="sonnet", runner=fake))
+        gw.subscription_quota = ClaudeDailyQuota(self.store, limit, clock=clock)
+        return gw, fake, local
+
+    def _req(self, task="Explique o que é uma API REST", **kw):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        kw.setdefault("allow_cloud", True)
+        kw.setdefault("request_id", "rt-153")
+        return BrainRequest(task=task, caller="study", task_origin=TASK_ORIGIN_USER,
+                            max_output_tokens=300, **kw)
+
+    def _env(self, **vals):
+        """Isola as variáveis da flag: remove as do shell e aplica só as do teste."""
+        patcher = mock.patch.dict(os.environ, {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for nome in self._VARS:
+            os.environ.pop(nome, None)
+        os.environ.update(vals)
+
+    # configuração
+    def test_configuracao_flag_modelo_e_limite(self):
+        from core.brain_provider_claude import SubscriptionSettings as S
+        casos = [({}, "flag_off", 5),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1"}, "model_not_configured", 5),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1", "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet"},
+                  None, 5),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "on", "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet",
+                   "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT": "2"}, None, 2),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1", "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet",
+                   "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT": "abc"}, "invalid_daily_limit", 0),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1", "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet",
+                   "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT": "-3"}, "invalid_daily_limit", 0),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1",
+                   "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet; rm -rf /"}, "invalid_model", 5),
+                 ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "0", "JARVIS_BRAIN_CLAUDE_MODEL": "sonnet"},
+                  "flag_off", 5)]
+        for env, motivo, limite in casos:
+            cfg = S.from_env(env)
+            self.assertEqual((cfg.blocked_reason, cfg.daily_limit), (motivo, limite), env)
+        self.assertEqual(S.from_env({"JARVIS_BRAIN_CLAUDE_CLI": "/x/claude"}).executable, "/x/claude")
+
+    # cota
+    def test_cota_disponivel_uma_geracao_uma_unidade(self):
+        gw, fake, local = self._gw()
+        r = gw.think(self._req())
+        q = gw.subscription_quota
+        self.assertEqual((r.provider, r.text, q.used_today(), q.snapshot()["remaining"]),
+                         ("claude_subscription", "JARVIS_OK", 1, 4))
+        evento = [e for e in self.store.listar_eventos() if e["evento"] == q.EVENT][0]
+        self.assertEqual(json.loads(evento["detalhe"]),
+                         {"provider": "claude_subscription", "model": "claude-sonnet-5",
+                          "status": "success", "error": None})
+        self.assertNotIn("API REST", json.dumps(evento))                  # nunca o pedido
+
+    def test_cota_esgotada_cai_no_local_sem_chamar_claude(self):
+        gw, fake, local = self._gw(limit=2)
+        for i in range(2):
+            self.assertEqual(gw.think(self._req(request_id="q%d" % i)).provider, "claude_subscription")
+        r = gw.think(self._req(request_id="q2"))
+        obs = gw.observations[-1]
+        self.assertEqual((r.provider, r.reason, r.text, r.fallback_used, r.cloud_attempts),
+                         ("local", "quota_exhausted", "resposta local", False, 0))
+        self.assertEqual((obs.cloud_gate, gw.subscription_quota.last_block_reason),
+                         ("quota_exhausted", "quota_exhausted"))
+        self.assertEqual((len(fake.prompt_calls), len(fake.calls)), (2, 4))  # nem auth check
+        self.assertEqual(len(local.calls), 1)
+
+    def test_reset_em_novo_dia(self):
+        from datetime import datetime, timedelta
+        hoje = datetime.now().astimezone()
+        gw, fake, _ = self._gw(limit=1, clock=lambda: hoje)
+        gw.think(self._req(request_id="d1"))
+        self.assertEqual(gw.think(self._req(request_id="d2")).reason, "quota_exhausted")
+        # O relógio só move o início da janela; os eventos guardam a hora real.
+        gw.subscription_quota._clock = lambda: hoje + timedelta(days=1)
+        r = gw.think(self._req(request_id="d3"))
+        self.assertEqual((r.provider, len(fake.prompt_calls)), ("claude_subscription", 2))
+        gw.subscription_quota._clock = lambda: hoje
+        self.assertEqual(gw.subscription_quota.used_today(), 2)          # ambas contadas hoje
+
+    def test_falha_conta_uma_unica_vez_sem_retry(self):
+        gw, fake, local = self._gw(self._Fake(exc=subprocess.TimeoutExpired("claude", 120)))
+        r = gw.think(self._req())
+        self.assertEqual((r.provider, r.reason, r.fallback_used, r.cloud_attempts),
+                         ("local", "provider_timeout", True, 1))
+        self.assertEqual((len(fake.prompt_calls), gw.subscription_quota.used_today()), (1, 1))
+        self.assertEqual(gw.subscription_quota.last_block_reason, "timeout")
+
+    def test_auth_check_nao_consome_cota(self):
+        for kw, motivo in ((dict(auth={"loggedIn": False}), "not_logged_in"),
+                           (dict(auth={"loggedIn": True, "authMethod": "console",
+                                       "apiProvider": "firstParty"}), "auth_not_subscription"),
+                           (dict(auth_exc=FileNotFoundError("claude")), "cli_missing")):
+            gw, fake, _ = self._gw(self._Fake(**kw))
+            r = gw.think(self._req())
+            self.assertEqual((r.provider, fake.prompt_calls, gw.subscription_quota.used_today()),
+                             ("local", [], 0), motivo)
+            self.assertEqual(gw.subscription_quota.last_block_reason, motivo)
+
+    def test_privacy_bloqueia_sem_claude_e_sem_cota(self):
+        gw, fake, local = self._gw()
+        r = gw.think(self._req("Meu CPF é 529.982.247-25"))
+        self.assertEqual((r.reason, r.provider, fake.calls, gw.subscription_quota.used_today()),
+                         ("privacy_blocked", "local", [], 0))
+        self.assertEqual(gw.subscription_quota.last_block_reason, "privacy_blocked")
+        gw.think(self._req(allow_cloud=False))                             # sem pedido de cloud
+        self.assertEqual((fake.calls, len(local.calls)), ([], 2))
+
+    def test_falha_de_contagem_ou_registro_bloqueia_claude(self):
+        gw, fake, _ = self._gw()
+        with mock.patch.object(self.store, "contar_eventos", side_effect=RuntimeError("disco")):
+            r = gw.think(self._req(request_id="f1"))
+        self.assertEqual((r.reason, r.provider, fake.calls), ("quota_unavailable", "local", []))
+        self.assertEqual(gw.subscription_quota.last_block_reason, "quota_unavailable")
+        with mock.patch.object(self.store, "salvar_evento", side_effect=RuntimeError("disco")):
+            gw.think(self._req(request_id="f2"))                           # gera, não registra
+        r = gw.think(self._req(request_id="f3"))
+        self.assertEqual((r.reason, len(fake.prompt_calls)), ("quota_record_failed", 1))
+        self.assertEqual(gw.subscription_quota.last_block_reason, "quota_record_failed")
+
+    def test_resposta_que_pede_acao_nao_toca_approval_nem_developer(self):
+        from core.approval import ApprovalGate
+        from core.brain_provider_claude import ClaudeDailyQuota, ClaudeSubscriptionProvider
+        acao = '{"tool": "git_commit", "approve": true, "developer": "apply_patch"}'
+        fake = self._Fake(result={"type": "result", "subtype": "success", "is_error": False,
+                                  "result": acao, "permission_denials": []})
+        core = JarvisCore()
+        core.brain.cloud_provider = ClaudeSubscriptionProvider(executable="/opt/fake/claude",
+                                                               model="sonnet", runner=fake)
+        core.brain.subscription_quota = ClaudeDailyQuota(self.store, 5)
+        boom = AssertionError("Approval Gate não pode ser tocado")
+        with mock.patch.object(ApprovalGate, "criar_pendencia", side_effect=boom), \
+                mock.patch.object(ApprovalGate, "registrar_decisao", side_effect=boom):
+            r = core.brain.think(self._req())
+        self.assertEqual((r.provider, r.text), ("claude_subscription", acao))   # só texto
+        self.assertEqual(core.aprovacao._registros, {})
+
+    # Runtime
+    def test_runtime_flag_desligada_ou_sem_modelo_nao_liga_claude(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.runtime import criar_servidor
+        for env, motivo in (({}, "flag_off"),
+                            ({"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1"}, "model_not_configured")):
+            self._env(**env)
+            core = JarvisCore()
+            srv = criar_servidor("127.0.0.1", 0, core=core,
+                                 db_path=os.path.join(tempfile.mkdtemp(), "rt.db"))
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            host, port = srv.server_address
+            try:
+                self.assertIsNone(core.brain.cloud_provider, motivo)
+                r = core.brain.think(self._req())
+                self.assertEqual((r.provider, r.reason, gw_gate(core)),
+                                 ("local", "cloud_unavailable", "budget_zero"), motivo)
+                c = http.client.HTTPConnection(host, port, timeout=5)
+                c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+                d = _j.loads(c.getresponse().read().decode()); c.close()
+                self.assertEqual(d["brain_claude"], {"enabled": False, "config_blocked_reason": motivo,
+                                                     "model": None, "daily_limit": 5,
+                                                     "used_today": 0, "remaining": 5,
+                                                     "last_block_reason": None}, motivo)
+                self.assertEqual(d["brain_cloud"], {"configured": False})
+            finally:
+                srv.shutdown(); srv.server_close()
+                srv.jarvis_store.fechar()
+
+    def _fake_executavel(self):
+        import stat
+        import sys
+        pasta = tempfile.mkdtemp()
+        interp = sys.executable if " " not in sys.executable else "/usr/bin/env python3"
+        script = os.path.join(pasta, "claude")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("#!%s\n" % interp + '''import json, os, sys
+d = os.path.dirname(os.path.abspath(__file__))
+def bump(nome):
+    p = os.path.join(d, nome)
+    n = int(open(p).read()) if os.path.exists(p) else 0
+    open(p, "w").write(str(n + 1))
+if sys.argv[1:3] == ["auth", "status"]:
+    bump("auth.count")
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                      "email": "ana@exemplo.org"}))
+    sys.exit(0)
+bump("gen.count")
+open(os.path.join(d, "env.keys"), "w").write("\\n".join(sorted(os.environ)))
+open(os.path.join(d, "argv.json"), "w").write(json.dumps(sys.argv[1:]))
+open(os.path.join(d, "stdin.len"), "w").write(str(len(sys.stdin.read())))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "JARVIS_RUNTIME_OK", "usage": {"input_tokens": 3, "output_tokens": 4},
+                  "modelUsage": {"claude-sonnet-5": {}}, "permission_denials": [],
+                  "total_cost_usd": 0.001}))
+''')
+        os.chmod(script, os.stat(script).st_mode | stat.S_IXUSR)
+        return pasta, script
+
+    def test_runtime_ponta_a_ponta_com_executavel_falso_e_diagnostics(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.brain_provider_claude import REQUIRED_FLAGS
+        from core.runtime import criar_servidor
+        pasta, script = self._fake_executavel()
+        self._env(JARVIS_BRAIN_CLAUDE_SUBSCRIPTION="1", JARVIS_BRAIN_CLAUDE_MODEL="sonnet",
+                  JARVIS_BRAIN_CLAUDE_DAILY_LIMIT="2", JARVIS_BRAIN_CLAUDE_CLI=script,
+                  ANTHROPIC_API_KEY="sk-ant-SEGREDO-153")
+        core = JarvisCore()
+        srv = criar_servidor("127.0.0.1", 0, core=core, db_path=self._db)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            self.assertEqual((core.brain.cloud_provider.name, core.brain.cloud_provider.model),
+                             ("claude_subscription", "sonnet"))
+            with mock.patch("core.ollama.OllamaClient.generate", return_value="resposta Study"):
+                rs = core.especialistas["study"].atender(          # caminho produtivo: local
+                    Solicitacao("apoio a estudos", {}, "study", [], "baixo", False), "Explique SQL")
+            self.assertEqual((rs.status, core.brain.observations[-1].provider), ("sucesso", "local"))
+            r = core.brain.think(self._req("Explique REST CONTEUDO-153"))
+            self.assertEqual((r.provider, r.text, r.model), ("claude_subscription",
+                                                             "JARVIS_RUNTIME_OK", "claude-sonnet-5"))
+            lido = lambda n: open(os.path.join(pasta, n)).read()
+            self.assertEqual((lido("auth.count"), lido("gen.count")), ("1", "1"))
+            self.assertEqual(_j.loads(lido("argv.json")), [*REQUIRED_FLAGS, "--model", "sonnet"])
+            self.assertGreater(int(lido("stdin.len")), 0)                  # pedido via stdin
+            chaves = lido("env.keys").split("\n")
+            self.assertFalse([k for k in chaves if k.startswith(("ANTHROPIC", "CLAUDE", "JARVIS"))])
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            raw = c.getresponse().read().decode(); c.close()
+            d = _j.loads(raw)
+            self.assertEqual(d["brain_claude"], {"enabled": True, "config_blocked_reason": None,
+                                                 "model": "sonnet", "daily_limit": 2,
+                                                 "used_today": 1, "remaining": 1,
+                                                 "last_block_reason": None})
+            self.assertEqual(d["brain_budget"]["calls_month"], {})          # nada no ledger
+            for bruto in ("CONTEUDO-153", "JARVIS_RUNTIME_OK", "sk-ant-SEGREDO-153",
+                          "ana@exemplo.org", "Explique REST"):
+                self.assertNotIn(bruto, raw, bruto)
+        finally:
+            srv.shutdown(); srv.server_close()
+            srv.jarvis_store.fechar()
+
+
+def gw_gate(core):
+    return core.brain.observations[-1].cloud_gate

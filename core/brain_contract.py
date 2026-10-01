@@ -66,6 +66,8 @@ REASON_PROVIDER_RATE_LIMITED = "provider_rate_limited"
 REASON_PROVIDER_ERROR = "provider_error"
 REASON_PROVIDER_INVALID = "provider_invalid_response"
 REASON_PROVIDER_UNAVAILABLE = "provider_unavailable"
+# Sprint 1.5.3 — cota diária de gerações Claude por assinatura esgotada (DEC-050).
+REASON_QUOTA_EXHAUSTED = "quota_exhausted"
 
 # Estado da cobrança cloud do pedido (pior caso entre as tentativas).
 BILLING_NONE = "none"              # nenhuma reserva
