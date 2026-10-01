@@ -171,10 +171,13 @@ class BrainObservation:
     context_items: int
     context_items_dropped: int
     texts_redacted: int
+    # Sprint 1.3 — até onde um pedido de cloud chegaria: not_requested | privacy_blocked |
+    # budget_unavailable | budget_zero | no_provider. Nunca seleciona provider.
+    cloud_gate: str = "not_requested"
 
     @classmethod
     def from_result(cls, request: BrainRequest, result: BrainResult,
-                    privacy) -> "BrainObservation":
+                    privacy, cloud_gate: str = "not_requested") -> "BrainObservation":
         return cls(request_id=result.request_id, caller=request.caller,
                    task_class=request.task_class, output_format=request.output_format,
                    allow_cloud=request.allow_cloud, provider=result.provider,
@@ -185,7 +188,7 @@ class BrainObservation:
                    privacy_reason=privacy.reason, privacy_findings=privacy.findings,
                    context_items=privacy.items_received,
                    context_items_dropped=privacy.items_dropped,
-                   texts_redacted=privacy.texts_redacted)
+                   texts_redacted=privacy.texts_redacted, cloud_gate=cloud_gate)
 
 
 def safe_error(message) -> str:

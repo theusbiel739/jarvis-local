@@ -20,7 +20,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 9   # v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 10  # v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -294,7 +294,35 @@ _SCHEMA = (
     )""",
     "CREATE INDEX IF NOT EXISTS ix_orch_tasks_dag ON orchestration_tasks(dag_id)",
     "CREATE INDEX IF NOT EXISTS ix_orch_tasks_state ON orchestration_tasks(state)",
+    # -- Sprint 1.3 (Brain Gateway): ledger de custo. SÓ metadados financeiros — nunca prompt,
+    # resposta, contexto, conteúdo pessoal, segredo ou chave. Valores em micro-USD (INTEGER,
+    # exato). `task_id` guarda a chave de tarefa efetiva (task_id ou request_id).
+    """CREATE TABLE IF NOT EXISTS brain_cost_ledger (
+        reservation_id    TEXT PRIMARY KEY,
+        request_id        TEXT,
+        task_id           TEXT,
+        provider          TEXT NOT NULL,
+        model             TEXT NOT NULL,
+        day               TEXT NOT NULL,
+        month             TEXT NOT NULL,
+        estimated_micros  INTEGER NOT NULL CHECK (estimated_micros >= 0),
+        actual_micros     INTEGER CHECK (actual_micros IS NULL OR actual_micros >= 0),
+        input_tokens      INTEGER,
+        output_tokens     INTEGER,
+        state             TEXT NOT NULL
+                          CHECK (state IN ('reserved', 'completed', 'released', 'failed')),
+        reason            TEXT,
+        criado_em         TEXT NOT NULL,
+        atualizado_em     TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_brain_ledger_month ON brain_cost_ledger(month, provider)",
+    "CREATE INDEX IF NOT EXISTS ix_brain_ledger_day ON brain_cost_ledger(day)",
+    "CREATE INDEX IF NOT EXISTS ix_brain_ledger_task ON brain_cost_ledger(task_id)",
 )
+# Uso que CONSOME orçamento: reserva aberta (pior caso) + concluída (real; sem real conhecido,
+# o estimado). released/failed devolvem o saldo.
+_BRAIN_USO = ("COALESCE(SUM(CASE state WHEN 'reserved' THEN estimated_micros "
+              "WHEN 'completed' THEN COALESCE(actual_micros, estimated_micros) ELSE 0 END), 0)")
 _TITULO_MAX = 60   # limite do título auto-gerado a partir da 1ª mensagem
 _PROFILE_ID = "local"   # perfil único do usuário local
 _PROFILE_CAMPOS = ("objetivo_profissional", "stack_principal", "idioma",
@@ -1335,6 +1363,99 @@ class PersistenceStore:
                     (agora, agora_ts))
             return ids
         return self._transacao(_op)
+
+    # -- Sprint 1.3: ledger de custo do Brain Gateway --------------------
+    def brain_ledger_reserve(self, entry: dict, decide):
+        """Reserva ATÔMICA. Sob BEGIN IMMEDIATE (lock de escrita desde o início), lê o uso
+        vigente e grava a reserva na MESMA transação: duas reservas concorrentes nunca veem o
+        mesmo saldo. `decide(uso) -> motivo | None` é a Budget Policy (pura). Devolve o motivo
+        da negação, ou None se a reserva foi gravada."""
+        def _op(conn):
+            def _uso(where, params):
+                return int(conn.execute("SELECT %s FROM brain_cost_ledger WHERE %s"
+                                        % (_BRAIN_USO, where), params).fetchone()[0])
+            uso = {"task": _uso("task_id = ?", (entry["task_id"],)),
+                   "day": _uso("day = ?", (entry["day"],)),
+                   "month": _uso("month = ?", (entry["month"],)),
+                   "provider_month": _uso("month = ? AND provider = ?",
+                                          (entry["month"], entry["provider"]))}
+            motivo = decide(uso)
+            if motivo:
+                return motivo
+            agora = _agora()
+            conn.execute(
+                """INSERT INTO brain_cost_ledger
+                     (reservation_id, request_id, task_id, provider, model, day, month,
+                      estimated_micros, state, reason, criado_em, atualizado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', 'reserved', ?, ?)""",
+                (entry["reservation_id"], entry.get("request_id"), entry["task_id"],
+                 entry["provider"], entry["model"], entry["day"], entry["month"],
+                 int(entry["estimated_micros"]), agora, agora))
+            return None
+        return self._transacao_imediata(_op)
+
+    def brain_ledger_settle(self, reservation_id, state, *, actual_micros=None,
+                            input_tokens=None, output_tokens=None, reason=None) -> bool:
+        """Fecha uma reserva ABERTA (reserved → completed | released | failed). Idempotente:
+        uma reserva já fechada não muda (nunca conta duas vezes)."""
+        def _op(conn):
+            cur = conn.execute(
+                """UPDATE brain_cost_ledger SET state=?, actual_micros=?, input_tokens=?,
+                     output_tokens=?, reason=?, atualizado_em=?
+                   WHERE reservation_id=? AND state='reserved'""",
+                (state, actual_micros, input_tokens, output_tokens, reason or state, _agora(),
+                 reservation_id))
+            return cur.rowcount == 1
+        return bool(self._transacao(_op))
+
+    def brain_ledger_get(self, reservation_id) -> dict:
+        row = self._consultar_um("SELECT * FROM brain_cost_ledger WHERE reservation_id = ?",
+                                 (reservation_id,))
+        return dict(row) if row else None
+
+    def brain_ledger_resumo(self, day: str, month: str) -> dict:
+        """Agregados do dia/mês (só números): uso, gasto concluído, reservado, contagens por
+        estado e uso por provider no mês."""
+        def _um(sql, params):
+            return int(self._consultar_um(sql, params)[0])
+        gasto = ("COALESCE(SUM(CASE state WHEN 'completed' THEN "
+                 "COALESCE(actual_micros, estimated_micros) ELSE 0 END), 0)")
+        reservado = "COALESCE(SUM(CASE state WHEN 'reserved' THEN estimated_micros ELSE 0 END), 0)"
+        estados = {r["state"]: int(r["n"]) for r in self._consultar(
+            "SELECT state, COUNT(*) AS n FROM brain_cost_ledger WHERE month = ? GROUP BY state",
+            (month,))}
+        por_provider = {r["provider"]: int(r["uso"]) for r in self._consultar(
+            "SELECT provider, %s AS uso FROM brain_cost_ledger WHERE month = ? "
+            "GROUP BY provider" % _BRAIN_USO, (month,))}
+        return {
+            "day_used": _um("SELECT %s FROM brain_cost_ledger WHERE day = ?" % _BRAIN_USO, (day,)),
+            "day_spent": _um("SELECT %s FROM brain_cost_ledger WHERE day = ?" % gasto, (day,)),
+            "month_used": _um("SELECT %s FROM brain_cost_ledger WHERE month = ?" % _BRAIN_USO,
+                              (month,)),
+            "month_spent": _um("SELECT %s FROM brain_cost_ledger WHERE month = ?" % gasto,
+                               (month,)),
+            "month_reserved": _um("SELECT %s FROM brain_cost_ledger WHERE month = ?" % reservado,
+                                  (month,)),
+            "states": estados, "by_provider": por_provider}
+
+    def _transacao_imediata(self, op):
+        """Como `_transacao`, mas abre com BEGIN IMMEDIATE: o lock de escrita é tomado ANTES
+        das leituras (check-then-write atômico entre conexões/threads/processos)."""
+        try:
+            conn = self._conectar()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    resultado = op(conn)
+                except BaseException:
+                    conn.rollback()
+                    raise
+                conn.commit()
+                return resultado
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            raise PersistenceError(f"falha de persistência: {e}") from e
 
     def _transacao(self, op):
         try:

@@ -208,6 +208,12 @@ minimizado/redigido que poderia sair. Prompt opaco (o caso do Study hoje), orige
 falha = `restricted`. Não escolhe provider; a rota segue `local`. O diagnostics mostra só
 classificação, tipos de achado e contagens.
 
+Orçamento (Sprint 1.3, DEC-047): `core/brain_budget.py::CostBudget` reserva o pior custo de uma
+futura chamada cloud de forma atômica no ledger `brain_cost_ledger` (SQLite, schema v10, só
+metadados financeiros em micro-USD) e nega por limite por chamada, tarefa, dia, mês, provider,
+preço desconhecido ou falha do ledger. Limites padrão 0: gastar é impossível. O local nunca
+passa por aqui. Para QA: `GET /diagnostics` → `brain_budget`.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

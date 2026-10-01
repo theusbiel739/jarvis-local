@@ -907,6 +907,10 @@ class _Handler(BaseHTTPRequestHandler):
         if brain is not None:
             from dataclasses import asdict
             d["brain"] = [asdict(o) for o in brain.observations[-20:]]
+            # Sprint 1.3 — orçamento cloud: só números, estados e motivos (sem conteúdo).
+            budget = getattr(brain, "budget", None)
+            if budget is not None:
+                d["brain_budget"] = budget.summary()
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:
@@ -1306,6 +1310,13 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         from .project_catalog import ProjectCatalog, caminho_catalogo_padrao
         servidor.jarvis_core.developer.catalog = ProjectCatalog(caminho_catalogo_padrao())
     servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
+    # Sprint 1.3 — Budget Gate do Brain Gateway sobre o ledger persistente. Limites padrão 0
+    # e catálogo de preços vazio: cloud continua impossível; o local nunca passa por aqui.
+    brain = getattr(servidor.jarvis_core, "brain", None)
+    if brain is not None and getattr(brain, "budget", None) is None:
+        from .brain_budget import CostBudget
+        brain.budget = CostBudget(servidor.jarvis_store,
+                                  audit=getattr(servidor.jarvis_core, "auditoria", None))
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
     # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB

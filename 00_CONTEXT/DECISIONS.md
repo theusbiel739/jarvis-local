@@ -853,7 +853,8 @@ durável, redação completa e contexto estruturado.
 
 ## JARVIS-DEC-046 — Sprint 1.2: barreira de dados do Brain Gateway (privacidade e minimização)
 
-**Status:** Proposta — implementação da Sprint 1.2; aguarda QA/checkpoint.
+**Status:** Aceita — Sprint 1.2 (com a reconciliação de política documento/Career);
+checkpoint `bd0f83d`.
 
 **Decisão:** `core/brain_privacy.py` classifica cada pedido em `public`, `personal` ou
 `restricted` e devolve `cloud_eligible`, motivo, tipos de achado, contagens e o payload
@@ -900,6 +901,64 @@ conteúdo normal.
 são tratados como segredo (falso positivo no sentido seguro); cartão de crédito, RG e CNPJ não são
 detectados. Cloud segue bloqueada: falta ledger durável, opt-in por categoria e migração dos
 especialistas para contexto estruturado.
+
+## JARVIS-DEC-047 — Sprint 1.3: Budget Policy + Cost Ledger (hard stop financeiro)
+
+**Status:** Proposta — implementação da Sprint 1.3; aguarda QA/checkpoint.
+
+**Decisão:** `core/brain_budget.py` (`CostBudget`, `BudgetLimits`, `PriceCatalog`) decide se uma
+FUTURA chamada cloud pode começar e registra, de forma persistente, só metadados financeiros na
+tabela nova `brain_cost_ledger` (schema v10). Fluxo previsto: Privacy Barrier → `reserve()` do
+pior custo → provider → `complete()` com o custo real, ou `release()`/`fail()` devolvendo o
+saldo. Não existe provider cloud; o local custa 0 e nunca passa pelo orçamento. Sequência
+aprovada: Sprint 1.4 = providers simulados/fake e testes de falha, sem chave e sem tráfego cloud
+real; Sprint 1.5 = primeiro provider cloud real, sujeito a novo gate humano.
+
+**Persistência:** schema 9 → 10, só aditivo (`CREATE TABLE IF NOT EXISTS` + 3 índices), sem
+alterar outras tabelas; testado upgrade de banco v9 com dados, idempotência e restart. Um ledger
+em RAM zeraria os limites diário/mensal a cada reinício; `operational_events` (JSON) não
+suporta somas atômicas nem transições de estado; um banco separado seria um subsistema novo.
+As 39 guardas `SCHEMA_VERSION == 9` dos testes sobem para 10, como na transição v8→v9.
+
+**Dinheiro:** micro-USD inteiros (1 USD = 1.000.000) — soma exata no SQLite, sem float; texto →
+micro-USD via `Decimal` (`usd('15')`), float recusado; custo arredondado para cima; preço 0
+recusado (custo 0 passaria por qualquer limite).
+
+**Limites e hard stop:** por chamada, por tarefa/request (`task_id`, ou `request_id`), diário e
+mensal (fuso local), e mensal por provider (provider sem limite = 0). Todos 0 por padrão e
+catálogo de preços vazio: gastar é impossível. Nega com motivo: `budget_zero`, `unknown_price`,
+`cost_not_computable`, `per_call_limit`, `task_limit`, `daily_limit`, `monthly_limit`,
+`provider_limit`, `ledger_unavailable`. Erro do ledger nunca libera gasto. Reserva aberta conta
+o pior caso, inclusive após restart (conservador). Custo real acima do reservado é gravado como
+`over_estimate` e auditado, nunca escondido. Alertas: `normal`, `warn_50`, `warn_80`, `hard_stop`.
+Exemplo de piloto documentado (NÃO ativado): `BudgetLimits(monthly=usd('15'), ...)`.
+
+**Concorrência:** a reserva roda sob `BEGIN IMMEDIATE` (`PersistenceStore._transacao_imediata`):
+o lock de escrita é tomado antes de ler o saldo. Teste com 12 threads e saldo para 3 aceita
+exatamente 3; o mesmo teste sem `BEGIN IMMEDIATE` aceitou até 12 (mutação verificada).
+
+**Gateway:** a observação ganhou `cloud_gate` (`not_requested`, `privacy_blocked`,
+`budget_unavailable`, `budget_zero`, `no_provider`). Privacy vem antes: pedido restrito ou pessoal
+nunca consulta o orçamento. O Gateway não reserva (sem provider não há o que reservar) e a rota
+segue `local`. O runtime liga um `CostBudget` zerado ao store e à auditoria do Core;
+`GET /diagnostics` → `brain_budget` mostra gasto do dia/mês, reservado, limites, percentuais,
+alerta, hard stop, chamadas por estado e negações por motivo — sem conteúdo.
+
+**Autoridade:** o orçamento não importa Approval Gate, policy, Developer, executores nem rede;
+só autoriza ou nega GASTO, nunca ação.
+
+**Limitações:** limites só por injeção em código (sem configuração de usuário até o gate de
+cloud); negações contadas em RAM e na `AuditTrail` (o ledger guarda reservas, não negações);
+`fail()` devolve o saldo inteiro; reserva órfã (processo morto) continua contando até
+reconciliação manual.
+
+**Invariantes para a Sprint 1.4 (providers simulados) e seguintes:**
+- se uma chamada simulada puder representar cobrança, ela termina com `complete()` (com o custo
+  real, ou sem ele, contando o estimado);
+- `fail()` só libera a reserva quando houver certeza de custo zero (a chamada não chegou a ser
+  cobrada);
+- custo incerto permanece contabilizado de forma conservadora — reserva aberta ou `complete()`
+  pelo estimado — e nunca é apagado.
 
 ## Como registrar novas decisões
 

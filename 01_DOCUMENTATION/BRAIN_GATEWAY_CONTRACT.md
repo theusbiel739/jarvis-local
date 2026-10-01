@@ -341,7 +341,31 @@ próprio, retry, circuit breaker, flags de provider, auditoria de cloud e classi
 - O Study continua com prompt opaco, logo `restricted`. Nenhum especialista foi migrado.
 
 Bloqueios de ativação cloud após a Sprint 1.2:
-1. ledger durável de custo: aberto;
+1. ledger durável de custo: **implementado na Sprint 1.3** (ver abaixo);
 2. redação e minimização: **barreira implementada**, mas falta opt-in por categoria e há
    limitações conhecidas (nomes/endereços em texto livre, cartão, RG);
 3. contexto estruturado: contrato pronto; os especialistas ainda mandam prompt opaco.
+
+## Estado implementado (Sprint 1.3, DEC-047) — orçamento e ledger
+
+- `core/brain_budget.py`: `BudgetLimits` (micro-USD; padrão 0), `PriceCatalog` (injetável;
+  vazio), `CostBudget.reserve/complete/release/fail/summary`. A seção 6 fica implementada com
+  dinheiro em micro-USD inteiros em vez de `Decimal` persistido, reserva atômica sob
+  `BEGIN IMMEDIATE` e ledger `brain_cost_ledger` (schema v10).
+- `BrainObservation.cloud_gate` registra até onde um pedido de cloud chegaria; o Gateway não
+  reserva e não muda a rota. `GET /diagnostics` → `brain_budget`.
+- Não implementados: providers simulados (Sprint 1.4), provider cloud real (Sprint 1.5, com novo
+  gate humano), configuração de limites pelo usuário, auditoria persistente de negações e
+  reconciliação de reservas órfãs.
+- Invariantes de custo para a 1.4 em diante (DEC-047): chamada que possa representar cobrança
+  termina com `complete()`; `fail()` só com certeza de custo zero; custo incerto segue
+  contabilizado de forma conservadora e nunca é apagado.
+
+Bloqueios de ativação cloud após a Sprint 1.3:
+1. ledger durável e hard stop: **implementados**; limites seguem 0 e o catálogo vazio até um gate
+   humano;
+2. privacidade: barreira pronta; falta opt-in por categoria;
+3. contexto estruturado: contrato pronto; especialistas ainda mandam prompt opaco;
+4. não existe provider cloud: a Sprint 1.4 traz só providers simulados/fake, sem chave e sem
+   tráfego real; o primeiro provider real, com chave e preço real, é a Sprint 1.5 e depende de
+   novo gate humano.

@@ -9568,8 +9568,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
-        self.assertEqual(self._store().health()["schema_versao"], 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(self._store().health()["schema_versao"], 10)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9795,8 +9795,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(st2.health()["schema_versao"], 10)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9805,7 +9805,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(st2.health()["schema_versao"], 10)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -10032,13 +10032,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(st2.health()["schema_versao"], 10)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(st2.health()["schema_versao"], 10)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10632,8 +10632,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(st.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(st.health()["schema_versao"], 10)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10658,15 +10658,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(st2.health()["schema_versao"], 10)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 9)
+            self.assertEqual(st2.health()["schema_versao"], 10)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -11271,8 +11271,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(store.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(store.health()["schema_versao"], 10)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11587,8 +11587,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 9)
-            self.assertEqual(st.health()["schema_versao"], 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(st.health()["schema_versao"], 10)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11825,7 +11825,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(SCHEMA_VERSION, 10)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11961,7 +11961,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12471,7 +12471,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12752,7 +12752,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -13156,7 +13156,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13483,7 +13483,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13833,7 +13833,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -14013,7 +14013,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -14154,7 +14154,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -14355,7 +14355,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14572,7 +14572,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14828,7 +14828,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -15324,7 +15324,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15515,7 +15515,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
 
 class _RelogioFake:
@@ -15815,22 +15815,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 9)
-        self.assertEqual(st2.health()["schema_versao"], 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(st2.health()["schema_versao"], 10)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 9)
+        self.assertEqual(st2.health()["schema_versao"], 10)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 9)
-        self.assertEqual(st.health()["schema_versao"], 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(st.health()["schema_versao"], 10)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -16208,7 +16208,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 9)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 10)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -16883,7 +16883,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -18540,7 +18540,7 @@ class TestConversationMode(unittest.TestCase):
         conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
         conn.commit(); conn.close()
         st = PersistenceStore(db).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 9)
+        self.assertEqual(st.health()["schema_versao"], 10)
         self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
         self.assertEqual(st.conversa_modo("old"), "automatic")
 
@@ -25903,7 +25903,7 @@ class TestBrainGatewaySprint11(unittest.TestCase):
         usuarios = sorted(os.path.basename(p) for p in glob.glob("core/*.py")
                           if "brain_gateway" in Path(p).read_text(encoding="utf-8")
                           and not p.endswith(("brain_gateway.py", "brain_contract.py",
-                                              "brain_privacy.py")))
+                                              "brain_privacy.py", "brain_budget.py")))
         self.assertEqual(usuarios, ["jarvis_core.py"])
 
     def test_contrato_nao_carrega_proof_tool_permissao_ou_segredo(self):
@@ -26396,6 +26396,412 @@ class TestBrainPrivacySprint12(unittest.TestCase):
                              ("restricted", False, "cpf", ["cpf", "email"], 1))
             for bruto in ("ana@x.com.br", "529.982.247-25", "Explique SQL", "SQL é uma"):
                 self.assertNotIn(bruto, raw, bruto)
+        finally:
+            srv.shutdown(); srv.server_close()
+            try:
+                srv.jarvis_store.fechar()
+            except Exception:
+                pass
+
+
+class TestBrainBudgetSprint13(unittest.TestCase):
+    """Sprint 1.3 (DEC-047): Budget Policy + Cost Ledger. Nenhum provider cloud existe."""
+
+    _AGORA = None
+
+    def setUp(self):
+        from datetime import datetime, timezone
+        self._dir = tempfile.mkdtemp()
+        self._db = os.path.join(self._dir, "b13.db")
+        self.agora = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+
+    def _store(self):
+        from core.persistence import PersistenceStore
+        return PersistenceStore(self._db).inicializar()
+
+    def _catalog(self):
+        from core.brain_budget import ModelPrice, PriceCatalog
+        return PriceCatalog({
+            ("lab", "fake-cheap"): ModelPrice(1_000_000, 2_000_000),          # US$1/2 por Mtok
+            ("lab", "fake-expensive"): ModelPrice(50_000_000, 100_000_000),
+            ("lab-b", "fake-cheap"): ModelPrice(1_000_000, 2_000_000)})
+
+    def _limits(self, **kw):
+        from core.brain_budget import BudgetLimits, usd
+        base = dict(per_call=usd("0.10"), per_task=usd("1"), daily=usd("1"),
+                    monthly=usd("15"), provider_monthly={"lab": usd("15"), "lab-b": usd("15")})
+        base.update(kw)
+        return BudgetLimits(**base)
+
+    def _budget(self, store=None, limits=None, audit=None):
+        from core.brain_budget import CostBudget
+        return CostBudget(store or self._store(), limits=limits or self._limits(),
+                          catalog=self._catalog(), clock=lambda: self.agora, audit=audit)
+
+    def _cheap(self, b, **kw):             # 1000 in + 1000 out = 3000 µUSD (US$ 0,003)
+        kw.setdefault("provider", "lab")
+        return b.reserve(model=kw.pop("model", "fake-cheap"), input_tokens=1000,
+                         max_output_tokens=1000, **kw)
+
+    def _req(self, task, context=(), **kw):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        return BrainRequest(task=task, caller="study", task_origin=TASK_ORIGIN_USER,
+                            context=tuple(context), **kw)
+
+    class _Spy:
+        def __init__(self, inner=None, enabled=True):
+            self.inner, self.enabled, self.calls = inner, enabled, []
+
+        def cloud_enabled(self):
+            self.calls.append("cloud_enabled")
+            return self.enabled
+
+        def reserve(self, **kw):
+            self.calls.append("reserve")
+            return self.inner.reserve(**kw)
+
+    # dinheiro exato
+    def test_valores_monetarios_inteiros_exatos_sem_float(self):
+        from core.brain_budget import ModelPrice, PriceCatalog, format_usd, usd
+        self.assertEqual((usd("15"), usd("0.10"), usd(2)), (15_000_000, 100_000, 2_000_000))
+        for ruim in (0.1, "0.0000001", "-1", "abc", True, None):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                usd(ruim)
+        self.assertEqual(format_usd(3000), "0.003000")
+        cat = PriceCatalog({("lab", "m"): ModelPrice(1, 1)})
+        self.assertEqual(cat.worst_case_micros("lab", "m", 1, 1), 1)        # teto, nunca 0
+        with self.assertRaises(ValueError):
+            ModelPrice(0, 1)                                                 # preço 0 recusado
+
+    # 1
+    def test_local_custa_zero_e_nao_consome_budget(self):
+        from core.brain_gateway import BrainGateway
+        spy = self._Spy(self._budget())
+        gw = BrainGateway(TestBrainGatewaySprint11._Local(), budget=spy)
+        r1 = gw.think(self._req("Explique JOIN"))
+        r2 = gw.client("study").generate("prompt opaco")
+        self.assertEqual((r1.provider, r1.estimated_cost_usd, r2), ("local", 0.0, "ok"))
+        self.assertEqual(spy.calls, [])
+        self.assertEqual(self._store().brain_ledger_resumo("2026-10-01", "2026-10")["states"], {})
+
+    # 2
+    def test_defaults_sao_zero_e_catalogo_vazio(self):
+        from core.brain_budget import BudgetLimits, CostBudget, PriceCatalog
+        lim = BudgetLimits()
+        self.assertEqual((lim.per_call, lim.per_task, lim.daily, lim.monthly,
+                          dict(lim.provider_monthly), lim.enabled), (0, 0, 0, 0, {}, False))
+        self.assertIsNone(PriceCatalog().worst_case_micros("lab", "fake-cheap", 1, 1))
+        s = CostBudget(self._store()).summary()
+        self.assertEqual((s["cloud_enabled"], s["hard_stop"], s["alert"], s["limits_usd"]["monthly"]),
+                         (False, True, "hard_stop", "0.000000"))
+
+    # 3
+    def test_cloud_com_budget_zero_e_negada(self):
+        from core.brain_budget import CostBudget
+        b = CostBudget(self._store(), catalog=self._catalog(), clock=lambda: self.agora)
+        d = self._cheap(b)
+        self.assertEqual((d.allowed, d.reason, d.reservation_id), (False, "budget_zero", None))
+        self.assertEqual(self._store().brain_ledger_resumo("2026-10-01", "2026-10")["states"], {})
+
+    # 4
+    def test_custo_dentro_do_limite_reserva_aceita_so_com_metadados(self):
+        b = self._budget()
+        d = self._cheap(b, request_id="req-1")
+        self.assertEqual((d.allowed, d.reason, d.estimated_micros), (True, "reserved", 3000))
+        row = self._store().brain_ledger_get(d.reservation_id)
+        self.assertEqual((row["state"], row["provider"], row["model"], row["estimated_micros"],
+                          row["task_id"], row["day"], row["month"]),
+                         ("reserved", "lab", "fake-cheap", 3000, "req-1", "2026-10-01", "2026-10"))
+        self.assertEqual(b.summary()["reserved_usd"], "0.003000")
+
+    def test_ledger_nao_tem_coluna_de_conteudo(self):
+        import sqlite3
+        self._store()
+        conn = sqlite3.connect(self._db)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(brain_cost_ledger)")}
+        conn.close()
+        self.assertEqual(cols, {"reservation_id", "request_id", "task_id", "provider", "model",
+                                "day", "month", "estimated_micros", "actual_micros",
+                                "input_tokens", "output_tokens", "state", "reason",
+                                "criado_em", "atualizado_em"})
+
+    # 5
+    def test_acima_do_limite_por_chamada_e_negado(self):
+        b = self._budget()
+        d = self._cheap(b, model="fake-expensive")                  # US$ 0,15 > 0,10
+        self.assertEqual((d.allowed, d.reason, d.estimated_micros), (False, "per_call_limit", 150000))
+
+    def test_limite_por_tarefa(self):
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(per_task=usd("0.006")))
+        self.assertTrue(self._cheap(b, task_id="t1").allowed)
+        self.assertTrue(self._cheap(b, task_id="t1").allowed)
+        self.assertEqual(self._cheap(b, task_id="t1").reason, "task_limit")
+        self.assertTrue(self._cheap(b, task_id="t2").allowed)          # outra tarefa, outro saldo
+
+    # 6
+    def test_limite_diario_hard_stop_e_vira_o_dia(self):
+        from datetime import timedelta
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(daily=usd("0.009")))
+        for _ in range(3):
+            self.assertTrue(self._cheap(b).allowed)
+        self.assertEqual(self._cheap(b).reason, "daily_limit")
+        s = b.summary()
+        self.assertEqual((s["alert"], s["hard_stop"], s["used_day_pct"]), ("hard_stop", True, "100.0"))
+        self.agora = self.agora + timedelta(days=1)
+        self.assertTrue(self._cheap(b).allowed)                       # novo dia, mesmo mês
+
+    # 7
+    def test_limite_mensal_hard_stop_e_vira_o_mes(self):
+        from datetime import timedelta
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(monthly=usd("0.006")))
+        self.assertTrue(self._cheap(b).allowed)
+        self.assertTrue(self._cheap(b).allowed)
+        self.assertEqual(self._cheap(b).reason, "monthly_limit")
+        self.agora = self.agora + timedelta(days=1)
+        self.assertEqual(self._cheap(b).reason, "monthly_limit")      # outro dia, mesmo mês
+        self.agora = self.agora + timedelta(days=31)
+        self.assertTrue(self._cheap(b).allowed)                       # novo mês
+
+    def test_alertas_50_e_80(self):
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(monthly=usd("0.010")))
+        self.assertEqual(b.summary()["alert"], "normal")
+        self._cheap(b); self._cheap(b)                                 # 60%
+        self.assertEqual(b.summary()["alert"], "warn_50")
+        self._cheap(b)                                                 # 90%
+        self.assertEqual(b.summary()["alert"], "warn_80")
+
+    # 8
+    def test_limite_por_provider(self):
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(provider_monthly={"lab": usd("0.003"),
+                                                               "lab-b": usd("1")}))
+        self.assertTrue(self._cheap(b).allowed)
+        self.assertEqual(self._cheap(b).reason, "provider_limit")
+        self.assertTrue(self._cheap(b, provider="lab-b").allowed)     # provider independente
+        b2 = self._budget(limits=self._limits(provider_monthly={}))
+        self.assertEqual(self._cheap(b2).reason, "provider_limit")    # provider sem limite = 0
+
+    # 9
+    def test_reservas_concorrentes_nao_gastam_o_mesmo_saldo(self):
+        import threading as _th
+        from core.brain_budget import usd
+        for limite_kw, task in ((dict(monthly=usd("0.009")), None),
+                                (dict(per_task=usd("0.009")), "mesma-tarefa")):
+            self._db = os.path.join(tempfile.mkdtemp(), "conc.db")
+            b = self._budget(limits=self._limits(**limite_kw))
+            barreira, resultados = _th.Barrier(12), []
+
+            def _worker():
+                barreira.wait()
+                resultados.append(self._cheap(b, task_id=task))
+
+            threads = [_th.Thread(target=_worker) for _ in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+            aceitas = [d for d in resultados if d.allowed]
+            self.assertEqual(len(resultados), 12)
+            self.assertEqual(len(aceitas), 3, [d.reason for d in resultados])
+            self.assertNotIn("ledger_unavailable", {d.reason for d in resultados})
+            uso = self._store().brain_ledger_resumo("2026-10-01", "2026-10")["month_used"]
+            self.assertEqual(uso, usd("0.009"))                          # nunca acima do limite
+
+    # 10
+    def test_completed_reconcilia_e_libera_a_diferenca(self):
+        from core.audit import AuditTrail
+        trilha = AuditTrail()
+        b = self._budget(audit=trilha)
+        d = self._cheap(b)
+        self.assertTrue(b.complete(d.reservation_id, actual_micros=1200, input_tokens=900,
+                                   output_tokens=150))
+        s = b.summary()
+        self.assertEqual((s["spent_today_usd"], s["spent_month_usd"], s["reserved_usd"]),
+                         ("0.001200", "0.001200", "0.000000"))
+        self.assertEqual(s["calls_month"], {"completed": 1})
+        self.assertFalse(b.complete(d.reservation_id, actual_micros=1))   # nunca conta duas vezes
+        d2 = self._cheap(b)
+        self.assertTrue(b.complete(d2.reservation_id, actual_micros=5000))   # acima do reservado
+        row = self._store().brain_ledger_get(d2.reservation_id)
+        self.assertEqual((row["actual_micros"], row["reason"]), (5000, "over_estimate"))
+        self.assertIn("over_estimate", [e.status for e in trilha.eventos])
+        d3 = self._cheap(b)
+        self.assertTrue(b.complete(d3.reservation_id))                 # sem custo real → estimado
+        self.assertEqual(b.summary()["spent_month_usd"], "0.009200")
+
+    # 11
+    def test_failed_e_released_devolvem_o_saldo(self):
+        from core.brain_budget import usd
+        b = self._budget(limits=self._limits(monthly=usd("0.003")))
+        d = self._cheap(b)
+        self.assertEqual(self._cheap(b).reason, "monthly_limit")
+        self.assertTrue(b.release(d.reservation_id))
+        d2 = self._cheap(b)
+        self.assertTrue(d2.allowed)
+        self.assertTrue(b.fail(d2.reservation_id, "provider_timeout"))
+        self.assertTrue(self._cheap(b).allowed)
+        self.assertFalse(b.release(d.reservation_id))                  # já fechada
+        self.assertFalse(b.complete(d2.reservation_id, actual_micros=10))
+        estados = self._store().brain_ledger_resumo("2026-10-01", "2026-10")["states"]
+        self.assertEqual(estados, {"released": 1, "failed": 1, "reserved": 1})
+
+    # 12
+    def test_preco_desconhecido_e_custo_incalculavel_negam(self):
+        b = self._budget()
+        self.assertEqual(self._cheap(b, model="nao-catalogado").reason, "unknown_price")
+        for kw in (dict(provider="local"), dict(provider=""), dict(model=" "),
+                   dict(input_tokens=0), dict(max_output_tokens=None), dict(input_tokens=True)):
+            args = dict(provider="lab", model="fake-cheap", input_tokens=1000,
+                        max_output_tokens=1000)
+            args.update(kw)
+            self.assertEqual(b.reserve(**args).reason, "cost_not_computable", kw)
+
+    # 13
+    def test_reinicio_preserva_ledger_e_reserva_aberta_continua_contando(self):
+        from core.brain_budget import usd
+        lim = self._limits(monthly=usd("0.006"))
+        b = self._budget(limits=lim)
+        d = self._cheap(b)
+        b.complete(d.reservation_id, actual_micros=3000)
+        self._cheap(b)                                   # reserva aberta, "processo morre" aqui
+        b2 = self._budget(store=self._store(), limits=lim)     # novo store/budget = restart
+        s = b2.summary()
+        self.assertEqual((s["spent_month_usd"], s["reserved_usd"], s["hard_stop"]),
+                         ("0.003000", "0.003000", True))
+        self.assertEqual(self._cheap(b2).reason, "monthly_limit")
+
+    def test_upgrade_de_banco_v9_preserva_dados_e_cria_ledger(self):
+        import sqlite3
+        from core.persistence import PersistenceStore, SCHEMA_VERSION
+        st = self._store()
+        st.criar_conversa("c-antiga", titulo="conversa v9")
+        st.salvar_execucao("req-antiga", origem="teste", texto="x", status="sucesso")
+        conn = sqlite3.connect(self._db)                 # rebaixa para um banco v9 real
+        conn.execute("DROP TABLE brain_cost_ledger")
+        conn.execute("UPDATE schema_info SET versao = 9")
+        conn.commit(); conn.close()
+        st2 = PersistenceStore(self._db).inicializar()
+        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (10, 10))
+        self.assertEqual(st2.buscar_conversa("c-antiga")["titulo"], "conversa v9")
+        self.assertEqual(st2.buscar_execucao("req-antiga")["status"], "sucesso")
+        self.assertTrue(self._cheap(self._budget(store=st2)).allowed)
+        PersistenceStore(self._db).inicializar()        # idempotente
+        self.assertEqual(st2.health()["schema_versao"], 10)
+
+    # 15
+    def test_privacy_restricted_nunca_chega_ao_orcamento(self):
+        from core.brain_contract import BrainRequest
+        from core.brain_gateway import BrainGateway
+        spy = self._Spy(self._budget())
+        gw = BrainGateway(TestBrainGatewaySprint11._Local(), budget=spy)
+        gw.think(self._req("meu CPF 529.982.247-25", allow_cloud=True, task_class="heavy"))
+        gw.think(BrainRequest(task="prompt opaco", caller="study", allow_cloud=True))
+        gw.think(self._req("mande para ana@x.com.br", allow_cloud=True))       # personal
+        self.assertEqual([o.cloud_gate for o in gw.observations], ["privacy_blocked"] * 3)
+        self.assertEqual(spy.calls, [])
+
+    # 16
+    def test_allow_cloud_true_sem_provider_real_e_sem_gasto(self):
+        from core.brain_budget import CostBudget
+        from core.brain_contract import PROVIDERS
+        from core.brain_gateway import BrainGateway
+        local = TestBrainGatewaySprint11._Local()
+        st = self._store()
+        gw = BrainGateway(local, budget=CostBudget(st))                   # defaults = 0
+        r = gw.think(self._req("Explique JOIN", allow_cloud=True, task_class="heavy"))
+        self.assertEqual((r.provider, r.estimated_cost_usd, gw.observations[-1].cloud_gate),
+                         ("local", 0.0, "budget_zero"))
+        gw.budget = self._budget(store=st)                                 # orçamento ligado
+        gw.think(self._req("Explique JOIN", allow_cloud=True, task_class="heavy"))
+        self.assertEqual(gw.observations[-1].cloud_gate, "no_provider")
+        self.assertEqual(PROVIDERS, ("local",))
+        self.assertEqual(len(local.calls), 2)                               # ambos no local
+        self.assertEqual(st.brain_ledger_resumo("2026-10-01", "2026-10")["states"], {})
+
+    # 17
+    def test_falha_do_ledger_nega_cloud(self):
+        from core.persistence import PersistenceError
+        b = self._budget()
+        with mock.patch.object(b.store, "brain_ledger_reserve",
+                               side_effect=PersistenceError("disco cheio")):
+            self.assertEqual(self._cheap(b).reason, "ledger_unavailable")
+        b.store.fechar()
+        self.assertEqual(self._cheap(b).reason, "ledger_unavailable")
+        s = b.summary()
+        self.assertEqual((s["ok"], s["hard_stop"], s["cloud_enabled"]), (False, True, False))
+        self.assertEqual(s["denied"]["ledger_unavailable"], 2)
+        from core.brain_gateway import BrainGateway
+        gw = BrainGateway(TestBrainGatewaySprint11._Local())                # sem budget
+        gw.think(self._req("Explique JOIN", allow_cloud=True))
+        self.assertEqual(gw.observations[-1].cloud_gate, "budget_unavailable")
+        quebrado = mock.Mock(cloud_enabled=mock.Mock(side_effect=RuntimeError("bug")))
+        gw.budget = quebrado
+        gw.think(self._req("Explique JOIN", allow_cloud=True))
+        self.assertEqual(gw.observations[-1].cloud_gate, "budget_unavailable")
+
+    def test_budget_nao_tem_autoridade_nem_rede(self):
+        import ast
+        import inspect
+        import socket
+        import subprocess
+        import urllib.request
+        import core.brain_budget as bb
+        permitidos = {"__future__", "threading", "uuid", "collections", "dataclasses",
+                      "datetime", "decimal", "typing", "audit"}
+        for node in ast.walk(ast.parse(inspect.getsource(bb))):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        self.assertEqual({n for n in dir(bb.CostBudget) if not n.startswith("_")},
+                         {"cloud_enabled", "reserve", "complete", "release", "fail", "summary"})
+        boom = AssertionError("efeito colateral proibido")
+        b = self._budget()
+        with mock.patch.object(socket.socket, "connect", side_effect=boom), \
+                mock.patch.object(urllib.request, "urlopen", side_effect=boom), \
+                mock.patch.object(subprocess, "Popen", side_effect=boom):
+            d = self._cheap(b)
+            b.complete(d.reservation_id, actual_micros=100)
+            b.summary()
+        self.assertTrue(d.allowed)
+
+    # 14 + 18
+    def test_runtime_liga_budget_zerado_study_local_e_diagnostics_sem_conteudo(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.brain_budget import CostBudget
+        from core.runtime import criar_servidor
+        core = JarvisCore()
+        srv = criar_servidor("127.0.0.1", 0, core=core, db_path=self._db)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        try:
+            self.assertIsInstance(core.brain.budget, CostBudget)
+            self.assertFalse(core.brain.budget.cloud_enabled())
+            with mock.patch("core.ollama.OllamaClient.generate", return_value="SQL é uma linguagem."):
+                r = core.especialistas["study"].atender(
+                    Solicitacao("apoio a estudos", {}, "study", [], "baixo", False),
+                    "Explique o que é SQL PERGUNTA-PRIVADA")
+                core.brain.think(self._req("Explique SQL CONTEUDO-PRIVADO", allow_cloud=True))
+            self.assertEqual(r.status, "sucesso")
+            self.assertEqual([o.cloud_gate for o in core.brain.observations],
+                             ["not_requested", "budget_zero"])
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            resp = c.getresponse(); raw = resp.read().decode(); c.close()
+            self.assertEqual(resp.status, 200)
+            bud = _j.loads(raw)["brain_budget"]
+            self.assertEqual((bud["ok"], bud["cloud_enabled"], bud["hard_stop"],
+                              bud["spent_month_usd"], bud["reserved_usd"], bud["calls_month"]),
+                             (True, False, True, "0.000000", "0.000000", {}))
+            for bruto in ("PERGUNTA-PRIVADA", "CONTEUDO-PRIVADO", "SQL é uma"):
+                self.assertNotIn(bruto, raw)
         finally:
             srv.shutdown(); srv.server_close()
             try:

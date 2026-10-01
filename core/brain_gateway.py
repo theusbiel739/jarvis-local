@@ -14,6 +14,10 @@ Não existe provider cloud: a rota é sempre `local`, inclusive com `allow_cloud
 cloud exige gate humano e resolve antes os bloqueios da DEC-044. Sprint 1.2: cada pedido passa
 pela barreira de dados (`brain_privacy.assess`), que só informa sensibilidade e
 `cloud_eligible` — não escolhe provider nem altera a rota. Falha da barreira = restricted.
+Sprint 1.3: `cloud_gate` registra até onde um pedido de cloud chegaria (Privacy → Budget →
+provider inexistente). O Budget (`brain_budget.CostBudget`, injetado pelo runtime) só é
+consultado para pedidos elegíveis e nunca reserva aqui: sem provider não há o que reservar.
+Pedido local não passa por orçamento (custo 0).
 """
 from __future__ import annotations
 
@@ -29,6 +33,13 @@ from .brain_contract import (
 from .brain_privacy import REASON_ERROR, PrivacyAssessment, assess
 from .ollama import OllamaError
 from .secrets import SecretProvider
+
+
+GATE_NOT_REQUESTED = "not_requested"
+GATE_PRIVACY_BLOCKED = "privacy_blocked"
+GATE_BUDGET_UNAVAILABLE = "budget_unavailable"
+GATE_BUDGET_ZERO = "budget_zero"
+GATE_NO_PROVIDER = "no_provider"
 
 
 def route(request: BrainRequest) -> Tuple[str, str]:
@@ -47,12 +58,15 @@ def _local_prompt(request: BrainRequest) -> str:
 class BrainGateway:
     """Encaminha um `BrainRequest` ao provider local e registra metadados bounded em RAM."""
 
-    def __init__(self, local_client, max_observations: int = 100, secrets=None) -> None:
+    def __init__(self, local_client, max_observations: int = 100, secrets=None,
+                 budget=None) -> None:
         self.local = local_client
         self._observations = deque(maxlen=max(1, int(max_observations)))
         # Valores reais de segredos locais (JARVIS_SECRET_*) só para detecção por conteúdo;
         # nunca guardados no resultado nem na observação.
         self._secrets = secrets if secrets is not None else SecretProvider()
+        # Budget Gate (Sprint 1.3). Ausente = cloud negada (fail-closed).
+        self.budget = budget
 
     @property
     def observations(self) -> list:
@@ -92,10 +106,26 @@ class BrainGateway:
             result = self._result(request, started, reason, STATUS_FAILED,
                                   error_code=code, error=e)
         try:
-            self._observations.append(BrainObservation.from_result(request, result, privacy))
+            self._observations.append(BrainObservation.from_result(
+                request, result, privacy, self._cloud_gate(request, privacy)))
         except Exception:  # noqa: BLE001 — observabilidade nunca afeta a resposta
             pass
         return result, exc
+
+    def _cloud_gate(self, request: BrainRequest, privacy: PrivacyAssessment) -> str:
+        """Ordem fixa: Privacy antes de Budget. Pedido restrito nunca chega ao orçamento."""
+        if not request.allow_cloud:
+            return GATE_NOT_REQUESTED
+        if not privacy.cloud_eligible:
+            return GATE_PRIVACY_BLOCKED
+        try:
+            if self.budget is None:
+                return GATE_BUDGET_UNAVAILABLE
+            if not self.budget.cloud_enabled():
+                return GATE_BUDGET_ZERO
+        except Exception:  # noqa: BLE001 — falha do orçamento = cloud negada
+            return GATE_BUDGET_UNAVAILABLE
+        return GATE_NO_PROVIDER
 
     def _assess(self, request: BrainRequest) -> PrivacyAssessment:
         """Fail-closed: qualquer falha da barreira vira restricted; o pedido local segue."""
