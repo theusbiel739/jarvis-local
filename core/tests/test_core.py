@@ -28516,12 +28516,15 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                 elif isinstance(node, ast.Import):
                     for alias in node.names:
                         self.assertIn(alias.name, permitidos, mod.__name__)
-        # não ligado a Runtime, Core, router, scheduler ou especialistas nesta Sprint
-        pasta = Path(be.__file__).parent
-        usuarios = sorted(p.name for p in pasta.glob("*.py")
-                          if "briefing" in p.read_text(encoding="utf-8")
-                          and p.name not in ("briefing_contract.py", "briefing_engine.py"))
-        self.assertEqual(usuarios, [])
+        # Sprint 2.1: só o Runtime liga o briefing (via briefing_runtime); Core, router,
+        # especialistas, Approval, Developer, Brain e scheduler continuam sem importá-lo.
+        usuarios = set()
+        for p in Path(be.__file__).parent.glob("*.py"):
+            for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.ImportFrom)
+                        and (node.module or "").startswith("briefing")):
+                    usuarios.add(p.name)
+        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_runtime.py", "runtime.py"})
 
     def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
         import sys
@@ -28629,3 +28632,426 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                       "  - Enviar relatório — prazo hoje", texto)
         self.assertEqual(sum(1 for linha in texto.splitlines() if linha.startswith("  - ")),
                          sum(len(s.items) for s in r.sections))
+
+
+class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
+    """Sprint 2.1 (DEC-053): Morning Briefing manual e read-only no Runtime real. Produção sem
+    fontes; fonte falsa recusada; uma execução por vez; só resumo em operational_events."""
+
+    SENSIVEIS = ("Consulta com Dr. Silva", "ana@exemplo.org", "mail:123", "Pagar boleto",
+                 "conta 4421")
+
+    class _Fonte:
+        """Fonte determinística de teste (origem `teste:`), sem rede. `bloqueio`: espera um
+        Event (para testar concorrência) com teto de 5 s."""
+
+        def __init__(self, section, itens=(), falha=False, bloqueio=None, entrou=None):
+            self.section, self.origin = section, "teste:" + section
+            self._itens, self._falha = tuple(itens), falha
+            self._bloqueio, self._entrou = bloqueio, entrou
+
+        def fetch(self, query):
+            from core.briefing_contract import BriefingSourceData
+            if self._entrou is not None:
+                self._entrou.set()
+            if self._bloqueio is not None:
+                self._bloqueio.wait(5)
+            if self._falha:
+                raise RuntimeError("detalhe interno: senha=hunter2 /Users/ana/segredo")
+            return BriefingSourceData(items=self._itens)
+
+    def _itens(self):
+        from datetime import datetime, timezone
+        from core.briefing_contract import BriefingItem
+        return (BriefingItem("Consulta com Dr. Silva", detail="ana@exemplo.org", ref="mail:123",
+                             at=datetime(2026, 10, 2, 9, tzinfo=timezone.utc)),
+                BriefingItem("Pagar boleto", detail="conta 4421"))
+
+    def _servidor(self):
+        import threading as _th
+        from core.runtime import criar_servidor
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "b21.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), srv.jarvis_store.fechar()))
+        return srv
+
+    def _http(self, srv, metodo, caminho, body=b"{}", headers=None, timeout=10):
+        import http.client as _hc
+        h = {"Host": "127.0.0.1", "Content-Type": "application/json"}
+        h.update(headers or {})
+        c = _hc.HTTPConnection(*srv.server_address[:2], timeout=timeout)
+        c.request(metodo, caminho, body=body if metodo != "GET" else None, headers=h)
+        r = c.getresponse()
+        raw = r.read().decode("utf-8")
+        c.close()
+        return r.status, raw
+
+    def _run_http(self, srv, **kw):
+        status, raw = self._http(srv, "POST", "/briefing/run", **kw)
+        return status, json.loads(raw)
+
+    def _diag(self, srv):
+        status, raw = self._http(srv, "GET", "/diagnostics")
+        self.assertEqual(status, 200)
+        return json.loads(raw)["briefing"], raw
+
+    def _eventos(self, store):
+        return [e for e in store.listar_eventos(limite=1000) if e["evento"] == "briefing_run"]
+
+    # 1. Runtime sobe sem fontes
+    def test_runtime_sobe_sem_fontes(self):
+        from core.briefing_runtime import PRODUCTION_SOURCES, BriefingRuntime
+        srv = self._servidor()
+        self.assertEqual(PRODUCTION_SOURCES, ())
+        self.assertIsInstance(srv.jarvis_briefing, BriefingRuntime)
+        self.assertEqual(srv.jarvis_briefing.configured_sources, 0)
+        self.assertEqual(self._http(srv, "GET", "/health")[0], 200)
+
+    # 2 e 4. execução manual pela superfície HTTP
+    def test_execucao_manual_retorna_seis_secoes_nao_configuradas(self):
+        from core.briefing_contract import SECTIONS
+        srv = self._servidor()
+        status, d = self._run_http(srv)
+        self.assertEqual((status, d["status"]), (200, "ok"))
+        b = d["briefing"]
+        self.assertEqual(tuple(s["section"] for s in b["sections"]), SECTIONS)
+        for s in b["sections"]:
+            self.assertEqual((s["status"], s["error_code"], s["origin"], s["items"], s["message"]),
+                             ("unavailable", "not_configured", None, [],
+                              "Fonte não configurada."), s["section"])
+            self.assertTrue(s["label"] and s["fetched_at"])
+        self.assertEqual((b["overall"], b["partial"], b["cloud_used"], b["persisted"]),
+                         ("unavailable", False, False, True))
+        self.assertEqual(b["text"].count("Fonte não configurada."), 6)
+        self.assertTrue(b["request_id"].startswith("req-"))
+        for chave in ("day", "started_at", "finished_at", "duration_ms"):
+            self.assertIsNotNone(b[chave], chave)
+
+    def test_superficie_manual_e_minima_e_local(self):
+        srv = self._servidor()
+        # sem parâmetros: o corpo é ignorado (não há API genérica de seções/fontes)
+        status, d = self._run_http(srv, body=json.dumps({"sections": ["agenda"]}).encode())
+        self.assertEqual((status, len(d["briefing"]["sections"])), (200, 6))
+        self.assertEqual(self._run_http(srv, headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self._run_http(srv, headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self._run_http(srv, headers={"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self._http(srv, "GET", "/briefing/run")[0], 404)
+        self.assertEqual(self._http(srv, "POST", "/briefing/agendar")[0], 404)
+        self.assertEqual(len(self._eventos(srv.jarvis_store)), 1)   # recusas não executam
+
+    def test_falha_interna_nao_vaza_traceback_e_libera_o_lock(self):
+        srv = self._servidor()
+        engine = srv.jarvis_briefing._engine
+
+        def _quebra(request):
+            raise RuntimeError("segredo interno /Users/ana/x")
+
+        with mock.patch.object(engine, "run", _quebra):
+            status, raw = self._http(srv, "POST", "/briefing/run")
+        self.assertEqual(status, 500)
+        for bruto in ("segredo", "/Users/ana", "Traceback", "RuntimeError"):
+            self.assertNotIn(bruto, raw)
+        self.assertEqual(self._run_http(srv)[0], 200)   # lock liberado
+
+    # 3. fonte falsa nunca entra em produção
+    def test_fonte_falsa_nunca_entra_em_producao(self):
+        from core.briefing_contract import BriefingContractError
+        from core.briefing_engine import FakeBriefingSource
+        from core.briefing_runtime import BriefingRuntime
+
+        class _DisfarceFake(self._Fonte):
+            def __init__(self):
+                super().__init__("agenda")
+                self.origin = "fake:agenda"
+
+        for fonte in (FakeBriefingSource("agenda", "empty"), _DisfarceFake()):
+            with self.subTest(type(fonte).__name__), self.assertRaises(BriefingContractError):
+                BriefingRuntime([fonte])
+        # só o engine (definição) e o guarda do Runtime citam a fonte falsa
+        pasta = Path(__file__).resolve().parents[1]
+        citam = sorted(p.name for p in pasta.glob("*.py")
+                       if "FakeBriefingSource" in p.read_text(encoding="utf-8"))
+        self.assertEqual(citam, ["briefing_engine.py", "briefing_runtime.py"])
+        # registry de produção adulterado com fonte falsa: briefing desligado, nada é servido
+        with mock.patch("core.briefing_runtime.PRODUCTION_SOURCES",
+                        (FakeBriefingSource("agenda", "empty"),)):
+            srv = self._servidor()
+        self.assertIsNone(srv.jarvis_briefing)
+        diag, _ = self._diag(srv)
+        self.assertEqual(diag, {"enabled": False, "cloud_used": False})
+        status, d = self._run_http(srv)
+        self.assertEqual((status, d["erro"]), (503, "briefing_indisponivel"))
+        self.assertNotIn("fake:", json.dumps(d))
+        self.assertEqual(self._http(srv, "GET", "/health")[0], 200)   # o Runtime segue
+
+    # 5 e 6. uma execução por vez
+    def test_uma_execucao_por_vez_e_a_segunda_e_recusada(self):
+        import threading as _th
+        import time as _time
+        from core.briefing_runtime import BriefingRuntime
+        entrou, libera = _th.Event(), _th.Event()
+        svc = BriefingRuntime([self._Fonte("agenda", self._itens(), bloqueio=libera,
+                                           entrou=entrou)])
+        primeira = {}
+        t = _th.Thread(target=lambda: primeira.update(r=svc.run()), daemon=True)
+        t.start()
+        self.assertTrue(entrou.wait(5))
+        t0 = _time.perf_counter()
+        self.assertEqual(svc.run(), ("already_running", None))
+        self.assertLess(_time.perf_counter() - t0, 0.5)   # recusa imediata, sem espera
+        self.assertTrue(svc.diagnostics()["running"])
+        libera.set()
+        t.join(5)
+        self.assertEqual(primeira["r"][0], "ok")
+        self.assertFalse(svc.diagnostics()["running"])
+        self.assertEqual(svc.run()[0], "ok")               # depois de terminar, roda de novo
+
+    def test_segunda_execucao_simultanea_recusada_via_http(self):
+        import threading as _th
+        from core.briefing_runtime import BriefingRuntime
+        srv = self._servidor()
+        entrou, libera = _th.Event(), _th.Event()
+        srv.jarvis_briefing = BriefingRuntime(
+            [self._Fonte("agenda", self._itens(), bloqueio=libera, entrou=entrou)],
+            store=srv.jarvis_store)
+        primeira = {}
+        t = _th.Thread(target=lambda: primeira.update(r=self._run_http(srv)), daemon=True)
+        t.start()
+        self.assertTrue(entrou.wait(5))
+        status, d = self._run_http(srv, timeout=3)
+        self.assertEqual((status, d["status"], d["erro"]), (409, "already_running",
+                                                            "already_running"))
+        self.assertTrue(self._diag(srv)[0]["running"])
+        libera.set()
+        t.join(10)
+        self.assertEqual(primeira["r"][0], 200)
+        self.assertEqual(len(self._eventos(srv.jarvis_store)), 1)
+
+    def test_fonte_travada_nao_bloqueia_indefinidamente(self):
+        import threading as _th
+        import time as _time
+        from core.briefing_runtime import BriefingRuntime
+        nunca = _th.Event()
+        svc = BriefingRuntime([self._Fonte("clima", bloqueio=nunca)], source_timeout_s=0.05)
+        t0 = _time.perf_counter()
+        estado, b = svc.run()
+        self.assertLess(_time.perf_counter() - t0, 1.0)
+        clima = next(s for s in b["sections"] if s["section"] == "clima")
+        self.assertEqual((estado, clima["status"], clima["error_code"], clima["items"]),
+                         ("ok", "error", "timeout", []))
+        self.assertFalse(svc.diagnostics()["running"])
+        nunca.set()
+
+    # 7 e 8. diagnostics
+    def test_diagnostics_antes_da_primeira_execucao(self):
+        srv = self._servidor()
+        diag, _ = self._diag(srv)
+        self.assertEqual(diag, {
+            "enabled": True, "configured_sources": 0, "running": False, "last_run_at": None,
+            "last_duration_ms": None, "last_overall_status": None, "last_partial": None,
+            "last_sections": {}, "last_degraded_sections": [], "last_persisted": None,
+            "cloud_used": False})
+
+    def test_diagnostics_depois_da_execucao(self):
+        from core.briefing_contract import SECTIONS
+        from core.briefing_runtime import BriefingRuntime
+        srv = self._servidor()
+        _, d = self._run_http(srv)
+        diag, _ = self._diag(srv)
+        b = d["briefing"]
+        self.assertEqual((diag["last_run_at"], diag["last_duration_ms"],
+                          diag["last_overall_status"], diag["last_partial"],
+                          diag["last_persisted"], diag["cloud_used"], diag["running"]),
+                         (b["started_at"], b["duration_ms"], "unavailable", False, True, False,
+                          False))
+        self.assertEqual(diag["last_sections"], {s: "unavailable" for s in SECTIONS})
+        # execução parcial: uma seção lida, uma com erro, as demais não configuradas
+        svc = BriefingRuntime([self._Fonte("agenda", self._itens()),
+                               self._Fonte("clima", falha=True)])
+        svc.run()
+        diag = svc.diagnostics()
+        self.assertEqual((diag["last_overall_status"], diag["last_partial"],
+                          diag["last_sections"]["agenda"], diag["last_sections"]["clima"],
+                          diag["configured_sources"], diag["last_persisted"]),
+                         ("partial", True, "ok", "error", 2, False))
+        self.assertNotIn("agenda", diag["last_degraded_sections"])
+
+    # 9 e 10. sem conteúdo em diagnostics e em operational_events
+    def test_diagnostics_e_evento_operacional_sem_conteudo(self):
+        from core.briefing_runtime import BriefingRuntime
+        from core.persistence import SCHEMA_VERSION
+        srv = self._servidor()
+        store = srv.jarvis_store
+        srv.jarvis_briefing = BriefingRuntime([self._Fonte("agenda", self._itens()),
+                                               self._Fonte("clima", falha=True)], store=store)
+        status, d = self._run_http(srv)
+        self.assertEqual(status, 200)
+        # o chamador recebe o conteúdo...
+        self.assertIn("Consulta com Dr. Silva", d["briefing"]["text"])
+        # ...mas diagnostics e o evento persistido, não
+        _, raw_diag = self._diag(srv)
+        (evento,) = self._eventos(store)
+        resumo = json.loads(evento["detalhe"])
+        for bruto in self.SENSIVEIS + ("hunter2", "/Users/ana", "Briefing de"):
+            self.assertNotIn(bruto, raw_diag, bruto)
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+        self.assertEqual(evento["modulo"], "briefing")
+        self.assertEqual(set(resumo), {"request_id", "day", "started_at", "finished_at",
+                                       "duration_ms", "overall", "degraded_sections",
+                                       "cloud_used", "model_calls", "sections"})
+        self.assertEqual(resumo["sections"][0]["items"], 2)        # só a contagem
+        self.assertEqual(resumo["request_id"], d["briefing"]["request_id"])
+        self.assertEqual(store.health()["schema_versao"], SCHEMA_VERSION)
+        self.assertEqual(SCHEMA_VERSION, 10)                       # nenhuma tabela nova
+
+    def test_execucao_nao_muta_nada_alem_do_evento(self):
+        srv = self._servidor()
+        store = srv.jarvis_store
+
+        def _contagens():
+            return (len(store.listar_execucoes(1000)), len(store.listar_aprovacoes(1000)),
+                    len(store.listar_conversas(1000)), len(store.listar_eventos(limite=1000)))
+
+        antes = _contagens()
+        self._run_http(srv)
+        self._run_http(srv)
+        depois = _contagens()
+        self.assertEqual(depois[:3], antes[:3])                    # execuções/aprovações/conversas
+        self.assertEqual(depois[3], antes[3] + 2)                  # só um evento por execução
+
+    # 11 a 14. sem Brain, Claude, Ollama, Approval ou Developer
+    def test_nao_aciona_brain_claude_ollama_approval_nem_developer(self):
+        import contextlib
+        from core.approval import ApprovalGate
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.developer_runtime import DeveloperRuntime
+        srv = self._servidor()
+        alvos = [(BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                 (OllamaClient, "generate"), (ApprovalGate, "criar_pendencia"),
+                 (ApprovalGate, "registrar_decisao"), (DeveloperRuntime, "preparar_mutacao"),
+                 (DeveloperRuntime, "executar_mutacao_aprovada"),
+                 (DeveloperRuntime, "executar_comando"), (JarvisCore, "processar")]
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in alvos]
+            status, _ = self._run_http(srv)
+        self.assertEqual(status, 200)
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+        self.assertEqual(srv.jarvis_store.listar_aprovacoes(100), [])
+        self.assertFalse(srv.jarvis_core.working.tem_pendencia())
+
+    # 15. nenhuma rede nem processo
+    def test_sem_rede_nem_processo(self):
+        import contextlib
+        from core.briefing_runtime import BriefingRuntime
+        svc = BriefingRuntime([self._Fonte("agenda", self._itens()),
+                               self._Fonte("clima", falha=True)])
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch(a)) for a in (
+                "socket.socket.connect", "socket.create_connection", "subprocess.Popen")]
+            self.assertEqual(svc.run()[0], "ok")
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+
+    def test_runtime_do_briefing_isolado_nao_carrega_autoridade_nem_rede(self):
+        import sys
+        raiz = Path(__file__).resolve().parents[2]
+        codigo = (
+            "import json, sys, types\n"
+            "pkg = types.ModuleType('core'); pkg.__path__ = ['core']; sys.modules['core'] = pkg\n"
+            "from core.briefing_runtime import criar_briefing_producao\n"
+            "class Store:\n"
+            "    def salvar_evento(self, *a, **k): self.ok = True\n"
+            "estado, b = criar_briefing_producao(Store()).run()\n"
+            "print(json.dumps([estado, b['overall'], sorted(sys.modules)]))\n")
+        out = subprocess.run([sys.executable, "-c", codigo], cwd=str(raiz), capture_output=True,
+                             text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        estado, overall, carregados = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual((estado, overall), ("ok", "unavailable"))
+        self.assertEqual(sorted(m for m in carregados if m == "core" or m.startswith("core.")),
+                         ["core", "core.briefing_contract", "core.briefing_engine",
+                          "core.briefing_runtime", "core.contract"])
+        for proibido in ("socket", "ssl", "subprocess", "http.client", "urllib.request",
+                         "sqlite3"):
+            self.assertNotIn(proibido, carregados)
+
+    # 16. nenhuma capability de escrita
+    def test_sem_capability_de_escrita(self):
+        import ast
+        import inspect
+        from core import briefing_runtime as br
+        from core.briefing_contract import BriefingContractError, BriefingSourceData
+        self.assertEqual({n for n in dir(br.BriefingRuntime) if not n.startswith("_")},
+                         {"run", "diagnostics"})
+        self.assertEqual({n for n in vars(br.BriefingRuntime([])) if not n.startswith("_")},
+                         {"configured_sources"})
+        permitidos = {"__future__", "json", "threading", "typing", "briefing_contract",
+                      "briefing_engine"}
+        for node in ast.walk(ast.parse(inspect.getsource(br))):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+
+        class _ComEnvio:
+            section, origin = "emails_relevantes", "teste:emails"
+
+            def fetch(self, query):
+                return BriefingSourceData()
+
+            def _send_reply(self):
+                pass
+
+        with self.assertRaises(BriefingContractError):
+            br.BriefingRuntime([_ComEnvio()])
+
+    # 17. dashboard
+    def _dashboard(self, runtime_url):
+        import threading as _th
+        from core.dashboard import criar_servidor
+        dash = criar_servidor("127.0.0.1", 0, runtime_url=runtime_url,
+                              uploads_dir=tempfile.mkdtemp())
+        _th.Thread(target=dash.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (dash.shutdown(), dash.server_close()))
+        return dash
+
+    def test_dashboard_gera_briefing_e_tem_um_unico_botao(self):
+        from core import dashboard
+        from core.briefing_contract import DEFAULT_SOURCE_TIMEOUT_S, SECTIONS
+        srv = self._servidor()
+        dash = self._dashboard("http://127.0.0.1:%d" % srv.server_address[1])
+        status, html = self._http(dash, "GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(html.count('id="btn-briefing"'), 1)
+        for marca in ("Gerar briefing", "/briefing/run", "status === 409", "bf-sec", "data-status"):
+            self.assertIn(marca, html)
+        status, raw = self._http(dash, "POST", "/briefing/run")
+        d = json.loads(raw)
+        self.assertEqual((status, d["briefing"]["overall"], len(d["briefing"]["sections"])),
+                         (200, "unavailable", len(SECTIONS)))
+        self.assertEqual(self._http(dash, "POST", "/briefing/run",
+                                    headers={"Origin": "http://evil.example"})[0], 403)
+        # o proxy espera mais que o pior caso do briefing (6 fontes × prazo padrão)
+        self.assertGreater(dashboard._TIMEOUT_BRIEFING, len(SECTIONS) * DEFAULT_SOURCE_TIMEOUT_S)
+
+    def test_dashboard_continua_funcionando_sem_briefing(self):
+        srv = self._servidor()
+        srv.jarvis_briefing = None                       # briefing desligado / indisponível
+        dash = self._dashboard("http://127.0.0.1:%d" % srv.server_address[1])
+        self.assertEqual(self._http(dash, "GET", "/")[0], 200)
+        self.assertTrue(json.loads(self._http(dash, "GET", "/health")[1])["online"])
+        status, raw = self._http(dash, "POST", "/briefing/run")
+        self.assertEqual((status, json.loads(raw)["erro"]), (503, "briefing_indisponivel"))
+        diag = json.loads(self._http(dash, "GET", "/diagnostics")[1])["briefing"]
+        self.assertEqual(diag["enabled"], False)
+        status, raw = self._http(dash, "POST", "/process",
+                                 body=json.dumps({"texto": "oi"}).encode())
+        self.assertEqual(status, 200)
+        # Runtime fora do ar: o dashboard responde com erro seguro, sem traceback
+        fora = self._dashboard("http://127.0.0.1:1")
+        status, raw = self._http(fora, "POST", "/briefing/run")
+        self.assertEqual((status, json.loads(raw)["erro"]), (502, "runtime_indisponivel"))
+        self.assertNotIn("Traceback", raw)

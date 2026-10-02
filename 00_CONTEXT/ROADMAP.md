@@ -161,6 +161,9 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   `ok`/`empty`/`unavailable`/`error`, origem e horário por seção), adapter `BriefingSource` sem
   escrita, fontes falsas determinísticas e agregador manual. Sem fonte real, scheduler,
   notificação, voz, modelo, endpoint ou persistência ligada.
+- **Sprint 2.1 — Morning Briefing manual no Runtime** (DEC-053): `POST /briefing/run` e botão
+  "Gerar briefing" no dashboard; uma execução por vez; resumo em `operational_events` e seção
+  `briefing` no diagnostics. Produção sem fontes (seções `not_configured`) e sem fonte falsa.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

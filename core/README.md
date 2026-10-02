@@ -250,6 +250,13 @@ fontes = [FakeBriefingSource("agenda", items=(BriefingItem("Reunião"),)),
 print(render_text(BriefingEngine(fontes).run()))
 ```
 
+No Runtime (Sprint 2.1, DEC-053): `core/briefing_runtime.py` mantém uma instância por servidor,
+sem fontes em produção (as seis seções saem "Fonte não configurada") e recusando fonte falsa. Peça
+o briefing pelo botão "☀️ Gerar briefing" do dashboard ou por `POST /briefing/run` (sem
+parâmetros; uma execução por vez, a segunda recebe `409 already_running`). Cada execução grava só
+o resumo operacional (`briefing_run` em `operational_events`); `GET /diagnostics` → `briefing`
+mostra a última execução, sem conteúdo.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

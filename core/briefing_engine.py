@@ -108,9 +108,9 @@ def _falha(exc: Exception) -> dict:
     return {"status": STATUS_ERROR, "error_code": CODE_SOURCE_ERROR}
 
 
-_LABELS = {SECTION_AGENDA: "Agenda", SECTION_EMAILS: "E-mails relevantes",
-           SECTION_WEATHER: "Clima", SECTION_NEWS: "Notícias",
-           SECTION_TASKS: "Tarefas e pendências", SECTION_MKB: "MKB"}
+SECTION_LABELS = {SECTION_AGENDA: "Agenda", SECTION_EMAILS: "E-mails relevantes",
+                  SECTION_WEATHER: "Clima", SECTION_NEWS: "Notícias",
+                  SECTION_TASKS: "Tarefas e pendências", SECTION_MKB: "MKB"}
 _OVERALL = {RUN_COMPLETE: "completo", RUN_PARTIAL: "parcial", RUN_UNAVAILABLE: "sem dados"}
 _STATUS = {STATUS_OK: "ok", STATUS_EMPTY: "vazio", STATUS_UNAVAILABLE: "indisponível",
            STATUS_ERROR: "erro"}
@@ -130,7 +130,7 @@ def render_text(result: BriefingResult) -> str:
         if s.as_of:
             meta.append("dados de " + _hora(s.as_of, result.day))
         meta.append("consultado " + _hora(s.fetched_at, result.day))
-        linhas.append("%s [%s]" % (_LABELS[s.section], " · ".join(meta)))
+        linhas.append("%s [%s]" % (SECTION_LABELS[s.section], " · ".join(meta)))
         if s.message:
             linhas.append("  " + s.message)
         for item in s.items:

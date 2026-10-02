@@ -50,6 +50,9 @@ _TIMEOUT_HEALTH = 5
 # busca web (~30s: 15s × 2 endpoints) + síntese do Ollama (client default 120s) + folga.
 # Corrige a inversão de timeout (proxy 120 = teto do Ollama) que causava `[erro]`.
 _TIMEOUT_PROCESS = 180
+# Sprint 2.1 — o briefing consulta até 6 fontes em sequência, cada uma com prazo de 5 s
+# (BriefingRequest padrão): o proxy espera mais que esse pior caso.
+_TIMEOUT_BRIEFING = 45
 _SLOTS = ("curriculo", "vaga", "fonte")   # 'fonte': ingestão genérica pela UI (Sprint 11)
 _EXT_OK = (".pdf", ".docx", ".txt", ".md")
 
@@ -152,6 +155,25 @@ INDEX_HTML = """<!DOCTYPE html>
   .plano-estudo li.proxima .pe-titulo { color: #e6edf3; font-weight: 600; }
   .plano-estudo li .pe-foco { color: #6b7280; }
   .plano-estudo .pe-dica { font-size: 11px; color: #6b7280; margin-top: 8px; }
+  /* Morning Briefing (Sprint 2.1) — card efêmero na conversa; cor por estado da seção */
+  #btn-briefing { margin-left: auto; padding: 5px 10px; font-size: 13px; }
+  .briefing { align-self: stretch; max-width: 780px; background: #10161f;
+              border: 1px solid #23324a; border-radius: 12px; padding: 14px; }
+  .briefing .bf-topo { font-weight: 600; font-size: 14px; }
+  .briefing .bf-sub { font-size: 12px; color: #9aa0a6; margin: 2px 0 10px; }
+  .briefing .bf-sec { border-left: 3px solid #3a3f4b; padding: 6px 10px; margin: 6px 0;
+                      font-size: 13px; }
+  .briefing .bf-meta, .briefing .bf-msg { font-size: 12px; color: #9aa0a6; }
+  .briefing ul { margin: 4px 0 0; padding-left: 18px; }
+  .bf-badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid #3a3f4b;
+              color: #9aa0a6; margin-right: 4px; }
+  .bf-sec[data-status="ok"] { border-left-color: #2ea043; }
+  .bf-badge[data-status="ok"] { color: #6ee7a0; border-color: #1c6b2c; }
+  .bf-sec[data-status="empty"] { border-left-color: #6b7280; }
+  .bf-sec[data-status="unavailable"] { border-left-color: #d29922; }
+  .bf-badge[data-status="unavailable"] { color: #f0d890; border-color: #6b5a12; }
+  .bf-sec[data-status="error"] { border-left-color: #da3633; }
+  .bf-badge[data-status="error"] { color: #ff9d9d; border-color: #5c2020; }
   /* Candidatura */
   #view-candidatura { padding: 16px; }
   .painel { background: #12141a; border: 1px solid #23262d; border-radius: 12px;
@@ -225,6 +247,8 @@ INDEX_HTML = """<!DOCTYPE html>
             <option value="documents">📚 Documentos</option>
             <option value="general">💬 Geral</option>
           </select>
+          <button id="btn-briefing" class="botao secundario" type="button"
+                  title="Morning Briefing manual (somente leitura)">☀️ Gerar briefing</button>
         </div>
         <div id="conversa" aria-live="polite"></div>
       </div>
@@ -532,6 +556,65 @@ btnEnviar.addEventListener("click", enviarDaEntrada);
 entrada.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviarDaEntrada(); }
 });
+
+// ---- Morning Briefing (Sprint 2.1): manual, somente leitura, card efêmero -------
+// O card não entra na conversa nem é persistido; só o resumo operacional fica no Runtime.
+const BF_ESTADO = { ok: "ok", empty: "vazio", unavailable: "indisponível", error: "erro" };
+const BF_GERAL = { complete: "completo", partial: "parcial", unavailable: "sem dados" };
+const btnBriefing = document.getElementById("btn-briefing");
+let briefingOcupado = false;
+function cardBriefing(b) {
+  const card = document.createElement("div");
+  card.className = "briefing"; card.setAttribute("role", "region");
+  card.setAttribute("aria-label", "Morning Briefing");
+  let h = "<div class='bf-topo'>☀️ Morning Briefing · " + esc(b.day) + " · " +
+    esc(BF_GERAL[b.overall] || b.overall) + "</div><div class='bf-sub'>gerado às " +
+    esc(horaDe(b.finished_at)) + " · " + esc(Math.round(b.duration_ms || 0)) +
+    " ms · somente leitura · não fica salvo na conversa</div>";
+  (b.sections || []).forEach(s => {
+    const st = BF_ESTADO[s.status] ? s.status : "error";
+    const meta = [];
+    if (s.origin) meta.push("fonte " + s.origin);
+    if (s.as_of) meta.push("dados de " + horaDe(s.as_of));
+    meta.push("consultado " + horaDe(s.fetched_at));
+    h += "<div class='bf-sec' data-status='" + st + "'><span class='bf-badge' data-status='" +
+      st + "'>" + esc(BF_ESTADO[st]) + "</span><b>" + esc(s.label || s.section) +
+      "</b> <span class='bf-meta'>" + esc(meta.join(" · ")) + "</span>";
+    if (s.message) h += "<div class='bf-msg'>" + esc(s.message) + "</div>";
+    const itens = s.items || [];
+    if (itens.length) h += "<ul>" + itens.map(i => "<li>" + (i.at ? esc(horaDe(i.at)) + " " : "") +
+      esc(i.title) + (i.detail ? " — " + esc(i.detail) : "") + "</li>").join("") + "</ul>";
+    h += "</div>";
+  });
+  h += "<details><summary>Texto do briefing</summary><pre class='doc'>" + esc(b.text) +
+    "</pre></details>";
+  card.innerHTML = h; conversa.appendChild(card); rolar();
+  return card;
+}
+async function gerarBriefing() {
+  if (briefingOcupado) return;
+  briefingOcupado = true; btnBriefing.disabled = true;
+  trocarView("conversa");
+  const loader = addMsg("Gerando briefing…", "sistema");
+  try {
+    const r = await fetch("/briefing/run", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    let d = {};
+    try { d = await r.json(); } catch (e) { d = {}; }
+    removerLoader(loader);
+    if (r.status === 409)
+      addMsg("Já existe um briefing em execução. Aguarde e tente de novo.", "sistema");
+    else if (!r.ok || !d.briefing) addMsg("Não foi possível gerar o briefing agora (" +
+      (d.erro || r.status) + ").", "sistema");
+    else cardBriefing(d.briefing);
+  } catch (e) {
+    removerLoader(loader);
+    addMsg("Não foi possível gerar o briefing agora. O Runtime está rodando?", "sistema");
+  } finally {
+    briefingOcupado = false; btnBriefing.disabled = false;
+  }
+}
+btnBriefing.addEventListener("click", gerarBriefing);
 
 // ---- Abas (sidebar / main) --------------------------------------------
 function atualizarSidebar() {
@@ -1882,7 +1965,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._responder(code, dados)
                 return
             if (caminho.startswith("/approvals/") or caminho.startswith("/tasks/")
-                    or caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/")):
+                    or caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/")
+                    or caminho == "/briefing/run"):
                 # Sprint 11 — mutações: PROXY para o Runtime, que delega a Approval Gate/
                 # Supervisor/pipeline de ingestão (a UI NUNCA decide autorização/transição/parse).
                 # Anti-CSRF NA BORDA (o navegador toca o dashboard): Host local + Origin local.
@@ -1898,7 +1982,9 @@ class _Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     length = 0
                 body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
-                code, dados = self._proxy_post(caminho, body)
+                code, dados = self._proxy_post(
+                    caminho, body, _TIMEOUT_BRIEFING if caminho == "/briefing/run"
+                    else _TIMEOUT_HEALTH)
                 self._responder(code, dados)
                 return
             if caminho != "/process":
@@ -2001,13 +2087,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._responder(200, {"ok": True, "nome": nome, "tipo": ext.lstrip("."),
                               "slot": slot, "caminho": os.path.abspath(destino)})
 
-    def _proxy_post(self, caminho: str, body: bytes):
+    def _proxy_post(self, caminho: str, body: bytes, timeout: float = _TIMEOUT_HEALTH):
         """Encaminha um POST genérico ao Runtime (ex.: /conversations)."""
         req = urllib.request.Request(
             self.server.jarvis_runtime + caminho, data=body, method="POST",
             headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=_TIMEOUT_HEALTH) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()

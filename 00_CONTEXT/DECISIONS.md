@@ -1170,8 +1170,8 @@ só funciona quando a mensagem é atendida pelo Study.
 
 ## JARVIS-DEC-052 — Sprint 2.0: contrato do Morning Briefing read-only (Contract Gate)
 
-**Status:** Candidata a aprovação humana — abertura da Sprint 2 do Roadmap Canônico 2026 v2.0
-(Morning Briefing read-only); base `4e7accb`; checkpoint de código pendente da revisão humana.
+**Status:** Aceita — abertura da Sprint 2 do Roadmap Canônico 2026 v2.0 (Morning Briefing
+read-only); checkpoint `9207ce3`. Ligado ao Runtime, em modo manual, na DEC-053.
 
 **Contexto:** não existe Morning Briefing no repositório (verificado em `4e7accb`): há só as
 palavras-chave de `personal_organization` em `intent.py` (agenda, tarefa, compromisso), sem
@@ -1272,6 +1272,82 @@ estado `partial` (parcial é atributo de `ok`; parcial sem item é erro da fonte
 vinda da fonte (vazaria conteúdo ou exceção); fontes em paralelo (sem ganho com fontes falsas e
 com ordem e cronometragem não determinísticas); denylist pura de métodos (fail-open para nomes
 novos); expor fontes falsas por endpoint ou `/diagnostics` agora (mostraria dado falso ao usuário).
+
+## JARVIS-DEC-053 — Sprint 2.1: Morning Briefing manual no Runtime (read-only)
+
+**Status:** Candidata a aprovação humana — base `9207ce3`; aguardando QA humano; sem commit.
+
+**Superfície (menor ponto de integração):** não havia ação manual reutilizável. O chat
+(`/process`) passaria pelo router legado (congelado na DEC-043), pelo risco/Approval Gate e
+gravaria a resposta inteira em `executions`, o que persistiria o corpo do briefing. As ações da
+UI (`/approvals/*`, `/tasks/*`) são transições de Approval Gate e Supervisor. Por isso há um
+único endpoint novo, `POST /briefing/run`: sem parâmetros (o corpo é ignorado), com o mesmo
+anti-CSRF local das ações da UI (Host e Origin locais, JSON), e que não passa pelo Core, router,
+Approval Gate, Developer ou Brain nem usa o `jarvis_lock`. Resposta: `status` e `briefing`
+(texto determinístico, seções com rótulo, estado, código, mensagem fixa, origem, horários,
+duração e itens, `overall`, `partial`, `cloud_used=false`, `persisted`). Erro interno vira 500
+genérico, sem traceback nem texto de exceção.
+
+**Instância controlada:** `core/briefing_runtime.py` — `BriefingRuntime` (engine da 2.0 + lock
+de execução + resumo da última execução em RAM). Uma instância por servidor
+(`servidor.jarvis_briefing`, criada em `criar_servidor`), fora do `JarvisCore`, sem estado
+duplicado. `PRODUCTION_SOURCES` é vazio: em produção as seis seções saem `unavailable`/
+`not_configured`, nunca com dado inventado. A classe recusa SEMPRE fonte falsa
+(`FakeBriefingSource` ou origem `fake:`), inclusive em testes, que usam fontes determinísticas
+com origem `teste:`. Registry adulterado com fonte falsa = briefing desligado (`enabled=false`,
+`POST` 503) e o resto do Runtime segue.
+
+**Concorrência:** lock não bloqueante. Uma execução por vez; a segunda recebe na hora
+`409 already_running`, sem fila e sem espera. A execução é limitada pelo prazo por fonte da 2.0
+(5 s, sequencial); o lock é liberado também em falha interna.
+
+**Persistência:** nenhuma tabela nova (schema segue 10). Cada execução grava um evento
+`briefing_run` (módulo `briefing`) em `operational_events`, com o resumo da DEC-052
+(`to_diagnostics()`: horários, duração, estado global, estado/código/origem/duração e contagem de
+itens por seção). Corpo, texto, títulos e itens não são persistidos. Falha ao gravar não derruba
+o briefing (`persisted=false`).
+
+**Diagnostics:** `GET /diagnostics` → `briefing` = `enabled`, `configured_sources`, `running`,
+`last_run_at`, `last_duration_ms`, `last_overall_status`, `last_partial`, `last_sections`
+(estado por seção), `last_degraded_sections`, `last_persisted`, `cloud_used=false`. Sem item,
+título, texto, prompt ou MKB. A última execução fica em RAM (reinício zera; o histórico
+persistido está na Timeline/`operational_events`).
+
+**Dashboard:** um único botão, "☀️ Gerar briefing", na barra de modo da conversa. O resultado
+aparece como card efêmero (não entra na conversa nem é persistido) com borda e selo por estado:
+verde `ok`, cinza `vazio`, amarelo `indisponível`, vermelho `erro`, mais o texto em
+"Texto do briefing". 409 e falhas viram mensagem curta. O proxy repassa `POST /briefing/run` com
+o anti-CSRF das ações da UI e timeout próprio de 45 s (pior caso: 6 fontes × 5 s). Sem página
+nova e sem redesenho.
+
+**Requisito para a primeira fonte real:** o adapter precisa ter timeout e cancelamento de I/O
+próprios (o engine abandona a consulta no prazo, mas não interrompe a thread), além de escopo de
+API somente leitura e gate humano para entrar em `PRODUCTION_SOURCES`.
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingRuntimeSprint21`, 18 testes, e
+`TestMorningBriefingSprint20`, 21 testes, OK. Mutation testing: 10 bugs injetados, 10
+detectados — guarda contra fonte falsa desligada, registry de produção com fonte falsa, texto
+em diagnostics, lock que espera em vez de recusar, fonte ausente virando dado inventado,
+persistência do briefing completo, 200 em vez de 409, timeout curto no proxy, endpoint sem
+anti-CSRF e lock preso após falha interna. QA visual no dashboard real (navegador do app): botão,
+card com as seis seções `indisponível` e os quatro estados distinguíveis. Grupos: Briefing 39,
+Runtime/Core com Dashboard 236, Brain 120, Approval/Developer/Policy 364 e Contextual
+Intelligence 133, todos OK; suíte oficial offline 257 classes, 2195 testes, OK (2 skipped),
+≈ 206 s; `compileall`, `pip check` e `git diff --check` limpos.
+
+**Limitações:** a última execução vive em RAM; o lock é por processo (há um Runtime);
+o card some ao trocar de conversa ou recarregar; o briefing não é pedido pelo chat (exigiria
+mudar o router legado); com fontes reais o pior caso é 30 s.
+
+**Fora da Sprint 2.1:** Gmail, Google Calendar, clima, notícias, MKB e tarefas reais; scheduler e
+execução automática; notificações; síntese por modelo; Claude; ElevenLabs; OAuth; qualquer
+escrita.
+
+**Alternativas rejeitadas:** pedido pelo chat (router legado, risco/Approval Gate e corpo
+persistido em `executions`); executar como task do Supervisor (fila/orquestração e estado novo);
+`jarvis_lock` como trava (bloquearia o chat enquanto fontes respondem); lock bloqueante ou fila
+(a segunda chamada esperaria); tabela nova; registrar o texto ou os itens no evento; tela nova
+no painel de Operações (o pedido era uma ação simples).
 
 ## Como registrar novas decisões
 

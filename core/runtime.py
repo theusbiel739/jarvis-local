@@ -705,6 +705,9 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho == "/developer/workspaces":
                 self._developer_autorizar()                 # Fase 5.1 — autorização read-only in-memory
                 return
+            if caminho == "/briefing/run":
+                self._briefing_run()                        # Sprint 2.1 — briefing manual read-only
+                return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
                 return
@@ -928,6 +931,10 @@ class _Handler(BaseHTTPRequestHandler):
                 d["brain_claude"] = dict(quota.snapshot(), enabled=ativo,
                                          config_blocked_reason=cfg.blocked_reason,
                                          model=cfg.model)
+        # Sprint 2.1 — Morning Briefing: estado da última execução manual (sem conteúdo).
+        brief = getattr(self.server, "jarvis_briefing", None)
+        d["briefing"] = brief.diagnostics() if brief is not None else {"enabled": False,
+                                                                       "cloud_used": False}
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:
@@ -1272,6 +1279,38 @@ class _Handler(BaseHTTPRequestHandler):
                               "nome": ident.nome, "caminho_canonico": ident.caminho,
                               "persistente": False})
 
+    def _briefing_run(self):
+        """POST /briefing/run (Sprint 2.1, DEC-053) — Morning Briefing manual, read-only e sem
+        parâmetros. Anti-CSRF local como as ações da UI. Não passa pelo Core, router, Approval
+        Gate, Developer ou Brain e não usa o `jarvis_lock` (não toca o Core): o próprio briefing
+        permite uma execução por vez e recusa a segunda com 409 `already_running`."""
+        if not (self._host_local() and self._origem_local()):
+            self._responder(403, {"status": "erro", "erro": "origem_invalida"})
+            return
+        ct = (self.headers.get("Content-Type") or "").lower()
+        if ct and not ct.startswith("application/json"):
+            self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        if length > 0:
+            self.rfile.read(length)                       # sem parâmetros: o corpo é ignorado
+        brief = getattr(self.server, "jarvis_briefing", None)
+        if brief is None:
+            self._responder(503, {"status": "erro", "erro": "briefing_indisponivel"})
+            return
+        estado, briefing = brief.run()
+        if briefing is None:
+            self._responder(409, {"status": estado, "erro": estado,
+                                  "mensagem": "Já existe um briefing em execução."})
+            return
+        self._responder(200, {"status": estado, "briefing": briefing})
+
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""
         store = getattr(self.server, "jarvis_store", None)
@@ -1346,6 +1385,15 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         if cfg.blocked_reason is None and getattr(brain, "cloud_provider", None) is None:
             brain.cloud_provider = ClaudeSubscriptionProvider(executable=cfg.executable,
                                                               model=cfg.model)
+    # Sprint 2.1 (DEC-053) — Morning Briefing manual e read-only: uma instância por servidor,
+    # só com as fontes de produção (nenhuma nesta Sprint; fonte falsa é recusada). Se a
+    # configuração for inválida, só o briefing fica desligado; o Runtime segue.
+    from .briefing_contract import BriefingContractError
+    from .briefing_runtime import criar_briefing_producao
+    try:
+        servidor.jarvis_briefing = criar_briefing_producao(servidor.jarvis_store)
+    except BriefingContractError:
+        servidor.jarvis_briefing = None
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
     # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB

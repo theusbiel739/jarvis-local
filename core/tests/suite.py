@@ -81,6 +81,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestStudyClaudeOptInSprint154",
     # Sprint 2.0 Morning Briefing — subprocesso real (import isolado) + SQLite real (evento).
     "TestMorningBriefingSprint20",
+    # Sprint 2.1 Morning Briefing no Runtime — servidor HTTP local, dashboard e subprocesso.
+    "TestMorningBriefingRuntimeSprint21",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
