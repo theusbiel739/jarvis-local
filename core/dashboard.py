@@ -165,6 +165,7 @@ INDEX_HTML = """<!DOCTYPE html>
                       font-size: 13px; }
   .briefing .bf-meta, .briefing .bf-msg { font-size: 12px; color: #9aa0a6; }
   .briefing ul { margin: 4px 0 0; padding-left: 18px; }
+  .briefing a { color: #79c0ff; }
   .bf-badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid #3a3f4b;
               color: #9aa0a6; margin-right: 4px; }
   .bf-sec[data-status="ok"] { border-left-color: #2ea043; }
@@ -572,6 +573,19 @@ function bfQuando(iso, dia) {               // horário local; data só se não 
     return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" }) + " " + horaDe(iso);
   } catch (e) { return ""; }
 }
+function bfLink(ref) {                     // só https; o clique abre a publicação original
+  try { const u = new URL(ref); return u.protocol === "https:" ? u.href : null; }
+  catch (e) { return null; }
+}
+function bfAttr(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function bfTitulo(i) {
+  const link = i.ref ? bfLink(i.ref) : null;
+  return link ? "<a href='" + bfAttr(link) + "' target='_blank' rel='noopener noreferrer'>" +
+    esc(i.title) + "</a>" : esc(i.title);
+}
 function cardBriefing(b) {
   const card = document.createElement("div");
   card.className = "briefing"; card.setAttribute("role", "region");
@@ -593,7 +607,7 @@ function cardBriefing(b) {
     const itens = s.items || [];
     if (itens.length) h += "<ul>" + itens.map(i => "<li>" +
       (i.at ? esc(bfQuando(i.at, b.day)) + " " : "") +
-      esc(i.title) + (i.detail ? " — " + esc(i.detail) : "") + "</li>").join("") + "</ul>";
+      bfTitulo(i) + (i.detail ? " — " + esc(i.detail) : "") + "</li>").join("") + "</ul>";
     h += "</div>";
   });
   h += "<details><summary>Texto do briefing</summary><pre class='doc'>" + esc(b.text) +

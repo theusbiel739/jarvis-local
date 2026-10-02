@@ -171,6 +171,9 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 - **Sprint 2.2.1 — Clima real** (DEC-055): `clima` pelo Open-Meteo (sem chave, uso pessoal),
   só com localização configurada por ambiente; coordenadas arredondadas; falha do clima não
   afeta as demais seções. QA real com 1 request: PASS.
+- **Sprint 2.2.2 — Notícias reais** (DEC-056): `noticias` pelo RSS oficial "Últimas notícias" da
+  Agência Brasil, com opt-in `JARVIS_BRIEFING_NEWS=1`; até 5 itens recentes, sem corpo, com
+  atribuição e link para a publicação original. QA real com 1 GET: PASS.
 - **Backlog imediato:** BUG operacional — `start_jarvis.py --headless stop` às vezes não
   reconhece processos existentes após reinícios e deixa Runtime/Dashboard órfãos nas portas
   8765/3000 (`core/runtime_manager.py`). Fora do escopo do briefing; tratar em correção própria.

@@ -8,11 +8,12 @@ códigos, origens e contagens) e devolve o briefing completo apenas ao chamador.
 o corpo do briefing; sem scheduler, notificação, modelo, rede, Approval Gate, Developer ou
 mutação.
 
-Produção (Sprints 2.2 e 2.2.1, DEC-054/055): `fontes_de_producao` registra só fontes reais,
-disponíveis e válidas — pendências locais (`tarefas_pendencias`) e, com localização configurada
-por ambiente, clima do Open-Meteo (`clima`); as demais seções saem `not_configured`, com o motivo
-no diagnostics. Fonte falsa (`FakeBriefingSource` ou origem `fake:`) é recusada por esta classe
-sempre, também nos testes: o Runtime nunca serve dado falso.
+Produção (Sprints 2.2 a 2.2.2, DEC-054 a DEC-056): `fontes_de_producao` registra só fontes
+reais, disponíveis e válidas — pendências locais (`tarefas_pendencias`), clima do Open-Meteo com
+localização configurada (`clima`) e notícias da Agência Brasil com opt-in (`noticias`); as demais
+seções saem `not_configured`, com o motivo no diagnostics. Fonte falsa (`FakeBriefingSource` ou
+origem `fake:`) é recusada por esta classe sempre, também nos testes: o Runtime nunca serve dado
+falso.
 
 Requisito para a primeira fonte real: o próprio adapter precisa de timeout e cancelamento de
 I/O. O engine abandona a consulta no prazo, mas não interrompe a thread.
@@ -29,6 +30,7 @@ from .briefing_contract import (DEFAULT_MAX_ITEMS, DEFAULT_SOURCE_TIMEOUT_S, MAX
                                 BriefingResult)
 from .briefing_engine import (FAKE_ORIGIN_PREFIX, SECTION_LABELS, BriefingEngine,
                               FakeBriefingSource, render_text)
+from .briefing_news import fonte_noticias
 from .briefing_sources import fonte_pendencias_local
 from .briefing_weather import fonte_clima
 
@@ -42,7 +44,6 @@ ENV_MAX_ITEMS = "JARVIS_BRIEFING_MAX_ITEMS"
 
 # Por que uma seção não tem fonte no Runtime (códigos curtos para o diagnostics).
 REASON_REQUIRES_OAUTH = "requires_oauth"            # agenda e e-mails: fora sem gate de OAuth
-REASON_NOT_IMPLEMENTED = "not_implemented"          # notícias: próximo incremento
 REASON_NO_STRUCTURED_SOURCE = "no_structured_source"  # MKB: sem estrutura de "hoje" (DEC-054)
 REASON_STORE_UNAVAILABLE = "store_unavailable"      # pendências: Runtime sem persistência
 
@@ -153,19 +154,22 @@ def _ambiente(env=None):
 
 
 def fontes_de_producao(store, memory=None, env=None) -> tuple:
-    """Fontes reais do Runtime, só se disponíveis e válidas: pendências locais (Sprint 2.2) e
-    clima do Open-Meteo quando a localização está configurada por ambiente (Sprint 2.2.1).
-    `mkb` fica `not_configured` (sem estrutura de "hoje"); notícias, agenda e e-mails, fora."""
+    """Fontes reais do Runtime, só se disponíveis e válidas: pendências locais (Sprint 2.2),
+    clima do Open-Meteo com localização configurada (2.2.1) e notícias da Agência Brasil com
+    opt-in explícito (2.2.2). `mkb` fica `not_configured` (sem estrutura de "hoje"); agenda e
+    e-mails exigiriam OAuth (fora)."""
     pendencias = fonte_pendencias_local(store, memory)
     clima, _ = fonte_clima(_ambiente(env))
-    return tuple(f for f in (pendencias, clima) if f is not None)
+    noticias, _ = fonte_noticias(_ambiente(env))
+    return tuple(f for f in (pendencias, clima, noticias) if f is not None)
 
 
 def motivos_sem_fonte(store, env=None) -> dict:
     """Código do motivo por seção sem fonte (só metadado; nunca a localização)."""
     _, motivo_clima = fonte_clima(_ambiente(env))
+    _, motivo_noticias = fonte_noticias(_ambiente(env))
     motivos = {"agenda": REASON_REQUIRES_OAUTH, "emails_relevantes": REASON_REQUIRES_OAUTH,
-               "noticias": REASON_NOT_IMPLEMENTED, "mkb": REASON_NO_STRUCTURED_SOURCE,
+               "noticias": motivo_noticias, "mkb": REASON_NO_STRUCTURED_SOURCE,
                "clima": motivo_clima}
     if store is None:
         motivos["tarefas_pendencias"] = REASON_STORE_UNAVAILABLE

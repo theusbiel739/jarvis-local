@@ -28524,8 +28524,9 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                 if (isinstance(node, ast.ImportFrom)
                         and (node.module or "").startswith("briefing")):
                     usuarios.add(p.name)
-        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_runtime.py",
-                                    "briefing_sources.py", "briefing_weather.py", "runtime.py"})
+        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_news.py",
+                                    "briefing_runtime.py", "briefing_sources.py",
+                                    "briefing_weather.py", "runtime.py"})
 
     def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
         import sys
@@ -28853,7 +28854,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
             "enabled": True, "configured_sources": 0, "configured_sections": [],
             "not_configured_reasons": {
                 "agenda": "requires_oauth", "emails_relevantes": "requires_oauth",
-                "noticias": "not_implemented", "mkb": "no_structured_source",
+                "noticias": "news_disabled", "mkb": "no_structured_source",
                 "clima": "location_missing"},
             "max_items": 10, "running": False, "last_run_at": None,
             "last_duration_ms": None, "last_overall_status": None, "last_partial": None,
@@ -28982,7 +28983,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual((estado, overall), ("ok", "partial"))   # pendências vazias, resto n/c
         self.assertEqual(sorted(m for m in carregados if m == "core" or m.startswith("core.")),
                          ["core", "core.audit", "core.briefing_contract", "core.briefing_engine",
-                          "core.briefing_runtime", "core.briefing_sources",
+                          "core.briefing_news", "core.briefing_runtime", "core.briefing_sources",
                           "core.briefing_weather", "core.contract"])
         for proibido in ("socket", "ssl", "subprocess", "http.client", "urllib.request",
                          "sqlite3"):
@@ -28999,7 +29000,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual({n for n in vars(br.BriefingRuntime([])) if not n.startswith("_")},
                          {"configured_sources"})
         permitidos = {"__future__", "json", "os", "threading", "typing", "briefing_contract",
-                      "briefing_engine", "briefing_sources", "briefing_weather"}
+                      "briefing_engine", "briefing_news", "briefing_sources", "briefing_weather"}
         for node in ast.walk(ast.parse(inspect.getsource(br))):
             if isinstance(node, ast.ImportFrom):
                 self.assertIn(node.module, permitidos)
@@ -29695,7 +29696,7 @@ class TestMorningBriefingWeatherSprint221(unittest.TestCase):
         self.assertFalse(no_topo & rede)                         # rede só dentro de _http_get
         pasta = Path(bw.__file__).parent
         for p in pasta.glob("briefing_*.py"):
-            if p.name != "briefing_weather.py":
+            if p.name not in ("briefing_weather.py", "briefing_news.py"):   # as fontes externas
                 texto = p.read_text(encoding="utf-8")
                 for termo in ("urllib", "socket", "http.client"):
                     self.assertNotIn(termo, texto, p.name)
@@ -29751,3 +29752,351 @@ class TestMorningBriefingWeatherSprint221(unittest.TestCase):
             with self.assertRaises(Exception):
                 instavel.fetch(hoje)
         self.assertEqual(len(falha.chamadas), 2)                 # falha nunca é cacheada
+
+
+class TestMorningBriefingNewsSprint222(unittest.TestCase):
+    """Sprint 2.2.2 (DEC-056): notícias reais e read-only do RSS "Últimas notícias" da Agência
+    Brasil. Toda a suíte usa XML FALSO; nenhuma consulta ao feed real."""
+
+    BASE = "https://agenciabrasil.ebc.com.br/geral/noticia/2026-10/"
+    CORPO = "Texto integral da matéria que nunca pode aparecer"
+
+    def _item(self, titulo="Título", slug="a", data="Fri, 02 Oct 2026 08:30:00 -0300",
+              categoria=None, link=None):
+        partes = ["<item>"]
+        if titulo is not None:
+            partes.append("<title><![CDATA[%s]]></title>" % titulo)
+        partes.append("<link>%s</link>" % (link if link is not None else self.BASE + slug))
+        if data is not None:
+            partes.append("<pubDate>%s</pubDate>" % data)
+        if categoria:
+            partes.append("<category>%s</category>" % categoria)
+        partes.append("<description><![CDATA[<p>%s</p>]]></description>" % self.CORPO)
+        partes.append("<guid>%s</guid></item>" % (link or self.BASE + slug))
+        return "".join(partes)
+
+    def _feed(self, itens, build="Fri, 02 Oct 2026 08:40:00 -0300"):
+        canal = "<title>Agência Brasil - Últimas notícias</title>"
+        if build:
+            canal += "<lastBuildDate>%s</lastBuildDate>" % build
+        return ('<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>%s%s'
+                '</channel></rss>' % (canal, "".join(itens))).encode("utf-8")
+
+    def _http(self, status=200, corpo=None, exc=None):
+        chamadas = []
+
+        def _get(url, timeout):
+            chamadas.append((url, timeout))
+            if exc is not None:
+                raise exc
+            return status, corpo if corpo is not None else self._feed([self._item()])
+
+        _get.chamadas = chamadas
+        return _get
+
+    def _fonte(self, http, **kw):
+        from core.briefing_news import AgenciaBrasilSource
+        return AgenciaBrasilSource(http_get=http, **kw)
+
+    def _secao(self, fonte, max_items=10):
+        from datetime import datetime, timedelta, timezone
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        brt = timezone(timedelta(hours=-3))
+        r = BriefingEngine([fonte], clock=lambda: datetime(2026, 10, 2, 9, tzinfo=brt)).run(
+            BriefingRequest(sections=("noticias",), max_items=max_items))
+        return r.sections[0], r
+
+    def _store(self):
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "b222.db")).inicializar()
+        self.addCleanup(store.fechar)
+        return store
+
+    # 1. feed válido
+    def test_feed_valido(self):
+        from datetime import datetime, timedelta, timezone
+        brt = timezone(timedelta(hours=-3))
+        corpo = self._feed([
+            self._item("Governo anuncia plano", "plano", categoria="Economia",
+                       link=self.BASE + "plano?utm_source=rss#topo"),
+            self._item("Chuva no Sul", "chuva", data="Fri, 02 Oct 2026 07:10:00 -0300")])
+        s, _ = self._secao(self._fonte(self._http(corpo=corpo)))
+        self.assertEqual((s.status, s.origin, s.partial, s.error_code),
+                         ("ok", "agencia-brasil", False, None))
+        self.assertEqual([(i.title, i.detail, i.ref) for i in s.items], [
+            ("Governo anuncia plano", "Agência Brasil · Economia", self.BASE + "plano"),
+            ("Chuva no Sul", "Agência Brasil", self.BASE + "chuva")])
+        self.assertEqual(s.items[0].at, datetime(2026, 10, 2, 8, 30, tzinfo=brt))
+        self.assertEqual(s.as_of, datetime(2026, 10, 2, 8, 40, tzinfo=brt))
+        self.assertNotIn(self.CORPO, repr(s))                    # corpo da matéria nunca entra
+
+    # 2. limite
+    def test_limite_de_itens(self):
+        itens = [self._item("Notícia %d" % n, "n%d" % n,
+                            data="Fri, 02 Oct 2026 0%d:00:00 -0300" % n) for n in range(8)]
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(itens))))
+        self.assertEqual(len(s.items), 5)
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(itens))), max_items=3)
+        self.assertEqual(len(s.items), 3)
+
+    # 3. ordenação recente
+    def test_ordenacao_mais_recente_primeiro(self):
+        itens = [self._item("B", "b", data="Fri, 02 Oct 2026 07:00:00 -0300"),
+                 self._item("A", "a", data="Fri, 02 Oct 2026 08:00:00 -0300"),
+                 self._item("C1", "c1", data="Fri, 02 Oct 2026 06:00:00 -0300"),
+                 self._item("C2", "c2", data="Fri, 02 Oct 2026 06:00:00 -0300"),
+                 self._item("Ontem", "ontem", data="Thu, 01 Oct 2026 22:00:00 -0300")]
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(itens))))
+        self.assertEqual([i.title for i in s.items], ["A", "B", "C1", "C2", "Ontem"])
+
+    # 4. deduplicação
+    def test_deduplicacao(self):
+        itens = [self._item("Mesma matéria", "m", data="Fri, 02 Oct 2026 07:00:00 -0300"),
+                 self._item("Mesma matéria (atualizada)", "m",
+                            data="Fri, 02 Oct 2026 08:00:00 -0300",
+                            link=self.BASE + "m?utm=x"),
+                 self._item("Título repetido", "t1"), self._item("título  repetido", "t2"),
+                 self._item("Outra", "o")]
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(itens))))
+        titulos = [i.title for i in s.items]
+        self.assertEqual(titulos.count("Mesma matéria (atualizada)"), 1)   # fica a mais recente
+        self.assertNotIn("Mesma matéria", titulos)
+        self.assertEqual(sum(1 for t in titulos if t.casefold() == "título repetido"), 1)
+        self.assertEqual(len(titulos), 3)
+        self.assertFalse(s.partial)                             # duplicata não é dado faltando
+
+    # 5. item inválido
+    def test_item_invalido(self):
+        ruins = [self._item(None, "sem-titulo"), self._item("   ", "titulo-vazio"),
+                 self._item("Outro site", link="https://exemplo.com/x"),
+                 self._item("Sem https", link="http://agenciabrasil.ebc.com.br/x"),
+                 self._item("Script", link="javascript:alert(1)"),
+                 self._item("Data ruim", "d1", data="ontem"),
+                 self._item("Sem fuso", "d2", data="Fri, 02 Oct 2026 08:30:00"),
+                 self._item("Sem data", "d3", data=None)]
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(ruins + [self._item("Boa")]))))
+        self.assertEqual((s.status, s.partial, [i.title for i in s.items]), ("ok", True, ["Boa"]))
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(ruins))))
+        self.assertEqual((s.status, s.error_code, s.items), ("error", "invalid_output", ()))
+
+    def test_titulo_seguro(self):
+        from core.briefing_contract import MAX_TITLE_CHARS
+        corpo = self._feed([self._item("<b>Destaque</b> &amp; &quot;aspas&quot;\n" + "x" * 300)])
+        (item,), = [self._secao(self._fonte(self._http(corpo=corpo)))[0].items]
+        self.assertTrue(item.title.startswith('Destaque & "aspas"'))
+        self.assertNotIn("<b>", item.title)
+        self.assertLessEqual(len(item.title), MAX_TITLE_CHARS)
+
+    # 6. feed vazio
+    def test_feed_vazio(self):
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed([]))))
+        self.assertEqual((s.status, s.items, s.error_code), ("empty", (), None))
+        antigas = [self._item("Velha", "v", data="Mon, 28 Sep 2026 10:00:00 -0300")]
+        s, _ = self._secao(self._fonte(self._http(corpo=self._feed(antigas))))
+        self.assertEqual(s.status, "empty")                    # nada recente: nada a mostrar
+
+    # 7. timeout
+    def test_timeout(self):
+        import socket
+        import urllib.error
+        from core import briefing_news as bn
+        from core.briefing_contract import DEFAULT_SOURCE_TIMEOUT_S
+        s, _ = self._secao(self._fonte(self._http(exc=TimeoutError("lento"))))
+        self.assertEqual((s.status, s.error_code, s.items), ("error", "timeout", ()))
+        self.assertLess(bn.TIMEOUT_S, DEFAULT_SOURCE_TIMEOUT_S)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=urllib.error.URLError(socket.timeout("t"))) as urlopen:
+            with self.assertRaises(TimeoutError):
+                bn._http_get(bn.FEED_URL, 2.5)
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 2.5)
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("dns")):
+            with self.assertRaises(OSError):
+                bn._http_get(bn.FEED_URL, 2.5)
+        s, _ = self._secao(self._fonte(self._http(exc=OSError("dns"))))
+        self.assertEqual((s.status, s.error_code), ("unavailable", "source_unavailable"))
+
+    # 8 e 9. HTTP 4xx e 5xx
+    def test_http_4xx_e_5xx(self):
+        casos = {400: ("error", "source_error"), 403: ("error", "source_error"),
+                 404: ("error", "source_error"), 429: ("unavailable", "source_unavailable"),
+                 500: ("unavailable", "source_unavailable"),
+                 503: ("unavailable", "source_unavailable")}
+        for status, esperado in casos.items():
+            s, _ = self._secao(self._fonte(self._http(status=status, corpo=b"")))
+            self.assertEqual((s.status, s.error_code, s.items), esperado + ((),), status)
+
+    # 10. XML inválido, não-RSS, DTD/entidade e tamanho
+    def test_xml_invalido(self):
+        from core import briefing_news as bn
+        # documento com DTD e item COMPLETO: só a trava de DOCTYPE/ENTITY pode recusá-lo
+        bomba = (b'<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">'
+                 b'<!ENTITY lol2 "&lol;&lol;&lol;">]><rss><channel><item><title>&lol2;</title>'
+                 b'<link>' + (self.BASE + "x").encode() + b'</link>'
+                 b'<pubDate>Fri, 02 Oct 2026 08:30:00 -0300</pubDate></item></channel></rss>')
+        grande = self._feed([self._item()]) + b" " * bn.MAX_BYTES     # válido, mas grande demais
+        for corpo in (b"<rss><channel><item>", b"<html><body>erro</body></html>",
+                      b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>', b"\xff\xfe", bomba,
+                      b'<!ENTITY x SYSTEM "file:///etc/passwd"><rss/>', grande):
+            s, _ = self._secao(self._fonte(self._http(corpo=corpo)))
+            self.assertEqual((s.status, s.error_code, s.items), ("error", "invalid_output", ()),
+                             corpo[:30])
+
+    # 11. origem e horário preservados
+    def test_origem_e_horario_preservados(self):
+        from datetime import timedelta
+        from core.briefing_engine import render_text
+        corpo = self._feed([self._item("UTC", "u", data="Fri, 02 Oct 2026 11:00:00 +0000")],
+                           build=None)
+        s, r = self._secao(self._fonte(self._http(corpo=corpo)))
+        self.assertEqual((s.origin, s.items[0].at.utcoffset(), s.as_of),
+                         ("agencia-brasil", timedelta(0), None))         # sem lastBuildDate: None
+        self.assertIn("  - 08:00 UTC — Agência Brasil", render_text(r))   # 11:00 UTC = 08:00 BRT
+        self.assertIn("fonte agencia-brasil", render_text(r))
+
+    # 12, 13, 16 e 17: produção com notícias ligadas
+    def test_producao_sem_vazar_sem_cloud_sem_mutacao(self):
+        import contextlib
+        from core import briefing_news as bn
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.briefing_runtime import criar_briefing_producao
+        store = self._store()
+        http = self._http(corpo=self._feed([self._item("Manchete sigilosa", "manchete",
+                                                       categoria="Política")]))
+        with mock.patch("core.briefing_news._http_get", http):
+            b = criar_briefing_producao(store, env={"JARVIS_BRIEFING_NEWS": "1"})
+        self.assertIn("noticias", b.diagnostics()["configured_sections"])
+        antes = (len(store.listar_execucoes(1000)), len(store.listar_aprovacoes(1000)),
+                 len(store.listar_planos(limite=1000)))
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
+                (BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                (OllamaClient, "generate"))]
+            estado, payload = b.run()
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+        noticias = next(x for x in payload["sections"] if x["section"] == "noticias")
+        self.assertEqual((estado, noticias["status"], noticias["items"][0]["ref"]),
+                         ("ok", "ok", self.BASE + "manchete"))
+        diag = json.dumps(b.diagnostics())
+        (evento,) = [e for e in store.listar_eventos(limite=100) if e["evento"] == "briefing_run"]
+        for bruto in ("Manchete sigilosa", "agenciabrasil.ebc.com.br", "Política", self.CORPO,
+                      "/noticia/"):
+            self.assertNotIn(bruto, diag, bruto)
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+        self.assertEqual((len(store.listar_execucoes(1000)), len(store.listar_aprovacoes(1000)),
+                          len(store.listar_planos(limite=1000))), antes)
+        self.assertEqual(http.chamadas, [(bn.FEED_URL, bn.TIMEOUT_S)])  # só a URL fixa
+
+    def test_get_minimo_sem_identidade(self):
+        from core import briefing_news as bn
+        self.assertEqual(bn.FEED_URL,
+                         "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml")
+        resposta = mock.MagicMock()
+        resposta.__enter__.return_value = resposta
+        resposta.status, resposta.read.return_value = 200, b"<rss/>"
+        with mock.patch("urllib.request.urlopen", return_value=resposta) as urlopen:
+            bn._http_get(bn.FEED_URL, 4.0)
+        pedido = urlopen.call_args.args[0]
+        self.assertEqual((pedido.get_method(), pedido.data, pedido.full_url),
+                         ("GET", None, bn.FEED_URL))
+        self.assertEqual({k.lower() for k in pedido.headers}, {"user-agent", "accept"})
+        self.assertNotIn("@", pedido.get_header("User-agent"))
+        resposta.read.assert_called_once_with(bn.MAX_BYTES + 1)
+
+    # 14 e 15. notícias falham; clima e pendências seguem
+    def test_noticias_falham_clima_e_pendencias_seguem(self):
+        from core.briefing_runtime import criar_briefing_producao
+        store = self._store()
+        store.criar_conversa("c1")
+        store.criar_plano_estudo("p1", "c1", tema="SQL", etapas=[{"titulo": "JOINs"}])
+        clima = json.dumps({"utc_offset_seconds": -10800,
+                            "current": {"time": "2026-10-02T08:15", "temperature_2m": 20.0,
+                                        "weather_code": 0}}).encode("utf-8")
+        env = {"JARVIS_BRIEFING_NEWS": "1", "JARVIS_BRIEFING_WEATHER_LAT": "-23.5",
+               "JARVIS_BRIEFING_WEATHER_LON": "-46.6"}
+        for exc, esperado in ((OSError("rede"), ("unavailable", "source_unavailable")),
+                              (TimeoutError("lento"), ("error", "timeout"))):
+            with mock.patch("core.briefing_news._http_get", self._http(exc=exc)), \
+                    mock.patch("core.briefing_weather._http_get", lambda u, t: (200, clima)):
+                estado, b = criar_briefing_producao(store, env=env).run()
+            secoes = {x["section"]: x for x in b["sections"]}
+            self.assertEqual((secoes["noticias"]["status"], secoes["noticias"]["error_code"]),
+                             esperado)
+            self.assertEqual((estado, secoes["clima"]["status"],
+                              secoes["tarefas_pendencias"]["status"], b["overall"]),
+                             ("ok", "ok", "ok", "partial"))
+
+    # opt-in e hermeticidade
+    def test_desligada_por_padrao_e_sem_rede(self):
+        import threading as _th
+        from core.briefing_news import fonte_noticias
+        for valor in ("", "0", "true", "sim", " 2 "):
+            self.assertEqual(fonte_noticias({"JARVIS_BRIEFING_NEWS": valor}),
+                             (None, "news_disabled"), valor)
+        self.assertIsNotNone(fonte_noticias({"JARVIS_BRIEFING_NEWS": "1"})[0])
+        from core.runtime import criar_servidor
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "n.db"))
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (srv.shutdown(), srv.server_close(),
+                                     srv.jarvis_store.fechar()))
+            _, b = srv.jarvis_briefing.run()
+        self.assertFalse(urlopen.called)
+        noticias = next(x for x in b["sections"] if x["section"] == "noticias")
+        self.assertEqual((noticias["status"], noticias["error_code"]),
+                         ("unavailable", "not_configured"))
+        self.assertEqual(srv.jarvis_briefing.diagnostics()["not_configured_reasons"]["noticias"],
+                         "news_disabled")
+
+    def test_cache_curto_so_de_sucesso(self):
+        from datetime import date
+        from core.briefing_contract import BriefingQuery
+        agora = [10.0]
+        http = self._http()
+        fonte = self._fonte(http, relogio=lambda: agora[0])
+        hoje = BriefingQuery("noticias", date(2026, 10, 2), 10)
+        a = fonte.fetch(hoje)
+        agora[0] += 899
+        self.assertIs(fonte.fetch(hoje), a)
+        agora[0] += 2
+        fonte.fetch(hoje)
+        fonte.fetch(BriefingQuery("noticias", date(2026, 10, 3), 10))
+        self.assertEqual(len(http.chamadas), 3)
+        falha = self._http(exc=OSError("rede"))
+        instavel = self._fonte(falha, relogio=lambda: agora[0])
+        for _ in range(2):
+            with self.assertRaises(Exception):
+                instavel.fetch(hoje)
+        self.assertEqual(len(falha.chamadas), 2)
+
+    def test_nenhuma_nova_autoridade(self):
+        import ast
+        import inspect
+        from core import briefing_news as bn
+        from core.briefing_contract import check_read_only_source
+        arvore = ast.parse(inspect.getsource(bn))
+        permitidos = {"__future__", "html", "re", "time", "xml.etree.ElementTree", "datetime",
+                      "typing", "urllib.parse", "briefing_contract", "email.utils", "socket",
+                      "urllib.error", "urllib.request"}
+        for node in ast.walk(arvore):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        no_topo = {a.name for n in arvore.body if isinstance(n, ast.Import) for a in n.names}
+        no_topo |= {n.module for n in arvore.body if isinstance(n, ast.ImportFrom)}
+        self.assertFalse(no_topo & {"socket", "urllib.error", "urllib.request", "email.utils"})
+        fonte = self._fonte(self._http())
+        check_read_only_source(fonte)
+        self.assertEqual({n for n in dir(fonte) if not n.startswith("_")},
+                         {"section", "origin", "fetch"})
+
+    def test_card_abre_a_publicacao_original_so_por_https(self):
+        from core import dashboard
+        html = dashboard.INDEX_HTML
+        for marca in ("function bfLink(ref)", 'u.protocol === "https:"', "rel='noopener noreferrer'",
+                      "target='_blank'", "bfTitulo(i)"):
+            self.assertIn(marca, html)

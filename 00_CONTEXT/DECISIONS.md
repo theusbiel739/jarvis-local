@@ -1519,6 +1519,90 @@ clima, voz, geolocalização automática e API paga.
 com faixa gratuita (credencial e cadastro sem ganho); localização pelo IP ou pelo sistema
 (descoberta invasiva); persistir a resposta (só metadados); cache genérico ou em disco.
 
+## JARVIS-DEC-056 — Sprint 2.2.2: notícias reais pelo RSS "Últimas notícias" da Agência Brasil
+
+**Status:** Aceita — Sprint 2.2.2 concluída; base `c2c00e5` (Sprint 2.2.1); QA real PASS em
+2026-10-02 (ver "QA real" abaixo); checkpoint de código pendente do commit humano.
+
+**Antes de escolher:** o Jarvis não tinha cliente RSS/XML. `web_search.py` usa `urllib` e parser
+HTML da stdlib; notícias seguem o mesmo padrão (`urllib`, `xml.etree`, `email.utils`), sem
+dependência nova. Comparadas: Agência Brasil (EBC, RSS oficial, sem chave, pública, crédito à
+fonte), BBC News Brasil (RSS só para uso pessoal, sem alterar o feed nem a marca), portais
+comerciais (termos pouco claros), Google News RSS (seleção feita pelo Google) e NewsAPI/GNews
+(exigem conta e chave). Escolha humana: exclusivamente o RSS oficial "Últimas notícias" da
+Agência Brasil, `https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml`, sem fallback
+para HTML.
+
+**Regra de uso (conservadora, sem fixar versão de licença):** a documentação pública consultada
+cita licença Creative Commons de atribuição, mas não há evidência oficial atual da versão, e
+esta decisão não adota nenhuma versão como política vigente. Cada item mostra só título,
+data/hora, categoria quando o feed informa, link e origem; atribui "Agência Brasil" no próprio
+item; nunca reproduz corpo, descrição ou resumo; o clique leva à publicação original.
+
+**Decisão:** `core/briefing_news.py` — `AgenciaBrasilSource` para `noticias` (origem
+`agencia-brasil`). Seleção determinística, sem perfil, histórico, MKB ou IA: só itens com
+título, link `https` do domínio `agenciabrasil.ebc.com.br` (query e fragmento removidos) e data
+RFC 822 com fuso; publicados no dia do briefing ou no anterior; ordenados do mais recente ao
+mais antigo (empate: ordem do feed); sem duplicatas por link normalizado ou título (fica a mais
+recente); no máximo 5. Item: título de uma linha (sem marcação HTML, entidades decodificadas,
+até 200 caracteres), `at` = publicação, `ref` = link, `detail` = "Agência Brasil" mais a
+categoria, se houver. `as_of` = `lastBuildDate` do canal, ou `None`.
+
+**Ligação e dados enviados:** opt-in explícito `JARVIS_BRIEFING_NEWS=1` (qualquer outro valor →
+`not_configured`/`news_disabled`); sem ele, nada sai da máquina. Com ele, um GET à URL fixa, sem
+parâmetro, corpo, cookie ou chave; cabeçalhos só `User-Agent: JarvisLocal/2.2 (uso pessoal;
+briefing)` e `Accept` de RSS/XML. Nenhuma identidade, localização ou conteúdo do Jarvis.
+
+**Resiliência:** timeout de I/O de 4 s por operação de socket (abaixo dos 5 s do engine) e
+resposta limitada a 512 KiB; documento com `DOCTYPE` ou `ENTITY` é recusado antes do parse
+(proteção contra expansão de entidades sem dependência nova). Timeout → `error/timeout`; DNS,
+rede, HTTP 429 e 5xx → `unavailable`; outro 4xx → `error/source_error`; XML inválido, que não é
+RSS, grande demais ou só com itens inválidos → `error/invalid_output`; feed sem itens recentes →
+`empty`; itens inválidos ao lado de válidos → `ok` com `partial` (duplicata não é parcial).
+Falha em notícias não afeta clima nem pendências. Cache de 15 min em memória, só de sucesso e
+por dia. `urllib` e `email.utils` (que carrega `socket`) só são importados na consulta.
+
+**Dashboard:** o título vira link apenas quando a referência é `https` (abre em nova aba com
+`noopener noreferrer`; atributo escapado); demais referências continuam texto. Cor de link
+legível no tema escuro. Diagnostics e eventos seguem só com metadados: nenhum título ou link.
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingNewsSprint222`, 18 testes OK,
+todos com XML falso; as classes 2.0 a 2.2.1 seguem OK. Mutation testing com a trava de rede
+ativa: 16 bugs injetados, 16 detectados (limite ignorado, sem ordenação, sem deduplicação, link de
+outro domínio ou `http`, DOCTYPE/ENTITY aceito, descrição no detalhe, notícia antiga mantida,
+data inválida virando "agora", 5xx como erro, ligada por padrão, `urlopen` sem timeout, feed
+vazio como erro, parcial perdido, rede carregada no topo, card aceitando link não-`https` e link
+com query de rastreamento). QA visual do card com payload sintético no navegador do app.
+Grupos: Briefing 86, Runtime/Core com Dashboard 236, Brain 120, Approval/Developer/Policy 364 e
+Contextual Intelligence 133, todos OK; suíte oficial offline (com trava de rede) 260 classes,
+2242 testes, OK (2 skipped), ≈ 203 s; `compileall`, `pip check` e `git diff --check` limpos.
+
+**QA real (autorizado, 2026-10-02):** exatamente 1 GET real ao feed oficial, sem retry, sem
+HTML e sem outra fonte, pelo caminho de produção (`criar_briefing_producao` → `BriefingRuntime`
+→ `AgenciaBrasilSource` → `urllib`), com `JARVIS_BRIEFING_NEWS=1` só no processo do QA e sobre
+uma cópia temporária do banco (removida; produção intocada). HTTP 200, 73.868 bytes, ≈ 267 ms.
+Feed com 10 itens, todos válidos e com links HTTPS do domínio oficial; zero rejeições (título,
+HTTPS, domínio, data e janela); 5 exibidos pelo limite, do mais recente ao mais antigo, sem
+duplicatas, cada um com "Agência Brasil · <categoria>". Nenhuma descrição ou corpo usado (0 das 10
+descrições do feed aparece no briefing). O feed não traz `lastBuildDate` utilizável, então o
+`as_of` da seção ficou `None`, sem inventar. `noticias` = `ok`; `tarefas_pendencias` = `ok`;
+agenda, e-mails e MKB seguiram `not_configured`. O clima permaneceu funcional por um stub local
+neste QA, porque a autorização de rede permitia só o GET do RSS (nenhum request ao Open-Meteo).
+Diagnostics e `operational_events` sem manchetes, links ou domínio. Um segundo briefing usou o
+cache (mesmos itens, nenhum GET novo). Total de GETs reais: 1. **PASS.**
+
+**Limitações:** item com link acima de 200 caracteres é descartado (limite de `ref` do contrato);
+a janela "hoje ou ontem" usa a data do próprio item; o feed não informa `lastBuildDate`
+utilizável (`as_of` fica `None`); o card só testa a regra do link por marcadores e por execução
+em `node` fora da suíte.
+
+**Fora da Sprint 2.2.2:** personalização por MKB, ranking por IA, Claude/Ollama, Gmail,
+Calendar, notificações, scheduler, voz e API paga.
+
+**Alternativas rejeitadas:** raspagem de HTML como fallback; vários feeds ou editorias nesta
+sprint; ligar por padrão (faria GET real sem autorização); biblioteca de RSS ou `defusedxml`
+(dependência nova); guardar resposta, descrição ou corpo da matéria.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

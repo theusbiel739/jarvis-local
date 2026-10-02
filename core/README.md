@@ -274,6 +274,11 @@ export JARVIS_BRIEFING_WEATHER_LON=-46.63
 Sem as duas variáveis, "Clima" fica "Fonte não configurada" e nada sai da máquina. O diagnostics
 mostra só o estado, o erro seguro, a validade dos dados e a latência — nunca a localização.
 
+Notícias (Sprint 2.2.2, DEC-056): `core/briefing_news.py` lê o RSS oficial "Últimas notícias" da
+Agência Brasil só com `export JARVIS_BRIEFING_NEWS=1`. Mostra até 5 itens recentes com título,
+data/hora, categoria (se houver), "Agência Brasil" e link para a publicação original; nunca o
+corpo da matéria. Sem a variável, "Notícias" fica "Fonte não configurada" e nada sai da máquina.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,
