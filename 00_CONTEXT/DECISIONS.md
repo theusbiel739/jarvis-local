@@ -1275,7 +1275,8 @@ novos); expor fontes falsas por endpoint ou `/diagnostics` agora (mostraria dado
 
 ## JARVIS-DEC-053 — Sprint 2.1: Morning Briefing manual no Runtime (read-only)
 
-**Status:** Candidata a aprovação humana — base `9207ce3`; aguardando QA humano; sem commit.
+**Status:** Aceita — checkpoint `139192c`; QA humano (visual) e QA técnico (diagnostics,
+`operational_events`, 409 concorrente) PASS em 2026-10-02. Primeira fonte real na DEC-054.
 
 **Superfície (menor ponto de integração):** não havia ação manual reutilizável. O chat
 (`/process`) passaria pelo router legado (congelado na DEC-043), pelo risco/Approval Gate e
@@ -1348,6 +1349,80 @@ persistido em `executions`); executar como task do Supervisor (fila/orquestraç�
 `jarvis_lock` como trava (bloquearia o chat enquanto fontes respondem); lock bloqueante ou fila
 (a segunda chamada esperaria); tabela nova; registrar o texto ou os itens no evento; tela nova
 no painel de Operações (o pedido era uma ação simples).
+
+## JARVIS-DEC-054 — Sprint 2.2: primeira fonte real e local do briefing (pendências)
+
+**Status:** Candidata a aprovação humana — base `139192c`; aguardando QA humano; sem commit.
+
+**Mapeamento (antes de criar qualquer fonte):** o Jarvis não tem lista de tarefas pessoais
+(`personal_organization` só tem palavras-chave no `intent.py`, sem especialista nem tabela). As
+pendências que ele JÁ registra localmente, com leitura pronta no `PersistenceStore` e na fila de
+propostas, são: aprovações aguardando decisão (`listar_aprovacoes_pendentes`), propostas de
+memória aguardando revisão (`ProposalQueue.listar`, com status efetivo que já considera o
+vencimento) e planos de estudo ativos com etapas não concluídas (`listar_planos`). No banco real
+havia 2 planos ativos, 0 aprovações pendentes e 0 propostas. Nenhuma fonte duplicada: a nova
+fonte é um adaptador sobre essas leituras, sem query, tabela ou índice novos.
+
+**Decisão:** `core/briefing_sources.py` — `LocalPendingSource` para `tarefas_pendencias`
+(origem `jarvis:pendencias`), em ordem fixa: aprovações pendentes, propostas de memória
+pendentes (não vencidas) e a próxima etapa não concluída de cada plano ativo. Item mínimo: título
+de uma linha, redigido por `audit.redigir` (segredos e caminhos pessoais mascarados) e cortado em
+200 caracteres; estado real (`módulo`, `risco`, `confiança`, `k de n etapas concluídas`); data
+real só quando existe (`at` = recebimento da aprovação ou vencimento da proposta; data sem fuso
+ou inválida vira `None`, nunca é inventada); referência técnica (`approval:<id>`,
+`memory_proposal:<id>`, `study_plan:<id>#etapa-<n>`). O plano de estudo não tem prazo, e o item
+não ganha um. Aprovação decidida, proposta vencida ou decidida e plano concluído ou arquivado não
+entram. O conteúdo da proposta de memória (fato pessoal candidato) nunca entra.
+
+**Estados:** sem pendência → `empty`; todas as leituras falham (persistência inacessível) →
+`unavailable/source_unavailable`; parte falha ou há linha malformada → `ok` com `partial` e só os
+itens válidos; parte falha e o resto vem vazio → `error/source_error` (não dá para afirmar
+`empty`). A fonte devolve no máximo `max_items + 1` itens, e o engine corta e marca `truncated`.
+
+**Read-only:** a fonte não guarda store nem fila, só funções de leitura ligadas por
+`fonte_pendencias_local` (três leituras nomeadas, verificadas em teste); um espião prova que só
+essas leituras são acessadas e que o banco fica idêntico. Sem rede, modelo, Brain, Claude,
+Ollama, OAuth, API externa ou autoridade nova.
+
+**MKB:** continua `not_configured`. A MKB oficial é externa ao repositório (`02_MKB` só tem o
+README) e o único acesso existente é busca por palavra-chave (`MKBAccess.buscar`). Não há
+estrutura marcada como "relevante para hoje" nem pendências na MKB; selecionar trechos exigiria
+heurística ou busca ampla, o que esta Sprint proíbe. A fonte não importa `mkb_access`, grafo,
+busca híbrida, Ollama nem Brain (teste garante).
+
+**Runtime:** `fontes_de_producao(store, memory)` registra só fontes disponíveis e válidas (sem
+store, nenhuma). Limite por seção configurável por `JARVIS_BRIEFING_MAX_ITEMS` (1–20; inválido
+→ 10). Diagnostics ganhou `configured_sections` e `max_items`. Fonte falsa continua recusada.
+Correção junto: `render_text` mostra horários no fuso da execução (antes, um item em UTC aparecia
+com o horário UTC); o card do dashboard mostra a data quando o item não é do dia do briefing.
+Nada mais mudou na UI: seção com dados fica verde (`ok`) e sem pendência fica cinza (`empty`).
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingLocalSourcesSprint22`, 14 testes
+OK; as classes da 2.0 e 2.1 (39 testes) seguem OK, com a 2.1 usando registry vazio explícito.
+Mutation testing: 12 bugs injetados, 12 detectados (prazo inventado na etapa, conteúdo da
+proposta no título, proposta vencida como pendente, falha de leitura virando vazio, limite
+ignorado, fonte que escreve ao ler, título sem redação, aprovação decidida como pendência — este
+sobreviveu na primeira rodada e ganhou teste —, fonte registrada sem persistência, horário fora do
+fuso, parcial reportado como completo, etapa concluída mostrada como pendente). Banco real (cópia
+temporária): `tarefas_pendencias` = `ok` com 2 itens (próxima etapa dos 2 planos ativos). QA
+visual com banco sintético: seção verde com a aprovação e a etapa. Grupos: Briefing 53,
+Runtime/Core com Dashboard 236, Brain 120, Approval/Developer/Policy 364 e Contextual
+Intelligence 133, todos OK; suíte oficial offline 258 classes, 2209 testes, OK (2 skipped),
+≈ 206 s; `compileall`, `pip check` e `git diff --check` limpos. A suíte passou a remover
+`JARVIS_BRIEFING_MAX_ITEMS` do ambiente, como já fazia com as variáveis do Claude.
+
+**Limitações:** o título usa o texto do plano (às vezes a frase do pedido, DEC-042); aprovações
+antigas aparecem enquanto estiverem pendentes; a fila de propostas só entra quando o Runtime tem
+`jarvis_memory`; "tarefas" se limitam às pendências que o Jarvis registra (não há lista pessoal).
+
+**Fora da Sprint 2.2:** Gmail, Google Calendar, clima, notícias, MKB, scheduler, notificações,
+Claude, síntese por LLM, voz e qualquer escrita.
+
+**Alternativas rejeitadas:** abrir o SQLite direto na fonte (quebraria a regra de que só o
+`PersistenceStore` conhece SQLite); entregar o store à fonte (ela ganharia acesso a escrita);
+fontes separadas por tipo de pendência (o contrato tem uma fonte por seção); incluir tasks
+FAILED do Supervisor (estado operacional interno, não pendência do usuário); MKB por busca de
+palavra-chave (heurística proibida); prazo derivado da cadência do plano (seria inventado).
 
 ## Como registrar novas decisões
 

@@ -257,6 +257,12 @@ parâmetros; uma execução por vez, a segunda recebe `409 already_running`). Ca
 o resumo operacional (`briefing_run` em `operational_events`); `GET /diagnostics` → `briefing`
 mostra a última execução, sem conteúdo.
 
+Primeira fonte real (Sprint 2.2, DEC-054): `core/briefing_sources.py` preenche "Tarefas e
+pendências" com aprovações pendentes, propostas de memória aguardando revisão e a próxima etapa
+dos planos de estudo ativos, só por leituras que o store já tem. MKB, agenda, e-mails, clima e
+notícias continuam "Fonte não configurada". Limite por seção: `JARVIS_BRIEFING_MAX_ITEMS`
+(1–20, padrão 10).
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

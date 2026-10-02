@@ -8,9 +8,10 @@ códigos, origens e contagens) e devolve o briefing completo apenas ao chamador.
 o corpo do briefing; sem scheduler, notificação, modelo, rede, Approval Gate, Developer ou
 mutação.
 
-Produção: `PRODUCTION_SOURCES` é vazio nesta Sprint, então toda seção sai `not_configured`.
-Fonte falsa (`FakeBriefingSource` ou origem `fake:`) é recusada por esta classe sempre, também
-nos testes: o Runtime nunca serve dado falso.
+Produção (Sprint 2.2, DEC-054): `fontes_de_producao` registra só fontes reais, locais e
+disponíveis — hoje as pendências locais (`tarefas_pendencias`); as demais seções saem
+`not_configured`. Fonte falsa (`FakeBriefingSource` ou origem `fake:`) é recusada por esta classe
+sempre, também nos testes: o Runtime nunca serve dado falso.
 
 Requisito para a primeira fonte real: o próprio adapter precisa de timeout e cancelamento de
 I/O. O engine abandona a consulta no prazo, mas não interrompe a thread.
@@ -18,22 +19,24 @@ I/O. O engine abandona a consulta no prazo, mas não interrompe a thread.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from typing import Optional, Tuple
 
-from .briefing_contract import (DEFAULT_SOURCE_TIMEOUT_S, RUN_PARTIAL, BriefingContractError,
-                                BriefingRequest, BriefingResult)
+from .briefing_contract import (DEFAULT_MAX_ITEMS, DEFAULT_SOURCE_TIMEOUT_S, MAX_ITEMS,
+                                RUN_PARTIAL, BriefingContractError, BriefingRequest,
+                                BriefingResult)
 from .briefing_engine import (FAKE_ORIGIN_PREFIX, SECTION_LABELS, BriefingEngine,
                               FakeBriefingSource, render_text)
+from .briefing_sources import fonte_pendencias_local
 
 EVENT = "briefing_run"
 MODULE = "briefing"
 RUN_OK = "ok"
 RUN_ALREADY_RUNNING = "already_running"
 
-# Fontes do Runtime produtivo. Sprint 2.1: nenhuma. Incluir uma exige gate humano e adapter
-# somente leitura com timeout/cancelamento de I/O próprio.
-PRODUCTION_SOURCES: tuple = ()
+# Limite de itens por seção no Runtime (1..MAX_ITEMS); inválido ou ausente → padrão.
+ENV_MAX_ITEMS = "JARVIS_BRIEFING_MAX_ITEMS"
 
 
 def _recusar_fonte_falsa(source) -> None:
@@ -73,15 +76,16 @@ class BriefingRuntime:
 
     def __init__(self, sources=(), *, store=None,
                  source_timeout_s: float = DEFAULT_SOURCE_TIMEOUT_S,
-                 clock=None, timer=None) -> None:
+                 max_items: int = DEFAULT_MAX_ITEMS, clock=None, timer=None) -> None:
         sources = tuple(sources)
         for source in sources:
             _recusar_fonte_falsa(source)
         self._engine = BriefingEngine(sources, clock=clock, timer=timer)
-        self._request = BriefingRequest(source_timeout_s=source_timeout_s)
+        self._request = BriefingRequest(source_timeout_s=source_timeout_s, max_items=max_items)
         self._store = store
         self._lock = threading.Lock()
         self._last: Optional[dict] = None
+        self._sections = tuple(s.section for s in sources)
         self.configured_sources = len(sources)
 
     def run(self) -> Tuple[str, Optional[dict]]:
@@ -113,6 +117,8 @@ class BriefingRuntime:
         return {
             "enabled": True,
             "configured_sources": self.configured_sources,
+            "configured_sections": list(self._sections),
+            "max_items": self._request.max_items,
             "running": self._lock.locked(),
             "last_run_at": last["started_at"] if last else None,
             "last_duration_ms": last["duration_ms"] if last else None,
@@ -126,6 +132,24 @@ class BriefingRuntime:
         }
 
 
-def criar_briefing_producao(store) -> BriefingRuntime:
-    """Instância do Runtime produtivo: só `PRODUCTION_SOURCES` (vazio nesta Sprint)."""
-    return BriefingRuntime(PRODUCTION_SOURCES, store=store)
+def fontes_de_producao(store, memory=None) -> tuple:
+    """Fontes reais do Runtime, só se disponíveis. Sprint 2.2: pendências locais. `mkb` fica
+    `not_configured` (MKB externa, sem estrutura de "relevante para hoje" e sem heurística);
+    `clima`, `noticias`, `agenda` e `emails_relevantes` exigiriam rede ou OAuth (fora)."""
+    fonte = fonte_pendencias_local(store, memory)
+    return (fonte,) if fonte is not None else ()
+
+
+def _max_items(env=None) -> int:
+    valor = (os.environ if env is None else env).get(ENV_MAX_ITEMS, "")
+    try:
+        n = int(str(valor).strip())
+    except ValueError:
+        return DEFAULT_MAX_ITEMS
+    return n if 1 <= n <= MAX_ITEMS else DEFAULT_MAX_ITEMS
+
+
+def criar_briefing_producao(store, memory=None, env=None) -> BriefingRuntime:
+    """Instância do Runtime produtivo: só `fontes_de_producao` e o limite configurado."""
+    return BriefingRuntime(fontes_de_producao(store, memory), store=store,
+                           max_items=_max_items(env))

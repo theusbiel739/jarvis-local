@@ -116,8 +116,10 @@ _STATUS = {STATUS_OK: "ok", STATUS_EMPTY: "vazio", STATUS_UNAVAILABLE: "indispon
            STATUS_ERROR: "erro"}
 
 
-def _hora(valor: datetime, day: date) -> str:
-    return valor.strftime("%H:%M" if valor.date() == day else "%d/%m %H:%M")
+def _hora(valor: datetime, result: BriefingResult) -> str:
+    """Horário no fuso da execução (o dado pode vir em UTC); data só se não for o dia."""
+    local = valor.astimezone(result.started_at.tzinfo)
+    return local.strftime("%H:%M" if local.date() == result.day else "%d/%m %H:%M")
 
 
 def render_text(result: BriefingResult) -> str:
@@ -128,13 +130,13 @@ def render_text(result: BriefingResult) -> str:
         if s.origin:
             meta.append("fonte " + s.origin)
         if s.as_of:
-            meta.append("dados de " + _hora(s.as_of, result.day))
-        meta.append("consultado " + _hora(s.fetched_at, result.day))
+            meta.append("dados de " + _hora(s.as_of, result))
+        meta.append("consultado " + _hora(s.fetched_at, result))
         linhas.append("%s [%s]" % (SECTION_LABELS[s.section], " · ".join(meta)))
         if s.message:
             linhas.append("  " + s.message)
         for item in s.items:
-            hora = _hora(item.at, result.day) + " " if item.at else ""
+            hora = _hora(item.at, result) + " " if item.at else ""
             linhas.append("  - " + hora + item.title + (" — " + item.detail if item.detail else ""))
     return "\n".join(linhas)
 

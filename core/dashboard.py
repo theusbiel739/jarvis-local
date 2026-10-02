@@ -563,6 +563,15 @@ const BF_ESTADO = { ok: "ok", empty: "vazio", unavailable: "indisponível", erro
 const BF_GERAL = { complete: "completo", partial: "parcial", unavailable: "sem dados" };
 const btnBriefing = document.getElementById("btn-briefing");
 let briefingOcupado = false;
+function bfQuando(iso, dia) {               // horário local; data só se não for o dia do briefing
+  try {
+    const d = new Date(iso);
+    const ymd = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+      String(d.getDate()).padStart(2, "0");
+    if (ymd === dia) return horaDe(iso);
+    return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" }) + " " + horaDe(iso);
+  } catch (e) { return ""; }
+}
 function cardBriefing(b) {
   const card = document.createElement("div");
   card.className = "briefing"; card.setAttribute("role", "region");
@@ -575,14 +584,15 @@ function cardBriefing(b) {
     const st = BF_ESTADO[s.status] ? s.status : "error";
     const meta = [];
     if (s.origin) meta.push("fonte " + s.origin);
-    if (s.as_of) meta.push("dados de " + horaDe(s.as_of));
-    meta.push("consultado " + horaDe(s.fetched_at));
+    if (s.as_of) meta.push("dados de " + bfQuando(s.as_of, b.day));
+    meta.push("consultado " + bfQuando(s.fetched_at, b.day));
     h += "<div class='bf-sec' data-status='" + st + "'><span class='bf-badge' data-status='" +
       st + "'>" + esc(BF_ESTADO[st]) + "</span><b>" + esc(s.label || s.section) +
       "</b> <span class='bf-meta'>" + esc(meta.join(" · ")) + "</span>";
     if (s.message) h += "<div class='bf-msg'>" + esc(s.message) + "</div>";
     const itens = s.items || [];
-    if (itens.length) h += "<ul>" + itens.map(i => "<li>" + (i.at ? esc(horaDe(i.at)) + " " : "") +
+    if (itens.length) h += "<ul>" + itens.map(i => "<li>" +
+      (i.at ? esc(bfQuando(i.at, b.day)) + " " : "") +
       esc(i.title) + (i.detail ? " — " + esc(i.detail) : "") + "</li>").join("") + "</ul>";
     h += "</div>";
   });

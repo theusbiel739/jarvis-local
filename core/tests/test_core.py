@@ -28524,7 +28524,8 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                 if (isinstance(node, ast.ImportFrom)
                         and (node.module or "").startswith("briefing")):
                     usuarios.add(p.name)
-        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_runtime.py", "runtime.py"})
+        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_runtime.py",
+                                    "briefing_sources.py", "runtime.py"})
 
     def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
         import sys
@@ -28667,10 +28668,14 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
                              at=datetime(2026, 10, 2, 9, tzinfo=timezone.utc)),
                 BriefingItem("Pagar boleto", detail="conta 4421"))
 
-    def _servidor(self):
+    def _servidor(self, fontes=()):
+        """Runtime real com o registry de produção trocado por `fontes` (padrão: nenhuma)."""
         import threading as _th
         from core.runtime import criar_servidor
-        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "b21.db"))
+        with mock.patch("core.briefing_runtime.fontes_de_producao",
+                        lambda store, memory=None: tuple(fontes)):
+            srv = criar_servidor("127.0.0.1", 0,
+                                 db_path=os.path.join(tempfile.mkdtemp(), "b21.db"))
         _th.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), srv.jarvis_store.fechar()))
         return srv
@@ -28700,9 +28705,9 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
 
     # 1. Runtime sobe sem fontes
     def test_runtime_sobe_sem_fontes(self):
-        from core.briefing_runtime import PRODUCTION_SOURCES, BriefingRuntime
+        from core.briefing_runtime import BriefingRuntime
         srv = self._servidor()
-        self.assertEqual(PRODUCTION_SOURCES, ())
+        self.assertEqual(srv.jarvis_briefing.diagnostics()["configured_sections"], [])
         self.assertIsInstance(srv.jarvis_briefing, BriefingRuntime)
         self.assertEqual(srv.jarvis_briefing.configured_sources, 0)
         self.assertEqual(self._http(srv, "GET", "/health")[0], 200)
@@ -28773,9 +28778,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
                        if "FakeBriefingSource" in p.read_text(encoding="utf-8"))
         self.assertEqual(citam, ["briefing_engine.py", "briefing_runtime.py"])
         # registry de produção adulterado com fonte falsa: briefing desligado, nada é servido
-        with mock.patch("core.briefing_runtime.PRODUCTION_SOURCES",
-                        (FakeBriefingSource("agenda", "empty"),)):
-            srv = self._servidor()
+        srv = self._servidor(fontes=(FakeBriefingSource("agenda", "empty"),))
         self.assertIsNone(srv.jarvis_briefing)
         diag, _ = self._diag(srv)
         self.assertEqual(diag, {"enabled": False, "cloud_used": False})
@@ -28847,7 +28850,8 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         srv = self._servidor()
         diag, _ = self._diag(srv)
         self.assertEqual(diag, {
-            "enabled": True, "configured_sources": 0, "running": False, "last_run_at": None,
+            "enabled": True, "configured_sources": 0, "configured_sections": [],
+            "max_items": 10, "running": False, "last_run_at": None,
             "last_duration_ms": None, "last_overall_status": None, "last_partial": None,
             "last_sections": {}, "last_degraded_sections": [], "last_persisted": None,
             "cloud_used": False})
@@ -28963,16 +28967,18 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
             "from core.briefing_runtime import criar_briefing_producao\n"
             "class Store:\n"
             "    def salvar_evento(self, *a, **k): self.ok = True\n"
+            "    def listar_aprovacoes_pendentes(self, limite=200): return []\n"
+            "    def listar_planos(self, conversation_id=None, limite=50): return []\n"
             "estado, b = criar_briefing_producao(Store()).run()\n"
             "print(json.dumps([estado, b['overall'], sorted(sys.modules)]))\n")
         out = subprocess.run([sys.executable, "-c", codigo], cwd=str(raiz), capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         estado, overall, carregados = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertEqual((estado, overall), ("ok", "unavailable"))
+        self.assertEqual((estado, overall), ("ok", "partial"))   # pendências vazias, resto n/c
         self.assertEqual(sorted(m for m in carregados if m == "core" or m.startswith("core.")),
-                         ["core", "core.briefing_contract", "core.briefing_engine",
-                          "core.briefing_runtime", "core.contract"])
+                         ["core", "core.audit", "core.briefing_contract", "core.briefing_engine",
+                          "core.briefing_runtime", "core.briefing_sources", "core.contract"])
         for proibido in ("socket", "ssl", "subprocess", "http.client", "urllib.request",
                          "sqlite3"):
             self.assertNotIn(proibido, carregados)
@@ -28987,8 +28993,8 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
                          {"run", "diagnostics"})
         self.assertEqual({n for n in vars(br.BriefingRuntime([])) if not n.startswith("_")},
                          {"configured_sources"})
-        permitidos = {"__future__", "json", "threading", "typing", "briefing_contract",
-                      "briefing_engine"}
+        permitidos = {"__future__", "json", "os", "threading", "typing", "briefing_contract",
+                      "briefing_engine", "briefing_sources"}
         for node in ast.walk(ast.parse(inspect.getsource(br))):
             if isinstance(node, ast.ImportFrom):
                 self.assertIn(node.module, permitidos)
@@ -29055,3 +29061,351 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         status, raw = self._http(fora, "POST", "/briefing/run")
         self.assertEqual((status, json.loads(raw)["erro"]), (502, "runtime_indisponivel"))
         self.assertNotIn("Traceback", raw)
+
+
+class TestMorningBriefingLocalSourcesSprint22(unittest.TestCase):
+    """Sprint 2.2 (DEC-054): primeira fonte real e local do briefing — pendências que o Jarvis
+    já registra (aprovações, propostas de memória, etapas de estudo). MKB fica not_configured."""
+
+    def _store(self):
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "b22.db")).inicializar()
+        self.addCleanup(store.fechar)
+        return store
+
+    def _fila(self, store):
+        from core.memory_engine import MemoryEngine
+        return MemoryEngine(store).proposals()
+
+    def _plano(self, store, pid, tema, etapas, concluidas=()):
+        store.criar_conversa("conv-" + pid)
+        store.criar_plano_estudo(pid, "conv-" + pid, tema=tema,
+                                 etapas=[{"titulo": t} for t in etapas])
+        for n in concluidas:
+            store.atualizar_progresso_plano(pid, n, True)
+
+    def _aprovacao(self, store, sid, **sol):
+        store.salvar_aprovacao(sid, request_id="req-" + sid, solicitacao=sol, motivos=["risco"])
+
+    def _secao(self, fonte, max_items=10):
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        r = BriefingEngine([fonte]).run(BriefingRequest(sections=("tarefas_pendencias",),
+                                                        max_items=max_items))
+        return r.sections[0]
+
+    def _fonte(self, store, memory=None):
+        from core.briefing_sources import fonte_pendencias_local
+        return fonte_pendencias_local(store, memory)
+
+    def _cheio(self):
+        """Store com uma pendência de cada tipo + ruído que NÃO pode virar item."""
+        store = self._store()
+        fila = self._fila(store)
+        self._aprovacao(store, "ap-1", modulo="job_hunter", intencao="descoberta de vagas",
+                        nivel_risco="alto")
+        self._aprovacao(store, "ap-2", modulo="study", intencao="apoio a estudos",
+                        nivel_risco="medio")
+        store.resolver_aprovacao("ap-2", "sim")                         # decidida: fora
+        fila.criar("Gosta de café sem açúcar", source="chat", kind="preferencia",
+                   confidence="alta", expires_at="2026-12-31T12:00:00+00:00")
+        fila.criar("Fato vencido", source="chat", expires_at="2020-01-01T00:00:00+00:00")
+        self._plano(store, "p1", "SQL para análise", ["SELECT", "JOINs", "Índices"],
+                    concluidas=(1,))
+        self._plano(store, "p2", "Docker", ["Imagens"], concluidas=(1,))   # concluído: fora
+        return store, fila
+
+    # tarefas com dados
+    def test_tarefas_com_dados(self):
+        from datetime import datetime, timezone
+        store, fila = self._cheio()
+        s = self._secao(self._fonte(store, fila))
+        self.assertEqual((s.status, s.origin, s.partial, s.truncated, s.error_code),
+                         ("ok", "jarvis:pendencias", False, False, None))
+        titulos = [i.title for i in s.items]
+        self.assertEqual(titulos, ["Aprovação pendente: descoberta de vagas",
+                                   "Proposta de memória aguardando revisão (preferencia)",
+                                   "Estudo: SQL para análise — etapa 2 de 3: JOINs"])
+        aprov, prop, etapa = s.items
+        self.assertEqual((aprov.detail, aprov.ref), ("módulo job_hunter · risco alto",
+                                                     "approval:ap-1"))
+        self.assertIsNotNone(aprov.at)                                  # recebimento real
+        self.assertEqual((prop.detail, prop.at),
+                         ("confiança alta", datetime(2026, 12, 31, 12, tzinfo=timezone.utc)))
+        self.assertTrue(prop.ref.startswith("memory_proposal:"))
+        self.assertEqual((etapa.detail, etapa.at, etapa.ref),
+                         ("1 de 3 etapas concluídas", None, "study_plan:p1#etapa-2"))
+
+    # tarefas vazias
+    def test_tarefas_vazias_e_empty(self):
+        store = self._store()
+        s = self._secao(self._fonte(store, self._fila(store)))
+        self.assertEqual((s.status, s.items, s.error_code, s.message),
+                         ("empty", (), None, "Nenhum item nesta seção."))
+
+    # fonte indisponível
+    def test_fonte_indisponivel(self):
+        store = self._store()
+        fonte = self._fonte(store, self._fila(store))
+        store.fechar()                                                  # persistência inacessível
+        s = self._secao(fonte)
+        self.assertEqual((s.status, s.error_code, s.items),
+                         ("unavailable", "source_unavailable", ()))
+
+    # dados parciais
+    def test_dados_parciais(self):
+        from core.briefing_sources import LocalPendingSource
+        store, fila = self._cheio()
+
+        def _quebra(**kw):
+            raise RuntimeError("fila indisponível")
+
+        parcial = LocalPendingSource(ler_aprovacoes=store.listar_aprovacoes_pendentes,
+                                     ler_propostas=_quebra, ler_planos=store.listar_planos)
+        s = self._secao(parcial)
+        self.assertEqual((s.status, s.partial, len(s.items)), ("ok", True, 2))
+        self.assertIn("parciais", s.message)
+        # linha malformada fica de fora e marca parcial
+        ruim = LocalPendingSource(ler_planos=lambda: [
+            {"status": "ativo", "plan_id": "x", "tema": "SQL", "etapas": [{"titulo": "sem número"}]},
+            {"status": "ativo", "plan_id": "y", "tema": "Git",
+             "etapas": [{"etapa": 1, "titulo": "commits", "concluida": False}]}])
+        s = self._secao(ruim)
+        self.assertEqual((s.status, s.partial, [i.ref for i in s.items]),
+                         ("ok", True, ["study_plan:y#etapa-1"]))
+        # parte falhou e o resto veio vazio: não dá para afirmar `empty`
+        vazio_e_falha = LocalPendingSource(ler_aprovacoes=lambda: [], ler_planos=_quebra)
+        s = self._secao(vazio_e_falha)
+        self.assertEqual((s.status, s.error_code, s.items), ("error", "source_error", ()))
+
+    # nenhum campo inventado
+    def test_nenhum_campo_inventado(self):
+        from core.briefing_sources import LocalPendingSource
+        store, fila = self._cheio()
+        s = self._secao(self._fonte(store, fila))
+        texto = repr(s)
+        for fora in ("Gosta de café", "Fato vencido", "apoio a estudos", "Docker", "ap-2"):
+            self.assertNotIn(fora, texto)                               # decidido/vencido/concluído
+        etapa = s.items[-1]
+        self.assertIsNone(etapa.at)                                     # plano não tem prazo
+        fonte = LocalPendingSource(
+            ler_aprovacoes=lambda: [
+                {"status": "pendente", "solicitacao_id": "a1", "criado_em": "ontem",
+                 "solicitacao_json": "{}"}],
+            ler_propostas=lambda: [
+                {"status_efetivo": "pendente", "id": "m1", "expires_at": "2026-10-09T12:00:00"},
+                {"status": "pendente", "id": "m2"}])                    # sem status efetivo: fora
+        a, m = self._secao(fonte).items
+        self.assertEqual((a.title, a.detail, a.at), ("Aprovação pendente: ação", None, None))
+        self.assertEqual((m.title, m.detail, m.at),
+                         ("Proposta de memória aguardando revisão", None, None))   # sem fuso: None
+        # defesa própria: mesmo que a leitura traga aprovação já decidida, ela não vira pendência
+        decidida = LocalPendingSource(ler_aprovacoes=lambda: [
+            {"status": "aprovada", "solicitacao_id": "a9", "solicitacao_json": "{}"}])
+        self.assertEqual(self._secao(decidida).status, "empty")
+
+    def test_titulo_seguro_redigido_e_curto(self):
+        from core.briefing_contract import MAX_TITLE_CHARS
+        store = self._store()
+        self._plano(store, "p1", "token=abc123segredo em /Users/ana/notas " + "x" * 300, ["A"])
+        (item,) = self._secao(self._fonte(store)).items
+        for bruto in ("abc123segredo", "/Users/ana"):
+            self.assertNotIn(bruto, item.title)
+        self.assertLessEqual(len(item.title), MAX_TITLE_CHARS)
+        self.assertNotIn("\n", item.title)
+
+    # limite de itens
+    def test_limite_de_itens(self):
+        from core.briefing_contract import BriefingQuery
+        from datetime import date
+        from core.briefing_runtime import _max_items, criar_briefing_producao
+        store = self._store()
+        for n in range(12):
+            self._plano(store, "p%02d" % n, "Tema %d" % n, ["Etapa"])
+        dados = self._fonte(store).fetch(BriefingQuery("tarefas_pendencias", date(2026, 10, 2), 4))
+        self.assertEqual(len(dados.items), 5)               # a fonte lê só o limite + 1
+        s = self._secao(self._fonte(store), max_items=4)
+        self.assertEqual((len(s.items), s.truncated, s.status), (4, True, "ok"))
+        self.assertEqual(_max_items({"JARVIS_BRIEFING_MAX_ITEMS": "3"}), 3)
+        for invalido in ("0", "21", "abc", ""):
+            self.assertEqual(_max_items({"JARVIS_BRIEFING_MAX_ITEMS": invalido}), 10)
+        b = criar_briefing_producao(store, env={"JARVIS_BRIEFING_MAX_ITEMS": "3"})
+        estado, payload = b.run()
+        tarefas = next(x for x in payload["sections"] if x["section"] == "tarefas_pendencias")
+        self.assertEqual((len(tarefas["items"]), tarefas["truncated"]), (3, True))
+
+    # read-only
+    def test_read_only(self):
+        from core.briefing_contract import check_read_only_source
+        store, fila = self._cheio()
+        fonte = self._fonte(store, fila)
+        check_read_only_source(fonte)
+        self.assertEqual({n for n in vars(fonte)}, {"section", "origin", "_leitores"})
+        self.assertEqual([ler.func.__name__ for _, ler in fonte._leitores],
+                         ["listar_aprovacoes_pendentes", "listar", "listar_planos"])
+        chamadas = []
+
+        class _Espiao:
+            def __init__(self, alvo):
+                self._alvo = alvo
+
+            def __getattr__(self, nome):
+                chamadas.append(nome)
+                return getattr(self._alvo, nome)
+
+        def _estado():
+            return (json.dumps(store.listar_planos(limite=1000), sort_keys=True),
+                    json.dumps(store.listar_aprovacoes(1000), sort_keys=True),
+                    json.dumps(store.propostas_listar(limite=1000), sort_keys=True),
+                    len(store.listar_eventos(limite=1000)))
+
+        antes = _estado()
+        espiao_store, espiao_fila = _Espiao(store), _Espiao(fila)
+        self.assertEqual(self._secao(self._fonte(espiao_store, espiao_fila)).status, "ok")
+        self.assertEqual(sorted(set(chamadas)),
+                         ["listar", "listar_aprovacoes_pendentes", "listar_planos"])
+        self.assertEqual(_estado(), antes)                    # nada mudou no banco
+
+    # MKB segura / ausente
+    def test_mkb_fica_not_configured_sem_heuristica(self):
+        from core.briefing_runtime import fontes_de_producao
+        from core.mkb_access import MKBAccess
+        store, fila = self._cheio()
+        fontes = fontes_de_producao(store, fila)
+        self.assertEqual([f.section for f in fontes], ["tarefas_pendencias"])
+        self.assertEqual(fontes_de_producao(None), ())               # sem store, sem fonte
+        with mock.patch.object(MKBAccess, "buscar") as busca:
+            from core.briefing_runtime import criar_briefing_producao
+            estado, b = criar_briefing_producao(store, fila).run()
+        self.assertFalse(busca.called)
+        mkb = next(x for x in b["sections"] if x["section"] == "mkb")
+        self.assertEqual((mkb["status"], mkb["error_code"], mkb["items"], mkb["origin"]),
+                         ("unavailable", "not_configured", [], None))
+        src = Path(__file__).resolve().parents[1].joinpath("briefing_sources.py").read_text(
+            encoding="utf-8")
+        for proibido in ("mkb_access", "MKBAccess", "graph_query", "hybrid_search", "ollama",
+                         "brain_"):
+            self.assertNotIn(proibido, src)
+
+    # falha isolada
+    def test_falha_isolada(self):
+        from core.briefing_contract import BriefingSourceData
+        from core.briefing_runtime import BriefingRuntime
+        from core.briefing_sources import LocalPendingSource
+
+        class _Clima:
+            section, origin = "clima", "teste:clima"
+
+            def fetch(self, query):
+                return BriefingSourceData()
+
+        def _quebra(**kw):
+            raise RuntimeError("detalhe interno /Users/ana")
+
+        svc = BriefingRuntime([LocalPendingSource(ler_aprovacoes=_quebra, ler_planos=_quebra),
+                               _Clima()])
+        estado, b = svc.run()
+        secoes = {x["section"]: x for x in b["sections"]}
+        self.assertEqual(estado, "ok")
+        self.assertEqual((secoes["tarefas_pendencias"]["status"],
+                          secoes["tarefas_pendencias"]["error_code"]),
+                         ("unavailable", "source_unavailable"))
+        self.assertEqual(secoes["clima"]["status"], "empty")
+        self.assertNotIn("/Users/ana", json.dumps(b))
+
+    # nenhuma rede / nenhuma cloud
+    def test_nenhuma_rede_nem_cloud(self):
+        import contextlib
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.briefing_runtime import criar_briefing_producao
+        store, fila = self._cheio()
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch(a)) for a in (
+                "socket.socket.connect", "socket.create_connection", "subprocess.Popen")]
+            espioes += [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
+                (BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                (OllamaClient, "generate"))]
+            estado, b = criar_briefing_producao(store, fila).run()
+        self.assertEqual((estado, b["cloud_used"]), ("ok", False))
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+
+    # Runtime: uma fonte, diagnostics e evento sem conteúdo
+    def _servidor(self):
+        import threading as _th
+        from core.runtime import criar_servidor
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "b22.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), srv.jarvis_store.fechar()))
+        return srv
+
+    def _post(self, srv, caminho="/briefing/run", metodo="POST"):
+        import http.client as _hc
+        c = _hc.HTTPConnection(*srv.server_address[:2], timeout=10)
+        c.request(metodo, caminho, body=b"{}" if metodo == "POST" else None,
+                  headers={"Host": "127.0.0.1", "Content-Type": "application/json"})
+        r = c.getresponse()
+        raw = r.read().decode("utf-8")
+        c.close()
+        return r.status, raw
+
+    def test_runtime_com_uma_fonte_real_diagnostics_e_evento_sem_conteudo(self):
+        srv = self._servidor()
+        store = srv.jarvis_store
+        self._plano(store, "p1", "Consulta com Dr. Silva", ["Exames de sangue"])
+        self._aprovacao(store, "ap-9", modulo="career", intencao="análise de currículo",
+                        nivel_risco="alto")
+        self.assertEqual((srv.jarvis_briefing.configured_sources,
+                          srv.jarvis_briefing.diagnostics()["configured_sections"]),
+                         (1, ["tarefas_pendencias"]))
+        status, raw = self._post(srv)
+        b = json.loads(raw)["briefing"]
+        secoes = {x["section"]: x for x in b["sections"]}
+        self.assertEqual(status, 200)
+        self.assertEqual((secoes["tarefas_pendencias"]["status"], b["overall"]), ("ok", "partial"))
+        self.assertEqual([x["status"] for n, x in secoes.items() if n != "tarefas_pendencias"],
+                         ["unavailable"] * 5)
+        self.assertIn("Consulta com Dr. Silva", b["text"])
+        _, diag_raw = self._post(srv, "/diagnostics", "GET")
+        diag = json.loads(diag_raw)["briefing"]
+        self.assertEqual((diag["last_sections"]["tarefas_pendencias"], diag["configured_sources"]),
+                         ("ok", 1))
+        (evento,) = [e for e in store.listar_eventos(limite=1000) if e["evento"] == "briefing_run"]
+        for bruto in ("Consulta com Dr. Silva", "Exames de sangue", "análise de currículo",
+                      "study_plan:", "approval:ap-9", "Aprovação pendente"):
+            self.assertNotIn(bruto, diag_raw, bruto)
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+        resumo = json.loads(evento["detalhe"])
+        tarefas = next(x for x in resumo["sections"] if x["section"] == "tarefas_pendencias")
+        self.assertEqual((tarefas["items"], tarefas["origin"]), (2, "jarvis:pendencias"))
+
+    def test_runtime_com_fonte_vazia_e_com_nenhuma_fonte(self):
+        srv = self._servidor()                              # banco novo: fonte real, sem pendência
+        b = json.loads(self._post(srv)[1])["briefing"]
+        tarefas = next(x for x in b["sections"] if x["section"] == "tarefas_pendencias")
+        self.assertEqual((tarefas["status"], tarefas["items"], tarefas["origin"]),
+                         ("empty", [], "jarvis:pendencias"))
+        with mock.patch("core.briefing_runtime.fontes_de_producao",
+                        lambda store, memory=None: ()):
+            sem = self._servidor()
+        b = json.loads(self._post(sem)[1])["briefing"]
+        self.assertEqual({x["status"] for x in b["sections"]}, {"unavailable"})
+        self.assertEqual(b["overall"], "unavailable")
+
+    def test_texto_mostra_horario_no_fuso_do_briefing(self):
+        from datetime import datetime, timedelta, timezone
+        from core.briefing_contract import BriefingItem, BriefingRequest, BriefingSourceData
+        from core.briefing_engine import BriefingEngine, render_text
+        brt = timezone(timedelta(hours=-3))
+
+        class _Fonte:
+            section, origin = "tarefas_pendencias", "teste:pendencias"
+
+            def fetch(self, query):
+                return BriefingSourceData(items=(BriefingItem(
+                    "Aprovação pendente: x", at=datetime(2026, 10, 2, 11, tzinfo=timezone.utc)),))
+
+        r = BriefingEngine([_Fonte()], clock=lambda: datetime(2026, 10, 2, 7, tzinfo=brt)).run(
+            BriefingRequest(sections=("tarefas_pendencias",)))
+        self.assertIn("  - 08:00 Aprovação pendente: x", render_text(r))   # 11:00 UTC = 08:00 BRT

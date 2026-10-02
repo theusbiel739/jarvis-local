@@ -83,6 +83,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestMorningBriefingSprint20",
     # Sprint 2.1 Morning Briefing no Runtime — servidor HTTP local, dashboard e subprocesso.
     "TestMorningBriefingRuntimeSprint21",
+    # Sprint 2.2 pendências locais — SQLite real + servidor HTTP local (sem rede externa).
+    "TestMorningBriefingLocalSourcesSprint22",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
@@ -144,7 +146,9 @@ def _forcar_offline(bucket: str) -> None:
         os.environ["OLLAMA_HOST"] = _OLLAMA_OFFLINE
         # Sprint 1.5.3: a suíte nunca liga o Claude real, mesmo com a flag exportada no shell.
         for nome in ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
-                     "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI"):
+                     "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI",
+                     # Sprint 2.2: o limite do briefing vem do código, não do shell.
+                     "JARVIS_BRIEFING_MAX_ITEMS"):
             os.environ.pop(nome, None)
 
 

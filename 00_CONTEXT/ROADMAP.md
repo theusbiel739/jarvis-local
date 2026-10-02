@@ -164,6 +164,10 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 - **Sprint 2.1 — Morning Briefing manual no Runtime** (DEC-053): `POST /briefing/run` e botão
   "Gerar briefing" no dashboard; uma execução por vez; resumo em `operational_events` e seção
   `briefing` no diagnostics. Produção sem fontes (seções `not_configured`) e sem fonte falsa.
+- **Sprint 2.2 — Primeira fonte real do briefing** (DEC-054): `tarefas_pendencias` a partir das
+  pendências locais que o Jarvis já registra (aprovações, propostas de memória, etapas de
+  estudo), somente leitura. MKB segue `not_configured` (sem estrutura de "hoje"); clima e
+  notícias ficam para o próximo incremento.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

@@ -1385,15 +1385,6 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         if cfg.blocked_reason is None and getattr(brain, "cloud_provider", None) is None:
             brain.cloud_provider = ClaudeSubscriptionProvider(executable=cfg.executable,
                                                               model=cfg.model)
-    # Sprint 2.1 (DEC-053) — Morning Briefing manual e read-only: uma instância por servidor,
-    # só com as fontes de produção (nenhuma nesta Sprint; fonte falsa é recusada). Se a
-    # configuração for inválida, só o briefing fica desligado; o Runtime segue.
-    from .briefing_contract import BriefingContractError
-    from .briefing_runtime import criar_briefing_producao
-    try:
-        servidor.jarvis_briefing = criar_briefing_producao(servidor.jarvis_store)
-    except BriefingContractError:
-        servidor.jarvis_briefing = None
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
     # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB
@@ -1424,6 +1415,16 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     else:
         from .graph_store import GraphStore
         servidor.jarvis_graph = GraphStore(servidor.jarvis_store)
+    # Sprint 2.1/2.2 (DEC-053/054) — Morning Briefing manual e read-only: uma instância por
+    # servidor, só com fontes reais locais e disponíveis (pendências: leituras do store e da
+    # fila de propostas); fonte falsa é recusada. Configuração inválida desliga só o briefing.
+    from .briefing_contract import BriefingContractError
+    from .briefing_runtime import criar_briefing_producao
+    try:
+        servidor.jarvis_briefing = criar_briefing_producao(servidor.jarvis_store,
+                                                           servidor.jarvis_memory)
+    except BriefingContractError:
+        servidor.jarvis_briefing = None
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
     # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros
