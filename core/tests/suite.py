@@ -77,6 +77,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestClaudeSubscriptionProviderSprint151",
     # Sprint 1.5.3 Runtime canary — executável FALSO + servidor HTTP local (nunca Claude real).
     "TestClaudeRuntimeCanarySprint153",
+    # Sprint 1.5.4 Study com opt-in "@claude" — CLI FALSO + /process e /diagnostics via HTTP local.
+    "TestStudyClaudeOptInSprint154",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

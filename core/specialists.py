@@ -19,8 +19,9 @@ import os
 import re
 import unicodedata
 
+from .brain_contract import TASK_ORIGIN_USER, BrainRequest
 from .contract import Solicitacao, Resposta
-from .context_contract import EXPLICIT_TOPIC_SWITCH_RE
+from .context_contract import CONTINUATION_CUE_RE, EXPLICIT_TOPIC_SWITCH_RE, MORE_CUE_RE
 from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, Limite)
 from .ollama import OllamaError
 from .prompts import (
@@ -45,6 +46,55 @@ class Specialist(Protocol):
 def _normalizar(texto: str) -> str:
     nfkd = unicodedata.normalize("NFKD", (texto or "").lower().strip())
     return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+
+# -- Sprint 1.5.4 (DEC-051): Claude pela assinatura no Study, só com opt-in explícito ----
+# O usuário pede NESTA mensagem começando com "@claude". Sem o marcador, nada muda (local).
+_CLAUDE_OPT_IN_RE = re.compile(r"^\s*@claude\b[\s,:;.\-]*", re.IGNORECASE)
+# Pergunta pública INDEPENDENTE: na dúvida, local. Posse/1ª pessoa pessoal, referência a
+# documento, arquivo ou contexto anterior (demonstrativos) tornam o pedido inelegível.
+_PESSOAL_RE = re.compile(r"\b(meu|minha|meus|minhas|nosso|nossa|nossos|nossas|comigo|"
+                         r"me chamo|moro|trabalho na|trabalho no)\b")
+_DEPENDENTE_RE = re.compile(r"\b(isso|isto|esse|essa|esses|essas|este|estes|aquilo|"
+                            r"aquele|aquela|acima|abaixo|anterior|anexo|anexado|arquivo|"
+                            r"documento|pdf|docx|planilha|curriculo|slide|slides|imagem|foto|"
+                            r"print|texto a seguir|seguinte texto)\b")
+_CLAUDE_MAX_CHARS = 400
+CLAUDE_TIPOS = ("explicacao", "resposta_academica")       # só perguntas, nunca resumo/arquivo
+CLAUDE_USADO = "claude"
+CLAUDE_PRIVACIDADE = "claude_bloqueado_privacidade"
+CLAUDE_COTA = "claude_cota_esgotada"
+CLAUDE_INDISPONIVEL = "claude_indisponivel_fallback_local"
+CLAUDE_DESABILITADO = "claude_desabilitado"
+_RODAPE = {
+    CLAUDE_PRIVACIDADE: "Claude não foi usado: o pedido não é uma pergunta pública independente.",
+    CLAUDE_COTA: "Claude não foi usado: limite diário de chamadas atingido.",
+    CLAUDE_INDISPONIVEL: "Claude indisponível nesta tentativa; resposta local.",
+    CLAUDE_DESABILITADO: "Claude não está habilitado neste Jarvis.",
+}
+
+
+def extrair_opt_in_claude(texto: str):
+    """("@claude ..."): (True, texto sem o marcador). Senão (False, texto intacto)."""
+    m = _CLAUDE_OPT_IN_RE.match(texto or "")
+    return (True, texto[m.end():]) if m else (False, texto)
+
+
+def pergunta_publica_independente(texto: str) -> bool:
+    norm = _normalizar(texto)
+    return bool(norm) and len(norm) <= _CLAUDE_MAX_CHARS and not (
+        _PESSOAL_RE.search(norm) or _DEPENDENTE_RE.search(norm)
+        or CONTINUATION_CUE_RE.search(norm) or MORE_CUE_RE.search(norm))
+
+
+def _estado_claude(reason: str) -> str:
+    if reason == "privacy_blocked":
+        return CLAUDE_PRIVACIDADE
+    if reason == "quota_exhausted":
+        return CLAUDE_COTA
+    if reason in ("cloud_unavailable", "budget_blocked"):     # sem provider (flag/modelo)
+        return CLAUDE_DESABILITADO
+    return CLAUDE_INDISPONIVEL                                # circuito, timeout, erro, cota ilegível
 
 
 # -- helpers compartilhados entre especialistas (reuso, sem framework) --------
@@ -251,6 +301,8 @@ class StudySpecialist:
         self.memory = memory
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        # DEC-051: "@claude" no início = o usuário pede Claude NESTA mensagem (opt-in).
+        claude, texto_usuario = extrair_opt_in_claude(texto_usuario)
         norm = _normalizar(texto_usuario)
         caminho_doc = self._detectar_documento(texto_usuario)
         acao = self._identificar_acao(norm)
@@ -258,17 +310,18 @@ class StudySpecialist:
         if acao == "plano_estudos":
             return self._plano_estudos(solicitacao, norm, caminho_doc)
         if acao in ("resumo", "explicacao", "questionario"):
-            return self._via_ollama(solicitacao, acao, texto_usuario, caminho_doc)
+            return self._via_ollama(solicitacao, acao, texto_usuario, caminho_doc, claude=claude)
         if caminho_doc:
             # Documento citado sem ação clara: por padrão, resume.
-            return self._via_ollama(solicitacao, "resumo", texto_usuario, caminho_doc)
+            return self._via_ollama(solicitacao, "resumo", texto_usuario, caminho_doc,
+                                    claude=claude)
         # Nenhuma OPERAÇÃO especializada foi pedida (plano/resumo/explicação/questionário/
         # PDF). Se a mensagem já é uma PERGUNTA acadêmica respondível (múltipla escolha,
         # V/F, discursiva, estudo de caso, definição, comparação, código/SQL...), responde
         # diretamente — o modo Estudos não pode ser mais limitado que o Automático. Só pede
         # detalhamento quando o pedido é realmente vago/incompleto ("me ajuda a estudar").
         if self._eh_pergunta_academica(texto_usuario):
-            return self._responder_academico(solicitacao, texto_usuario)
+            return self._responder_academico(solicitacao, texto_usuario, claude=claude)
         # Follow-up sem ação ("continua", "fale mais sobre o assunto"): continua a MESMA
         # atividade de estudo já atendida, se houver evidência inequívoca; senão, clarifica.
         anterior = self._atividade_para_continuar(texto_usuario, norm)
@@ -491,7 +544,18 @@ class StudySpecialist:
         )
 
     def _via_ollama(self, sol: Solicitacao, tipo: str, texto_usuario: str, caminho_doc=None,
-                    historico=None) -> Resposta:
+                    historico=None, claude: bool = False) -> Resposta:
+        estado = None
+        if claude:
+            if caminho_doc or historico is not None:          # documento ou continuação
+                estado = CLAUDE_PRIVACIDADE
+            else:
+                feito, estado = self._tentar_claude(sol, tipo, texto_usuario)
+                if feito is not None:
+                    return feito
+        if estado:
+            return self._anotar_claude(self._via_ollama(sol, tipo, texto_usuario, caminho_doc,
+                                                        historico), estado)
         if self.ollama is None:
             return self._ia_nao_conectada(sol, tipo)
         itens = _contexto_mkb(sol)
@@ -518,7 +582,16 @@ class StudySpecialist:
         return self._ia_sucesso(sol, tipo, conteudo, usou_mkb=bool(itens), fontes=fontes,
                                 usou_historico=bool(historico), usou_doc=bool(doc_texto), doc_meta=doc_meta)
 
-    def _responder_academico(self, sol: Solicitacao, texto_usuario: str) -> Resposta:
+    def _responder_academico(self, sol: Solicitacao, texto_usuario: str,
+                             claude: bool = False) -> Resposta:
+        if claude:
+            feito, estado = self._tentar_claude(sol, "resposta_academica", texto_usuario)
+            if feito is not None:
+                return feito
+            return self._anotar_claude(self._responder_academico(sol, texto_usuario), estado)
+        return self._responder_academico_local(sol, texto_usuario)
+
+    def _responder_academico_local(self, sol: Solicitacao, texto_usuario: str) -> Resposta:
         """Default acadêmico: responde diretamente a pergunta, com a IA local, quando
         nenhuma operação especializada (plano/resumo/questionário/PDF) foi pedida. A
         resposta é PROPORCIONAL ao tipo da pergunta (mc/discursiva/factual), com o mesmo
@@ -568,6 +641,59 @@ class StudySpecialist:
             },
             proxima_acao_sugerida={"acao": "revisar_conteudo", "necessidade_aprovacao": False},
         )
+
+    def _tentar_claude(self, sol: Solicitacao, tipo: str, texto: str):
+        """DEC-051. Devolve (Resposta do Claude, None) ou (None, estado). Contexto
+        ESTRUTURADO e público: só a instrução fixa do Study + a pergunta — nunca MKB,
+        histórico, documento ou perfil. Uma chamada; sem geração local no Gateway."""
+        gateway = getattr(self.ollama, "gateway", None)
+        if gateway is None:
+            return None, CLAUDE_DESABILITADO
+        if tipo not in CLAUDE_TIPOS or not pergunta_publica_independente(texto):
+            return None, CLAUDE_PRIVACIDADE
+        tipo_q = _tipo_pergunta(texto) if tipo == "resposta_academica" else None
+        tarefa = (build_study_answer_prompt(texto, tipo_q) if tipo_q
+                  else self._BUILDERS[tipo](texto))
+        try:
+            r = gateway.think(BrainRequest(
+                task=tarefa, caller="study", task_origin=TASK_ORIGIN_USER, allow_cloud=True,
+                cloud_only=True, request_id=sol.id,
+                max_output_tokens=_NUM_PREDICT_TIPO.get(tipo_q) if tipo_q else None))
+        except Exception:  # noqa: BLE001 — qualquer falha: caminho local de sempre
+            return None, CLAUDE_INDISPONIVEL
+        if r.status != "success" or not r.text:
+            return None, _estado_claude(r.reason)
+        modelo = r.model or "Claude"
+        rodape = f"\n\n— Respondido por Claude ({modelo}, assinatura)."
+        resultado = {
+            "tipo": tipo, "depende_ia": True,
+            "como_sera_tratado": "gerado por Claude (assinatura Claude), a pedido explícito",
+            "mkb_utilizada": False, "historico_utilizado": False, "documento_utilizado": False,
+            "conteudo": r.text.strip() + rodape,
+            "mensagem": f"{self._ROTULO[tipo].capitalize()} gerada por Claude ({modelo}).",
+            "cerebro": {"solicitado": "claude", "usado": "claude", "estado": CLAUDE_USADO,
+                        "modelo": modelo},
+        }
+        if tipo_q:
+            resultado["formato"] = tipo_q
+        return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], evidencias=[],
+                        lacunas=["conteudo_gerado_por_ia_externa_sem_validacao_mkb"],
+                        resultado=resultado,
+                        proxima_acao_sugerida={"acao": "revisar_conteudo",
+                                               "necessidade_aprovacao": False}), None
+
+    @staticmethod
+    def _anotar_claude(resposta: Resposta, estado: str) -> Resposta:
+        """Claude pedido mas não usado: a resposta é a local de sempre + o motivo visível."""
+        res = resposta.resultado
+        if isinstance(res, dict):
+            res["cerebro"] = {"solicitado": "claude", "usado": "local", "estado": estado}
+            nota = "\n\n— Respondido localmente (Ollama). " + _RODAPE.get(estado, "")
+            if isinstance(res.get("conteudo"), str):
+                res["conteudo"] = res["conteudo"] + nota
+            elif isinstance(res.get("mensagem"), str):
+                res["mensagem"] = res["mensagem"] + nota
+        return resposta
 
     def _ia_sucesso(self, sol: Solicitacao, tipo: str, conteudo: str,
                     usou_mkb: bool = False, fontes=None, usou_historico: bool = False,

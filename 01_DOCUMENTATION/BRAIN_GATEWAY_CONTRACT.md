@@ -418,3 +418,13 @@ Evidência real: QA isolado do provider e canário pelo Gateway completo (Sprint
 - Ainda nenhum caller produtivo usa `allow_cloud=True`; Claude não é rota nem fallback automático.
 - `GET /diagnostics` → `brain_claude` (habilitado, motivo de configuração, modelo, limite, usadas
   hoje, restantes, último bloqueio).
+
+## Estado implementado (Sprint 1.5.4, DEC-051) — primeiro caller produtivo
+
+- `BrainRequest.cloud_only` (exige `allow_cloud=True`): se a cloud não responder, o Gateway devolve
+  `failed`/`cloud_not_used` sem gerar no local; o chamador usa o próprio caminho local.
+- Study: mensagem iniciada por `@claude` + pergunta pública independente (explicação ou resposta
+  acadêmica) → `BrainRequest` estruturado com só a instrução do Study e a pergunta; resposta com
+  `resultado.cerebro` e linha de origem. Todos os demais especialistas seguem com prompt opaco.
+- QA real (2026-10-02): PASS, com Product Utility Gate aprovado — Claude Sonnet corrigiu um erro
+  técnico da resposta local na mesma pergunta de estudo (DEC-051).

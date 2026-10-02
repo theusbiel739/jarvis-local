@@ -226,6 +226,11 @@ Claude pela assinatura (Sprint 1.5.1, DEC-049): `core/brain_provider_claude.py` 
 `claude.ai`) como provider `billing_mode="subscription"`: sem Budget/Ledger, uma tentativa,
 fallback local. Só existe por injeção explícita; produção e Study continuam locais.
 
+Uso cotidiano (Sprint 1.5.4, DEC-051): com o Runtime configurado (`JARVIS_BRAIN_CLAUDE_SUBSCRIPTION=1`,
+`JARVIS_BRAIN_CLAUDE_MODEL=sonnet`), comece a mensagem de estudo com `@claude` para pedir Claude
+naquela pergunta. Só perguntas públicas independentes vão; o resto (pessoal, documento, MKB,
+continuação, cota esgotada) responde no local e diz por quê no fim da resposta.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

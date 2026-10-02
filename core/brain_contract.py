@@ -79,6 +79,7 @@ BILLING_STATES = (BILLING_NONE, BILLING_RELEASED, BILLING_RECONCILED, BILLING_UN
                   BILLING_SUBSCRIPTION)
 
 # Erros seguros.
+ERROR_CLOUD_NOT_USED = "cloud_not_used"          # cloud_only: a cloud não respondeu (DEC-051)
 ERROR_LOCAL_UNAVAILABLE = "local_unavailable"    # OllamaError: desligado, timeout, resposta inválida
 ERROR_INTERNAL = "internal"                      # falha do provider fora do contrato Ollama
 ERROR_GATEWAY = "gateway_internal"               # falha ANTES de chamar o provider
@@ -124,8 +125,15 @@ class BrainRequest:
     allow_cloud: bool = False
     task_origin: str = TASK_ORIGIN_OPAQUE
     context: Tuple[BrainContextItem, ...] = ()
+    # Sprint 1.5.4 (DEC-051): só cloud. Se a cloud não responder, o Gateway NÃO gera no local
+    # (devolve failed) e o chamador usa o próprio caminho local — nunca duas gerações locais.
+    cloud_only: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.cloud_only, bool):
+            raise BrainContractError("cloud_only deve ser booleano")
+        if self.cloud_only and not self.allow_cloud:
+            raise BrainContractError("cloud_only exige allow_cloud=True")
         if self.task_origin not in TASK_ORIGINS:
             raise BrainContractError("task_origin inválido: %r" % (self.task_origin,))
         if not isinstance(self.context, tuple) or not all(

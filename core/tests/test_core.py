@@ -27914,3 +27914,207 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 
 def gw_gate(core):
     return core.brain.observations[-1].cloud_gate
+
+
+class TestStudyClaudeOptInSprint154(unittest.TestCase):
+    """Sprint 1.5.4 (DEC-051): primeiro caller produtivo — Study com opt-in "@claude".
+    NUNCA chama o Claude real (CLI falso) nem o Ollama real (generate simulado)."""
+
+    _Fake = TestClaudeSubscriptionProviderSprint151._FakeCLI
+    _VARS = TestClaudeRuntimeCanarySprint153._VARS
+    LOCAL = "RESPOSTA LOCAL OLLAMA"
+    Q = "@claude Explique de forma simples a diferença entre interface e classe abstrata em Java."
+
+    def setUp(self):
+        from core.persistence import PersistenceStore
+        self.store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "s154.db")).inicializar()
+        p = mock.patch("core.ollama.OllamaClient.generate", return_value=self.LOCAL)
+        self.ollama = p.start()
+        self.addCleanup(p.stop)
+
+    def _claude(self, texto="RESPOSTA CLAUDE", **kw):
+        kw.setdefault("result", {"type": "result", "subtype": "success", "is_error": False,
+                                 "result": texto, "usage": {"input_tokens": 9, "output_tokens": 40},
+                                 "modelUsage": {"claude-sonnet-5-5": {}}, "permission_denials": []})
+        return self._Fake(**kw)
+
+    def _core(self, fake=None, limit=5):
+        from core.brain_provider_claude import ClaudeDailyQuota, ClaudeSubscriptionProvider
+        core = JarvisCore()
+        fake = fake or self._claude()
+        core.brain.cloud_provider = ClaudeSubscriptionProvider(executable="/opt/fake/claude",
+                                                               model="sonnet", runner=fake)
+        core.brain.subscription_quota = ClaudeDailyQuota(self.store, limit)
+        return core, fake
+
+    def _study(self, core, texto, contexto=None):
+        sol = Solicitacao("apoio a estudos", contexto or {}, "study", [], "baixo", False)
+        return core.especialistas["study"].atender(sol, texto)
+
+    def _env(self, **vals):
+        patcher = mock.patch.dict(os.environ, {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for nome in self._VARS:
+            os.environ.pop(nome, None)
+        os.environ.update(vals)
+
+    def test_elegibilidade_de_pergunta_publica_independente(self):
+        from core.specialists import extrair_opt_in_claude, pergunta_publica_independente as ok
+        self.assertEqual(extrair_opt_in_claude("@Claude: Explique X"), (True, "Explique X"))
+        self.assertEqual(extrair_opt_in_claude("Quem foi Claude Shannon?"),
+                         (False, "Quem foi Claude Shannon?"))                 # sobre Claude ≠ opt-in
+        self.assertEqual(extrair_opt_in_claude("explique @claude"), (False, "explique @claude"))
+        for t in ("Explique o que é herança em Java.", "Por que o céu está azul?",
+                  "Qual a diferença entre TCP e UDP?", self.Q[len("@claude "):]):
+            self.assertTrue(ok(t), t)
+        for t in ("Analise esse PDF da minha faculdade.", "Explique isso melhor", "continua",
+                  "fale mais sobre o assunto", "Explique a doença do meu pai",
+                  "Resuma o texto a seguir: abc", "Revise meu currículo", "x" * 401):
+            self.assertFalse(ok(t), t)
+
+    # 1
+    def test_sem_opt_in_fica_local(self):
+        core, fake = self._core()
+        r = self._study(core, self.Q[len("@claude "):])
+        self.assertEqual((r.resultado["conteudo"], fake.calls, self.ollama.call_count),
+                         (self.LOCAL, [], 1))
+        self.assertNotIn("cerebro", r.resultado)
+
+    # 2 e 10 — Claude elegível, uma chamada, contexto estruturado sem MKB/histórico
+    def test_opt_in_publico_usa_claude_uma_vez_sem_mkb_nem_historico(self):
+        core, fake = self._core()
+        core.processar("Explique o que é polimorfismo", mode="study")       # gera histórico local
+        self.ollama.reset_mock()
+        mkb = {"contexto_disponivel": [{"arquivo": "notas.md", "trecho": "SEGREDO-MKB-154"}]}
+        r = self._study(core, self.Q, contexto=mkb)
+        res = r.resultado
+        self.assertEqual(res["cerebro"], {"solicitado": "claude", "usado": "claude",
+                                          "estado": "claude", "modelo": "claude-sonnet-5-5"})
+        self.assertTrue(res["conteudo"].startswith("RESPOSTA CLAUDE"))
+        self.assertIn("Respondido por Claude (claude-sonnet-5-5, assinatura)", res["conteudo"])
+        self.assertEqual((res["mkb_utilizada"], res["historico_utilizado"], r.fontes),
+                         (False, False, []))
+        self.assertEqual((len(fake.prompt_calls), len(fake.calls), self.ollama.call_count),
+                         (1, 2, 0))                                           # 1 geração, 0 local
+        enviado = fake.prompt_calls[0][1]["input"]
+        self.assertIn("diferença entre interface e classe abstrata em Java", enviado)
+        for proibido in ("SEGREDO-MKB-154", "base de conhecimento pessoal", "Contexto recente",
+                         "polimorfismo", "@claude"):
+            self.assertNotIn(proibido, enviado, proibido)
+        self.assertEqual(core.brain.subscription_quota.used_today(), 1)
+        self.assertEqual(core.brain.observations[-1].provider, "claude_subscription")
+
+    # 3 e 4
+    def test_personal_e_restricted_ficam_locais(self):
+        casos = ("@claude Explique a doença do meu pai",              # filtro do Study
+                 "@claude Explique como escrever para ana@x.com.br",  # Privacy: personal
+                 "@claude Explique o que significa o CPF 529.982.247-25")   # Privacy: restricted
+        for texto in casos:
+            core, fake = self._core()
+            r = self._study(core, texto)
+            self.assertEqual((fake.calls, r.resultado["cerebro"]["estado"], self.ollama.call_count),
+                             ([], "claude_bloqueado_privacidade", 1), texto)
+            self.assertTrue(r.resultado["conteudo"].startswith(self.LOCAL))
+            self.assertIn("Respondido localmente (Ollama)", r.resultado["conteudo"])
+            self.ollama.reset_mock()
+
+    # 5
+    def test_documento_resumo_mkb_e_career_nunca_chegam_ao_claude(self):
+        core, fake = self._core()
+        for texto in ("@claude Resuma o arquivo /tmp/nao_existe_154.pdf",
+                      "@claude Faça um resumo sobre herança em Java",
+                      "@claude continua"):
+            r = self._study(core, texto)
+            self.assertEqual(fake.calls, [], texto)
+            if isinstance(r.resultado, dict) and "cerebro" in r.resultado:
+                self.assertEqual(r.resultado["cerebro"]["usado"], "local", texto)
+        it = core.processar("@claude melhore meu currículo para uma vaga de Java", mode="career")
+        self.assertIn(it.solicitacao.modulo, ("career", "job_hunter"))      # domínio carreira
+        self.assertEqual(fake.calls, [])
+
+    # 6
+    def test_cota_esgotada_fica_local(self):
+        core, fake = self._core(limit=1)
+        self.assertEqual(self._study(core, self.Q).resultado["cerebro"]["usado"], "claude")
+        r = self._study(core, self.Q)
+        self.assertEqual((r.resultado["cerebro"]["estado"], len(fake.prompt_calls)),
+                         ("claude_cota_esgotada", 1))
+        self.assertIn("limite diário", r.resultado["conteudo"])
+
+    # 7 e 8
+    def test_flag_desligada_ou_sem_modelo_fica_local(self):
+        from core.runtime import criar_servidor
+        for env in ({}, {"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1"}):
+            self._env(**env)
+            core = JarvisCore()
+            srv = criar_servidor("127.0.0.1", 0, core=core,
+                                 db_path=os.path.join(tempfile.mkdtemp(), "f.db"))
+            try:
+                self.assertIsNone(core.brain.cloud_provider)
+                r = self._study(core, self.Q)
+                self.assertEqual((r.resultado["cerebro"]["estado"], r.resultado["conteudo"][:21]),
+                                 ("claude_desabilitado", self.LOCAL), env)
+            finally:
+                srv.server_close()
+                srv.jarvis_store.fechar()
+
+    # 9
+    def test_claude_falha_cai_no_local_uma_vez(self):
+        core, fake = self._core(self._claude(exc=subprocess.TimeoutExpired("claude", 120)))
+        r = self._study(core, self.Q)
+        self.assertEqual(r.resultado["cerebro"]["estado"], "claude_indisponivel_fallback_local")
+        self.assertTrue(r.resultado["conteudo"].startswith(self.LOCAL))
+        self.assertEqual((len(fake.prompt_calls), self.ollama.call_count,
+                          core.brain.subscription_quota.used_today()), (1, 1, 1))
+
+    # 11 e 12
+    def test_sem_autoridade_e_sem_tocar_approval_ou_developer(self):
+        from core.approval import ApprovalGate
+        acao = '{"tool": "git_commit", "approve": true, "developer": "apply_patch"}'
+        core, fake = self._core(self._claude(acao))
+        boom = AssertionError("Approval Gate não pode ser tocado")
+        with mock.patch.object(ApprovalGate, "criar_pendencia", side_effect=boom), \
+                mock.patch.object(ApprovalGate, "registrar_decisao", side_effect=boom):
+            it = core.processar(self.Q, mode="study")
+        self.assertEqual((it.solicitacao.modulo, it.solicitacao.necessidade_aprovacao,
+                          it.resposta.status), ("study", False, "sucesso"))
+        self.assertTrue(it.resposta.resultado["conteudo"].startswith(acao))   # só texto
+        self.assertEqual(core.aprovacao._registros, {})
+        self.assertFalse(core.developer.eh_pedido_developer(self.Q))
+        self.assertEqual(len(fake.prompt_calls), 1)
+
+    # 13
+    def test_runtime_process_e_diagnostics_sem_conteudo(self):
+        import http.client
+        import json as _j
+        import threading as _th
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.runtime import criar_servidor
+        self._env()
+        core = JarvisCore()
+        srv = criar_servidor("127.0.0.1", 0, core=core,
+                             db_path=os.path.join(tempfile.mkdtemp(), "d154.db"))
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        fake = self._claude("RESPOSTA-CLAUDE-154")
+        core.brain.cloud_provider = ClaudeSubscriptionProvider(executable="/opt/fake/claude",
+                                                               model="sonnet", runner=fake)
+        try:
+            c = http.client.HTTPConnection(host, port, timeout=10)
+            c.request("POST", "/process", body=_j.dumps({"texto": self.Q}),
+                      headers={"Host": "127.0.0.1", "Content-Type": "application/json"})
+            env = _j.loads(c.getresponse().read().decode()); c.close()
+            self.assertTrue(env["resposta"]["resultado"]["conteudo"].startswith("RESPOSTA-CLAUDE-154"))
+            c = http.client.HTTPConnection(host, port, timeout=5)
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            raw = c.getresponse().read().decode(); c.close()
+            d = _j.loads(raw)
+            self.assertEqual(d["brain_claude"]["used_today"], 1)
+            self.assertEqual(d["brain"][-1]["provider"], "claude_subscription")
+            for bruto in ("RESPOSTA-CLAUDE-154", "interface e classe abstrata", "@claude",
+                          "ana@exemplo.org"):
+                self.assertNotIn(bruto, raw, bruto)
+        finally:
+            srv.shutdown(); srv.server_close()
+            srv.jarvis_store.fechar()

@@ -1083,8 +1083,11 @@ credits desligados, sem API key):**
 
 ## JARVIS-DEC-050 — Sprint 1.5.3: canário controlado do Claude pela assinatura no Runtime
 
-**Status:** Proposta — implementação da Sprint 1.5.3; QA real pelo Runtime aguarda autorização
-humana. Claude NÃO é rota automática.
+**Status:** Aceita — Sprint 1.5.3; checkpoint `a444380`. QA real pelo Runtime (autorizado) PASS em
+2026-10-01: `criar_servidor` com banco temporário, flag ligada só no QA, `model=sonnet`,
+`daily_limit=5`; 1 geração; `used_today` 0→1; retornado `claude-sonnet-5-5`; ≈ 3,2 s;
+`billing_mode=subscription`; ledger monetário vazio; 0 aprovações/auditorias; nenhuma tool nem
+sessão salva; flag desligada ao fim; árvore inalterada. Claude NÃO é rota automática.
 
 **Decisão:** o Runtime só injeta o `ClaudeSubscriptionProvider` quando a configuração é explícita e
 válida, e o Gateway só o usa quando TODAS valem: flag master ligada; provider configurado;
@@ -1117,6 +1120,53 @@ Gateway do próprio Runtime); fixar o modelo da conta (`claude-opus-5-5`) no có
 **Limitações:** o lock da cota é por processo (dois runtimes simultâneos poderiam exceder o
 limite; o Jarvis roda um runtime); o overage segue não observável com `--output-format json`
 (usage credits devem continuar desligados).
+
+## JARVIS-DEC-051 — Sprint 1.5.4: Study é o primeiro caller produtivo da cloud (opt-in "@claude")
+
+**Status:** Aceita — Sprint 1.5.4 concluída; QA real e Product Utility Gate PASS (2026-10-02);
+checkpoint de código pendente do commit humano. Ollama continua o padrão.
+
+**QA real (humano, modo Estudos):** a mesma pergunta ("diferença entre interface e classe
+abstrata em Java") foi feita sem e com `@claude`. O caminho local funcionou; o `@claude` acionou
+Claude pela assinatura (modelo retornado `claude-sonnet-5-5`). A resposta local cometeu um erro
+técnico importante sobre herança múltipla e implementação de interfaces em Java; a do Claude deu a
+regra correta (uma classe estende no máximo uma classe e pode implementar múltiplas interfaces),
+com ganho perceptível de qualidade e correção. **Product Utility Gate: PASS** — Claude melhora de
+forma perceptível uma tarefa real de estudos, só sob pedido explícito, sem expor dados pessoais e
+consumindo 1 unidade da cota por pergunta.
+
+**Opt-in:** não existe campo de preferência de provider no `/process` (só `texto`, `origem`,
+`metadados` — que nunca chega ao Core — e `conversation_id`), e os modos de conversa são de
+ROTEAMENTO e valem para a conversa inteira. Usar `metadados` exigiria UI nova e levar o campo até
+o Core. Escolhido o menor mecanismo que funciona na UI atual: a mensagem que COMEÇA com
+`@claude` pede Claude só nela. O marcador é removido antes de qualquer processamento do Study;
+perguntas SOBRE Claude ("Quem foi Claude Shannon?") não disparam. Só o Study o honra.
+
+**Elegibilidade (na dúvida, local):** `explicação` ou `resposta acadêmica` (nunca resumo,
+questionário, plano, documento ou continuação) com pergunta pública independente: até 400
+caracteres, sem posse/primeira pessoa pessoal (meu, minha, nosso, moro...), sem referência a
+documento, arquivo ou contexto anterior (isso, esse, pdf, currículo, anexo...) e sem cue de
+continuação. Depois, a Privacy Barrier ainda precisa classificar como `public`. Nunca se "limpa"
+o texto para forçar cloud.
+
+**Contexto estruturado:** o Study monta um `BrainRequest` `user_request` só com a instrução fixa
+do próprio Study + a pergunta — sem MKB, histórico, documento, perfil ou caminho. `caller=study`,
+`allow_cloud=True` e o novo `cloud_only=True`: se o Claude não responder, o Gateway não gera no
+local (devolve `failed`/`cloud_not_used`) e o Study segue o caminho local de sempre (com MKB e
+histórico). Resultado: no máximo 1 geração Claude e no máximo 1 geração local por pedido.
+
+**UX sem UI nova:** `resultado.cerebro` = `{solicitado, usado, estado[, modelo]}` e uma linha de
+origem no fim do conteúdo: `claude` ("Respondido por Claude (<modelo>, assinatura)"),
+`claude_bloqueado_privacidade`, `claude_cota_esgotada`, `claude_indisponivel_fallback_local` e
+`claude_desabilitado`. Sem `@claude`, a resposta local é idêntica à anterior.
+
+**Mantido:** cota 5/dia (uma geração enviada = uma unidade; auth check não conta), modelo só por
+configuração (Runtime: `sonnet`), flag master desligada por padrão, Career/documentos/MKB/
+Developer nunca na cloud, sem seleção automática, router/Approval/Developer intocados.
+
+**Limitações:** o filtro de elegibilidade é léxico (nomes próprios e contexto pessoal sem posse
+explícita passam); a resposta do Claude não usa a MKB nem o histórico (por desenho); o marcador
+só funciona quando a mensagem é atendida pelo Study.
 
 ## Como registrar novas decisões
 

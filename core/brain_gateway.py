@@ -40,7 +40,8 @@ from typing import Optional, Tuple
 
 from .brain_contract import (
     BILLING_MODE_SUBSCRIPTION, BILLING_NONE, BILLING_RECONCILED, BILLING_RELEASED,
-    BILLING_SUBSCRIPTION, BILLING_UNCERTAIN, ERROR_GATEWAY, SUBSCRIPTION_PROVIDERS,
+    BILLING_SUBSCRIPTION, BILLING_UNCERTAIN, ERROR_CLOUD_NOT_USED, ERROR_GATEWAY,
+    PROVIDER_NONE, SUBSCRIPTION_PROVIDERS,
     ERROR_INTERNAL, ERROR_LOCAL_UNAVAILABLE, PROVIDER_LOCAL, REASON_BUDGET_BLOCKED,
     REASON_CIRCUIT_OPEN, REASON_CLOUD_SUCCESS, REASON_CLOUD_UNAVAILABLE, REASON_LOCAL_ONLY,
     REASON_PRIVACY_BLOCKED, REASON_PROVIDER_ERROR, REASON_PROVIDER_INVALID,
@@ -162,6 +163,14 @@ class BrainGateway:
         self._note_subscription_block(request, cloud)
         if cloud.text is not None:
             result = self._cloud_result(request, started, cloud)
+        elif request.cloud_only:             # DEC-051: sem geração local; o chamador decide
+            result = BrainResult(
+                request_id=request.request_id, status=STATUS_FAILED, provider=PROVIDER_NONE,
+                model=None, reason=cloud.reason or REASON_CLOUD_UNAVAILABLE,
+                latency_ms=round((perf_counter() - started) * 1000, 3),
+                fallback_used=False, estimated_cost_usd=cloud.cost / 1_000_000,
+                error_code=ERROR_CLOUD_NOT_USED, error_message=ERROR_CLOUD_NOT_USED,
+                **self._cloud_fields(cloud))
         else:
             try:
                 provider, reason = route(request)
