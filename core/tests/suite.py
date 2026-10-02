@@ -79,6 +79,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestClaudeRuntimeCanarySprint153",
     # Sprint 1.5.4 Study com opt-in "@claude" — CLI FALSO + /process e /diagnostics via HTTP local.
     "TestStudyClaudeOptInSprint154",
+    # Sprint 2.0 Morning Briefing — subprocesso real (import isolado) + SQLite real (evento).
+    "TestMorningBriefingSprint20",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

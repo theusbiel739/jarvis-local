@@ -28118,3 +28118,514 @@ class TestStudyClaudeOptInSprint154(unittest.TestCase):
         finally:
             srv.shutdown(); srv.server_close()
             srv.jarvis_store.fechar()
+
+
+class TestMorningBriefingSprint20(unittest.TestCase):
+    """Sprint 2.0 (DEC-052): contrato do Morning Briefing read-only com fontes falsas
+    determinísticas; sem rede, sem modelo, sem cloud, sem persistência e sem autoridade."""
+
+    def _t(self, h, m=0):
+        from datetime import datetime, timedelta, timezone
+        return datetime(2026, 10, 2, h, m, tzinfo=timezone(timedelta(hours=-3)))
+
+    def _clock(self):
+        """Relógio falso: cada leitura avança 1 s a partir de 07:00."""
+        import itertools
+        from datetime import timedelta
+        base, passo = self._t(7), itertools.count()
+        return lambda: base + timedelta(seconds=next(passo))
+
+    def _timer(self):
+        """Cronômetro falso: cada leitura avança 0,25 s."""
+        import itertools
+        passo = itertools.count()
+        return lambda: next(passo) * 0.25
+
+    def _item(self, titulo, h=None, **kw):
+        from core.briefing_contract import BriefingItem
+        return BriefingItem(titulo, at=None if h is None else self._t(h), **kw)
+
+    def _itens(self):
+        return {
+            "agenda": (self._item("Reunião de planejamento", 9, ref="cal:1"),
+                       self._item("Dentista", 14, ref="cal:2")),
+            "emails_relevantes": (self._item("Boleto do condomínio", 6, detail="vence dia 10",
+                                             ref="mail:a"),),
+            "clima": (self._item("Máxima de 27 graus, chuva à tarde", ref="wx:sp"),),
+            "noticias": (self._item("Manchete de teste", ref="news:1"),),
+            "tarefas_pendencias": (self._item("Enviar relatório", detail="prazo hoje",
+                                              ref="task:7"),),
+            "mkb": (self._item("Meta da semana: estudar SQL", ref="mkb:metas.md"),),
+        }
+
+    def _fontes(self, cenarios=None, hang_s=1.0):
+        from core.briefing_contract import SECTIONS
+        from core.briefing_engine import FakeBriefingSource
+        cenarios, itens = cenarios or {}, self._itens()
+        return [FakeBriefingSource(s, cenarios.get(s, "ok"), items=itens[s], as_of=self._t(6, 55),
+                                   hang_s=hang_s) for s in SECTIONS]
+
+    def _run(self, fontes, **req):
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        req.setdefault("request_id", "brief-teste")
+        engine = BriefingEngine(fontes, clock=self._clock(), timer=self._timer())
+        return engine.run(BriefingRequest(**req))
+
+    @staticmethod
+    def _sec(result, nome):
+        return next(s for s in result.sections if s.section == nome)
+
+    # 1. caminho feliz
+    def test_todas_as_fontes_ok(self):
+        from core.briefing_contract import SECTIONS
+        r, itens = self._run(self._fontes()), self._itens()
+        self.assertEqual(r.overall, "complete")
+        self.assertEqual(tuple(s.section for s in r.sections), SECTIONS)
+        for s in r.sections:
+            self.assertEqual((s.status, s.error_code, s.origin, s.partial, s.truncated),
+                             ("ok", None, "fake:" + s.section, False, False), s.section)
+            self.assertEqual(s.items, itens[s.section])
+            self.assertEqual(s.as_of, self._t(6, 55))
+            self.assertIsNone(s.message)
+
+    def test_briefing_totalmente_local_sem_nenhuma_fonte(self):
+        from core.briefing_engine import BriefingEngine, render_text
+        r = BriefingEngine().run()   # relógio real, pedido padrão, nenhuma integração
+        self.assertEqual(r.overall, "unavailable")
+        self.assertTrue(r.request_id.startswith("req-"))
+        self.assertEqual(r.day, r.started_at.date())
+        for s in r.sections:
+            self.assertEqual((s.status, s.error_code, s.origin, s.items, s.duration_ms),
+                             ("unavailable", "not_configured", None, (), None), s.section)
+        self.assertEqual(render_text(r).count("Fonte não configurada."), 6)
+
+    # 2. ausência de dados ≠ erro ≠ indisponibilidade
+    def test_fonte_vazia_e_ausencia_e_nao_erro(self):
+        r = self._run(self._fontes({"clima": "empty"}))
+        clima = self._sec(r, "clima")
+        self.assertEqual((clima.status, clima.items, clima.error_code, clima.message),
+                         ("empty", (), None, "Nenhum item nesta seção."))
+        self.assertEqual(clima.as_of, self._t(6, 55))
+        self.assertFalse(clima.degraded)
+        self.assertEqual(r.overall, "complete")
+
+    def test_indisponivel_difere_de_vazio_e_de_erro(self):
+        fontes = [f for f in self._fontes({"agenda": "unavailable", "clima": "empty",
+                                           "noticias": "error"}) if f.section != "mkb"]
+        r = self._run(fontes)
+        agenda, mkb = self._sec(r, "agenda"), self._sec(r, "mkb")
+        self.assertEqual((agenda.status, agenda.error_code, agenda.origin, agenda.as_of),
+                         ("unavailable", "source_unavailable", "fake:agenda", None))
+        self.assertIsNotNone(agenda.duration_ms)
+        self.assertEqual((mkb.status, mkb.error_code, mkb.origin, mkb.duration_ms),
+                         ("unavailable", "not_configured", None, None))
+        self.assertEqual(self._sec(r, "clima").status, "empty")
+        self.assertEqual((self._sec(r, "noticias").status, self._sec(r, "noticias").error_code),
+                         ("error", "source_error"))
+        mensagens = {s.message for s in (agenda, mkb, self._sec(r, "clima"),
+                                         self._sec(r, "noticias"))}
+        self.assertEqual(len(mensagens), 4)
+        self.assertEqual(r.overall, "partial")
+
+    # 3. isolamento de falha
+    def test_fonte_falhando_nao_derruba_as_demais(self):
+        import json
+        from core.briefing_engine import render_text
+
+        class _Explode:
+            section, origin = "emails_relevantes", "teste:explode"
+
+            def fetch(self, query):
+                raise RuntimeError("senha=hunter2 ana@exemplo.org /Users/ana/x.txt")
+
+        fontes = [f for f in self._fontes() if f.section != "emails_relevantes"] + [_Explode()]
+        r = self._run(fontes)
+        emails = self._sec(r, "emails_relevantes")
+        self.assertEqual((emails.status, emails.error_code, emails.items, emails.message),
+                         ("error", "source_error", (), "Falha ao consultar a fonte."))
+        for s in r.sections:
+            if s.section != "emails_relevantes":
+                self.assertEqual(s.status, "ok", s.section)
+        self.assertEqual(r.overall, "partial")
+        self.assertEqual(r.to_diagnostics()["degraded_sections"], ["emails_relevantes"])
+        exposto = render_text(r) + json.dumps(r.to_diagnostics()) + repr(r)
+        for bruto in ("hunter2", "ana@exemplo.org", "/Users/ana"):
+            self.assertNotIn(bruto, exposto, bruto)
+
+    # 4. timeout
+    def test_timeout_declarado_pela_fonte(self):
+        clima = self._sec(self._run(self._fontes({"clima": "timeout"})), "clima")
+        self.assertEqual((clima.status, clima.error_code, clima.items, clima.message),
+                         ("error", "timeout", (), "A fonte não respondeu a tempo."))
+
+    def test_fonte_travada_vira_timeout_sem_bloquear_o_briefing(self):
+        import time as _time
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        fontes = self._fontes({"noticias": "hang"}, hang_s=2.0)
+        t0 = _time.perf_counter()
+        r = BriefingEngine(fontes).run(BriefingRequest(source_timeout_s=0.05))
+        self.assertLess(_time.perf_counter() - t0, 1.0)
+        noticias = self._sec(r, "noticias")
+        self.assertEqual((noticias.status, noticias.error_code, noticias.items),
+                         ("error", "timeout", ()))
+        self.assertGreaterEqual(noticias.duration_ms, 40.0)
+        # as seções depois da fonte travada foram consultadas normalmente
+        self.assertEqual([self._sec(r, s).status for s in ("tarefas_pendencias", "mkb")],
+                         ["ok", "ok"])
+        self.assertEqual(r.overall, "partial")
+
+    # 5. execução parcial
+    def test_dados_parciais(self):
+        from core.briefing_contract import BriefingContractError, BriefingSourceData
+        r = self._run(self._fontes({"tarefas_pendencias": "partial"}))
+        t = self._sec(r, "tarefas_pendencias")
+        self.assertEqual((t.status, t.partial, t.items, t.message),
+                         ("ok", True, self._itens()["tarefas_pendencias"],
+                          "Dados parciais: parte da fonte não respondeu."))
+        self.assertTrue(t.degraded)
+        self.assertEqual(r.overall, "partial")
+        self.assertEqual(r.to_diagnostics()["degraded_sections"], ["tarefas_pendencias"])
+        with self.assertRaises(BriefingContractError):   # parcial sem item: a fonte deve falhar
+            BriefingSourceData(items=(), partial=True)
+
+    def test_saida_fora_do_contrato_vira_invalid_output(self):
+        from core.briefing_contract import BriefingSourceData
+
+        class _ParcialVazia:
+            section, origin = "noticias", "teste:parcial"
+
+            def fetch(self, query):
+                return BriefingSourceData(items=(), partial=True)
+
+        class _Nada:
+            section, origin = "mkb", "teste:nada"
+
+            def fetch(self, query):
+                return None
+
+        fontes = [f for f in self._fontes({"clima": "invalid"})
+                  if f.section not in ("noticias", "mkb")] + [_ParcialVazia(), _Nada()]
+        r = self._run(fontes)
+        for nome in ("clima", "noticias", "mkb"):
+            s = self._sec(r, nome)
+            self.assertEqual((s.status, s.error_code, s.items), ("error", "invalid_output", ()),
+                             nome)
+        self.assertEqual(self._sec(r, "agenda").status, "ok")
+
+    # 6. rastreabilidade
+    def test_timestamps_e_origens_preservados(self):
+        from core.briefing_engine import FakeBriefingSource
+        itens = self._itens()
+        fontes = [FakeBriefingSource("agenda", items=itens["agenda"], as_of=self._t(6, 55)),
+                  FakeBriefingSource("clima", items=itens["clima"])]   # fonte sem validade
+        r = self._run(fontes, sections=("agenda", "clima"))
+        agenda, clima = r.sections
+        self.assertEqual((r.started_at, agenda.fetched_at, clima.fetched_at, r.finished_at),
+                         (self._t(7), self._t(7).replace(second=1), self._t(7).replace(second=2),
+                          self._t(7).replace(second=3)))
+        self.assertEqual(agenda.as_of, self._t(6, 55))
+        self.assertIsNone(clima.as_of)   # o engine não inventa a validade dos dados
+        self.assertEqual((agenda.origin, clima.origin), ("fake:agenda", "fake:clima"))
+        self.assertEqual([(i.at, i.ref) for i in agenda.items],
+                         [(self._t(9), "cal:1"), (self._t(14), "cal:2")])
+        self.assertEqual((agenda.duration_ms, clima.duration_ms, r.duration_ms),
+                         (250.0, 250.0, 1250.0))
+        diag = r.to_diagnostics()["sections"]
+        self.assertEqual((diag[0]["origin"], diag[0]["as_of"], diag[0]["fetched_at"]),
+                         ("fake:agenda", self._t(6, 55).isoformat(),
+                          self._t(7).replace(second=1).isoformat()))
+        self.assertIsNone(diag[1]["as_of"])
+
+    # 7. nenhum item inventado
+    def test_nenhum_item_inventado(self):
+        from core.briefing_contract import BriefingContractError, BriefingSection
+        from core.briefing_engine import FakeBriefingSource
+        cenarios = {"emails_relevantes": "error", "clima": "timeout", "noticias": "unavailable",
+                    "tarefas_pendencias": "invalid", "mkb": "empty"}
+        r, itens = self._run(self._fontes(cenarios)), self._itens()
+        for s in r.sections:
+            self.assertEqual(s.items, itens[s.section] if s.status == "ok" else (), s.section)
+        self.assertEqual([i for s in r.sections for i in s.items], list(itens["agenda"]))
+        # teto por seção: prefixo na ordem da fonte, marcado como truncado
+        muitos = tuple(self._item("Tarefa %d" % n) for n in range(5))
+        t = self._run([FakeBriefingSource("tarefas_pendencias", items=muitos)],
+                      sections=("tarefas_pendencias",), max_items=3).sections[0]
+        self.assertEqual((t.items, t.truncated, t.message),
+                         (muitos[:3], True, "Mostrando só os primeiros itens."))
+        # o contrato não aceita item sem dados lidos, nem ok sem item
+        base = {"section": "agenda", "origin": "fake:agenda", "fetched_at": self._t(7)}
+        item = (self._item("x"),)
+        for kw in ({"status": "error", "error_code": "source_error", "items": item},
+                   {"status": "empty", "items": item},
+                   {"status": "unavailable", "error_code": "source_unavailable", "items": item},
+                   {"status": "ok", "items": ()}):
+            with self.subTest(kw=kw["status"]), self.assertRaises(BriefingContractError):
+                BriefingSection(**base, **kw)
+
+    def test_contrato_rejeita_estados_incoerentes(self):
+        from datetime import date, datetime
+        from core.briefing_contract import (BriefingContractError, BriefingItem, BriefingRequest,
+                                            BriefingResult, BriefingSection)
+        base = {"section": "agenda", "origin": "fake:agenda", "fetched_at": self._t(7)}
+        item = (self._item("x"),)
+        invalidas = [
+            dict(base, status="ok", items=item, error_code="timeout"),
+            dict(base, status="empty", error_code="source_error"),
+            dict(base, status="error", error_code="not_configured"),
+            dict(base, status="unavailable", error_code="timeout"),
+            dict(base, status="error"),
+            dict(base, status="error", error_code="timeout", partial=True),
+            dict(base, status="empty", truncated=True),
+            dict(base, status="error", error_code="timeout", as_of=self._t(6)),
+            dict(base, status="ok", items=item, origin=None),
+            dict(base, status="ok", items=item, origin="gmail:ana@exemplo.org"),
+            dict(base, status="ok", items=item, origin="/Users/ana/agenda.ics"),
+            dict(base, status="ok", items=item, fetched_at=datetime(2026, 10, 2, 7)),
+            dict(base, status="ok", items=item, section="financas"),
+            dict(base, status="ok", items=item, duration_ms=-1),
+            dict(base, status="ok", items=item * 21),
+        ]
+        for kw in invalidas:
+            with self.subTest(kw=kw), self.assertRaises(BriefingContractError):
+                BriefingSection(**kw)
+        for kw in ({"title": ""}, {"title": "x" * 201}, {"title": "x", "detail": "d" * 501},
+                   {"title": "x", "at": datetime(2026, 10, 2, 9)}, {"title": "x", "ref": ""}):
+            with self.subTest(item=kw), self.assertRaises(BriefingContractError):
+                BriefingItem(**kw)
+        for kw in ({"sections": ()}, {"sections": ("agenda", "agenda")},
+                   {"sections": ("financas",)}, {"sections": ["agenda"]}, {"max_items": 0},
+                   {"max_items": 21}, {"source_timeout_s": 0}, {"source_timeout_s": 31},
+                   {"day": datetime(2026, 10, 2, 7)}, {"request_id": "id com espaço"}):
+            with self.subTest(request=kw), self.assertRaises(BriefingContractError):
+                BriefingRequest(**kw)
+        secao = BriefingSection(**base, status="empty")
+        with self.assertRaises(BriefingContractError):
+            BriefingResult("r1", date(2026, 10, 2), self._t(7), self._t(7), 0.0,
+                           (secao, secao))
+
+    # 8. nenhuma capability de escrita
+    def test_fonte_nao_pode_ter_capability_de_escrita(self):
+        from core.briefing_contract import (SECTIONS, BriefingContractError, BriefingSource,
+                                            BriefingSourceData, check_read_only_source)
+        from core.briefing_engine import BriefingEngine, FakeBriefingSource
+
+        class _Base:
+            section, origin = "agenda", "teste:agenda"
+
+            def fetch(self, query):
+                return BriefingSourceData()
+
+        class _Envia(_Base):
+            def send(self, mensagem): pass
+
+        class _CriaPrivado(_Base):
+            def _create_event(self): pass
+
+        class _ApagaPt(_Base):
+            def _apagar_email(self): pass
+
+        class _Camel(_Base):
+            def _sendEmail(self): pass
+
+        class _MetodoExtra(_Base):
+            def listar(self): return []
+
+        class _AtributoEscrita(_Base):
+            def __init__(self): self._write_token = "x"
+
+        class _SemFetch:
+            section, origin = "agenda", "teste:agenda"
+
+        class _SecaoDesconhecida(_Base):
+            section = "financas"
+
+        class _OrigemComEmail(_Base):
+            origin = "gmail:ana@exemplo.org"
+
+        for cls in (_Envia, _CriaPrivado, _ApagaPt, _Camel, _MetodoExtra, _AtributoEscrita,
+                    _SemFetch, _SecaoDesconhecida, _OrigemComEmail):
+            with self.subTest(cls.__name__), self.assertRaises(BriefingContractError):
+                BriefingEngine([cls()])
+        BriefingEngine([_Base()])
+        for s in SECTIONS:
+            check_read_only_source(FakeBriefingSource(s, "empty"))
+
+        class _TrocaOrigem(_Base):
+            def fetch(self, query):
+                self.origin = "gmail:ana@exemplo.org"   # depois de validada no registro
+                return BriefingSourceData()
+
+        (secao,) = self._run([_TrocaOrigem()], sections=("agenda",)).sections
+        self.assertEqual((secao.status, secao.origin), ("empty", "teste:agenda"))
+        with self.assertRaises(BriefingContractError):
+            BriefingEngine([_Base(), _Base()])
+        self.assertEqual({n for n in vars(BriefingSource) if not n.startswith("_")}, {"fetch"})
+        self.assertEqual(set(BriefingSource.__annotations__), {"section", "origin"})
+        self.assertEqual({n for n in dir(BriefingEngine) if not n.startswith("_")}, {"run"})
+
+    def test_fonte_recebe_so_consulta_imutavel(self):
+        import dataclasses
+        from datetime import date
+        from core.briefing_contract import BriefingSourceData
+        recebidas = []
+
+        class _Espia:
+            section, origin = "agenda", "teste:espia"
+
+            def fetch(self, query):
+                recebidas.append(query)
+                return BriefingSourceData()
+
+        r = self._run([_Espia()], sections=("agenda",), day=date(2026, 10, 3), max_items=4)
+        (q,) = recebidas
+        self.assertEqual([f.name for f in dataclasses.fields(q)],
+                         ["section", "day", "max_items"])
+        self.assertEqual((q.section, q.day, q.max_items), ("agenda", date(2026, 10, 3), 4))
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            q.max_items = 99
+        self.assertEqual(r.day, date(2026, 10, 3))
+
+    def test_contrato_sem_autoridade(self):
+        import dataclasses
+        from core import briefing_contract as bc
+        proibidos = ("proof", "approval", "aprov", "tool", "permiss", "secret", "segredo",
+                     "api_key", "credential", "token", "callback", "execut", "solicitacao",
+                     "action", "acao", "store", "gateway", "brain")
+        for cls in (bc.BriefingItem, bc.BriefingQuery, bc.BriefingSourceData, bc.BriefingRequest,
+                    bc.BriefingSection, bc.BriefingResult):
+            for f in dataclasses.fields(cls):
+                self.assertFalse(any(p in f.name.lower() for p in proibidos), f.name)
+        with self.assertRaises(TypeError):
+            bc.BriefingRequest(approval_proof=object())
+        with self.assertRaises(TypeError):
+            bc.BriefingItem("x", action="send")
+
+    # 9. sem Approval, Developer, cloud, processo ou rede
+    def test_modulos_nao_importam_autoridade_rede_nem_cerebro(self):
+        import ast
+        import inspect
+        from core import briefing_contract as bc, briefing_engine as be
+        permitidos = {"__future__", "re", "dataclasses", "datetime", "typing", "threading",
+                      "time", "briefing_contract", "contract"}
+        for mod in (bc, be):
+            for node in ast.walk(ast.parse(inspect.getsource(mod))):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertIn(node.module, permitidos, mod.__name__)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertIn(alias.name, permitidos, mod.__name__)
+        # não ligado a Runtime, Core, router, scheduler ou especialistas nesta Sprint
+        pasta = Path(be.__file__).parent
+        usuarios = sorted(p.name for p in pasta.glob("*.py")
+                          if "briefing" in p.read_text(encoding="utf-8")
+                          and p.name not in ("briefing_contract.py", "briefing_engine.py"))
+        self.assertEqual(usuarios, [])
+
+    def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
+        import sys
+        raiz = Path(__file__).resolve().parents[2]
+        codigo = (
+            "import json, sys, types\n"
+            "pkg = types.ModuleType('core'); pkg.__path__ = ['core']; sys.modules['core'] = pkg\n"
+            "from core.briefing_contract import BriefingItem, BriefingRequest\n"
+            "from core.briefing_engine import BriefingEngine, FakeBriefingSource, render_text\n"
+            "f = [FakeBriefingSource('agenda', items=(BriefingItem('x'),)),\n"
+            "     FakeBriefingSource('clima', 'error'), FakeBriefingSource('mkb', 'timeout')]\n"
+            "r = BriefingEngine(f).run(BriefingRequest(source_timeout_s=1))\n"
+            "render_text(r); r.to_diagnostics()\n"
+            "print(json.dumps([r.overall, sorted(sys.modules)]))\n")
+        out = subprocess.run([sys.executable, "-c", codigo], cwd=str(raiz), capture_output=True,
+                             text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        overall, carregados = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(overall, "partial")
+        self.assertEqual(sorted(m for m in carregados if m == "core" or m.startswith("core.")),
+                         ["core", "core.briefing_contract", "core.briefing_engine",
+                          "core.contract"])
+        for proibido in ("socket", "ssl", "subprocess", "http.client", "urllib.request",
+                         "sqlite3"):
+            self.assertNotIn(proibido, carregados)
+
+    def test_nao_aciona_approval_developer_cerebro_processo_nem_rede(self):
+        import contextlib
+        from core.approval import ApprovalGate
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.developer_runtime import DeveloperRuntime
+        alvos = [(ApprovalGate, "criar_pendencia"), (ApprovalGate, "registrar_decisao"),
+                 (DeveloperRuntime, "preparar_mutacao"),
+                 (DeveloperRuntime, "executar_mutacao_aprovada"),
+                 (DeveloperRuntime, "executar_comando"), (BrainGateway, "think"),
+                 (ClaudeSubscriptionProvider, "generate"), (OllamaClient, "generate")]
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(cls, nome)) for cls, nome in alvos]
+            espioes += [pilha.enter_context(mock.patch(alvo)) for alvo in (
+                "subprocess.Popen", "socket.socket.connect", "socket.create_connection")]
+            r = self._run(self._fontes({"emails_relevantes": "error", "clima": "timeout",
+                                        "noticias": "unavailable", "mkb": "partial"}))
+        self.assertEqual(r.overall, "partial")
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+
+    # 10. diagnostics
+    def test_diagnostics_sem_conteudo_e_cabe_no_historico_operacional(self):
+        from core.persistence import SCHEMA_VERSION, PersistenceStore
+        r = self._run(self._fontes({"emails_relevantes": "error", "noticias": "partial"}))
+        diag = r.to_diagnostics()
+        bruto = json.dumps(diag, ensure_ascii=False)
+        for itens in self._itens().values():
+            for item in itens:
+                for valor in (item.title, item.detail, item.ref):
+                    if valor:
+                        self.assertNotIn(valor, bruto)
+        self.assertNotIn("falha interna", bruto)
+        self.assertEqual(set(diag), {"request_id", "day", "started_at", "finished_at",
+                                     "duration_ms", "overall", "degraded_sections",
+                                     "cloud_used", "model_calls", "sections"})
+        self.assertEqual((diag["overall"], diag["degraded_sections"], diag["cloud_used"],
+                          diag["model_calls"]),
+                         ("partial", ["emails_relevantes", "noticias"], False, 0))
+        self.assertEqual(diag["sections"][0], {
+            "section": "agenda", "status": "ok", "error_code": None, "origin": "fake:agenda",
+            "fetched_at": self._t(7).replace(second=1).isoformat(),
+            "as_of": self._t(6, 55).isoformat(), "duration_ms": 250.0, "items": 2,
+            "partial": False, "truncated": False})
+        # cabe em operational_events (sem tabela nova, schema inalterado)
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "b20.db")).inicializar()
+        try:
+            store.salvar_evento(r.request_id, modulo="briefing", evento="briefing_run",
+                                detalhe=json.dumps(diag))
+            (linha,) = store.listar_eventos(r.request_id)
+            self.assertEqual(json.loads(linha["detalhe"]), diag)
+            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (10, 10))
+        finally:
+            store.fechar()
+
+    # 11. determinismo e texto sem modelo
+    def test_comportamento_deterministico(self):
+        from core.briefing_engine import render_text
+        cenarios = {"agenda": "timeout", "emails_relevantes": "error", "clima": "empty",
+                    "noticias": "unavailable", "tarefas_pendencias": "partial"}
+        r1, r2 = self._run(self._fontes(cenarios)), self._run(self._fontes(cenarios))
+        self.assertEqual(r1, r2)
+        self.assertEqual(render_text(r1), render_text(r2))
+        self.assertEqual(r1.to_diagnostics(), r2.to_diagnostics())
+        r3 = self._run(list(reversed(self._fontes())), sections=("mkb", "agenda", "clima"))
+        self.assertEqual([s.section for s in r3.sections], ["mkb", "agenda", "clima"])
+
+    def test_render_text_so_mostra_o_que_as_fontes_trouxeram(self):
+        from core.briefing_engine import render_text
+        r = self._run(self._fontes({"emails_relevantes": "error", "tarefas_pendencias": "partial"}))
+        texto = render_text(r)
+        self.assertEqual(texto.splitlines()[0], "Briefing de 2026-10-02 (parcial)")
+        self.assertIn("Agenda [ok · fonte fake:agenda · dados de 06:55 · consultado 07:00]\n"
+                      "  - 09:00 Reunião de planejamento\n  - 14:00 Dentista\n", texto)
+        self.assertIn("E-mails relevantes [erro · fonte fake:emails_relevantes · consultado "
+                      "07:00]\n  Falha ao consultar a fonte.\nClima [", texto)
+        self.assertNotIn("Boleto", texto)
+        self.assertIn("  Dados parciais: parte da fonte não respondeu.\n"
+                      "  - Enviar relatório — prazo hoje", texto)
+        self.assertEqual(sum(1 for linha in texto.splitlines() if linha.startswith("  - ")),
+                         sum(len(s.items) for s in r.sections))

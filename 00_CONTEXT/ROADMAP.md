@@ -154,6 +154,13 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   só com provider simulado injetado (cobrança, retry, circuit breaker, fallback); produção segue
   local. Sprint 1.5 (primeiro provider real) depende de novo gate humano. Voz e Morning Briefing
   não foram iniciados.
+- **Sprint 1.5 — Claude pela assinatura** (DEC-049 a DEC-051): provider externo controlado,
+  canário no Runtime e Study como primeiro caller produtivo por opt-in `@claude`; Ollama segue o
+  padrão e não há seleção automática.
+- **Sprint 2.0 — Morning Briefing, Contract Gate** (DEC-052): contrato read-only (seções, estados
+  `ok`/`empty`/`unavailable`/`error`, origem e horário por seção), adapter `BriefingSource` sem
+  escrita, fontes falsas determinísticas e agregador manual. Sem fonte real, scheduler,
+  notificação, voz, modelo, endpoint ou persistência ligada.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

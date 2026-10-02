@@ -231,6 +231,25 @@ Uso cotidiano (Sprint 1.5.4, DEC-051): com o Runtime configurado (`JARVIS_BRAIN_
 naquela pergunta. Só perguntas públicas independentes vão; o resto (pessoal, documento, MKB,
 continuação, cota esgotada) responde no local e diz por quê no fim da resposta.
 
+## Morning Briefing (Sprint 2.0 — contrato, fontes falsas)
+
+`core/briefing_contract.py` define o briefing read-only: seções canônicas (`agenda`,
+`emails_relevantes`, `clima`, `noticias`, `tarefas_pendencias`, `mkb`), cada uma com estado
+`ok`/`empty`/`unavailable`/`error`, origem, horário da consulta, validade declarada pela fonte e
+itens. `core/briefing_engine.py` consulta as fontes (uma por seção, com prazo), isola falhas por
+seção e gera o `BriefingResult`, um texto determinístico (`render_text`, sem modelo) e um
+diagnóstico sem conteúdo (`to_diagnostics()`). Uma fonte só expõe `section`, `origin` e
+`fetch(query)`; membros com nome de escrita ou envio são recusados. Nesta etapa não há fonte real,
+scheduler, endpoint, persistência nem modelo (DEC-052). Execução manual com fontes falsas:
+
+```python
+from core.briefing_contract import BriefingItem
+from core.briefing_engine import BriefingEngine, FakeBriefingSource, render_text
+fontes = [FakeBriefingSource("agenda", items=(BriefingItem("Reunião"),)),
+          FakeBriefingSource("clima", "error")]
+print(render_text(BriefingEngine(fontes).run()))
+```
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

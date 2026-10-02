@@ -1168,6 +1168,111 @@ Developer nunca na cloud, sem seleção automática, router/Approval/Developer i
 explícita passam); a resposta do Claude não usa a MKB nem o histórico (por desenho); o marcador
 só funciona quando a mensagem é atendida pelo Study.
 
+## JARVIS-DEC-052 — Sprint 2.0: contrato do Morning Briefing read-only (Contract Gate)
+
+**Status:** Candidata a aprovação humana — abertura da Sprint 2 do Roadmap Canônico 2026 v2.0
+(Morning Briefing read-only); base `4e7accb`; checkpoint de código pendente da revisão humana.
+
+**Contexto:** não existe Morning Briefing no repositório (verificado em `4e7accb`): há só as
+palavras-chave de `personal_organization` em `intent.py` (agenda, tarefa, compromisso), sem
+especialista, fonte, tabela ou integração de agenda, e-mail, clima, notícias ou tarefas.
+Reuso avaliado: `SpecialistResult`/`Evidencia` (Sprint 8.1) não têm estado por fonte nem horário
+e dependem de `Solicitacao`/`Resposta` (o briefing não é especialista roteado);
+`ResultadoBuscaMKB` não distingue ausência de indisponibilidade (a futura fonte `mkb` vai
+adaptá-lo). Reaproveitados: o padrão de dataclass imutável validada no construtor e de
+observação sem conteúdo (Brain), o prefixo de origem falsa (`sim-` → `fake:`),
+`contract.novo_id` para o id da execução e `operational_events` para o histórico futuro.
+
+**Decisão:** `core/briefing_contract.py` (tipos e validação, sem I/O) e
+`core/briefing_engine.py` (agregador, texto determinístico e fonte falsa).
+- Seções canônicas: `agenda`, `emails_relevantes`, `clima`, `noticias`, `tarefas_pendencias`,
+  `mkb`.
+- `BriefingSection`: `status` `ok` (≥ 1 item) | `empty` (a fonte respondeu e não há nada) |
+  `unavailable` (`not_configured`, `source_unavailable`) | `error` (`timeout`, `source_error`,
+  `invalid_output`); `origin` (identificador sem `@`, `/` ou espaço: não carrega e-mail nem
+  caminho); `fetched_at` (relógio do Jarvis); `as_of` (validade declarada pela fonte, só em
+  `ok`/`empty`, nunca inventada); `items`; `partial` e `truncated` (só em `ok`); `duration_ms`.
+  A mensagem é derivada do estado (texto fixo): nada escrito pela fonte nem texto de exceção
+  chega a ela. O construtor recusa estado incoerente (item em erro, `ok` sem item, código de
+  outro estado, horário sem fuso). O "BriefingSourceStatus" sugerido virou `status` +
+  `error_code` da seção, não um tipo próprio.
+- `BriefingItem`: `title` (≤ 200), `detail` (≤ 500), `at` (com fuso), `ref` (id opaco na fonte,
+  para rastrear o item até a origem); até 20 itens por seção (padrão 10).
+- `BriefingResult`: `overall` = `complete` | `partial` | `unavailable` e `to_diagnostics()`.
+
+**Adapter read-only:** `BriefingSource` = `section`, `origin` e `fetch(BriefingQuery) ->
+BriefingSourceData`. A fonte recebe só `BriefingQuery(section, day, max_items)`, imutável —
+nenhum store, gateway, credencial ou objeto operacional. Ao registrar, o engine chama
+`check_read_only_source`, que recusa membro público além de `section`/`origin`/`fetch`
+(allowlist), qualquer membro, inclusive privado, com verbo de escrita, criação, exclusão ou envio
+no nome (pt/en, snake_case e camelCase: `send`, `_create_event`, `_apagar_email`, `_sendEmail`),
+origem inválida e duas fontes para a mesma seção. A origem é fixada no registro: a fonte não a
+altera depois. Mutação acidental passa a exigir burlar o contrato de propósito.
+
+**Engine:** execução manual (`BriefingEngine(fontes).run(BriefingRequest(...))`), sem scheduler.
+Fontes em sequência, cada `fetch` numa thread daemon com prazo (padrão 5 s, teto 30 s): exceção
+vira seção `unavailable`/`error` sem item e as demais seguem; fonte travada vira `timeout`; saída
+fora do contrato (inclusive `partial` sem item) vira `invalid_output`; o teto de itens mantém o
+prefixo na ordem da fonte e marca `truncated`. Seção pedida sem fonte aparece como
+`unavailable`/`not_configured` — a lacuna é mostrada, nunca escondida. `render_text` monta texto
+pt-BR determinístico, sem modelo, só com o que está no resultado. `FakeBriefingSource` (cenários
+`ok`, `empty`, `partial`, `unavailable`, `timeout`, `error`, `invalid`, `hang`) tem origem sempre
+`fake:<seção>`, sem rede e sem arquivo.
+
+**Brain Gateway:** fora desta etapa. O briefing estruturado não depende de LLM, os módulos não
+importam Brain, Ollama ou Claude e o `@claude` não é reutilizado. Síntese textual futura exige
+gate próprio, local por padrão; `agenda`, `emails_relevantes`, `tarefas_pendencias` e `mkb`
+devem nascer `personal` (DEC-046), portanto cloud-ineligible sem opt-in; nenhuma resposta de
+modelo ganha autoridade de execução.
+
+**Persistência:** nenhuma nesta Sprint e nenhuma tabela nova. `operational_events` já comporta o
+necessário (execução, horário, status por seção, duração, erro em código, metadados): ligado ao
+Runtime, uma execução será um evento `briefing_run` com `to_diagnostics()` no detalhe (teste prova
+o round-trip com schema 10 inalterado). Corpo de e-mail, agenda ou MKB não é persistido.
+
+**Observabilidade:** `to_diagnostics()` responde última execução (id, início, fim), duração,
+estado/código/origem/horários/duração e contagem de itens por seção, `degraded_sections`,
+`cloud_used=false` e `model_calls=0`; nunca título, detalhe, ref ou texto de exceção. "Briefing
+habilitado?" depende da ligação ao Runtime, que não existe ainda.
+
+**Autoridade:** os dois módulos só importam `__future__`, `re`, `dataclasses`, `datetime`,
+`typing`, `threading`, `time`, `briefing_contract` e `contract` (teste AST) e nenhum módulo de
+produção importa o briefing (não ligado a Runtime, Core, router, especialistas ou scheduler). Um
+processo isolado que executa o briefing carrega só `core.briefing_*` e `core.contract`, sem
+`socket`, `ssl`, `subprocess`, `http.client`, `urllib.request` ou `sqlite3`; espiões confirmam
+zero chamadas a Approval Gate, Developer, Brain Gateway, Claude, Ollama, `subprocess.Popen` e
+`socket`.
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingSprint20`, 21 testes OK em
+≈ 0,2 s. Mutation testing pontual: 15 bugs injetados, 15 detectados — falha virando item
+inventado, `fetch` sem isolamento, `join` sem prazo, `as_of` inventado a partir da consulta,
+indisponível tratado como erro, erro tratado como vazio, checagem read-only desligada, barreira
+de nomes desligada, diagnóstico com título de item, `partial` perdido, truncamento silencioso,
+fonte recebendo o pedido inteiro, origem relida da fonte na execução, contrato aceitando item
+sem dados e execução parcial reportada como completa. Suíte oficial offline
+(`python3 -m core.tests.suite`): 256 classes, 2177 testes, OK (2 skipped), ≈ 195 s. Grupos:
+Brain 120 OK; Approval/Developer/Policy 364 OK; Runtime/Core 175 com 1 falha intermitente
+pré-existente e sem relação com o briefing
+(`TestSemanticShadowRuntimePhaseB.test_nao_regressao_representativa_inclui_mutation_proposal`
+faz busca web real com o `WebSearcher` padrão), que passou isolada 3/3 e na suíte oficial.
+`compileall`, `pip check` e `git diff --check` limpos.
+
+**Limitações:** thread abandonada no timeout não é interrompida (fonte real precisa de prazo de
+I/O próprio); consulta sequencial (pior caso = soma dos prazos, até 6 × 5 s); a barreira de nomes
+é léxica — impede mutação acidental, não código mal-intencionado dentro de `fetch`; `as_of` depende
+da honestidade da fonte; texto só em pt-BR.
+
+**Fora da Sprint 2.0:** Gmail, Google Calendar, notícias e clima reais; scheduler e briefing
+automático; notificações; voz/ElevenLabs; OAuth; API paga; qualquer mutação; proatividade;
+endpoint, UI, diagnóstico no Runtime, persistência ligada e síntese por modelo.
+
+**Alternativas rejeitadas:** tabela nova (`operational_events` basta); reutilizar
+`SpecialistResult` (exige `Solicitacao`/`Resposta` e não distingue estados por fonte); quinto
+estado `partial` (parcial é atributo de `ok`; parcial sem item é erro da fonte); mensagem livre
+vinda da fonte (vazaria conteúdo ou exceção); fontes em paralelo (sem ganho com fontes falsas e
+com ordem e cronometragem não determinísticas); denylist pura de métodos (fail-open para nomes
+novos); expor fontes falsas por endpoint ou `/diagnostics` agora (mostraria dado falso ao usuário).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
