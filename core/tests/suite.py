@@ -85,6 +85,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestMorningBriefingRuntimeSprint21",
     # Sprint 2.2 pendências locais — SQLite real + servidor HTTP local (sem rede externa).
     "TestMorningBriefingLocalSourcesSprint22",
+    # Sprint 2.2.1 clima — HTTP FALSO (nunca o Open-Meteo real) + servidor HTTP local.
+    "TestMorningBriefingWeatherSprint221",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
@@ -124,6 +126,7 @@ _BUCKETS_OFFLINE = frozenset({"unit", "integracao", "offline", "all"})
 # Endereço local SEM serviço: recusa de conexão IMEDIATA (a porta 1 é privilegiada e
 # nunca hospeda um serviço de usuário). Torna os buckets offline genuinamente herméticos.
 _OLLAMA_OFFLINE = "http://127.0.0.1:1"
+_PROXY_OFFLINE = "http://127.0.0.1:1"   # proxy inexistente: chamada externa falha na hora
 
 
 def _forcar_offline(bucket: str) -> None:
@@ -148,8 +151,15 @@ def _forcar_offline(bucket: str) -> None:
         for nome in ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
                      "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI",
                      # Sprint 2.2: o limite do briefing vem do código, não do shell.
-                     "JARVIS_BRIEFING_MAX_ITEMS"):
+                     "JARVIS_BRIEFING_MAX_ITEMS",
+                     # Sprint 2.2.1: a suíte nunca consulta clima real.
+                     "JARVIS_BRIEFING_WEATHER_LAT", "JARVIS_BRIEFING_WEATHER_LON"):
             os.environ.pop(nome, None)
+        # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
+        # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
+        for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            os.environ[nome] = _PROXY_OFFLINE
+        os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
 
 
 def _todas_classes():

@@ -263,6 +263,17 @@ dos planos de estudo ativos, só por leituras que o store já tem. MKB, agenda, 
 notícias continuam "Fonte não configurada". Limite por seção: `JARVIS_BRIEFING_MAX_ITEMS`
 (1–20, padrão 10).
 
+Clima (Sprint 2.2.1, DEC-055): `core/briefing_weather.py` consulta o Open-Meteo (sem chave, uso
+pessoal) só quando a localização está configurada:
+
+```bash
+export JARVIS_BRIEFING_WEATHER_LAT=-23.55   # graus decimais; enviadas com 2 casas
+export JARVIS_BRIEFING_WEATHER_LON=-46.63
+```
+
+Sem as duas variáveis, "Clima" fica "Fonte não configurada" e nada sai da máquina. O diagnostics
+mostra só o estado, o erro seguro, a validade dos dados e a latência — nunca a localização.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

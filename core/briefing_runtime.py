@@ -8,9 +8,10 @@ códigos, origens e contagens) e devolve o briefing completo apenas ao chamador.
 o corpo do briefing; sem scheduler, notificação, modelo, rede, Approval Gate, Developer ou
 mutação.
 
-Produção (Sprint 2.2, DEC-054): `fontes_de_producao` registra só fontes reais, locais e
-disponíveis — hoje as pendências locais (`tarefas_pendencias`); as demais seções saem
-`not_configured`. Fonte falsa (`FakeBriefingSource` ou origem `fake:`) é recusada por esta classe
+Produção (Sprints 2.2 e 2.2.1, DEC-054/055): `fontes_de_producao` registra só fontes reais,
+disponíveis e válidas — pendências locais (`tarefas_pendencias`) e, com localização configurada
+por ambiente, clima do Open-Meteo (`clima`); as demais seções saem `not_configured`, com o motivo
+no diagnostics. Fonte falsa (`FakeBriefingSource` ou origem `fake:`) é recusada por esta classe
 sempre, também nos testes: o Runtime nunca serve dado falso.
 
 Requisito para a primeira fonte real: o próprio adapter precisa de timeout e cancelamento de
@@ -29,6 +30,7 @@ from .briefing_contract import (DEFAULT_MAX_ITEMS, DEFAULT_SOURCE_TIMEOUT_S, MAX
 from .briefing_engine import (FAKE_ORIGIN_PREFIX, SECTION_LABELS, BriefingEngine,
                               FakeBriefingSource, render_text)
 from .briefing_sources import fonte_pendencias_local
+from .briefing_weather import fonte_clima
 
 EVENT = "briefing_run"
 MODULE = "briefing"
@@ -37,6 +39,12 @@ RUN_ALREADY_RUNNING = "already_running"
 
 # Limite de itens por seção no Runtime (1..MAX_ITEMS); inválido ou ausente → padrão.
 ENV_MAX_ITEMS = "JARVIS_BRIEFING_MAX_ITEMS"
+
+# Por que uma seção não tem fonte no Runtime (códigos curtos para o diagnostics).
+REASON_REQUIRES_OAUTH = "requires_oauth"            # agenda e e-mails: fora sem gate de OAuth
+REASON_NOT_IMPLEMENTED = "not_implemented"          # notícias: próximo incremento
+REASON_NO_STRUCTURED_SOURCE = "no_structured_source"  # MKB: sem estrutura de "hoje" (DEC-054)
+REASON_STORE_UNAVAILABLE = "store_unavailable"      # pendências: Runtime sem persistência
 
 
 def _recusar_fonte_falsa(source) -> None:
@@ -76,7 +84,8 @@ class BriefingRuntime:
 
     def __init__(self, sources=(), *, store=None,
                  source_timeout_s: float = DEFAULT_SOURCE_TIMEOUT_S,
-                 max_items: int = DEFAULT_MAX_ITEMS, clock=None, timer=None) -> None:
+                 max_items: int = DEFAULT_MAX_ITEMS, unconfigured_reasons=None,
+                 clock=None, timer=None) -> None:
         sources = tuple(sources)
         for source in sources:
             _recusar_fonte_falsa(source)
@@ -86,6 +95,8 @@ class BriefingRuntime:
         self._lock = threading.Lock()
         self._last: Optional[dict] = None
         self._sections = tuple(s.section for s in sources)
+        self._motivos = {k: v for k, v in dict(unconfigured_reasons or {}).items()
+                         if k not in self._sections and v}
         self.configured_sources = len(sources)
 
     def run(self) -> Tuple[str, Optional[dict]]:
@@ -118,6 +129,7 @@ class BriefingRuntime:
             "enabled": True,
             "configured_sources": self.configured_sources,
             "configured_sections": list(self._sections),
+            "not_configured_reasons": dict(self._motivos),
             "max_items": self._request.max_items,
             "running": self._lock.locked(),
             "last_run_at": last["started_at"] if last else None,
@@ -127,21 +139,41 @@ class BriefingRuntime:
             "last_sections": ({s["section"]: s["status"] for s in last["sections"]}
                               if last else {}),
             "last_degraded_sections": last["degraded_sections"] if last else [],
+            # por seção: estado, erro seguro, validade dos dados e latência (sem conteúdo)
+            "last_section_details": ({s["section"]: {
+                "status": s["status"], "error_code": s["error_code"], "as_of": s["as_of"],
+                "latency_ms": s["duration_ms"]} for s in last["sections"]} if last else {}),
             "last_persisted": last["persisted"] if last else None,
             "cloud_used": False,
         }
 
 
-def fontes_de_producao(store, memory=None) -> tuple:
-    """Fontes reais do Runtime, só se disponíveis. Sprint 2.2: pendências locais. `mkb` fica
-    `not_configured` (MKB externa, sem estrutura de "relevante para hoje" e sem heurística);
-    `clima`, `noticias`, `agenda` e `emails_relevantes` exigiriam rede ou OAuth (fora)."""
-    fonte = fonte_pendencias_local(store, memory)
-    return (fonte,) if fonte is not None else ()
+def _ambiente(env=None):
+    return os.environ if env is None else env
+
+
+def fontes_de_producao(store, memory=None, env=None) -> tuple:
+    """Fontes reais do Runtime, só se disponíveis e válidas: pendências locais (Sprint 2.2) e
+    clima do Open-Meteo quando a localização está configurada por ambiente (Sprint 2.2.1).
+    `mkb` fica `not_configured` (sem estrutura de "hoje"); notícias, agenda e e-mails, fora."""
+    pendencias = fonte_pendencias_local(store, memory)
+    clima, _ = fonte_clima(_ambiente(env))
+    return tuple(f for f in (pendencias, clima) if f is not None)
+
+
+def motivos_sem_fonte(store, env=None) -> dict:
+    """Código do motivo por seção sem fonte (só metadado; nunca a localização)."""
+    _, motivo_clima = fonte_clima(_ambiente(env))
+    motivos = {"agenda": REASON_REQUIRES_OAUTH, "emails_relevantes": REASON_REQUIRES_OAUTH,
+               "noticias": REASON_NOT_IMPLEMENTED, "mkb": REASON_NO_STRUCTURED_SOURCE,
+               "clima": motivo_clima}
+    if store is None:
+        motivos["tarefas_pendencias"] = REASON_STORE_UNAVAILABLE
+    return motivos
 
 
 def _max_items(env=None) -> int:
-    valor = (os.environ if env is None else env).get(ENV_MAX_ITEMS, "")
+    valor = _ambiente(env).get(ENV_MAX_ITEMS, "")
     try:
         n = int(str(valor).strip())
     except ValueError:
@@ -151,5 +183,6 @@ def _max_items(env=None) -> int:
 
 def criar_briefing_producao(store, memory=None, env=None) -> BriefingRuntime:
     """Instância do Runtime produtivo: só `fontes_de_producao` e o limite configurado."""
-    return BriefingRuntime(fontes_de_producao(store, memory), store=store,
-                           max_items=_max_items(env))
+    return BriefingRuntime(fontes_de_producao(store, memory, env), store=store,
+                           max_items=_max_items(env),
+                           unconfigured_reasons=motivos_sem_fonte(store, env))

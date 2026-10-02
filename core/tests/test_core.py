@@ -28525,7 +28525,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                         and (node.module or "").startswith("briefing")):
                     usuarios.add(p.name)
         self.assertEqual(usuarios, {"briefing_engine.py", "briefing_runtime.py",
-                                    "briefing_sources.py", "runtime.py"})
+                                    "briefing_sources.py", "briefing_weather.py", "runtime.py"})
 
     def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
         import sys
@@ -28673,7 +28673,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         import threading as _th
         from core.runtime import criar_servidor
         with mock.patch("core.briefing_runtime.fontes_de_producao",
-                        lambda store, memory=None: tuple(fontes)):
+                        lambda store, memory=None, env=None: tuple(fontes)):
             srv = criar_servidor("127.0.0.1", 0,
                                  db_path=os.path.join(tempfile.mkdtemp(), "b21.db"))
         _th.Thread(target=srv.serve_forever, daemon=True).start()
@@ -28851,10 +28851,14 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         diag, _ = self._diag(srv)
         self.assertEqual(diag, {
             "enabled": True, "configured_sources": 0, "configured_sections": [],
+            "not_configured_reasons": {
+                "agenda": "requires_oauth", "emails_relevantes": "requires_oauth",
+                "noticias": "not_implemented", "mkb": "no_structured_source",
+                "clima": "location_missing"},
             "max_items": 10, "running": False, "last_run_at": None,
             "last_duration_ms": None, "last_overall_status": None, "last_partial": None,
-            "last_sections": {}, "last_degraded_sections": [], "last_persisted": None,
-            "cloud_used": False})
+            "last_sections": {}, "last_degraded_sections": [], "last_section_details": {},
+            "last_persisted": None, "cloud_used": False})
 
     def test_diagnostics_depois_da_execucao(self):
         from core.briefing_contract import SECTIONS
@@ -28978,7 +28982,8 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual((estado, overall), ("ok", "partial"))   # pendências vazias, resto n/c
         self.assertEqual(sorted(m for m in carregados if m == "core" or m.startswith("core.")),
                          ["core", "core.audit", "core.briefing_contract", "core.briefing_engine",
-                          "core.briefing_runtime", "core.briefing_sources", "core.contract"])
+                          "core.briefing_runtime", "core.briefing_sources",
+                          "core.briefing_weather", "core.contract"])
         for proibido in ("socket", "ssl", "subprocess", "http.client", "urllib.request",
                          "sqlite3"):
             self.assertNotIn(proibido, carregados)
@@ -28994,7 +28999,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual({n for n in vars(br.BriefingRuntime([])) if not n.startswith("_")},
                          {"configured_sources"})
         permitidos = {"__future__", "json", "os", "threading", "typing", "briefing_contract",
-                      "briefing_engine", "briefing_sources"}
+                      "briefing_engine", "briefing_sources", "briefing_weather"}
         for node in ast.walk(ast.parse(inspect.getsource(br))):
             if isinstance(node, ast.ImportFrom):
                 self.assertIn(node.module, permitidos)
@@ -29387,7 +29392,7 @@ class TestMorningBriefingLocalSourcesSprint22(unittest.TestCase):
         self.assertEqual((tarefas["status"], tarefas["items"], tarefas["origin"]),
                          ("empty", [], "jarvis:pendencias"))
         with mock.patch("core.briefing_runtime.fontes_de_producao",
-                        lambda store, memory=None: ()):
+                        lambda store, memory=None, env=None: ()):
             sem = self._servidor()
         b = json.loads(self._post(sem)[1])["briefing"]
         self.assertEqual({x["status"] for x in b["sections"]}, {"unavailable"})
@@ -29409,3 +29414,340 @@ class TestMorningBriefingLocalSourcesSprint22(unittest.TestCase):
         r = BriefingEngine([_Fonte()], clock=lambda: datetime(2026, 10, 2, 7, tzinfo=brt)).run(
             BriefingRequest(sections=("tarefas_pendencias",)))
         self.assertIn("  - 08:00 Aprovação pendente: x", render_text(r))   # 11:00 UTC = 08:00 BRT
+
+
+class TestMorningBriefingWeatherSprint221(unittest.TestCase):
+    """Sprint 2.2.1 (DEC-055): clima real e read-only pelo Open-Meteo. Toda a suíte usa HTTP
+    FALSO; nenhuma consulta real. Localização nunca aparece em diagnostics nem em eventos."""
+
+    LAT, LON = -23.55052, -46.633308
+    ENV = {"JARVIS_BRIEFING_WEATHER_LAT": "-23.55052", "JARVIS_BRIEFING_WEATHER_LON": "-46.633308"}
+    VAZAM = ("-23.55", "-46.63", "-23,55", "23.5505", "46.6333")   # com sinal: latência não casa
+
+    def _payload(self, **mudancas):
+        p = {"latitude": -23.5, "longitude": -46.625, "utc_offset_seconds": -10800,
+             "timezone": "America/Sao_Paulo", "timezone_abbreviation": "GMT-3",
+             "current_units": {"temperature_2m": "°C"},
+             "current": {"time": "2026-10-02T08:15", "interval": 900, "temperature_2m": 21.4,
+                         "weather_code": 2},
+             "daily_units": {"precipitation_probability_max": "%"},
+             "daily": {"time": ["2026-10-02"], "temperature_2m_min": [17.1],
+                       "temperature_2m_max": [27.8], "precipitation_probability_max": [40]}}
+        for chave, valor in mudancas.items():
+            if valor is None:
+                p.pop(chave, None)
+            else:
+                p[chave] = valor
+        return p
+
+    def _http(self, status=200, corpo=None, exc=None, payload=None):
+        chamadas = []
+
+        def _get(url, timeout):
+            chamadas.append((url, timeout))
+            if exc is not None:
+                raise exc
+            dados = corpo if corpo is not None else json.dumps(
+                payload if payload is not None else self._payload()).encode("utf-8")
+            return status, dados
+
+        _get.chamadas = chamadas
+        return _get
+
+    def _fonte(self, http, **kw):
+        from core.briefing_weather import OpenMeteoSource
+        return OpenMeteoSource(self.LAT, self.LON, http_get=http, **kw)
+
+    def _secao(self, fonte):
+        from datetime import datetime, timedelta, timezone
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        brt = timezone(timedelta(hours=-3))
+        r = BriefingEngine([fonte], clock=lambda: datetime(2026, 10, 2, 7, tzinfo=brt)).run(
+            BriefingRequest(sections=("clima",)))
+        return r.sections[0], r
+
+    def _store(self):
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "b221.db")).inicializar()
+        self.addCleanup(store.fechar)
+        return store
+
+    def _producao(self, store, http):
+        from core.briefing_runtime import criar_briefing_producao
+        with mock.patch("core.briefing_weather._http_get", http):
+            return criar_briefing_producao(store, env=self.ENV)
+
+    # 1. resposta completa
+    def test_resposta_completa(self):
+        from datetime import datetime, timedelta, timezone
+        http = self._http()
+        s, _ = self._secao(self._fonte(http))
+        brt = timezone(timedelta(hours=-3))
+        self.assertEqual((s.status, s.origin, s.partial, s.error_code), ("ok", "open-meteo", False,
+                                                                         None))
+        self.assertEqual([i.title for i in s.items],
+                         ["Agora: 21,4 °C, parcialmente nublado",
+                          "Hoje: mín 17,1 °C · máx 27,8 °C · chance de chuva 40%"])
+        agora, hoje = s.items
+        self.assertEqual((agora.at, agora.ref), (datetime(2026, 10, 2, 8, 15, tzinfo=brt),
+                                                 "open-meteo:current"))
+        self.assertEqual((hoje.at, hoje.ref, hoje.detail), (None, "open-meteo:daily:2026-10-02",
+                                                            None))
+        self.assertEqual(s.as_of, datetime(2026, 10, 2, 8, 15, tzinfo=brt))
+        self.assertEqual(len(http.chamadas), 1)
+
+    # 2. dados parciais
+    def test_dados_parciais(self):
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(daily=None))))
+        self.assertEqual((s.status, s.partial, [i.ref for i in s.items]),
+                         ("ok", True, ["open-meteo:current"]))
+        atual = {"time": "2026-10-02T08:15", "temperature_2m": None, "weather_code": 61}
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(current=atual))))
+        self.assertEqual((s.partial, s.items[0].title), (True, "Agora: chuva fraca"))
+
+    # 3. timeout
+    def test_timeout(self):
+        import socket
+        import urllib.error
+        from core import briefing_weather as bw
+        from core.briefing_contract import DEFAULT_SOURCE_TIMEOUT_S
+        s, _ = self._secao(self._fonte(self._http(exc=TimeoutError("lento"))))
+        self.assertEqual((s.status, s.error_code, s.items), ("error", "timeout", ()))
+        # o adapter tem prazo próprio de I/O, menor que o do engine, e o repassa ao urlopen
+        self.assertLess(bw.TIMEOUT_S, DEFAULT_SOURCE_TIMEOUT_S)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=urllib.error.URLError(socket.timeout("t"))) as urlopen:
+            with self.assertRaises(TimeoutError):
+                bw._http_get("https://exemplo.invalid/x", 1.5)
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 1.5)
+        with mock.patch("urllib.request.urlopen", side_effect=socket.timeout("leitura")):
+            with self.assertRaises(TimeoutError):
+                bw._http_get("https://exemplo.invalid/x", 1.5)
+
+    def test_rede_dns_indisponivel(self):
+        import urllib.error
+        from core import briefing_weather as bw
+        s, _ = self._secao(self._fonte(self._http(exc=OSError("dns"))))
+        self.assertEqual((s.status, s.error_code), ("unavailable", "source_unavailable"))
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=urllib.error.URLError("nodename nor servname provided")):
+            with self.assertRaises(OSError):
+                bw._http_get("https://exemplo.invalid/x", 1.0)
+
+    # 4 e 5. HTTP 4xx e 5xx
+    def test_http_4xx_e_5xx(self):
+        casos = {400: ("error", "source_error"), 404: ("error", "source_error"),
+                 429: ("unavailable", "source_unavailable"),
+                 500: ("unavailable", "source_unavailable"),
+                 503: ("unavailable", "source_unavailable")}
+        for status, esperado in casos.items():
+            s, _ = self._secao(self._fonte(self._http(status=status, corpo=b"")))
+            self.assertEqual((s.status, s.error_code, s.items), esperado + ((),), status)
+
+    # 6. JSON inválido / payload ruim
+    def test_json_invalido(self):
+        from core import briefing_weather as bw
+        grande = (json.dumps(self._payload()) + " " * bw.MAX_BYTES).encode("utf-8")   # válido
+        for corpo in (b"<html>erro</html>", b"[1, 2]", b"{}", b"\xff\xfe", grande):
+            s, _ = self._secao(self._fonte(self._http(corpo=corpo)))
+            self.assertEqual((s.status, s.error_code, s.items), ("error", "invalid_output", ()),
+                             corpo[:20])
+
+    # 7. campo ausente
+    def test_campo_ausente(self):
+        diario = {"time": ["2026-10-02"], "temperature_2m_min": [17.1],
+                  "temperature_2m_max": [27.8], "precipitation_probability_max": [None]}
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(daily=diario))))
+        self.assertEqual((s.items[1].title, s.partial), ("Hoje: mín 17,1 °C · máx 27,8 °C", True))
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(utc_offset_seconds=None))))
+        self.assertEqual((s.items[0].at, s.as_of, s.partial), (None, None, True))  # fuso não inventado
+        atual = {"time": "2026-10-02T08:15", "temperature_2m": 21.4, "weather_code": 42}
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(current=atual))))
+        self.assertEqual((s.items[0].title, s.partial), ("Agora: 21,4 °C", True))   # código desconhecido
+
+    # 8. timezone
+    def test_timezone(self):
+        from datetime import timedelta
+        from core.briefing_engine import render_text
+        s, r = self._secao(self._fonte(self._http()))
+        self.assertEqual(s.items[0].at.utcoffset(), timedelta(hours=-3))
+        self.assertIn("dados de 08:15", render_text(r))
+        # provider em outro fuso: o texto converte para o fuso do briefing
+        p = self._payload(utc_offset_seconds=3600)
+        p["current"] = dict(p["current"], time="2026-10-02T12:15")
+        s, r = self._secao(self._fonte(self._http(payload=p)))
+        self.assertIn("  - 08:15 Agora: 21,4 °C", render_text(r))
+        # o dia da previsão não é o dia do briefing: não chama de "Hoje"
+        amanha = dict(self._payload()["daily"], time=["2026-10-03"])
+        s, _ = self._secao(self._fonte(self._http(payload=self._payload(daily=amanha))))
+        self.assertTrue(s.items[1].title.startswith("Previsão de 03/10: "))
+
+    # 9. nenhuma informação inventada
+    def test_nenhuma_informacao_inventada(self):
+        import re as _re
+        s, _ = self._secao(self._fonte(self._http()))
+        numeros = {n.replace(",", ".") for i in s.items for n in _re.findall(r"\d+(?:,\d+)?",
+                                                                             i.title)}
+        self.assertEqual(numeros, {"21.4", "17.1", "27.8", "40"})   # só valores do payload
+        for item in s.items:
+            self.assertIsNone(item.detail)
+        vazio = self._payload(current={"time": "2026-10-02T08:15"},
+                              daily={"time": ["2026-10-02"]})
+        s, _ = self._secao(self._fonte(self._http(payload=vazio)))
+        self.assertEqual((s.status, s.error_code), ("error", "invalid_output"))    # nunca "empty"
+
+    # 10, 11, 13 e 14: produção com clima configurado
+    def test_localizacao_e_payload_nao_vazam_e_nada_muta(self):
+        import contextlib
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        store = self._store()
+        http = self._http()
+        b = self._producao(store, http)
+        diag_antes = b.diagnostics()
+        self.assertEqual(diag_antes["configured_sections"], ["tarefas_pendencias", "clima"])
+        self.assertNotIn("clima", diag_antes["not_configured_reasons"])
+        antes = (len(store.listar_execucoes(1000)), len(store.listar_aprovacoes(1000)),
+                 len(store.listar_planos(limite=1000)))
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
+                (BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                (OllamaClient, "generate"))]
+            estado, payload = b.run()
+        for espiao in espioes:
+            self.assertFalse(espiao.called)                          # nenhuma cloud/LLM
+        clima = next(x for x in payload["sections"] if x["section"] == "clima")
+        self.assertEqual((estado, clima["status"], clima["origin"]), ("ok", "ok", "open-meteo"))
+        diag = b.diagnostics()
+        self.assertEqual(diag["last_section_details"]["clima"],
+                         {"status": "ok", "error_code": None, "as_of": "2026-10-02T08:15:00-03:00",
+                          "latency_ms": clima["duration_ms"]})
+        (evento,) = [e for e in store.listar_eventos(limite=100) if e["evento"] == "briefing_run"]
+        expostos = {"diagnostics": json.dumps(diag), "evento": evento["detalhe"],
+                    "origens_e_refs": json.dumps([[x["origin"]] + [i["ref"] for i in x["items"]]
+                                                  for x in payload["sections"]])}
+        for nome, texto in expostos.items():
+            for coord in self.VAZAM:
+                self.assertNotIn(coord, texto, nome)
+        for bruto in ("Agora", "°C", "parcialmente", "temperature_2m", "weather_code",
+                      "America/Sao_Paulo"):
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+            self.assertNotIn(bruto, expostos["diagnostics"], bruto)
+        self.assertEqual((len(store.listar_execucoes(1000)), len(store.listar_aprovacoes(1000)),
+                          len(store.listar_planos(limite=1000))), antes)
+        # só a URL sai: GET, coordenadas com 2 casas e as variáveis pedidas
+        (url, timeout), = http.chamadas
+        from urllib.parse import parse_qs, urlsplit
+        partes = urlsplit(url)
+        self.assertEqual((partes.scheme, partes.netloc, partes.path),
+                         ("https", "api.open-meteo.com", "/v1/forecast"))
+        q = parse_qs(partes.query)
+        self.assertEqual(set(q), {"latitude", "longitude", "current", "daily", "timezone",
+                                  "forecast_days", "temperature_unit"})
+        self.assertEqual((q["latitude"], q["longitude"]), (["-23.55"], ["-46.63"]))
+
+    def test_requisicao_real_e_get_minimo_sem_identidade(self):
+        from core import briefing_weather as bw
+        resposta = mock.MagicMock()
+        resposta.__enter__.return_value = resposta
+        resposta.status, resposta.read.return_value = 200, b"{}"
+        with mock.patch("urllib.request.urlopen", return_value=resposta) as urlopen:
+            self.assertEqual(bw._http_get("https://api.open-meteo.com/v1/forecast?x=1", 4.0),
+                             (200, b"{}"))
+        pedido = urlopen.call_args.args[0]
+        self.assertEqual((pedido.get_method(), pedido.data), ("GET", None))
+        self.assertEqual({k.lower() for k in pedido.headers}, {"user-agent", "accept"})
+        ua = pedido.get_header("User-agent")
+        self.assertNotIn("@", ua)
+        resposta.read.assert_called_once_with(bw.MAX_BYTES + 1)
+
+    # 12. clima falha, pendências seguem
+    def test_briefing_continua_com_pendencias_quando_clima_falha(self):
+        store = self._store()
+        store.criar_conversa("c1")
+        store.criar_plano_estudo("p1", "c1", tema="SQL", etapas=[{"titulo": "JOINs"}])
+        for exc, esperado in ((OSError("rede"), ("unavailable", "source_unavailable")),
+                              (TimeoutError("lento"), ("error", "timeout"))):
+            estado, b = self._producao(store, self._http(exc=exc)).run()
+            secoes = {x["section"]: x for x in b["sections"]}
+            self.assertEqual((estado, secoes["tarefas_pendencias"]["status"]), ("ok", "ok"))
+            self.assertEqual((secoes["clima"]["status"], secoes["clima"]["error_code"]), esperado)
+            self.assertEqual(b["overall"], "partial")
+
+    # 15. nenhuma nova autoridade
+    def test_nenhuma_nova_autoridade(self):
+        import ast
+        import inspect
+        from core import briefing_weather as bw
+        from core.briefing_contract import check_read_only_source
+        arvore = ast.parse(inspect.getsource(bw))
+        permitidos = {"__future__", "json", "math", "time", "datetime", "typing",
+                      "briefing_contract", "socket", "urllib.error", "urllib.request"}
+        rede = {"socket", "urllib.error", "urllib.request"}
+        for node in ast.walk(arvore):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        no_topo = {a.name for n in arvore.body if isinstance(n, ast.Import) for a in n.names}
+        self.assertFalse(no_topo & rede)                         # rede só dentro de _http_get
+        pasta = Path(bw.__file__).parent
+        for p in pasta.glob("briefing_*.py"):
+            if p.name != "briefing_weather.py":
+                texto = p.read_text(encoding="utf-8")
+                for termo in ("urllib", "socket", "http.client"):
+                    self.assertNotIn(termo, texto, p.name)
+        fonte = self._fonte(self._http())
+        check_read_only_source(fonte)
+        self.assertEqual({n for n in dir(fonte) if not n.startswith("_")},
+                         {"section", "origin", "fetch"})
+
+    # configuração e hermeticidade
+    def test_configuracao_explicita_e_suite_hermetica(self):
+        import threading as _th
+        from core.briefing_weather import configuracao_clima
+        casos = {(): (None, "location_missing"),
+                 ("-23.5", ""): (None, "location_invalid"), ("abc", "1"): (None, "location_invalid"),
+                 ("91", "0"): (None, "location_invalid"), ("nan", "0"): (None, "location_invalid"),
+                 ("0", "181"): (None, "location_invalid"), ("-23.5", "-46.6"): ((-23.5, -46.6), None)}
+        for valores, esperado in casos.items():
+            env = dict(zip(("JARVIS_BRIEFING_WEATHER_LAT", "JARVIS_BRIEFING_WEATHER_LON"), valores))
+            self.assertEqual(configuracao_clima(env), esperado, valores)
+        from core.runtime import criar_servidor
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            srv = criar_servidor("127.0.0.1", 0,
+                                 db_path=os.path.join(tempfile.mkdtemp(), "b221s.db"))
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (srv.shutdown(), srv.server_close(),
+                                     srv.jarvis_store.fechar()))
+            estado, b = srv.jarvis_briefing.run()
+        self.assertFalse(urlopen.called)                         # sem env: nenhuma rede
+        clima = next(x for x in b["sections"] if x["section"] == "clima")
+        self.assertEqual((clima["status"], clima["error_code"]), ("unavailable", "not_configured"))
+        self.assertEqual(srv.jarvis_briefing.diagnostics()["not_configured_reasons"]["clima"],
+                         "location_missing")
+
+    def test_cache_curto_so_de_sucesso(self):
+        from datetime import date
+        from core.briefing_contract import BriefingQuery
+        agora = [100.0]
+        http = self._http()
+        fonte = self._fonte(http, relogio=lambda: agora[0])
+        hoje = BriefingQuery("clima", date(2026, 10, 2), 10)
+        a = fonte.fetch(hoje)
+        agora[0] += 599
+        self.assertIs(fonte.fetch(hoje), a)                      # dentro do TTL: sem nova chamada
+        self.assertEqual(len(http.chamadas), 1)
+        agora[0] += 2
+        fonte.fetch(hoje)
+        self.assertEqual(len(http.chamadas), 2)                  # TTL vencido
+        fonte.fetch(BriefingQuery("clima", date(2026, 10, 3), 10))
+        self.assertEqual(len(http.chamadas), 3)                  # outro dia
+        falha = self._http(exc=OSError("rede"))
+        instavel = self._fonte(falha, relogio=lambda: agora[0])
+        for _ in range(2):
+            with self.assertRaises(Exception):
+                instavel.fetch(hoje)
+        self.assertEqual(len(falha.chamadas), 2)                 # falha nunca é cacheada

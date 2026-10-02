@@ -168,6 +168,12 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   pendências locais que o Jarvis já registra (aprovações, propostas de memória, etapas de
   estudo), somente leitura. MKB segue `not_configured` (sem estrutura de "hoje"); clima e
   notícias ficam para o próximo incremento.
+- **Sprint 2.2.1 — Clima real** (DEC-055): `clima` pelo Open-Meteo (sem chave, uso pessoal),
+  só com localização configurada por ambiente; coordenadas arredondadas; falha do clima não
+  afeta as demais seções. QA real com 1 request: PASS.
+- **Backlog imediato:** BUG operacional — `start_jarvis.py --headless stop` às vezes não
+  reconhece processos existentes após reinícios e deixa Runtime/Dashboard órfãos nas portas
+  8765/3000 (`core/runtime_manager.py`). Fora do escopo do briefing; tratar em correção própria.
 - A trilha Developer segue congelada (DEC-031) e não é o foco imediato.
 
 ## Regras de evolução

@@ -1352,7 +1352,7 @@ no painel de Operações (o pedido era uma ação simples).
 
 ## JARVIS-DEC-054 — Sprint 2.2: primeira fonte real e local do briefing (pendências)
 
-**Status:** Candidata a aprovação humana — base `139192c`; aguardando QA humano; sem commit.
+**Status:** Aceita — checkpoint `cbd0472`. Fonte de clima na DEC-055.
 
 **Mapeamento (antes de criar qualquer fonte):** o Jarvis não tem lista de tarefas pessoais
 (`personal_organization` só tem palavras-chave no `intent.py`, sem especialista nem tabela). As
@@ -1423,6 +1423,101 @@ Claude, síntese por LLM, voz e qualquer escrita.
 fontes separadas por tipo de pendência (o contrato tem uma fonte por seção); incluir tasks
 FAILED do Supervisor (estado operacional interno, não pendência do usuário); MKB por busca de
 palavra-chave (heurística proibida); prazo derivado da cadência do plano (seria inventado).
+
+## JARVIS-DEC-055 — Sprint 2.2.1: clima real e read-only pelo Open-Meteo
+
+**Status:** Aceita — Sprint 2.2.1 concluída; base `cbd0472`; QA real PASS em 2026-10-02 (ver
+"QA real" abaixo); checkpoint de código pendente do commit humano.
+
+**Antes de escolher:** o Jarvis não tinha cliente de clima nem configuração de localização. Os
+clientes HTTP existentes (`ollama.py`, `web_search.py`) usam `urllib` da stdlib sem SDK; o clima
+segue o mesmo padrão.
+
+**Provider escolhido: Open-Meteo** (`https://api.open-meteo.com/v1/forecast`). Termos consultados
+em 2026-10-02 (open-meteo.com/en/terms): API gratuita para uso não comercial (inclui uso pessoal e
+automação doméstica), sem chave e sem conta; limites de 600 chamadas/min, 5.000/h e 10.000/dia;
+dados sob CC BY 4.0, com atribuição (a seção mostra `fonte open-meteo`); o serviço registra IP
+para fins técnicos e mantém logs por 90 dias, sem vínculo com identidade. Custo zero, nenhum
+billing. Alternativas avaliadas: MET Norway (gratuito, mas exige User-Agent com contato — e-mail
+ou site —, o que identificaria o usuário), OpenWeatherMap e WeatherAPI (exigem conta e chave),
+wttr.in (não oficial e, sem coordenadas, localiza por IP) e INMET/CPTEC (cobertura e
+disponibilidade irregulares, formatos heterogêneos).
+
+**Dados enviados:** só a URL de um GET — `latitude` e `longitude` arredondadas para 2 casas
+(~1,1 km, suficiente para a grade do modelo), `current=temperature_2m,weather_code`,
+`daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max`, `timezone=auto`,
+`forecast_days=1` e `temperature_unit=celsius`. Sem corpo, sem cookie, sem chave. Cabeçalhos:
+`User-Agent: JarvisLocal/2.2 (uso pessoal; briefing)` e `Accept: application/json`. Nada de
+nome, e-mail, MKB, histórico, planos ou qualquer conteúdo do Jarvis (teste garante).
+
+**Localização:** configuração explícita por ambiente, `JARVIS_BRIEFING_WEATHER_LAT` e
+`JARVIS_BRIEFING_WEATHER_LON` (graus decimais). Sem as duas → `clima` fica `not_configured`
+(`location_missing`); inválidas → `location_invalid`. Nenhuma descoberta de localização (sem IP,
+sistema ou navegador). A coordenada não aparece em origem, referência, diagnostics nem eventos.
+
+**Decisão:** `core/briefing_weather.py` — `OpenMeteoSource` para `clima`. Itens: "Agora:
+<temperatura>, <condição>" (com o horário da observação em `at` e em `as_of`) e "Hoje: mín · máx ·
+chance de chuva" ("Previsão de dd/mm" se o dia da previsão não for o dia do briefing). Condição
+traduzida pela tabela WMO documentada; código desconhecido fica sem texto. Valores exatamente como
+vieram (sem arredondar); campo ausente ou nulo é omitido e marca `partial`. Horários usam o
+deslocamento informado pelo provider (`utc_offset_seconds`); sem ele, `at`/`as_of` ficam `None`,
+nunca um fuso inventado.
+
+**Resiliência:** timeout de I/O de 4 s por operação de socket (abaixo dos 5 s do engine) e resposta
+limitada a 64 KiB. Timeout → `error/timeout`; DNS, rede, HTTP 429 e 5xx →
+`unavailable/source_unavailable`; outro 4xx → `error/source_error`; JSON inválido, grande demais ou
+sem nenhum dado útil → `error/invalid_output`. `empty` nunca é usado para clima: uma resposta sem
+dados é defeito, não ausência. Falha do clima não afeta as outras seções. Cache em memória de
+10 min, só de sucesso e por dia, para não repetir a consulta durante o QA; a resposta bruta nunca é
+guardada. `urllib` só é importado dentro da consulta: sem localização, nenhum módulo de rede é
+carregado.
+
+**Runtime e diagnostics:** `fontes_de_producao` registra o clima só com localização válida. O
+diagnostics ganhou `not_configured_reasons` (código por seção sem fonte: `requires_oauth`,
+`not_implemented`, `no_structured_source`, `location_missing`/`location_invalid`) e
+`last_section_details` (estado, erro seguro, validade dos dados e latência por seção). Eventos
+seguem só com o resumo da DEC-052. Sem cloud, LLM, Brain, Approval, Developer ou escrita.
+
+**Suíte hermética:** os testes usam HTTP falso; o runner remove as variáveis de localização e
+ganhou uma trava de rede — HTTP(S) via `urllib` para fora da máquina vai a um proxy inexistente
+(localhost isento). Durante a primeira rodada de mutação, o mutante W15 (clima ligado sem
+localização) usava o `urllib` real com coordenadas (0, 0) e pode ter feito uma consulta real ao
+Open-Meteo, sem nenhum dado pessoal; a trava foi criada por isso e a W15 foi refeita com ela.
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingWeatherSprint221`, 15 testes OK;
+classes 2.0, 2.1 e 2.2 seguem OK. Mutation testing: 15 bugs injetados, 15 detectados (condição
+inventada, urlopen sem timeout, 5xx como erro, 4xx como indisponível, coordenadas sem
+arredondamento, coordenadas na origem, cache sem TTL, fuso inventado, chuva nula como 0%, JSON
+inválido como vazio, resposta sem dados como vazio, sem teto de tamanho, outro dia como "Hoje",
+módulo de rede no topo e clima ligado sem localização). Grupos: Briefing 68, Runtime/Core com
+Dashboard 236, Brain 120, Approval/Developer/Policy 364 e Contextual Intelligence 133, todos OK;
+suíte oficial offline (com a trava de rede) 259 classes, 2224 testes, OK (2 skipped), ≈ 203 s;
+`compileall`, `pip check` e `git diff --check` limpos.
+
+**QA real (autorizado, 2026-10-02):** exatamente 1 request real ao endpoint de forecast, sem
+retry, geocoding ou outra API, pelo caminho de produção (`criar_briefing_producao` →
+`BriefingRuntime` → `OpenMeteoSource` → `urllib`), sobre uma cópia temporária do banco (removida
+ao fim; o banco de produção não foi alterado), com localização aproximada (−23,55; −46,63) passada
+só ao processo do QA. Request: `api.open-meteo.com/v1/forecast` com os 7 parâmetros previstos,
+coordenadas com 2 casas, timeout 4 s, HTTP 200, 641 bytes, ≈ 1,8 s. Resultado: `clima` passou de
+`not_configured` para `ok` (não parcial) com "Agora: 17,5 °C, garoa fraca" (observação 08:45
+−03:00) e "Hoje: mín 14,9 °C · máx 18,5 °C · chance de chuva 72%", origem `open-meteo` visível no
+texto; `tarefas_pendencias` `ok` (2 itens); agenda, e-mails, notícias e MKB seguiram
+`not_configured`, sem itens. Diagnostics do clima só com estado, erro seguro, validade dos dados e
+latência; nenhuma coordenada no diagnostics nem no evento `briefing_run`, e nenhum trecho do
+payload bruto no evento. Um segundo briefing durante a inspeção usou o cache (mesmo `as_of`,
+nenhuma chamada nova). Total de requests reais: 1. **PASS.**
+
+**Limitações:** a coordenada vai ao provider (inevitável para clima local), assim como o IP;
+certificados TLS dependem do Python do sistema; o cache é por processo; a tradução WMO é fixa em
+pt-BR; o `as_of` é o horário da observação do provider, não o da consulta.
+
+**Fora da Sprint 2.2.1:** notícias, Gmail, Calendar, scheduler, notificações, Claude/Ollama para
+clima, voz, geolocalização automática e API paga.
+
+**Alternativas rejeitadas:** SDK de clima (desnecessário com `urllib`); chave/conta em provider
+com faixa gratuita (credencial e cadastro sem ganho); localização pelo IP ou pelo sistema
+(descoberta invasiva); persistir a resposta (só metadados); cache genérico ou em disco.
 
 ## Como registrar novas decisões
 
