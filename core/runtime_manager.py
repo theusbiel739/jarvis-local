@@ -12,8 +12,20 @@ estiver ocupada por outro processo, mostra erro claro; se já houver um Jarvis
 reconhecido, apenas conecta.
 
 Toda dependência com efeito colateral (subprocessos, HTTP, `ps`, portas, navegador,
-relógio) é INJETÁVEL — os testes rodam sem abrir janela, navegador ou processos
+relógio, sinais) é INJETÁVEL — os testes rodam sem abrir janela, navegador ou processos
 reais. Somente biblioteca padrão.
+
+G0.3 (DEC-062) — lifecycle confiável. Cada diretório de estado é um DOMÍNIO de lifecycle
+(Terminal: `<repo>/data/runtime_manager`, absoluto e independente do cwd; Jarvis.app:
+`~/Library/Application Support/Jarvis/runtime_manager`). O `manager.json` é um registro
+persistente de posse (serviço, PID, porta, módulo, executável, argv e hora de início do
+processo) que um manager NOVO do mesmo domínio carrega e reconcilia: processo vivo e com
+identidade idêntica → continua `owned`; PID morto → entrada velha removida; PID vivo com
+identidade diferente → PID reutilizado, nunca sinalizado. Posse nunca é inferida pela porta:
+um Jarvis saudável sem registro válido no domínio é `foreign_instance` (não é iniciado outro,
+não é assumido, não é encerrado). Encerrar: identidade → TERM → espera limitada → identidade
+reconfirmada → KILL só do mesmo PID; `stop` é idempotente (`already_stopped`). Grupos de
+processos (`killpg`) ficam fora do escopo.
 """
 from __future__ import annotations
 
@@ -42,9 +54,23 @@ _MARK_RUNTIME = "core.runtime"
 _MARK_DASHBOARD = "core.dashboard"
 _SERVICOS = ("runtime", "dashboard")
 
-_DIR_ESTADO_PADRAO = os.path.join("data", "runtime_manager")
-_ARQ_ESTADO = "manager.json"     # PIDs + comandos dos serviços iniciados
+# Domínio DEV/Terminal: absoluto, ancorado na raiz do repositório (nunca relativo ao cwd).
+_RAIZ_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DIR_ESTADO_PADRAO = os.path.join(_RAIZ_REPO, "data", "runtime_manager")
+_ARQ_ESTADO = "manager.json"     # registro persistente de posse (G0.3)
 _ARQ_LOCK = "manager.lock"       # instância única do manager
+_REGISTRO_SCHEMA = 2
+_CAMPOS_REGISTRO = ("servico", "pid", "porta", "modulo", "executavel", "argv", "inicio",
+                    "cmd", "spawned", "owned")
+
+# Resultados do lifecycle (G0.3).
+FOREIGN_INSTANCE = "foreign_instance"   # Jarvis saudável sem posse comprovada neste domínio
+ALREADY_STOPPED = "already_stopped"
+STOPPED = "stopped"
+RESTARTED = "restarted"
+STARTED = "started"
+FAILED = "failed"
+_SAIDA_CLI = {STOPPED: 0, ALREADY_STOPPED: 0, RESTARTED: 0, STARTED: 0, FOREIGN_INSTANCE: 3}
 
 
 # --- configuração (reaproveita env; adiciona só o necessário) ---------------
@@ -121,11 +147,37 @@ def _ps_args_padrao(pid: int) -> str:
 
 
 def _pid_vivo_padrao(pid: int) -> bool:
+    """O PID existe e NÃO é zumbi (um zumbi já terminou; só falta ser colhido pelo pai)."""
     try:
         os.kill(int(pid), 0)
-        return True
     except (OSError, ValueError):
         return False
+    try:
+        r = subprocess.run(["ps", "-p", str(int(pid)), "-o", "stat="], capture_output=True,
+                           text=True, timeout=3, env={"LC_ALL": "C", "PATH": "/bin:/usr/bin"})
+        if r.stdout.strip().startswith("Z"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
+def _ps_info_padrao(pid):
+    """Identidade observável do processo: hora de início (`lstart`), executável (`comm`) e
+    argv (`args`), com locale fixo. None se o processo não existe ou o `ps` falhou."""
+    info = {}
+    for campo, chave in (("lstart", "inicio"), ("comm", "executavel"), ("args", "argv")):
+        try:
+            r = subprocess.run(["ps", "-p", str(int(pid)), "-o", campo + "="],
+                               capture_output=True, text=True, timeout=3,
+                               env={"LC_ALL": "C", "PATH": "/bin:/usr/bin"})
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        valor = r.stdout.strip()
+        if r.returncode != 0 or not valor:
+            return None
+        info[chave] = valor
+    return info
 
 
 def _spawn_padrao(cmd: list, env: dict):
@@ -134,8 +186,29 @@ def _spawn_padrao(cmd: list, env: dict):
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def _tem_par(tokens, chave: str, valor) -> bool:
+    """True se `chave` aparece em `tokens` seguida EXATAMENTE de `valor` (sem substring:
+    `core.runtime_manager` não é `core.runtime`)."""
+    return any(tokens[i] == chave and tokens[i + 1] == valor for i in range(len(tokens) - 1))
+
+
+def _escrever_json_atomico(caminho: str, dados) -> None:
+    pasta = os.path.dirname(caminho)
+    temporario = os.path.join(pasta, ".%s.%d.tmp" % (os.path.basename(caminho), os.getpid()))
+    with open(temporario, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporario, caminho)
+
+
 class RuntimeManagerError(Exception):
-    """Falha estruturada do manager (porta ocupada, timeout, instância dupla...)."""
+    """Falha estruturada do manager (porta ocupada, timeout, instância dupla...).
+    `codigo` distingue `foreign_instance` de erro comum."""
+
+    def __init__(self, mensagem: str = "", codigo: str = "erro") -> None:
+        super().__init__(mensagem)
+        self.codigo = codigo
 
 
 class RuntimeManager:
@@ -144,11 +217,13 @@ class RuntimeManager:
     def __init__(self, *, spawn=None, http_get=None, abrir_navegador=None,
                  ps_args=None, porta_ocupada=None, pid_vivo=None,
                  sleep=None, agora=None, dir_estado=None, python=None,
-                 comando_servico=None) -> None:
+                 comando_servico=None, ps_info=None, enviar_sinal=None) -> None:
         self.spawn = spawn or _spawn_padrao
         self.http_get = http_get or _http_get_padrao
         self.abrir_navegador = abrir_navegador or webbrowser.open
         self.ps_args = ps_args or _ps_args_padrao
+        self.ps_info = ps_info or _ps_info_padrao
+        self.enviar_sinal = enviar_sinal or os.kill        # injetável: testes nunca sinalizam
         self.porta_ocupada = porta_ocupada or _porta_ocupada_padrao
         self.pid_vivo = pid_vivo or _pid_vivo_padrao
         self.sleep = sleep or time.sleep
@@ -159,8 +234,8 @@ class RuntimeManager:
         # empacotado (py2app) `sys.executable` NÃO é um Python, então o launcher injeta
         # um builder próprio (re-exec do bundle). FORA do bundle nada muda.
         self.comando_servico = comando_servico
-        self.dir_estado = dir_estado or _DIR_ESTADO_PADRAO
-        self._procs = {}          # nome -> {"pid", "cmd", "porta", "spawned", "popen"}
+        self.dir_estado = os.path.abspath(dir_estado or _DIR_ESTADO_PADRAO)
+        self._procs = {}          # nome -> entrada do registro + "popen" (só nesta sessão)
         self.estado = OFFLINE
         self.ultimo_erro = ""
 
@@ -183,6 +258,10 @@ class RuntimeManager:
 
     def _marcador(self, nome: str) -> str:
         return _MARK_RUNTIME if nome == "runtime" else _MARK_DASHBOARD
+
+    @staticmethod
+    def _porta(nome: str) -> int:
+        return porta_runtime() if nome == "runtime" else porta_dashboard()
 
     # -- identificação de "é Jarvis?" ------------------------------------
     def _health_runtime(self):
@@ -207,34 +286,145 @@ class RuntimeManager:
         _st, corpo = (self._health_runtime() if nome == "runtime" else self._health_dashboard())
         return "jarvis" if self._corpo_eh_jarvis(nome, corpo) else "externa"
 
-    # -- instância única -------------------------------------------------
-    def _lock_ativo(self) -> bool:
+    # -- instância única (lock legítimo é preservado; lock velho é limpo) --
+    def _ler_lock(self):
+        """(pid, inicio|None) do lock, ou None. Aceita o formato antigo (só o PID)."""
         try:
             with open(self._caminho(_ARQ_LOCK), "r", encoding="utf-8") as f:
-                pid = int((f.read() or "0").strip() or 0)
-        except (OSError, ValueError):
+                bruto = f.read().strip()
+        except OSError:
+            return None
+        try:
+            dados = json.loads(bruto) if bruto else None
+        except ValueError:
+            return None
+        if isinstance(dados, int) and not isinstance(dados, bool):
+            return dados, None                                   # formato antigo (9.5)
+        if isinstance(dados, dict) and isinstance(dados.get("pid"), int):
+            return dados["pid"], dados.get("inicio")
+        return None
+
+    def _lock_legitimo(self, pid, inicio) -> bool:
+        """O dono do lock ainda é o mesmo processo vivo (PID + hora de início, quando há)."""
+        if not pid or pid <= 0 or not self.pid_vivo(pid):
             return False
-        return pid > 0 and pid != os.getpid() and self.pid_vivo(pid)
+        if inicio is None:
+            return True
+        info = self.ps_info(pid)
+        return bool(info) and info.get("inicio") == inicio
+
+    def _lock_ativo(self) -> bool:
+        dono = self._ler_lock()
+        if dono is None:
+            return False
+        pid, inicio = dono
+        return pid != os.getpid() and self._lock_legitimo(pid, inicio)
 
     def _adquirir_lock(self) -> None:
         self._garantir_dir()
-        with open(self._caminho(_ARQ_LOCK), "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
+        info = self.ps_info(os.getpid()) or {}
+        _escrever_json_atomico(self._caminho(_ARQ_LOCK),
+                               {"pid": os.getpid(), "inicio": info.get("inicio")})
 
     def _liberar_lock(self) -> None:
-        try:
-            os.remove(self._caminho(_ARQ_LOCK))
-        except OSError:
-            pass
+        """Remove só o próprio lock ou um lock velho; nunca o de outro manager vivo."""
+        dono = self._ler_lock()
+        if dono is None:
+            return
+        pid, inicio = dono
+        if pid == os.getpid() or not self._lock_legitimo(pid, inicio):
+            try:
+                os.remove(self._caminho(_ARQ_LOCK))
+            except OSError:
+                pass
 
-    # -- persistência do estado (PIDs) -----------------------------------
-    def _salvar_estado(self) -> None:
+    # -- registro persistente de posse (G0.3) ----------------------------
+    def _ler_registro(self) -> dict:
+        try:
+            with open(self._caminho(_ARQ_ESTADO), "r", encoding="utf-8") as f:
+                dados = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        servicos = dados.get("servicos") if isinstance(dados, dict) else None
+        if not isinstance(servicos, dict):
+            return {}
+        return {n: e for n, e in servicos.items() if n in _SERVICOS and isinstance(e, dict)}
+
+    def _gravar_registro(self) -> None:
+        """Grava (atômico) só as entradas `owned`; sem nenhuma, remove o registro."""
+        servicos = {n: {k: p.get(k) for k in _CAMPOS_REGISTRO}
+                    for n, p in self._procs.items() if p.get("owned")}
+        if not servicos:
+            try:
+                os.remove(self._caminho(_ARQ_ESTADO))
+            except OSError:
+                pass
+            return
         self._garantir_dir()
-        dados = {"manager_pid": os.getpid(),
-                 "servicos": {n: {k: p[k] for k in ("pid", "cmd", "porta", "spawned")}
-                              for n, p in self._procs.items()}}
-        with open(self._caminho(_ARQ_ESTADO), "w", encoding="utf-8") as f:
-            json.dump(dados, f, ensure_ascii=False)
+        _escrever_json_atomico(self._caminho(_ARQ_ESTADO), {
+            "schema": _REGISTRO_SCHEMA, "manager_pid": os.getpid(), "servicos": servicos})
+
+    def _salvar_estado(self) -> None:          # nome mantido (9.5)
+        self._gravar_registro()
+
+    def _identidade_confere(self, nome: str, p: dict) -> bool:
+        """Identidade forte: PID + hora de início + executável + argv exatos + módulo exato
+        + porta. Qualquer campo ausente ou diferente → não é (mais) nosso."""
+        pid, porta, modulo = p.get("pid"), p.get("porta"), self._marcador(nome)
+        campos = (p.get("inicio"), p.get("executavel"), p.get("argv"))
+        if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+                or not isinstance(porta, int) or isinstance(porta, bool)
+                or p.get("modulo") != modulo
+                or not all(isinstance(c, str) and c for c in campos)):
+            return False
+        info = self.ps_info(pid)
+        if not info:
+            return False
+        tokens = str(info.get("argv", "")).split()
+        return (info.get("inicio") == p["inicio"] and info.get("executavel") == p["executavel"]
+                and info.get("argv") == p["argv"] and _tem_par(tokens, "-m", modulo)
+                and _tem_par(tokens, "--port", str(porta)))
+
+    def _classificar(self, nome: str, e: dict) -> str:
+        """'owned' | 'stale' (PID morto ou ausente) | 'invalido' (PID vivo, identidade outra)."""
+        pid = e.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not self.pid_vivo(pid):
+            return "stale"
+        return "owned" if self._identidade_confere(nome, e) else "invalido"
+
+    def reconciliar(self) -> dict:
+        """Carrega o registro do domínio: recupera a posse comprovada (ex.: depois que o
+        processo que iniciou terminou, ou depois de um crash do app), remove entradas velhas
+        e invalida PIDs reutilizados — sem sinalizar nada."""
+        rel = {"owned": [], "stale": [], "invalidos": []}
+        registro = self._ler_registro()
+        for nome, e in registro.items():
+            if nome in self._procs:
+                continue                                         # já conhecido nesta sessão
+            entrada = {k: e.get(k) for k in _CAMPOS_REGISTRO}
+            entrada.update(servico=nome, spawned=True, owned=True, popen=None)
+            classe = self._classificar(nome, entrada)
+            if classe == "owned":
+                self._procs[nome] = entrada
+                rel["owned"].append(nome)
+            else:
+                rel["stale" if classe == "stale" else "invalidos"].append(nome)
+        if registro:
+            self._gravar_registro()
+        return rel
+
+    def situacao(self) -> dict:
+        """Visão somente leitura do domínio (não altera registro nem processos)."""
+        rel = {"dominio": self.dir_estado, "owned": [], "stale": [], "invalidos": []}
+        for nome, e in self._ler_registro().items():
+            classe = self._classificar(nome, e)
+            rel["owned" if classe == "owned" else "stale" if classe == "stale"
+                else "invalidos"].append(nome)
+        return rel
+
+    def possui_todos(self) -> bool:
+        """True se Runtime E Dashboard têm posse comprovada neste domínio."""
+        return all(n in self._procs and self._procs[n].get("owned") for n in _SERVICOS)
 
     def _limpar_estado(self) -> None:
         for arq in (_ARQ_ESTADO,):
@@ -299,14 +489,30 @@ class RuntimeManager:
         return saude
 
     # -- ciclo de vida ----------------------------------------------------
+    def _capturar_identidade(self, pid: int, modulo: str, porta: int):
+        """Identidade do processo recém-criado, depois que o executável estabiliza (o Python
+        framework do macOS faz re-exec logo após o spawn). None se não estabilizar."""
+        anterior = None
+        for _ in range(30):
+            info = self.ps_info(pid)
+            tokens = str((info or {}).get("argv", "")).split()
+            ok = (bool(info) and _tem_par(tokens, "-m", modulo)
+                  and _tem_par(tokens, "--port", str(porta)))
+            if ok and info == anterior:
+                return info
+            anterior = info if ok else None
+            self.sleep(0.15)
+        return None
+
     def iniciar(self, timeout: float = 25.0) -> dict:
         """Sobe os serviços que faltam e espera ficarem saudáveis. Devolve o health.
-        Levanta RuntimeManagerError com mensagem clara em falha (porta externa,
-        instância dupla, dependência faltando, timeout)."""
+        Reconhece a instância já `owned` do próprio domínio; um Jarvis saudável SEM posse
+        comprovada → `RuntimeManagerError(codigo=foreign_instance)`, sem iniciar outro e sem
+        assumi-lo. Porta ocupada por outro processo → erro claro, nunca mata."""
         if self._lock_ativo():
             self.estado = ERRO
             self.ultimo_erro = "Outra instância do Runtime Manager já está em execução."
-            raise RuntimeManagerError(self.ultimo_erro)
+            raise RuntimeManagerError(self.ultimo_erro, codigo="instancia_dupla")
 
         dep = self.verificar_dependencias()
         if not dep.get("sqlite3"):
@@ -317,24 +523,30 @@ class RuntimeManager:
         self.estado = INICIALIZANDO
         self.ultimo_erro = ""
         self._adquirir_lock()
+        self.reconciliar()
 
-        # Verifica portas ANTES de subir. Ocupada por externo → erro claro.
+        # Verifica portas ANTES de subir: externo → erro; Jarvis sem posse → foreign.
         for nome in _SERVICOS:
+            if nome in self._procs:
+                continue                                         # owned por registro válido
             status = self.porta_status(nome)
-            port = porta_runtime() if nome == "runtime" else porta_dashboard()
+            port = self._porta(nome)
             if status == "externa":
                 self.estado = ERRO
                 self.ultimo_erro = (f"A porta {port} ({nome}) está ocupada por outro "
                                     f"processo que não é o Jarvis. Libere-a e tente novamente.")
                 self._liberar_lock()
-                raise RuntimeManagerError(self.ultimo_erro)
+                raise RuntimeManagerError(self.ultimo_erro, codigo="porta_externa")
+            if status == "jarvis":
+                self.estado = ERRO
+                self.ultimo_erro = (f"Há um Jarvis em execução na porta {port} ({nome}) que não "
+                                    "pertence a este lifecycle; ele não foi assumido nem alterado.")
+                self._liberar_lock()
+                raise RuntimeManagerError(self.ultimo_erro, codigo=FOREIGN_INSTANCE)
 
-        # Sobe apenas os serviços que ainda não estão rodando como Jarvis.
+        # Sobe só o que não tem posse comprovada (as portas estão livres).
         for nome in _SERVICOS:
-            if self.porta_status(nome) == "jarvis":
-                self._procs[nome] = {"pid": None, "cmd": self._comando(nome),
-                                     "porta": porta_runtime() if nome == "runtime" else porta_dashboard(),
-                                     "spawned": False, "popen": None}
+            if nome in self._procs:
                 continue
             cmd = self._comando(nome)
             env = dict(os.environ)
@@ -346,10 +558,16 @@ class RuntimeManager:
                 self.encerrar()
                 self.estado = ERRO
                 raise RuntimeManagerError(self.ultimo_erro) from e
-            self._procs[nome] = {"pid": getattr(popen, "pid", None), "cmd": cmd,
-                                 "porta": porta_runtime() if nome == "runtime" else porta_dashboard(),
-                                 "spawned": True, "popen": popen}
-        self._salvar_estado()
+            port, modulo = self._porta(nome), self._marcador(nome)
+            entrada = {"servico": nome, "pid": getattr(popen, "pid", None), "cmd": cmd,
+                       "porta": port, "modulo": modulo, "inicio": None, "executavel": None,
+                       "argv": None, "spawned": True, "owned": True, "popen": popen}
+            info = self._capturar_identidade(entrada["pid"], modulo, port)
+            if info:
+                entrada.update(inicio=info["inicio"], executavel=info["executavel"],
+                               argv=info["argv"])
+            self._procs[nome] = entrada
+            self._gravar_registro()
 
         # Aguarda health checks (runtime + dashboard) até o timeout.
         limite = self.agora() + float(timeout)
@@ -364,6 +582,7 @@ class RuntimeManager:
                     raise RuntimeManagerError(self.ultimo_erro)
             saude = self.health()
             if saude["pronto"]:
+                self._recapturar_identidades()
                 self.estado = ONLINE
                 if auto_abrir_navegador():
                     try:
@@ -380,6 +599,49 @@ class RuntimeManager:
         self.estado = ERRO
         raise RuntimeManagerError(self.ultimo_erro)
 
+    def _recapturar_identidades(self) -> None:
+        """Com o health ok, o processo já passou do re-exec: confirma a identidade dos filhos
+        desta sessão (o Popen garante que o PID é o nosso) e atualiza o registro."""
+        mudou = False
+        for nome, p in self._procs.items():
+            popen = p.get("popen")
+            if popen is None or popen.poll() is not None:
+                continue
+            info = self.ps_info(p["pid"])
+            tokens = str((info or {}).get("argv", "")).split()
+            if (info and _tem_par(tokens, "-m", p["modulo"])
+                    and _tem_par(tokens, "--port", str(p["porta"]))
+                    and (info["inicio"], info["executavel"], info["argv"])
+                    != (p.get("inicio"), p.get("executavel"), p.get("argv"))):
+                p.update(inicio=info["inicio"], executavel=info["executavel"], argv=info["argv"])
+                mudou = True
+        if mudou:
+            self._gravar_registro()
+
+    def reiniciar(self, timeout: float = 25.0) -> dict:
+        """Reinício só é `restarted` com posse válida, instância anterior encerrada, nova
+        iniciada, health ok e PIDs realmente novos. Sem posse e com Jarvis no ar →
+        `foreign_instance`; nada no ar → inicia, mas como `started` (não é reinício)."""
+        self.reconciliar()
+        antes = {n: p.get("pid") for n, p in self._procs.items()}
+        if not antes:
+            estrangeiros = [n for n in _SERVICOS if self.porta_status(n) == "jarvis"]
+            if estrangeiros:
+                return {"status": FOREIGN_INSTANCE, "reiniciado": False, "foreign": estrangeiros,
+                        "mensagem": "Há um Jarvis em execução que não pertence a este lifecycle; "
+                                    "nada foi reiniciado."}
+            return {"status": STARTED, "reiniciado": False, "saude": self.iniciar(timeout)}
+        parada = self.encerrar()
+        if parada["falhas"] or parada["ignorados"] or set(parada["encerrados"]) != set(antes):
+            return {"status": FAILED, "reiniciado": False, "parada": parada,
+                    "mensagem": "Reinício não confirmado: a instância anterior não foi "
+                                "encerrada por completo."}
+        saude = self.iniciar(timeout)
+        depois = {n: p.get("pid") for n, p in self._procs.items()}
+        novos = all(depois.get(n) and depois[n] != antes[n] for n in antes)
+        ok = bool(saude.get("pronto")) and novos
+        return {"status": RESTARTED if ok else FAILED, "reiniciado": ok, "saude": saude}
+
     def abrir_dashboard(self) -> None:
         try:
             self.abrir_navegador(url_dashboard())
@@ -387,50 +649,75 @@ class RuntimeManager:
             pass
 
     def _pertence_ao_jarvis(self, pid, marcador: str) -> bool:
-        """PROVA DE PROPRIEDADE: o PID ainda executa o módulo do Jarvis esperado?
-        Evita matar um processo que reusou o PID ou um serviço externo."""
+        """Checagem leve (9.5), agora por token EXATO: `-m <marcador>` no argv. A decisão de
+        sinalizar usa a identidade forte (`_identidade_confere`)."""
         if not pid:
             return False
-        args = self.ps_args(pid)
-        return bool(args) and marcador in args
+        return _tem_par(str(self.ps_args(pid) or "").split(), "-m", marcador)
+
+    def _vivo(self, p: dict) -> bool:
+        popen = p.get("popen")
+        if popen is not None:
+            return popen.poll() is None                          # filho desta sessão (colhe zumbi)
+        return bool(p.get("pid")) and self.pid_vivo(p["pid"])
+
+    def _pode_sinalizar(self, nome: str, p: dict) -> bool:
+        if p.get("inicio") is None and p.get("popen") is not None:
+            return p["popen"].poll() is None                     # identidade não capturada: só o
+        return self._identidade_confere(nome, p)                 # próprio filho vivo desta sessão
+
+    def _terminar(self, nome: str, p: dict) -> str:
+        """'encerrado' | 'ignorado' (identidade não confere: não é nosso) | 'falha'.
+        TERM → espera limitada → identidade reconfirmada → KILL só do mesmo PID."""
+        if not self._vivo(p):
+            return "encerrado"
+        if not self._pode_sinalizar(nome, p):
+            return "ignorado"
+        pid = p["pid"]
+        for sinal, esperas in ((signal.SIGTERM, 20), (signal.SIGKILL, 10)):
+            if sinal == signal.SIGKILL and not self._pode_sinalizar(nome, p):
+                return "encerrado" if not self._vivo(p) else "ignorado"
+            try:
+                self.enviar_sinal(pid, sinal)
+            except ProcessLookupError:
+                return "encerrado"
+            except (OSError, ValueError):
+                return "falha"
+            for _ in range(esperas):
+                if not self._vivo(p):
+                    return "encerrado"
+                self.sleep(0.1)
+        return "falha"
 
     def encerrar(self) -> dict:
-        """Encerra SOMENTE os processos que este manager iniciou e cuja identidade
-        ainda confere (prova de propriedade). Nunca toca em serviço externo nem em
-        serviço apenas 'conectado' (spawned=False). Devolve um relatório."""
+        """Encerra SOMENTE processos com posse comprovada neste domínio (nesta sessão ou
+        recuperados do registro). Idempotente: nada a encerrar → `already_stopped`; Jarvis no
+        ar sem posse → `foreign_instance` (preservado, nunca sinalizado)."""
         self.estado = ENCERRANDO
-        relatorio = {"encerrados": [], "preservados": [], "ignorados": []}
+        rec = self.reconciliar()
+        relatorio = {"status": None, "encerrados": [], "preservados": [],
+                     "ignorados": list(rec["invalidos"]), "stale": list(rec["stale"]),
+                     "falhas": []}
         for nome, p in list(self._procs.items()):
-            if not p.get("spawned"):
-                relatorio["preservados"].append(nome)   # já rodava; não foi iniciado por nós
+            resultado = self._terminar(nome, p)
+            if resultado == "falha":
+                relatorio["falhas"].append(nome)                 # continua registrado
                 continue
-            pid = p.get("pid")
-            marcador = self._marcador(nome)
-            if not self._pertence_ao_jarvis(pid, marcador):
-                relatorio["ignorados"].append(nome)      # PID não é mais o nosso Jarvis → NÃO mata
-                continue
-            self._terminar_pid(pid)
-            relatorio["encerrados"].append(nome)
-        self._procs.clear()
-        self._limpar_estado()
+            relatorio["encerrados" if resultado == "encerrado" else "ignorados"].append(nome)
+            del self._procs[nome]
+        self._gravar_registro()
         self._liberar_lock()
+        if relatorio["falhas"]:
+            relatorio["status"] = "partial" if relatorio["encerrados"] else FAILED
+            self.estado = ERRO
+            return relatorio
+        if relatorio["encerrados"]:
+            relatorio["status"] = STOPPED
+        else:
+            relatorio["preservados"] = [n for n in _SERVICOS if self.porta_status(n) == "jarvis"]
+            relatorio["status"] = FOREIGN_INSTANCE if relatorio["preservados"] else ALREADY_STOPPED
         self.estado = OFFLINE
         return relatorio
-
-    def _terminar_pid(self, pid) -> None:
-        """SIGTERM educado; se persistir, SIGKILL. Só é chamado após provar a posse."""
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except (OSError, ValueError):
-            return
-        for _ in range(20):
-            if not self.pid_vivo(pid):
-                return
-            self.sleep(0.1)
-        try:
-            os.kill(int(pid), signal.SIGKILL)
-        except (OSError, ValueError):
-            pass
 
     def status_texto(self) -> str:
         return f"{_EMOJI.get(self.estado, '⚪')} {self.estado}"
@@ -821,18 +1108,29 @@ def main(argv: list) -> int:
     if args and args[0] == "--headless":
         acao = args[1] if len(args) > 1 else "status"
         mgr = RuntimeManager()
-        if acao == "start":
+        if acao in ("start", "restart"):
             try:
-                saude = mgr.iniciar()
-                print(json.dumps(saude, ensure_ascii=False))
-                return 0
+                if acao == "start":
+                    resultado, status = mgr.iniciar(), STARTED
+                else:
+                    resultado = mgr.reiniciar()
+                    status = resultado["status"]
+                print(json.dumps(resultado, ensure_ascii=False))
+                return _SAIDA_CLI.get(status, 1)
             except RuntimeManagerError as e:
+                if e.codigo == FOREIGN_INSTANCE:
+                    print(json.dumps({"status": FOREIGN_INSTANCE, "mensagem": str(e)},
+                                     ensure_ascii=False))
+                    return _SAIDA_CLI[FOREIGN_INSTANCE]
                 print(f"ERRO: {e}", file=sys.stderr)
                 return 1
         if acao == "stop":
-            print(json.dumps(mgr.encerrar(), ensure_ascii=False))
-            return 0
-        print(json.dumps(mgr.health(), ensure_ascii=False))
+            relatorio = mgr.encerrar()
+            print(json.dumps(relatorio, ensure_ascii=False))
+            return _SAIDA_CLI.get(relatorio["status"], 1)
+        saude = mgr.health()
+        saude["lifecycle"] = mgr.situacao()
+        print(json.dumps(saude, ensure_ascii=False))
         return 0
     return executar_ui()
 

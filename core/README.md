@@ -352,20 +352,31 @@ python3 -m core.runtime_manager --ui-debug         # abre a janela em modo diagn
                                         # terminal; NÃO inicia Runtime/Dashboard (9.5.3)
 python3 -m core.runtime_manager --headless start   # sem janela (scripts)
 python3 -m core.runtime_manager --headless stop
+python3 -m core.runtime_manager --headless restart
 python3 -m core.runtime_manager --headless status
 ```
 
 Estados: 🔴 Offline → (clique) 🟡 Inicializando → 🟢 Online → (clique) 🟡 Encerrando →
 🔴 Offline; 🔴 Erro quando algo obrigatório falha ("Tentar novamente"). Health:
 Runtime/Dashboard/SQLite são obrigatórios; Ollama e n8n são opcionais (o Jarvis sobe
-sem eles). Segurança de processos: registra PID+comando, **prova a propriedade** antes
-de encerrar (via `ps`), encerra só o que iniciou, nunca usa `pkill` nem mata processo
-externo; porta ocupada por outro processo → erro claro; Jarvis já rodando reconhecido →
-apenas conecta. Variáveis: reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
+sem eles). Segurança de processos (G0.3, DEC-062): cada diretório de estado é um
+**domínio de lifecycle** — Terminal em `<repo>/data/runtime_manager` (absoluto, não depende
+do diretório atual) e Jarvis.app em `~/Library/Application Support/Jarvis/runtime_manager`.
+O `manager.json` registra a posse de cada serviço iniciado (PID, porta, módulo, executável,
+argv e hora de início do processo) e um manager NOVO do mesmo domínio o recupera: `stop`
+funciona mesmo depois que o processo que iniciou terminou, e o app recupera a posse depois de
+um crash. Antes de sinalizar, a identidade inteira precisa conferir (PID reutilizado ou comando
+parecido, como `core.runtime_manager`, nunca é sinalizado); TERM primeiro, espera limitada e
+KILL só do mesmo PID depois de reconferir a identidade. Nunca usa `pkill` nem mata processo
+externo; porta ocupada por outro processo → erro claro; **um Jarvis saudável sem registro no
+próprio domínio é `foreign_instance`** (não é assumido, nem encerrado, nem reiniciado — o
+Terminal não controla o Jarvis.app). `stop` é idempotente (`already_stopped`); `restart` só
+diz `restarted` com PIDs novos. Saída da CLI: 0 (ok/já parado), 3 (`foreign_instance`), 1
+(erro). Variáveis: reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
 `OLLAMA_MODEL`, `OLLAMA_TIMEOUT`, `JARVIS_RUNTIME_URL`; adiciona (opcionais)
 `JARVIS_DASHBOARD_URL`, `JARVIS_RUNTIME_PORT`, `JARVIS_DASHBOARD_PORT`,
-`JARVIS_AUTO_OPEN_BROWSER`. Arquivos temporários (PID/lock) ficam em
-`data/runtime_manager/` (gitignored). A janela **Tkinter** deixou de ser a interface
+`JARVIS_AUTO_OPEN_BROWSER`. O registro e o lock do Terminal ficam em
+`<repo>/data/runtime_manager/` (gitignored). A janela **Tkinter** deixou de ser a interface
 oficial na Sprint 9.6 — permanece só como ferramenta de desenvolvimento/diagnóstico
 (`--ui-debug`). **O RuntimeManager headless não muda.**
 

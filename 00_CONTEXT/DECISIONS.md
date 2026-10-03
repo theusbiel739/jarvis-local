@@ -2216,6 +2216,142 @@ volta do mesmo horário do Dia 8, cobrindo os 7 dias.
 "token presente" só no `status` da CLI; `auth_required` e erros técnicos por seção em
 `last_section_details` depois de uma execução. Nada expõe token, client id, e-mail ou conteúdo.
 
+**Exceção operacional (decisão humana, 2026-10-03):** o Product Utility Gate começou em
+**03/10/2026 = Dia 1/7**, aproveitando as duas execuções manuais reais do Morning Briefing feitas
+pelo usuário nesse dia (13:44 e 14:40, durante o QA do G0.3B), ANTES da reconexão prevista acima
+e antes do G0.4. Isso não altera scopes nem o status "Testing" dos projetos. Calendar e Gmail
+devem ser reconectados manualmente (`--calendar conectar` e `--gmail conectar`) antes da próxima
+execução contabilizada, e essa reconexão é registrada como fricção do gate. Nenhuma das duas
+execuções do Dia 1 conta automaticamente como "execução útil": a contagem depende da avaliação
+subjetiva do usuário, registrada pelo protocolo do G0.4.
+
+## JARVIS-DEC-062 — G0.3: lifecycle confiável do RuntimeManager
+
+**Status:** Aceita — G0.3 concluído (G0.3A código e testes; G0.3B rebuild, reinstalação e QA
+real PASS em 2026-10-03, ver "QA real" abaixo); base `main @ 0600bf5`; checkpoint de código
+pendente do commit humano. O menu bar do Jarvis.app permanece o controle oficial do lifecycle.
+
+**Causa raiz (investigação somente leitura + reprodução isolada em portas alternativas):**
+1. PIDs só em memória: `--headless stop` cria um `RuntimeManager()` novo e `encerrar()` só
+   percorria `self._procs`, vazio num processo novo; o `manager.json` era gravado e nunca lido.
+2. `stop` destruía a evidência: sempre apagava o `manager.json` e o lock, mesmo sem encerrar nada
+   (inclusive o lock de outro manager).
+3. Serviços destacados (`start_new_session=True`): quando o processo que iniciou termina
+   (`--headless start` sai logo após o health; o app crasha), o `launchd` adota os filhos.
+4. Porta como "posse": um Jarvis respondendo na porta virava `spawned=False` ("conecta") e era
+   preservado para sempre; no app, `abrir()` só conectava, e Parar/Sair/Reiniciar não alcançavam
+   os processos — Reiniciar ainda respondia "reiniciado" sem reiniciar.
+5. `stop` sempre saía com 0; estado relativo ao cwd; marcador por substring
+   (`core.runtime` casava com `core.runtime_manager`); KILL sem reconferir identidade.
+Reprodução: processo A sobe e sai → processo B `stop` → `{"encerrados": []}`, saída 0,
+processos vivos (`ppid=1`) e registro apagado; app X sobe e "crasha" → app Y conecta, Parar não
+faz nada e Reiniciar diz "reiniciado" com os mesmos PIDs. O registro de 02/10 08:27 no
+repositório (PIDs 16723/16724) é a evidência do incidente real encerrado no G0.1. Achado extra:
+o harness de testes 9.5 chamava `os.kill` REAL com PIDs falsos (4000+), com TERM e KILL.
+
+**Decisão:**
+- Dois domínios de lifecycle separados — APP:
+  `~/Library/Application Support/Jarvis/runtime_manager/`; DEV/TERMINAL:
+  `<repo>/data/runtime_manager/`, absoluto e ancorado na raiz do repositório (nunca no cwd). Um
+  manager novo recupera e controla o que foi registrado no MESMO domínio; um domínio não ganha
+  autoridade sobre outro só porque o processo responde nas portas 8765/3000.
+- Posse nunca é inferida pela porta: um Jarvis saudável sem registro válido no domínio é
+  `foreign_instance` (não inicia outro, não assume, não encerra, não reinicia); porta ocupada por
+  processo que não é Jarvis → erro claro, nunca mata.
+- Registro persistente de posse: o `manager.json` (schema 2, escrita atômica) guarda, por
+  serviço iniciado, só metadados operacionais — serviço, PID, porta, módulo, executável, argv
+  observados, hora de início do processo, `spawned`/`owned`. Nenhum dado pessoal.
+- Identidade forte antes de qualquer sinal: PID + hora de início + executável + argv exatos +
+  módulo exato (`-m core.runtime`, por token; `core.runtime_manager` não passa) + porta. A
+  identidade é capturada depois que o executável estabiliza (o Python framework do macOS faz
+  re-exec logo após o spawn) e reconfirmada após o health.
+- Reconciliação ao iniciar, parar e reiniciar: processo vivo com identidade igual → `owned`; PID
+  morto → entrada velha removida, nunca sinalizada; PID vivo com identidade diferente → PID
+  reutilizado, invalidado e nunca sinalizado. Zumbi conta como encerrado.
+- Encerrar: identidade → TERM → espera limitada → identidade reconfirmada → KILL só do mesmo
+  PID. `stop` idempotente (`already_stopped`, saída 0); `foreign_instance` sai com 3; falha com
+  1. Registro e lock de processo vivo não encerrado são preservados; lock de outro manager vivo
+  (PID + hora de início) é preservado; lock velho é removido.
+- Restart só é `restarted` com posse válida, instância anterior encerrada, nova iniciada, health
+  ok e PIDs realmente novos; sem posse → `foreign_instance`; nada no ar → `started`.
+- AppController: `abrir()` reconcilia a posse pelo registro do domínio do app antes de decidir
+  "conectado"; depois de um crash, Parar/Reiniciar/Sair voltam a funcionar; processo sem
+  registro válido não é adotado (o menu bar avisa "Instância não pertencente").
+- Envio de sinal injetável: os testes nunca sinalizam processo real que não seja sintético.
+- `killpg` (grupos de processos) fica deferido.
+
+**Regra durante o Product Utility Gate:** runtime oficial = Jarvis.app; parar, reiniciar e sair
+só pelo menu bar do app; não usar `start_jarvis.py` (start/stop/janela) nem
+`python -m core.runtime` durante os 7 dias — o `stop` do Terminal não controla o app (domínios
+separados; ele responde `foreign_instance`). As portas 8765/3000 impedem um segundo runtime
+nelas; continua proibido rodar em portas alternativas contra o banco do repositório (DEC-060).
+
+**Evidência (2026-10-03, Python 3.9.6):** `TestRuntimeManagerLifecycleG03A`, 25 testes OK com
+processos, portas, sinais e diretório sintéticos (start→stop; stop duas vezes; manager novo
+encerrando o que o anterior iniciou; runtime vivo/dashboard morto e o inverso; PID morto; PID
+reutilizado; argv, executável e porta diferentes; `core.runtime_manager`; porta ocupada por
+não-Jarvis; `foreign_instance`; TERM; TERM ignorado → KILL só do mesmo PID; identidade que muda
+antes do KILL; posse reconhecida no start; restart com PIDs novos e restart sem sucesso; crash e
+reabertura do caminho do app; lock vivo preservado e lock velho removido; estado independente do
+cwd; nenhum acesso a banco/config/OAuth; códigos de saída da CLI).
+`TestRuntimeManagerProcessosReaisG03A`, 4 testes OK com processos sintéticos REAIS (servidor
+HTTP mínimo em portas livres aleatórias), `ps` e sinais reais: processo CLI inicia e sai → manager
+novo encerra; TERM ignorado → KILL real; crash e reabertura real do AppController com Reiniciar
+(PIDs novos) e Parar. Classes 9.5–9.7 (146 testes) migradas ao novo contrato e OK. Mutation
+testing: 24 bugs injetados, 24 detectados (módulo por substring; sem hora de início, executável,
+argv exato ou porta; KILL sem reconferir; stop sem carregar o registro; Jarvis sem posse adotado;
+sinal sem checar identidade; lock sempre removido ou sem hora de início; restart sem checar PIDs
+novos ou seguindo com foreign; `abrir()` sem reconciliar; Reiniciar do app sempre sucesso;
+estado relativo ao cwd; identidade nunca capturada; zumbi como vivo; falha apagando o registro;
+`_tem_par` por substring; iniciar sem reconciliar; CLI foreign com 0; stop vazio como `stopped`;
+entrada inválida virando `owned`). Dois sobreviveram na primeira rodada (argv exato e adoção de
+PID reutilizado no start) e ganharam testes. Suíte oficial offline (trava de rede): 268 classes,
+2.345 testes, OK (2 skipped), ≈ 212 s; `compileall`, `pip check` e `git diff --check` limpos. A
+sessão oficial do Jarvis.app (PIDs 37010/37022/37023) não foi tocada; nenhuma porta 8765/3000,
+banco, configuração ou OAuth foi usado nos testes.
+
+**QA real (G0.3B, autorizado, 2026-10-03)** — ações de menu bar clicadas pelo usuário (a
+ferramenta de automação não alcança menus de status), verificação por processos, portas,
+registro e log:
+- Sair da sessão antiga PASS: pelo "Sair" do menu bar, GUI, Runtime e Dashboard encerraram,
+  portas 8765/3000 livres, sem órfãos.
+- Rebuild/reinstall PASS: `app/build.py ship` (preflight, 980 testes, build, validação,
+  instalação, smoke) com `JARVIS_CONFIG_FILE=off`; o bundle traz `runtime_manager`, `launcher`,
+  `menubar` e os demais módulos idênticos ao working tree; rollback imediato preservado em
+  `/Applications/Jarvis.app.bak` (build do G0.1).
+- Lifecycle schema 2 PASS: primeiro start pelo LaunchServices, sem `export`; `config_local`
+  válido; banco oficial em Application Support (v10); `manager.json` do domínio APP em schema 2,
+  só com metadados operacionais permitidos, e identidade (início, executável, argv, módulo,
+  porta) idêntica à dos processos reais.
+- Restart real PASS: runtime 51385 → 52606, dashboard 51396 → 52615, health 200, registro
+  atualizado; o log grava o startup de reinício só quando o reinício é confirmado.
+- Crash/reopen + recuperação de posse PASS: TERM só na GUI (Runtime e Dashboard sobreviveram com
+  `ppid=1`, registro mantido); a GUI nova reconheceu os dois como `owned`, sem duplicatas e sem
+  `foreign_instance`; o novo Reiniciar encerrou os processos recuperados (52606/52615) e criou
+  54417/54424 com health 200 — o defeito original do AppController está corrigido.
+- APP × TERMINAL PASS: com o app saudável, `start_jarvis.py --headless start|stop|restart` →
+  `foreign_instance`, exit 3 (nenhum runtime iniciado pelo repositório); `status` → exit 0, só
+  observa; PIDs e hora de início do app idênticos, registro e lock do APP inalterados, nenhuma
+  posse copiada para o domínio DEV (o registro velho de 02/10 foi limpo como entrada morta).
+- Stop idempotente PASS: Parar encerrou Runtime e Dashboard e reconciliou o registro; o segundo
+  Parar não deu erro (domínio em `already_stopped`); o Reiniciar seguinte religou como `started`,
+  sem anunciar "reiniciado".
+- Nenhum processo externo sinalizado; schema do banco inalterado (v10), sem migration; config,
+  banco do repositório e working tree idênticos; refresh tokens do Calendar e do Gmail presentes
+  e não regravados.
+- Briefing durante o QA: o usuário acionou manualmente o Morning Briefing às 14:40 (e às 13:44,
+  na sessão anterior) pelo botão do dashboard; as conexões externas observadas pelo monitor vieram
+  dessa ação manual, não de disparo automático nem do lifecycle.
+
+**Riscos:** P0 — nenhum aberto (antes do G0.3A, o harness 9.5 enviava TERM/KILL reais a PIDs
+falsos; agora o sinal é injetável e os testes só tocam processos sintéticos). P2 — `killpg`
+deferido (netos de runtime/dashboard não são cobertos); a identidade usa a hora de início com
+resolução de segundo (colisão exigiria o mesmo PID reutilizado no mesmo segundo, com o mesmo
+executável e argv); mudar `JARVIS_RUNTIME_PORT` entre execuções invalida a posse registrada; o
+menu bar não mostra o status do "Parar"; o dashboard abre a cada start, deixando o "Gerar
+briefing" a um clique; o pipeline de build não força `JARVIS_CONFIG_FILE=off` sozinho; menus de
+status não são automatizáveis pela ferramenta de QA (exigem clique humano).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

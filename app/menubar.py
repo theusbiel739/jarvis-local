@@ -111,5 +111,7 @@ def main() -> int:   # pragma: no cover (GUI real — requer rumps/pyobjc no mac
         rumps.notification("Jarvis", "", resultado["mensagem"])     # "Jarvis já está em execução"
     elif resultado.get("acao") == "erro":
         rumps.notification("Jarvis", "Falha ao iniciar", resultado.get("mensagem", "Erro."))
+    elif resultado.get("acao") == "foreign_instance":                # G0.3: não assume posse
+        rumps.notification("Jarvis", "Instância não pertencente", resultado["mensagem"])
     app.run()
     return 0

@@ -34,8 +34,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   opt-in `@claude` no Study (DEC-044 a DEC-051).
 - Morning Briefing funcional e manual (DEC-052 a DEC-058): pendências locais, clima
   (Open-Meteo), notícias (Agência Brasil), agenda (Google Calendar read-only) e e-mails (Gmail só
-  metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Aguarda o
-  Product Utility Gate.
+  metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Product
+  Utility Gate em andamento desde 03/10/2026 (Dia 1/7).
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
 
@@ -45,7 +45,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 |---|---|---|
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
-| 2 | Morning Briefing | **Ativa / Product Utility Gate pendente** |
+| 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
 | — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
@@ -75,7 +75,7 @@ feature flag, cota e diagnóstico, Study como primeiro caller produtivo por opt-
 (OpenAI/API paga), seleção automática de modelo, novos callers e síntese de texto do briefing
 são gates futuros, cada um com decisão própria.
 
-### Sprint 2 — Morning Briefing · Ativa / Product Utility Gate pendente
+### Sprint 2 — Morning Briefing · Ativa / Product Utility Gate em andamento
 
 Entregue: contrato e engine read-only; Runtime manual e botão no dashboard; pendências locais;
 clima Open-Meteo; notícias Agência Brasil; Google Calendar read-only
@@ -87,6 +87,12 @@ Calendar e Gmail foram antecipados da Sprint 4 para dar dados reais ao briefing.
 **MKB "relevante hoje" está deferida** e não bloqueia o fechamento da Sprint 2 enquanto não
 existir um contrato determinístico útil. A seção continua `not_configured`; nenhuma heurística é
 criada só para marcar o item.
+
+**Product Utility Gate em andamento (decisão humana):** 03/10/2026 = Dia 1/7. Os dois Morning
+Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; nenhuma conta
+automaticamente como "execução útil" até o G0.4 registrar a avaliação subjetiva do usuário.
+Exceção à DEC-061: o Dia 1 começou antes da reconexão OAuth; Calendar e Gmail devem ser
+reconectados manualmente antes da próxima execução contabilizada, e isso conta como fricção.
 
 **Critério de conclusão (Product Utility Gate):**
 - sete dias de uso real;
@@ -214,13 +220,14 @@ definido na Sprint 8.
 main @ 64b9c53
 → G0 — Preparação operacional (gates separados, antes do relógio dos sete dias)
 → G1 — Product Utility Gate da Sprint 2 (7 dias; em paralelo só design/documentação da UX Bridge)
+       [em andamento: Dia 1/7 = 03/10/2026, por decisão humana, antes do G0.4 — exceção na DEC-061]
 → G2 — PASS / FAIL
 → G3 — UX Bridge: implementação do Dashboard v2
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
-**G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3
-pendente · G0.4 pendente.
+**G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3 ✅ ·
+G0.4 pendente.
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
    `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
    `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10
@@ -235,7 +242,11 @@ pendente · G0.4 pendente.
    reconexão só manual, logo antes do primeiro briefing do Dia 1 (depois do G0.3 e do G0.4);
    durante o gate, reconexão conta como fricção e `auth_required` é separado de erro técnico;
 3. correção do defeito `start_jarvis.py --headless stop` (processos órfãos nas portas 8765/3000)
-   — **pendente (G0.3)**;
+   — **G0.3 concluído** (DEC-062): registro persistente de posse, identidade forte,
+   `foreign_instance`, stop idempotente e restart honesto; rebuild/reinstall e QA real PASS
+   (restart, crash/reabertura com recuperação de posse, APP × TERMINAL com exit 3). Lifecycle
+   oficial = Jarvis.app pelo menu bar; `start_jarvis.py` não controla o domínio APP e
+   `foreign_instance` nunca concede autoridade;
 4. protocolo simples de registro das execuções úteis — **pendente (G0.4)**.
 
 **Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
@@ -283,8 +294,8 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 ## 8. Decisões humanas ainda abertas
 
-- Itens restantes do G0 (G0.3 correção do `--headless stop`, G0.4 protocolo e definição de
-  "execução útil") — gates separados.
+- G0.4: protocolo e definição de "execução útil" (o gate já começou; a avaliação das execuções
+  do Dia 1 depende dele).
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.

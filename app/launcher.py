@@ -23,7 +23,7 @@ import sys
 import time
 
 from core.runtime_manager import (RuntimeManager, RuntimeManagerError,
-                                   url_dashboard, ONLINE,
+                                   url_dashboard, ONLINE, FOREIGN_INSTANCE, RESTARTED, STARTED,
                                    _MARK_RUNTIME, _MARK_DASHBOARD, _EMOJI)
 from app.logs import AppLogger
 
@@ -43,6 +43,8 @@ ITENS_MENU = (ABRIR_DASHBOARD, REINICIAR, PARAR, STATUS, SAIR)
 INICIAR_COM_MAC = "Iniciar com o Mac"
 
 MSG_JA_RODANDO = "Jarvis já está em execução"
+MSG_FOREIGN = ("Há um Jarvis em execução que não pertence a este app (iniciado por outro "
+               "caminho). Ele não foi assumido nem encerrado.")
 
 
 class AppController:
@@ -85,17 +87,26 @@ class AppController:
 
     # -- fluxo de abertura (duplo-clique no .app) ------------------------
     def abrir(self) -> dict:
-        """Fluxo do duplo-clique. Já rodando → só abre o Dashboard e avisa; senão →
-        inicia o RuntimeManager, espera o health (o próprio manager abre o navegador)
-        e registra o tempo de startup. Devolve a ação tomada."""
+        """Fluxo do duplo-clique. Primeiro reconcilia a posse pelo registro do domínio do
+        app (G0.3): depois de um crash, os processos registrados e com identidade conferida
+        voltam a ser deste app. Rodando e com posse → só abre o Dashboard e avisa; senão →
+        inicia o RuntimeManager (que recusa um Jarvis sem posse como `foreign_instance`),
+        espera o health e registra o tempo de startup. Devolve a ação tomada."""
         self.logger.abertura()
-        if self.runtime_ativo():
+        try:
+            self.manager.reconciliar()
+        except Exception:   # noqa: BLE001 — reconciliação nunca derruba a abertura
+            pass
+        if self.runtime_ativo() and self.manager.possui_todos():
             self.manager.abrir_dashboard()
             return {"acao": "conectado", "mensagem": MSG_JA_RODANDO}
         inicio = self._agora()
         try:
             saude = self.manager.iniciar()      # sobe o que falta, espera health, abre navegador
         except RuntimeManagerError as e:
+            if getattr(e, "codigo", None) == FOREIGN_INSTANCE:
+                self.logger.falha(str(e), codigo=FOREIGN_INSTANCE)
+                return {"acao": FOREIGN_INSTANCE, "mensagem": MSG_FOREIGN}
             self._logar_falha(str(e))           # + diagnóstico do subprocesso (9.6.5)
             return {"acao": "erro", "mensagem": str(e)}
         except Exception as e:   # noqa: BLE001 — qualquer falha inesperada vira crash logado
@@ -110,19 +121,31 @@ class AppController:
         return {"acao": "dashboard", "url": url_dashboard()}
 
     def acao_reiniciar(self) -> dict:
-        self.manager.encerrar()                 # posse-segura (9.5): só o que subimos
+        """Só responde "reiniciado" quando o manager confirma: posse válida, instância
+        anterior encerrada, nova iniciada, health ok e PIDs novos (G0.3)."""
         inicio = self._agora()
         try:
-            saude = self.manager.iniciar()
+            r = self.manager.reiniciar()
         except RuntimeManagerError as e:
+            if getattr(e, "codigo", None) == FOREIGN_INSTANCE:
+                return {"acao": FOREIGN_INSTANCE, "mensagem": MSG_FOREIGN}
             self._logar_falha(str(e), contexto="reiniciar")   # + diagnóstico (9.6.5)
             return {"acao": "erro", "mensagem": str(e)}
-        self.logger.startup(self._agora() - inicio, contexto="reiniciar")
-        return {"acao": "reiniciado", "saude": saude}
+        status = r.get("status")
+        if status == RESTARTED:
+            self.logger.startup(self._agora() - inicio, contexto="reiniciar")
+            return {"acao": "reiniciado", "saude": r.get("saude")}
+        if status == FOREIGN_INSTANCE:
+            return {"acao": FOREIGN_INSTANCE, "mensagem": MSG_FOREIGN}
+        if status == STARTED:
+            return {"acao": "iniciado", "mensagem": "Jarvis não estava em execução; iniciado.",
+                    "saude": r.get("saude")}
+        self._logar_falha(r.get("mensagem", "reinício não confirmado"), contexto="reiniciar")
+        return {"acao": "erro", "mensagem": r.get("mensagem", "Reinício não confirmado.")}
 
     def acao_parar(self) -> dict:
-        rel = self.manager.encerrar()           # NUNCA mata processo externo
-        return {"acao": "parado", "relatorio": rel}
+        rel = self.manager.encerrar()           # só posse comprovada; NUNCA mata externo
+        return {"acao": "parado", "status": rel.get("status"), "relatorio": rel}
 
     def acao_status(self) -> str:
         return self.status_texto()

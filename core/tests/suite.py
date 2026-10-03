@@ -99,6 +99,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestGoogleOAuthSeparacaoSprint23B",
     # G0.1A configuração local — tempdirs + Runtime local em 127.0.0.1 (/diagnostics).
     "TestConfigLocalG01A",
+    # G0.3A lifecycle — processos sintéticos reais em portas livres + `ps`/sinais reais.
+    "TestRuntimeManagerProcessosReaisG03A",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.

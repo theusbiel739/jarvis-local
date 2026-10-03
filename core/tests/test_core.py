@@ -6655,6 +6655,9 @@ class TestSprint94Especialistas(unittest.TestCase):
 # ===========================================================================
 # Sprint 9.5 — Runtime Manager (inicialização com um clique)
 # ===========================================================================
+import signal as _signal95
+
+
 class _FakePopen95:
     def __init__(self, pid): self.pid = pid; self._poll = None
     def poll(self): return self._poll
@@ -6664,15 +6667,35 @@ class _FakePopen95:
 def _rm_harness(ollama_up=False, n8n_up=False):
     """Cria um RuntimeManager com TODAS as dependências injetadas (sem I/O real)."""
     from core.runtime_manager import RuntimeManager
-    est = {"portas": set(), "pids": {}, "nav": [], "t": [0.0], "popens": {}}
+    est = {"portas": set(), "pids": {}, "nav": [], "t": [0.0], "popens": {}, "sinais": [],
+           "ignora_term": set(), "seq": [4000]}
 
     def spawn(cmd, env):
         nome = "runtime" if "core.runtime" in cmd else "dashboard"
-        pid = 4000 + len(est["pids"])
+        pid = est["seq"][0]; est["seq"][0] += 1
         est["pids"][pid] = " ".join(cmd)          # ps devolve o comando (posse)
         est["portas"].add(nome)
         p = _FakePopen95(pid); est["popens"][nome] = p
         return p
+
+    def ps_info(pid):                             # G0.3: identidade observável (falsa)
+        if pid not in est["pids"]:
+            return None
+        argv = est["pids"][pid]
+        return {"inicio": "Sat Oct  3 10:00:%02d 2026" % (pid % 60),
+                "executavel": argv.split()[0], "argv": argv}
+
+    def enviar_sinal(pid, sig):                   # G0.3: NUNCA sinaliza processo real
+        est["sinais"].append((pid, sig))
+        if pid not in est["pids"]:
+            raise ProcessLookupError(pid)
+        if sig == _signal95.SIGTERM and pid in est["ignora_term"]:
+            return
+        argv = est["pids"].pop(pid)
+        est["portas"].discard("runtime" if "core.runtime" in argv.split() else "dashboard")
+        for p in est["popens"].values():
+            if p.pid == pid:
+                p.morrer(-sig)
 
     def porta_ocupada(port):
         return ("runtime" in est["portas"] and int(port) == 8765) or \
@@ -6694,7 +6717,8 @@ def _rm_harness(ollama_up=False, n8n_up=False):
     m = RuntimeManager(spawn=spawn, http_get=http_get, abrir_navegador=lambda u: est["nav"].append(u),
                        ps_args=lambda pid: est["pids"].get(pid, ""),
                        porta_ocupada=porta_ocupada, pid_vivo=lambda pid: pid in est["pids"],
-                       sleep=lambda s: None, agora=agora, dir_estado=d, python="python3")
+                       sleep=lambda s: None, agora=agora, dir_estado=d, python="python3",
+                       ps_info=ps_info, enviar_sinal=enviar_sinal)
     return m, est
 
 
@@ -6813,16 +6837,20 @@ class TestSprint95RuntimeManager(unittest.TestCase):
             m.iniciar(timeout=1)
         self.assertIn("já está em execução", str(ctx.exception))
 
-    def test_conecta_jarvis_existente_sem_iniciar_nem_matar(self):
-        # portas já ocupadas por um Jarvis reconhecido → apenas conecta (spawned=False)
+    def test_jarvis_existente_sem_posse_e_foreign_instance(self):
+        # G0.3: portas com um Jarvis saudável SEM registro neste domínio → foreign_instance:
+        # não inicia outro, não assume posse e não encerra (antes: "conectava").
+        from core.runtime_manager import RuntimeManagerError, FOREIGN_INSTANCE
         m, est = _rm_harness(ollama_up=True)
         est["portas"].update({"runtime", "dashboard"})
-        saude = m.iniciar(timeout=5)
-        self.assertTrue(saude["pronto"])
-        self.assertTrue(all(p["spawned"] is False for p in m._procs.values()))
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=5)
+        self.assertEqual(ctx.exception.codigo, FOREIGN_INSTANCE)
+        self.assertEqual(m._procs, {})
         rel = m.encerrar()
-        self.assertEqual(rel["encerrados"], [])                # não mata o que não iniciou
+        self.assertEqual((rel["status"], rel["encerrados"]), (FOREIGN_INSTANCE, []))
         self.assertEqual(sorted(rel["preservados"]), ["dashboard", "runtime"])
+        self.assertEqual(est["sinais"], [])
 
     def test_ollama_opcional_nao_bloqueia(self):
         m, _ = _rm_harness(ollama_up=False)
@@ -7262,33 +7290,55 @@ import itertools as _it96
 
 
 class _RmFakeApp:
-    """RuntimeManager fake: só a API pública 9.5 usada pelo launcher."""
+    """RuntimeManager fake: só a API pública (9.5 + G0.3) usada pelo launcher."""
     def __init__(self, runtime="livre", dashboard="livre", estado="offline",
-                 falha_iniciar=None):
+                 falha_iniciar=None, posse=None):
         self._ps = {"runtime": runtime, "dashboard": dashboard}
         self.estado = estado
         self.ultimo_erro = ""
         self.chamadas = []
         self._falha_iniciar = falha_iniciar
+        # posse comprovada (registro do domínio); padrão: rodando ⇒ deste app
+        self._posse = (runtime == dashboard == "jarvis") if posse is None else posse
+
+    def reconciliar(self):
+        self.chamadas.append(("reconciliar",))
+        return {"owned": ["runtime", "dashboard"] if self._posse else [], "stale": [],
+                "invalidos": []}
+
+    def possui_todos(self):
+        return self._posse
+
+    def reiniciar(self, timeout=25.0):
+        from core.runtime_manager import FOREIGN_INSTANCE
+        self.chamadas.append(("reiniciar",))
+        if not self._posse and "jarvis" in self._ps.values():
+            return {"status": FOREIGN_INSTANCE, "reiniciado": False}
+        self.encerrar(); saude = self.iniciar(timeout)
+        return {"status": "restarted", "reiniciado": True, "saude": saude}
 
     def porta_status(self, nome):
         self.chamadas.append(("porta_status", nome))
         return self._ps.get(nome, "livre")
 
     def iniciar(self, timeout=25.0):
+        from core.runtime_manager import RuntimeManagerError, FOREIGN_INSTANCE
         self.chamadas.append(("iniciar", timeout))
         if self._falha_iniciar is not None:
             self.estado = "erro"; self.ultimo_erro = str(self._falha_iniciar)
             raise self._falha_iniciar
-        self.estado = "online"
+        if not self._posse and "jarvis" in self._ps.values():
+            raise RuntimeManagerError("Jarvis sem posse", codigo=FOREIGN_INSTANCE)
+        self.estado = "online"; self._posse = True
         self._ps = {"runtime": "jarvis", "dashboard": "jarvis"}
         return {"pronto": True}
 
     def encerrar(self):
         self.chamadas.append(("encerrar",))
-        self.estado = "offline"
+        self.estado = "offline"; self._posse = False
         self._ps = {"runtime": "livre", "dashboard": "livre"}
-        return {"encerrados": ["runtime", "dashboard"], "preservados": [], "ignorados": []}
+        return {"status": "stopped", "encerrados": ["runtime", "dashboard"], "preservados": [],
+                "ignorados": [], "stale": [], "falhas": []}
 
     def abrir_dashboard(self):
         self.chamadas.append(("abrir_dashboard",))
@@ -7313,9 +7363,9 @@ class _LogFakeApp:
 
 
 def _controller96(runtime="livre", dashboard="livre", estado="offline",
-                  falha_iniciar=None):
+                  falha_iniciar=None, posse=None):
     from app.launcher import AppController
-    m = _RmFakeApp(runtime, dashboard, estado, falha_iniciar)
+    m = _RmFakeApp(runtime, dashboard, estado, falha_iniciar, posse)
     log = _LogFakeApp()
     clk = itertools_counter = _it96.count()
     return AppController(manager=m, logger=log, agora=lambda: next(clk)), m, log
@@ -7380,7 +7430,7 @@ class TestSprint96App(unittest.TestCase):
         self.assertIn(("abrir_dashboard",), m.chamadas)
         m.chamadas.clear()
         c.acionar(REINICIAR)
-        self.assertEqual([ch[0] for ch in m.chamadas][:2], ["encerrar", "iniciar"])
+        self.assertEqual([ch[0] for ch in m.chamadas][:3], ["reiniciar", "encerrar", "iniciar"])
         m.chamadas.clear()
         c.acionar(PARAR)
         self.assertEqual(m.chamadas, [("encerrar",)])
@@ -31989,3 +32039,595 @@ class TestConfigLocalG01A(unittest.TestCase):
         self.assertEqual(codigo.count("from .config_local import ambiente_efetivo"), 1)
         self.assertEqual(codigo.count("from .config_local import"), 1)   # o OAuth só lê
         self.assertEqual(cl.CHAVES, self.CHAVES)
+
+
+# ===========================================================================
+# G0.3A (DEC-062) — lifecycle confiável do RuntimeManager: registro persistente de posse,
+# identidade forte, foreign_instance, stop idempotente, restart honesto e recuperação do app.
+# ===========================================================================
+_SERVIDOR_SINTETICO_G03 = r'''
+import json, signal, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+porta = int(sys.argv[sys.argv.index("--port") + 1])
+modulo = sys.argv[sys.argv.index("-m") + 1]
+if "--ignora-term" in sys.argv:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        corpo = ({"service": "jarvis-local", "persistencia": True} if modulo == "core.runtime"
+                 else {"online": True, "service": "jarvis-local"})
+        b = json.dumps(corpo).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a):
+        pass
+HTTPServer(("127.0.0.1", porta), H).serve_forever()
+'''
+
+
+class _MundoG03:
+    """Processos, portas e sinais SINTÉTICOS (nenhum processo real é tocado)."""
+    PR, PD = 28765, 23000
+
+    def __init__(self, pasta):
+        import signal as _sg
+        self.sg, self.dir = _sg, pasta
+        self.procs, self.portas, self.sinais, self.seq, self.t = {}, {}, [], [5000], [0.0]
+        self.ao_dormir = None
+        self.kill_falha = False
+
+    def novo_pid(self):
+        self.seq[0] += 1
+        return self.seq[0]
+
+    def processo(self, argv, porta=None, exe=None, inicio=None):
+        pid = self.novo_pid()
+        self.procs[pid] = {"argv": argv, "exe": exe or argv.split()[0], "porta": porta,
+                           "inicio": inicio or "Sat Oct  3 10:%02d:%02d 2026" % (pid // 60 % 60, pid % 60),
+                           "ignora_term": False}
+        if porta is not None:
+            self.portas[porta] = pid
+        return pid
+
+    def spawn(self, cmd, env):
+        porta = int(cmd[cmd.index("--port") + 1])
+        pid = self.processo(" ".join(cmd), porta=porta)
+        mundo = self
+
+        class _Popen:
+            def __init__(self, pid): self.pid = pid
+            def poll(self): return None if self.pid in mundo.procs else -15
+        return _Popen(pid)
+
+    def ps_info(self, pid):
+        p = self.procs.get(pid)
+        return {"inicio": p["inicio"], "executavel": p["exe"], "argv": p["argv"]} if p else None
+
+    def pid_vivo(self, pid):
+        return pid in self.procs
+
+    def morrer(self, pid):
+        p = self.procs.pop(pid, None)
+        if p and p["porta"] is not None and self.portas.get(p["porta"]) == pid:
+            del self.portas[p["porta"]]
+
+    def enviar_sinal(self, pid, sig):
+        self.sinais.append((pid, sig))
+        if pid not in self.procs:
+            raise ProcessLookupError(pid)
+        if sig == self.sg.SIGKILL and self.kill_falha:
+            raise PermissionError(pid)
+        if sig == self.sg.SIGTERM and self.procs[pid]["ignora_term"]:
+            return
+        self.morrer(pid)
+
+    def porta_ocupada(self, porta):
+        return int(porta) in self.portas
+
+    def http_get(self, url, timeout=2.0):
+        import re as _re
+        m = _re.search(r":(\d+)/", url)
+        porta = int(m.group(1)) if m else None
+        dono = self.portas.get(porta)
+        if dono is None:
+            return None, None
+        if dono == "externo":
+            return 200, {"qualquer": "coisa"}
+        if porta == self.PR:
+            return 200, {"service": "jarvis-local", "persistencia": True}
+        return 200, {"online": True, "service": "jarvis-local"}
+
+    def dormir(self, s):
+        if self.ao_dormir:
+            self.ao_dormir()
+
+    def agora(self):
+        self.t[0] += 0.1
+        return self.t[0]
+
+    def manager(self, classe=None, **kw):
+        from core.runtime_manager import RuntimeManager
+        return (classe or RuntimeManager)(spawn=self.spawn, http_get=self.http_get,
+                              abrir_navegador=lambda u: None, porta_ocupada=self.porta_ocupada,
+                              pid_vivo=self.pid_vivo, sleep=self.dormir, agora=self.agora,
+                              dir_estado=self.dir, python="/x/python3", ps_info=self.ps_info,
+                              enviar_sinal=self.enviar_sinal, **kw)
+
+    def jarvis_estrangeiro(self):
+        rt = self.processo("/outro/python -m core.runtime --port %d" % self.PR, porta=self.PR)
+        db = self.processo("/outro/python -m core.dashboard --port %d" % self.PD, porta=self.PD)
+        return rt, db
+
+
+class TestRuntimeManagerLifecycleG03A(unittest.TestCase):
+    """G0.3A: só processos, portas e diretórios sintéticos; nunca 8765/3000 nem o app oficial."""
+
+    def setUp(self):
+        import shutil
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        env = mock.patch.dict(os.environ, {"JARVIS_RUNTIME_PORT": str(_MundoG03.PR),
+                                           "JARVIS_DASHBOARD_PORT": str(_MundoG03.PD),
+                                           "JARVIS_AUTO_OPEN_BROWSER": "0",
+                                           "OLLAMA_HOST": "http://127.0.0.1:1"})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("JARVIS_RUNTIME_URL", "JARVIS_DASHBOARD_URL", "JARVIS_N8N_URL"):
+            os.environ.pop(k, None)
+        self.w = _MundoG03(os.path.join(self.pasta, "estado"))
+
+    def _registro(self):
+        try:
+            with open(os.path.join(self.w.dir, "manager.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            return None
+
+    def _pids(self, m):
+        return {n: p["pid"] for n, p in m._procs.items()}
+
+    # 1 e 13 — start → stop; TERM funciona (sem KILL)
+    def test_start_stop_com_registro_e_term(self):
+        from core.runtime_manager import STOPPED
+        m = self.w.manager()
+        self.assertTrue(m.iniciar(timeout=5)["pronto"])
+        reg = self._registro()
+        self.assertEqual(reg["schema"], 2)
+        for nome, e in reg["servicos"].items():
+            self.assertEqual(set(e) >= {"pid", "porta", "modulo", "executavel", "argv", "inicio",
+                                        "owned"}, True)
+            self.assertEqual((e["modulo"], e["owned"]), ("core." + nome, True))
+        pids = self._pids(m)
+        rel = m.encerrar()
+        self.assertEqual((rel["status"], sorted(rel["encerrados"])), (STOPPED, ["dashboard", "runtime"]))
+        self.assertEqual(sorted(self.w.sinais), sorted((p, self.w.sg.SIGTERM) for p in pids.values()))
+        self.assertIsNone(self._registro())
+        self.assertFalse(os.path.exists(os.path.join(self.w.dir, "manager.lock")))
+
+    # 2 — stop duas vezes
+    def test_stop_idempotente(self):
+        from core.runtime_manager import ALREADY_STOPPED
+        m = self.w.manager()
+        m.iniciar(timeout=5)
+        m.encerrar()
+        n = len(self.w.sinais)
+        self.assertEqual(m.encerrar()["status"], ALREADY_STOPPED)
+        self.assertEqual(self.w.manager().encerrar()["status"], ALREADY_STOPPED)
+        self.assertEqual(len(self.w.sinais), n)
+
+    # 3 — manager novo encerra o que o anterior iniciou
+    def test_novo_manager_encerra_processos_do_anterior(self):
+        from core.runtime_manager import STOPPED
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        pids = self._pids(m1)
+        del m1                                                   # o processo que iniciou "saiu"
+        rel = self.w.manager().encerrar()
+        self.assertEqual((rel["status"], sorted(rel["encerrados"])), (STOPPED, ["dashboard", "runtime"]))
+        self.assertFalse(any(self.w.pid_vivo(p) for p in pids.values()))
+
+    # 4 e 5 — um vivo, outro morto
+    def test_um_servico_vivo_outro_morto(self):
+        for morto, vivo in (("dashboard", "runtime"), ("runtime", "dashboard")):
+            m1 = self.w.manager()
+            m1.iniciar(timeout=5)
+            self.w.morrer(m1._procs[morto]["pid"])
+            rel = self.w.manager().encerrar()
+            self.assertEqual((rel["encerrados"], rel["stale"]), ([vivo], [morto]), morto)
+            self.assertIsNone(self._registro())
+
+    # 6 — registro com PID morto
+    def test_registro_com_pid_morto(self):
+        from core.runtime_manager import ALREADY_STOPPED
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        for p in list(m1._procs.values()):
+            self.w.morrer(p["pid"])
+        n = len(self.w.sinais)
+        rel = self.w.manager().encerrar()
+        self.assertEqual((rel["status"], sorted(rel["stale"])), (ALREADY_STOPPED, ["dashboard", "runtime"]))
+        self.assertEqual(len(self.w.sinais), n)                  # nunca sinaliza o inexistente
+        self.assertIsNone(self._registro())
+
+    def _iniciar_e_trocar(self, campo, valor):
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        pids = self._pids(m1)
+        for pid in pids.values():
+            self.w.procs[pid][campo] = valor(self.w.procs[pid])
+        n = len(self.w.sinais)
+        rel = self.w.manager().encerrar()
+        self.assertEqual((rel["encerrados"], sorted(rel["ignorados"])), ([], ["dashboard", "runtime"]))
+        self.assertEqual(len(self.w.sinais), n)                  # nada sinalizado
+        self.assertTrue(all(self.w.pid_vivo(p) for p in pids.values()))
+        self.assertIsNone(self._registro())                      # entrada invalidada
+
+    # 7 — PID reutilizado com outra hora de início
+    def test_pid_reutilizado_outra_hora_de_inicio(self):
+        self._iniciar_e_trocar("inicio", lambda p: "Sun Oct  4 11:11:11 2026")
+
+    # 9 — executável diferente
+    def test_executavel_diferente(self):
+        self._iniciar_e_trocar("exe", lambda p: "/outro/python")
+
+    def test_argv_diferente_com_mesmo_modulo_e_porta(self):
+        self._iniciar_e_trocar("argv", lambda p: p["argv"] + " --outro-argumento")
+
+    def test_pid_reutilizado_nao_e_adotado_no_start(self):
+        from core.runtime_manager import RuntimeManagerError, FOREIGN_INSTANCE
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        for pid in self._pids(m1).values():                   # ainda escuta na porta, mas é outro
+            self.w.procs[pid]["inicio"] = "Sun Oct  4 11:11:11 2026"
+        m2 = self.w.manager()
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m2.iniciar(timeout=5)
+        self.assertEqual(ctx.exception.codigo, FOREIGN_INSTANCE)
+        self.assertFalse(m2.possui_todos())
+        self.assertEqual(self.w.sinais, [])
+        self.assertIsNone(self._registro())
+
+    # 8 — comando parecido (core.runtime_manager não é core.runtime)
+    def test_modulo_parecido_nao_passa(self):
+        from core.runtime_manager import _tem_par
+        self.assertFalse(_tem_par("python -m core.runtime_manager --port 1".split(), "-m",
+                                  "core.runtime"))
+        m = self.w.manager(ps_args=lambda pid: "python3 -m core.runtime_manager --headless stop")
+        self.assertFalse(m._pertence_ao_jarvis(1234, "core.runtime"))
+        pid = self.w.processo("/x/python3 -m core.runtime_manager --port %d" % self.w.PR)
+        info = self.w.ps_info(pid)
+        entrada = {"pid": pid, "porta": self.w.PR, "modulo": "core.runtime", "inicio": info["inicio"],
+                   "executavel": info["executavel"], "argv": info["argv"]}
+        self.assertFalse(m._identidade_confere("runtime", entrada))
+        os.makedirs(self.w.dir, exist_ok=True)
+        with open(os.path.join(self.w.dir, "manager.json"), "w", encoding="utf-8") as f:
+            json.dump({"schema": 2, "servicos": {"runtime": dict(entrada, owned=True)}}, f)
+        rel = m.encerrar()
+        self.assertEqual((rel["ignorados"], self.w.sinais), (["runtime"], []))
+        self.assertTrue(self.w.pid_vivo(pid))
+
+    # 10 — porta diferente
+    def test_porta_diferente(self):
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        reg = self._registro()
+        for e in reg["servicos"].values():
+            e["porta"] = 29999                                   # argv diz outra porta
+        with open(os.path.join(self.w.dir, "manager.json"), "w", encoding="utf-8") as f:
+            json.dump(reg, f)
+        rel = self.w.manager().encerrar()
+        self.assertEqual((rel["encerrados"], sorted(rel["ignorados"])), ([], ["dashboard", "runtime"]))
+
+    # 11 — porta ocupada por processo não Jarvis
+    def test_porta_ocupada_por_nao_jarvis(self):
+        from core.runtime_manager import RuntimeManagerError
+        self.w.portas[self.w.PR] = "externo"
+        m = self.w.manager()
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=5)
+        self.assertEqual(ctx.exception.codigo, "porta_externa")
+        self.assertEqual((self.w.sinais, self.w.procs), ([], {}))
+
+    # 12 — Jarvis saudável de outro lifecycle → foreign_instance
+    def test_jarvis_de_outro_lifecycle_e_foreign(self):
+        from core.runtime_manager import RuntimeManagerError, FOREIGN_INSTANCE
+        rt, db = self.w.jarvis_estrangeiro()
+        m = self.w.manager()
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=5)
+        self.assertEqual(ctx.exception.codigo, FOREIGN_INSTANCE)
+        rel = m.encerrar()
+        self.assertEqual((rel["status"], sorted(rel["preservados"])),
+                         (FOREIGN_INSTANCE, ["dashboard", "runtime"]))
+        r = m.reiniciar()
+        self.assertEqual((r["status"], r["reiniciado"]), (FOREIGN_INSTANCE, False))
+        self.assertEqual(self.w.sinais, [])
+        self.assertTrue(self.w.pid_vivo(rt) and self.w.pid_vivo(db))
+        self.assertEqual(sorted(self.w.procs), sorted([rt, db]))  # nada novo foi iniciado
+
+    # 14 — TERM ignorado → identidade reconfirmada → KILL só daquele PID
+    def test_term_ignorado_kill_controlado(self):
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        rt = m1._procs["runtime"]["pid"]
+        self.w.procs[rt]["ignora_term"] = True
+        rel = self.w.manager().encerrar()
+        self.assertIn("runtime", rel["encerrados"])
+        kills = [s for s in self.w.sinais if s[1] == self.w.sg.SIGKILL]
+        self.assertEqual(kills, [(rt, self.w.sg.SIGKILL)])
+
+    def test_identidade_muda_antes_do_kill_nao_mata(self):
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        rt = m1._procs["runtime"]["pid"]
+        self.w.procs[rt]["ignora_term"] = True
+        trocar = lambda: self.w.procs.get(rt) and self.w.procs[rt].update(inicio="outro")  # noqa: E731
+        self.w.ao_dormir = trocar
+        rel = self.w.manager().encerrar()
+        self.assertIn("runtime", rel["ignorados"])
+        self.assertNotIn((rt, self.w.sg.SIGKILL), self.w.sinais)
+        self.assertTrue(self.w.pid_vivo(rt))
+
+    # 15 e 16 — restart honesto
+    def test_restart_gera_pids_novos(self):
+        from core.runtime_manager import RESTARTED
+        m = self.w.manager()
+        m.iniciar(timeout=5)
+        antes = self._pids(m)
+        r = self.w.manager().reiniciar(timeout=5)                # outro manager, mesmo domínio
+        self.assertEqual((r["status"], r["reiniciado"]), (RESTARTED, True))
+        depois = {n: e["pid"] for n, e in self._registro()["servicos"].items()}
+        self.assertTrue(all(depois[n] != antes[n] for n in antes))
+
+    def test_restart_sem_sucesso_nao_declara_reiniciado(self):
+        from core.runtime_manager import FAILED, STARTED
+        m = self.w.manager()
+        self.assertEqual(m.reiniciar(timeout=5)["status"], STARTED)   # nada rodava: não é reinício
+        rt = m._procs["runtime"]["pid"]
+        self.w.procs[rt]["ignora_term"] = True
+        self.w.kill_falha = True
+        r = self.w.manager().reiniciar(timeout=5)
+        self.assertEqual((r["status"], r["reiniciado"]), (FAILED, False))
+        self.assertTrue(self.w.pid_vivo(rt))
+        self.assertIn("runtime", self._registro()["servicos"])   # falha mantém o registro
+
+    def test_start_de_manager_novo_reconhece_instancia_owned(self):
+        m1 = self.w.manager()
+        m1.iniciar(timeout=5)
+        pids, n = self._pids(m1), len(self.w.procs)
+        m2 = self.w.manager()
+        self.assertTrue(m2.iniciar(timeout=5)["pronto"])          # owned: não sobe outro
+        self.assertEqual((self._pids(m2), len(self.w.procs)), (pids, n))
+        self.assertTrue(m2.possui_todos())
+
+    def test_restart_sem_pids_novos_nao_e_sucesso(self):
+        from core.runtime_manager import FAILED
+        m = self.w.manager()
+        m.iniciar(timeout=5)
+        antes = dict(m._procs)
+        def _iniciar_sem_trocar(timeout=25.0):                   # "subiu", mas os PIDs são os mesmos
+            m._procs.update(antes)
+            return {"pronto": True}
+        m.iniciar = _iniciar_sem_trocar
+        r = m.reiniciar(timeout=5)
+        self.assertEqual((r["status"], r["reiniciado"]), (FAILED, False))
+
+    # 17 — crash/reabertura do caminho do app recupera a posse
+    def test_app_crash_e_reabertura_recupera_posse(self):
+        from app.launcher import AppController
+        from core.runtime_manager import STOPPED, FOREIGN_INSTANCE
+        log = _LogFakeApp()
+        c1 = AppController(manager=self.w.manager(), logger=log)
+        self.assertEqual(c1.abrir()["acao"], "iniciado")
+        pids = self._pids(c1.manager)
+        del c1                                                   # crash: sem Sair
+        c2 = AppController(manager=self.w.manager(), logger=log)
+        self.assertEqual(c2.abrir()["acao"], "conectado")       # posse recuperada do registro
+        self.assertEqual(self._pids(c2.manager), pids)
+        r = c2.acao_reiniciar()
+        self.assertEqual(r["acao"], "reiniciado")
+        self.assertTrue(all(self._pids(c2.manager)[n] != pids[n] for n in pids))
+        r = c2.acao_parar()
+        self.assertEqual((r["acao"], r["status"]), ("parado", STOPPED))
+        self.assertEqual(self.w.procs, {})
+        rt, db = self.w.jarvis_estrangeiro()                     # instância sem registro
+        c3 = AppController(manager=self.w.manager(), logger=log)
+        self.assertEqual(c3.abrir()["acao"], FOREIGN_INSTANCE)
+        self.assertEqual(c3.acao_reiniciar()["acao"], FOREIGN_INSTANCE)
+        self.assertEqual(c3.acao_parar()["status"], FOREIGN_INSTANCE)
+        self.assertTrue(self.w.pid_vivo(rt) and self.w.pid_vivo(db))
+
+    # 18 e 19 — lock
+    def _lock(self, conteudo):
+        os.makedirs(self.w.dir, exist_ok=True)
+        with open(os.path.join(self.w.dir, "manager.lock"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(conteudo))
+
+    def test_lock_vivo_preservado(self):
+        from core.runtime_manager import RuntimeManagerError
+        outro = self.w.processo("/x/python3 start_jarvis.py")
+        self._lock({"pid": outro, "inicio": self.w.procs[outro]["inicio"]})
+        m = self.w.manager()
+        m.encerrar()                                             # stop vazio
+        self.assertTrue(os.path.exists(os.path.join(self.w.dir, "manager.lock")))
+        with self.assertRaises(RuntimeManagerError) as ctx:
+            m.iniciar(timeout=5)
+        self.assertEqual(ctx.exception.codigo, "instancia_dupla")
+
+    def test_lock_velho_removido(self):
+        mortos = 999999
+        for conteudo in ({"pid": mortos, "inicio": "x"}, mortos):
+            self._lock(conteudo)
+            self.w.manager().encerrar()
+            self.assertFalse(os.path.exists(os.path.join(self.w.dir, "manager.lock")))
+        outro = self.w.processo("/x/python3 start_jarvis.py")   # PID vivo, mas reutilizado
+        self._lock({"pid": outro, "inicio": "Mon Jan  1 00:00:00 2001"})
+        self.assertTrue(self.w.manager().iniciar(timeout=5)["pronto"])
+
+    # 20 — diretório de estado do Terminal independe do cwd
+    def test_dir_estado_terminal_absoluto_independe_do_cwd(self):
+        import subprocess as _sp
+        import sys as _sys
+        from core import runtime_manager as rm
+        raiz = str(Path(rm.__file__).resolve().parents[1])
+        esperado = os.path.join(raiz, "data", "runtime_manager")
+        self.assertEqual(rm._DIR_ESTADO_PADRAO, esperado)
+        r = _sp.run([_sys.executable, "-c", "from core.runtime_manager import RuntimeManager as R;"
+                     "print(R().dir_estado)"], cwd=self.pasta, capture_output=True, text=True,
+                    env=dict(os.environ, PYTHONPATH=raiz), timeout=30)
+        self.assertEqual(r.stdout.strip(), esperado)
+        self.assertEqual(os.listdir(self.pasta), ["estado"] if os.path.isdir(self.w.dir) else [])
+
+    # 21 — nenhum acesso a banco, configuração ou OAuth
+    def test_sem_acesso_a_banco_config_oauth(self):
+        import ast
+        import inspect
+        from core import runtime_manager as rm
+        codigo = inspect.getsource(rm)
+        importados = set()
+        for no in ast.walk(ast.parse(codigo)):
+            if isinstance(no, ast.Import):
+                importados |= {a.name.split(".")[0] for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                importados.add(no.module.split(".")[0] if no.module else ".")
+        self.assertFalse(importados & {".", "core", "app"})   # nenhum módulo do Jarvis
+        for proibido in ("persistence", "config_local", "google_oauth", "keychain", "briefing",
+                         "jarvis_operational", "config.json"):
+            self.assertNotIn(proibido, codigo, proibido)
+
+    # códigos de saída da CLI (sem tocar o domínio real: RuntimeManager trocado pelo do mundo)
+    def test_cli_codigos_de_saida(self):
+        import contextlib
+        import io
+        from core import runtime_manager as rm
+        real = rm.RuntimeManager
+        with mock.patch.object(rm, "RuntimeManager", lambda: self.w.manager(classe=real)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rm.main(["x", "--headless", "start"]), 0)
+            self.assertEqual(rm.main(["x", "--headless", "restart"]), 0)
+            self.assertEqual(rm.main(["x", "--headless", "stop"]), 0)
+            self.assertEqual(rm.main(["x", "--headless", "stop"]), 0)    # already_stopped
+            self.w.jarvis_estrangeiro()
+            self.assertEqual(rm.main(["x", "--headless", "stop"]), 3)
+            self.assertEqual(rm.main(["x", "--headless", "start"]), 3)
+            self.assertEqual(rm.main(["x", "--headless", "restart"]), 3)
+            self.assertEqual(rm.main(["x", "--headless", "status"]), 0)
+
+
+class TestRuntimeManagerProcessosReaisG03A(unittest.TestCase):
+    """G0.3A com processos SINTÉTICOS reais (servidor HTTP mínimo), `ps` e sinais reais, em portas
+    livres aleatórias e diretório temporário. Nunca 8765/3000, banco ou o app oficial."""
+
+    def setUp(self):
+        import shutil
+        import socket as _so
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        portas = []
+        for _ in range(2):
+            s = _so.socket(); s.bind(("127.0.0.1", 0)); portas.append(s.getsockname()[1]); s.close()
+        self.pr, self.pd = portas
+        self.raiz = str(Path(__file__).resolve().parents[2])
+        env = mock.patch.dict(os.environ, {"JARVIS_RUNTIME_PORT": str(self.pr),
+                                           "JARVIS_DASHBOARD_PORT": str(self.pd),
+                                           "JARVIS_AUTO_OPEN_BROWSER": "0",
+                                           "OLLAMA_HOST": "http://127.0.0.1:1",
+                                           "PYTHONPATH": self.raiz})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("JARVIS_RUNTIME_URL", "JARVIS_DASHBOARD_URL", "JARVIS_N8N_URL"):
+            os.environ.pop(k, None)
+        self.estado = os.path.join(self.pasta, "estado")
+        self.addCleanup(self._limpar_sinteticos)
+
+    def _builder(self, ignora_term=False):
+        import sys as _sys
+        codigo = "exec(%r)" % _SERVIDOR_SINTETICO_G03
+        portas = {"runtime": self.pr, "dashboard": self.pd}
+        extra = ["--ignora-term"] if ignora_term else []
+        return lambda nome: [_sys.executable, "-c", codigo, "-m", "core." + nome,
+                             "--port", str(portas[nome])] + extra
+
+    def _manager(self, ignora_term=False):
+        from core.runtime_manager import RuntimeManager
+        return RuntimeManager(dir_estado=self.estado, comando_servico=self._builder(ignora_term),
+                              abrir_navegador=lambda u: None)
+
+    def _limpar_sinteticos(self):
+        """Encerra só processos com --port de ESTE teste e cwd/argv sintéticos (por PID)."""
+        import signal as _sg
+        import subprocess as _sp
+        for porta in (self.pr, self.pd):
+            r = _sp.run(["lsof", "-nP", "-t", "-iTCP:%d" % porta, "-sTCP:LISTEN"],
+                        capture_output=True, text=True)
+            for pid in r.stdout.split():
+                args = _sp.run(["ps", "-p", pid, "-o", "args="], capture_output=True, text=True).stdout
+                if "--port %d" % porta in args and "HTTPServer" in args:
+                    try:
+                        os.kill(int(pid), _sg.SIGKILL)
+                    except OSError:
+                        pass
+
+    def _vivo(self, pid):
+        from core.runtime_manager import _pid_vivo_padrao
+        return _pid_vivo_padrao(pid)                       # zumbi (filho deste teste) = encerrado
+
+    def test_ps_info_real(self):
+        from core.runtime_manager import _ps_info_padrao
+        info = _ps_info_padrao(os.getpid())
+        self.assertTrue(info["inicio"] and info["executavel"] and info["argv"])
+        self.assertIsNone(_ps_info_padrao(999999))
+
+    def test_processo_cli_inicia_e_sai_novo_manager_encerra(self):
+        import subprocess as _sp
+        import sys as _sys
+        from core.runtime_manager import ALREADY_STOPPED, STOPPED
+        script = ("import sys; sys.path.insert(0, %r)\n"
+                  "from core.tests.test_core import TestRuntimeManagerProcessosReaisG03A as T\n"
+                  "t = T(); t.pasta = %r; t.pr, t.pd, t.estado = %d, %d, %r\n"
+                  "print(t._manager().iniciar(timeout=20)['pronto'])\n") % (
+            self.raiz, self.pasta, self.pr, self.pd, self.estado)
+        r = _sp.run([_sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
+                    cwd=self.pasta)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "True", r.stderr[-500:])
+        with open(os.path.join(self.estado, "manager.json"), encoding="utf-8") as f:
+            pids = {n: e["pid"] for n, e in json.load(f)["servicos"].items()}
+        self.assertTrue(all(self._vivo(p) for p in pids.values()))   # órfãos do processo A
+        rel = self._manager().encerrar()                          # processo B (outro manager)
+        self.assertEqual((rel["status"], sorted(rel["encerrados"])), (STOPPED, ["dashboard", "runtime"]))
+        self.assertFalse(any(self._vivo(p) for p in pids.values()))
+        self.assertEqual(self._manager().encerrar()["status"], ALREADY_STOPPED)
+
+    def test_term_ignorado_kill_real_so_do_mesmo_pid(self):
+        from core.runtime_manager import STOPPED
+        m = self._manager(ignora_term=True)
+        self.assertTrue(m.iniciar(timeout=20)["pronto"])
+        pids = {n: p["pid"] for n, p in m._procs.items()}
+        rel = self._manager().encerrar()                          # manager novo: sem Popen
+        self.assertEqual((rel["status"], sorted(rel["encerrados"])), (STOPPED, ["dashboard", "runtime"]))
+        self.assertFalse(any(self._vivo(p) for p in pids.values()))
+
+    def test_app_crash_reabertura_parar_reiniciar_reais(self):
+        import subprocess as _sp
+        import sys as _sys
+        from app.launcher import AppController
+        from core.runtime_manager import STOPPED
+        script = ("import os, sys; sys.path.insert(0, %r)\n"
+                  "from core.tests.test_core import TestRuntimeManagerProcessosReaisG03A as T, _LogFakeApp\n"
+                  "from app.launcher import AppController\n"
+                  "t = T(); t.pasta = %r; t.pr, t.pd, t.estado = %d, %d, %r\n"
+                  "print(AppController(manager=t._manager(), logger=_LogFakeApp()).abrir()['acao'], flush=True)\n"
+                  "os._exit(0)\n") % (self.raiz, self.pasta, self.pr, self.pd, self.estado)
+        r = _sp.run([_sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
+                    cwd=self.pasta)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "iniciado", r.stderr[-500:])
+        c = AppController(manager=self._manager(), logger=_LogFakeApp())
+        self.assertEqual(c.abrir()["acao"], "conectado")
+        antes = {n: p["pid"] for n, p in c.manager._procs.items()}
+        self.assertEqual(c.acao_reiniciar()["acao"], "reiniciado")
+        depois = {n: p["pid"] for n, p in c.manager._procs.items()}
+        self.assertTrue(all(depois[n] != antes[n] for n in antes))
+        self.assertFalse(any(self._vivo(p) for p in antes.values()))
+        r = c.acao_parar()
+        self.assertEqual(r["status"], STOPPED)
+        self.assertFalse(any(self._vivo(p) for p in depois.values()))
