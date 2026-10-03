@@ -295,6 +295,25 @@ python3 -m core.google_oauth desconectar   # revoga no Google e apaga do Keychai
 Sem a variável, a agenda fica "Fonte não configurada"; com o cliente e sem conexão, aparece
 "Autorização necessária".
 
+E-mails (Sprint 2.3B, DEC-058): `core/briefing_gmail.py` lê só metadados do Gmail (scope
+`gmail.metadata`: From, Subject, Date e labels; nunca corpo, anexo ou snippet), até 5 conversas
+recentes da caixa de entrada. O Gmail é uma integração OAuth SEPARADA da agenda: projeto Google,
+cliente "Desktop app", JSON, variável e item do Keychain (`jarvis-local.google-gmail`) próprios;
+o mesmo JSON ou `client_id` da agenda é recusado (`oauth_client_shared`). Conectar ou desconectar
+o Gmail não toca o token da agenda (e vice-versa). Conexão real e canário validados na Sprint
+2.3B. Comandos:
+
+```bash
+export JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE=/caminho/absoluto/fora/do/repo/client_secret.json
+python3 -m core.google_oauth --gmail status
+python3 -m core.google_oauth --gmail conectar      # só gmail.metadata; refresh token → Keychain
+python3 -m core.google_oauth --gmail desconectar   # revoga e apaga só o item do Gmail
+```
+
+Sem `--gmail` (ou com `--calendar`), os comandos continuam sendo os da agenda. Sem a variável,
+"E-mails relevantes" fica "Fonte não configurada"; com o cliente e sem conexão, "Autorização
+necessária".
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

@@ -28525,7 +28525,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                         and (node.module or "").startswith("briefing")):
                     usuarios.add(p.name)
         self.assertEqual(usuarios, {"briefing_calendar.py", "briefing_engine.py",
-                                    "briefing_news.py", "briefing_runtime.py",
+                                    "briefing_gmail.py", "briefing_news.py", "briefing_runtime.py",
                                     "briefing_sources.py", "briefing_weather.py",
                                     "google_oauth.py", "runtime.py"})
 
@@ -28854,7 +28854,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(diag, {
             "enabled": True, "configured_sources": 0, "configured_sections": [],
             "not_configured_reasons": {
-                "agenda": "oauth_client_missing", "emails_relevantes": "requires_oauth",
+                "agenda": "oauth_client_missing", "emails_relevantes": "oauth_client_missing",
                 "noticias": "news_disabled", "mkb": "no_structured_source",
                 "clima": "location_missing"},
             "max_items": 10, "running": False, "last_run_at": None,
@@ -29699,7 +29699,7 @@ class TestMorningBriefingWeatherSprint221(unittest.TestCase):
         pasta = Path(bw.__file__).parent
         for p in pasta.glob("briefing_*.py"):
             if p.name not in ("briefing_weather.py", "briefing_news.py",
-                              "briefing_calendar.py"):                     # as fontes externas
+                              "briefing_calendar.py", "briefing_gmail.py"):  # fontes externas
                 texto = p.read_text(encoding="utf-8")
                 for termo in ("urllib", "socket", "http.client"):
                     self.assertNotIn(termo, texto, p.name)
@@ -30752,8 +30752,8 @@ class TestGoogleOAuthSprint23A(unittest.TestCase):
         from core import google_oauth as go
         original, servidores = go._servidor_de_retorno, []
 
-        def _espiado():
-            servidor = original()
+        def _espiado(*args):
+            servidor = original(*args)
             servidor.server_close = mock.Mock(wraps=servidor.server_close)
             servidores.append(servidor)
             return servidor
@@ -30902,3 +30902,664 @@ class TestGoogleOAuthSprint23A(unittest.TestCase):
         r = _sp.run(["git", "-C", str(raiz), "check-ignore", "client_secret_x.json"],
                     capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)                          # .gitignore protege o JSON
+
+
+class TestMorningBriefingGmailSprint23B(unittest.TestCase):
+    """Sprint 2.3B (DEC-058): Gmail read-only e só metadados, com token e HTTP FALSOS. Nenhum
+    corpo, anexo ou snippet; nenhuma API Gmail real, OAuth, navegador ou e-mail lido."""
+
+    def setUp(self):
+        from datetime import timedelta, timezone
+        self.brt = timezone(timedelta(hours=-3))
+
+    def _msg(self, ident, thread=None, assunto="Assunto", de="Ana <ana@exemplo.org>",
+             data="Fri, 2 Oct 2026 07:30:00 -0300", rotulos=("INBOX",), extra=None):
+        headers = [{"name": n, "value": v} for n, v in (("From", de), ("Subject", assunto),
+                                                        ("Date", data)) if v is not None]
+        m = {"id": ident, "threadId": thread or "t-" + ident, "labelIds": list(rotulos),
+             "payload": {"headers": headers}}
+        m.update(extra or {})
+        return m
+
+    class _Tokens:
+        def __init__(self, exc=None):
+            self.exc = exc
+
+        def access_token(self, timeout):
+            if self.exc is not None:
+                raise self.exc
+            return "token-falso"
+
+    def _http(self, mensagens=(), lista=None, status_lista=200, status_msg=None, exc=None,
+              corpo_lista=None):
+        from urllib.parse import urlsplit
+        por_id = {m["id"]: m for m in mensagens}
+        chamadas = []
+
+        def _get(url, token, timeout):
+            chamadas.append(url)
+            if exc is not None:
+                raise exc
+            caminho = urlsplit(url).path
+            if caminho.endswith("/messages"):
+                if corpo_lista is not None:
+                    return status_lista, corpo_lista
+                corpo = lista if lista is not None else {
+                    "messages": [{"id": m["id"], "threadId": m["threadId"]} for m in mensagens]}
+                return status_lista, json.dumps(corpo).encode()
+            ident = caminho.rsplit("/", 1)[1]
+            if status_msg and ident in status_msg:
+                return status_msg[ident], b""
+            return 200, json.dumps(por_id[ident]).encode()
+
+        _get.chamadas = chamadas
+        return _get
+
+    def _fonte(self, tokens=None, http=None, **kw):
+        from core.briefing_gmail import GmailMetadataSource
+        kw.setdefault("fuso", self.brt)
+        return GmailMetadataSource(tokens or self._Tokens(), http_get=http or self._http(), **kw)
+
+    def _secao(self, fonte, max_items=10):
+        from datetime import datetime
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        r = BriefingEngine([fonte], clock=lambda: datetime(2026, 10, 2, 8, tzinfo=self.brt)).run(
+            BriefingRequest(sections=("emails_relevantes",), max_items=max_items))
+        return r.sections[0]
+
+    # 1. lista vazia
+    def test_lista_vazia(self):
+        for lista in ({}, {"messages": []}, {"resultSizeEstimate": 0}):
+            http = self._http(lista=lista)
+            s = self._secao(self._fonte(http=http))
+            self.assertEqual((s.status, s.items, s.error_code), ("empty", (), None))
+            self.assertEqual(len(http.chamadas), 1)                # sem lista, sem busca de mensagem
+
+    # 2. mensagens recentes
+    def test_mensagens_recentes(self):
+        from datetime import datetime
+        msgs = [self._msg("m1", assunto="Reunião amanhã"),
+                self._msg("m2", assunto="Fatura", de="banco@exemplo.com",
+                          data="Thu, 1 Oct 2026 20:00:00 -0300"),
+                self._msg("m3", assunto="Antiga", data="Mon, 28 Sep 2026 10:00:00 -0300")]
+        s = self._secao(self._fonte(http=self._http(msgs)))
+        self.assertEqual((s.status, s.origin, s.partial), ("ok", "gmail", False))
+        self.assertEqual([(i.title, i.detail, i.ref) for i in s.items], [
+            ("Reunião amanhã", "de Ana", "gmail:m1"),
+            ("Fatura", "de banco@exemplo.com", "gmail:m2")])          # antiga fica de fora
+        self.assertEqual(s.items[0].at, datetime(2026, 10, 2, 7, 30, tzinfo=self.brt))
+
+    # 3 e 4. metadata parcial e header ausente
+    def test_metadata_parcial_e_header_ausente(self):
+        msgs = [self._msg("m1", assunto=None), self._msg("m2", de=None),
+                self._msg("m3", data=None), self._msg("m4")]
+        s = self._secao(self._fonte(http=self._http(msgs)))
+        self.assertEqual((s.status, s.partial), ("ok", True))
+        self.assertEqual([(i.title, i.detail, i.at is None) for i in s.items], [
+            ("(sem assunto)", "de Ana", False), ("Assunto", None, False),
+            ("Assunto", "de Ana", True), ("Assunto", "de Ana", False)])
+        some = self._http([self._msg("m1"), self._msg("m2")], status_msg={"m1": 404})
+        s = self._secao(self._fonte(http=some))                  # sumiu entre as chamadas
+        self.assertEqual((s.status, s.partial, [i.ref for i in s.items]), ("ok", True, ["gmail:m2"]))
+        codificado = self._secao(self._fonte(http=self._http(
+            [self._msg("m1", assunto="=?UTF-8?B?UmV1bmnDo28=?=")])))
+        self.assertEqual(codificado.items[0].title, "Reunião")
+
+    # 5. thread duplicada
+    def test_thread_duplicada(self):
+        msgs = [self._msg("m1", "t1", assunto="Resposta mais recente"),
+                self._msg("m2", "t1", assunto="Mensagem antiga da conversa"),
+                self._msg("m3", "t3", assunto="Outra conversa")]
+        http = self._http(msgs)
+        s = self._secao(self._fonte(http=http))
+        self.assertEqual([i.title for i in s.items], ["Resposta mais recente", "Outra conversa"])
+        self.assertFalse(any(u.split("?")[0].endswith("/m2") for u in http.chamadas))  # nem busca
+
+    # 6. limite de itens
+    def test_limite_de_itens(self):
+        from urllib.parse import parse_qs, urlsplit
+        msgs = [self._msg("m%02d" % n) for n in range(12)]
+        http = self._http(msgs)
+        s = self._secao(self._fonte(http=http))
+        self.assertEqual(len(s.items), 5)
+        self.assertEqual(len(http.chamadas), 6)                    # 1 lista + 5 mensagens
+        self.assertEqual(parse_qs(urlsplit(http.chamadas[0]).query)["maxResults"], ["15"])
+        http = self._http(msgs)
+        s = self._secao(self._fonte(http=http), max_items=2)
+        self.assertEqual((len(s.items), len(http.chamadas)), (2, 3))
+
+    # 7. unread / important
+    def test_unread_e_important_so_pelos_labels(self):
+        msgs = [self._msg("m1", rotulos=("INBOX", "UNREAD", "IMPORTANT")),
+                self._msg("m2", rotulos=("INBOX", "UNREAD")),
+                self._msg("m3", rotulos=("INBOX", "SPAM")), self._msg("m4", rotulos=("TRASH",))]
+        s = self._secao(self._fonte(http=self._http(msgs)))
+        self.assertEqual([i.detail for i in s.items],
+                         ["de Ana · não lida · importante", "de Ana · não lida"])
+
+    # 8, 9 e 10. token ausente, revogado, 401/403
+    def test_token_ausente_revogado_e_401_403(self):
+        from core.briefing_contract import BriefingSourceAuthRequired
+        for exc in (BriefingSourceAuthRequired("sem token"),
+                    BriefingSourceAuthRequired("invalid_grant")):
+            http = self._http([self._msg("m1")])
+            s = self._secao(self._fonte(tokens=self._Tokens(exc), http=http))
+            self.assertEqual((s.status, s.error_code), ("unavailable", "auth_required"))
+            self.assertEqual(http.chamadas, [])
+        permissao = json.dumps({"error": {"errors": [{"reason": "insufficientPermissions"}]}}).encode()
+        for http in (self._http(status_lista=401, corpo_lista=b""),
+                     self._http(status_lista=403, corpo_lista=permissao),
+                     self._http([self._msg("m1")], status_msg={"m1": 401})):
+            s = self._secao(self._fonte(http=http))
+            self.assertEqual((s.status, s.error_code, s.items), ("unavailable", "auth_required", ()))
+
+    # 11 e 12. 429/5xx e timeout
+    def test_429_5xx_e_timeout(self):
+        cota = json.dumps({"error": {"errors": [{"reason": "rateLimitExceeded"}]}}).encode()
+        casos = [(self._fonte(http=self._http(status_lista=429, corpo_lista=b"")),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status_lista=503, corpo_lista=b"")),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status_lista=403, corpo_lista=cota)),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http([self._msg("m1")], status_msg={"m1": 500})),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(exc=TimeoutError("t"))), ("error", "timeout")),
+                 (self._fonte(tokens=self._Tokens(TimeoutError("t"))), ("error", "timeout")),
+                 (self._fonte(http=self._http(exc=OSError("dns"))),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status_lista=400, corpo_lista=b"")),
+                  ("error", "source_error"))]
+        for fonte, esperado in casos:
+            s = self._secao(fonte)
+            self.assertEqual((s.status, s.error_code, s.items), esperado + ((),))
+
+    # 13. payload inválido
+    def test_payload_invalido(self):
+        from core import briefing_gmail as bg
+        for corpo in (b"<html>", b"[1]", json.dumps({"messages": "x"}).encode(),
+                      json.dumps({"messages": [{"threadId": "t"}]}).encode(), b"\xff",
+                      b"{" + b" " * bg.MAX_BYTES + b"}"):
+            s = self._secao(self._fonte(http=self._http(corpo_lista=corpo)))
+            self.assertEqual((s.status, s.error_code), ("error", "invalid_output"), corpo[:20])
+        ruins = [{"id": "m1", "threadId": "t1", "labelIds": "x", "payload": {}},
+                 {"id": "m2", "threadId": "t2", "payload": {"headers": "x"}}]
+        s = self._secao(self._fonte(http=self._http(ruins)))
+        self.assertEqual((s.status, s.error_code), ("error", "invalid_output"))
+
+    # 14 e 15. nenhum corpo, anexo ou snippet
+    def test_nenhum_corpo_anexo_ou_snippet(self):
+        from urllib.parse import parse_qs, urlsplit
+        from core import briefing_gmail as bg
+        intruso = self._msg("m1", extra={
+            "snippet": "SNIPPET-SECRETO", "payload": {"headers": [
+                {"name": "From", "value": "Ana <ana@exemplo.org>"},
+                {"name": "Subject", "value": "Oi"}, {"name": "Date", "value": "Fri, 2 Oct 2026 07:30:00 -0300"},
+                {"name": "To", "value": "eu@exemplo.org"}, {"name": "X-Secreto", "value": "HEADER-EXTRA"}],
+                "body": {"data": "Q09SUE8tU0VDUkVUTw=="},
+                "parts": [{"filename": "ANEXO.pdf", "body": {"attachmentId": "a1"}}]}})
+        http = self._http([intruso])
+        s = self._secao(self._fonte(http=http))
+        for proibido in ("SNIPPET-SECRETO", "HEADER-EXTRA", "eu@exemplo.org", "ANEXO", "Q09SUE8",
+                         "a1"):
+            self.assertNotIn(proibido, repr(s))
+        lista_q = parse_qs(urlsplit(http.chamadas[0]).query)
+        msg_q = parse_qs(urlsplit(http.chamadas[1]).query)
+        self.assertNotIn("q", lista_q)                             # o scope não permite `q`
+        self.assertEqual((msg_q["format"], msg_q["metadataHeaders"], msg_q["fields"]),
+                         (["metadata"], ["From", "Subject", "Date"], [bg.GET_FIELDS]))
+        for campo in ("snippet", "body", "parts", "raw", "attachment", "internalDate"):
+            self.assertNotIn(campo, bg.GET_FIELDS + bg.LIST_FIELDS)
+
+    # 16, 17 e 18. diagnostics e eventos sem conteúdo; nenhuma cloud
+    def test_runtime_sem_conteudo_e_sem_cloud(self):
+        import contextlib
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.briefing_runtime import BriefingRuntime
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "g23.db")).inicializar()
+        self.addCleanup(store.fechar)
+        msgs = [self._msg("msgsecreta1", "thrsecreta1", assunto="Resultado do exame",
+                          de="Dra. Lima <clinica@exemplo.org>")]
+        b = BriefingRuntime([self._fonte(http=self._http(msgs))], store=store)
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
+                (BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                (OllamaClient, "generate"))]
+            estado, payload = b.run()
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+        emails = next(x for x in payload["sections"] if x["section"] == "emails_relevantes")
+        self.assertEqual((estado, emails["status"], len(emails["items"])), ("ok", "ok", 1))
+        diag = json.dumps(b.diagnostics())
+        (evento,) = [e for e in store.listar_eventos(limite=50) if e["evento"] == "briefing_run"]
+        for bruto in ("Resultado do exame", "Dra. Lima", "clinica@exemplo.org", "msgsecreta1",
+                      "thrsecreta1", "gmail:", "token-falso"):
+            self.assertNotIn(bruto, diag, bruto)
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+        self.assertEqual(b.diagnostics()["last_section_details"]["emails_relevantes"]["items"], 1)
+
+    # 19. nenhuma capability de escrita
+    def test_nenhuma_capability_de_escrita(self):
+        import ast
+        import inspect
+        from urllib.parse import urlsplit
+        from core import briefing_gmail as bg
+        from core.briefing_contract import check_read_only_source
+        self.assertEqual(bg.SCOPE, "https://www.googleapis.com/auth/gmail.metadata")
+        http = self._http([self._msg("m1")])
+        fonte = self._fonte(http=http)
+        check_read_only_source(fonte)
+        self.assertEqual({n for n in dir(fonte) if not n.startswith("_")},
+                         {"section", "origin", "fetch"})
+        self._secao(fonte)
+        caminhos = [urlsplit(u).path for u in http.chamadas]
+        self.assertEqual(caminhos, ["/gmail/v1/users/me/messages", "/gmail/v1/users/me/messages/m1"])
+        codigo = inspect.getsource(bg)
+        for escrita in ('"POST"', '"PUT"', '"PATCH"', '"DELETE"', "/send", "/modify", "/trash",
+                        "/untrash", "batchModify", "batchDelete", "/drafts", "/labels", "/import",
+                        "/insert", "/watch", "gmail.readonly", "gmail.modify", "mail.google.com",
+                        "accounts.google.com", "keychain"):
+            self.assertNotIn(escrita, codigo, escrita)
+        permitidos = {"__future__", "json", "time", "datetime", "typing", "urllib.parse",
+                      "briefing_calendar", "briefing_contract", "email.header", "email.utils"}
+        arvore = ast.parse(codigo)
+        for node in ast.walk(arvore):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        no_topo = {n.module for n in arvore.body if isinstance(n, ast.ImportFrom)}
+        no_topo |= {a.name for n in arvore.body if isinstance(n, ast.Import) for a in n.names}
+        self.assertNotIn("email.utils", no_topo)                   # carrega `socket`: só na hora
+
+    # 20. outras fontes continuam
+    def test_outras_fontes_continuam_quando_o_gmail_falha(self):
+        from core.briefing_contract import BriefingSourceAuthRequired
+        from core.briefing_runtime import BriefingRuntime
+        from core.briefing_sources import LocalPendingSource
+        from core.briefing_weather import OpenMeteoSource
+        clima = json.dumps({"utc_offset_seconds": -10800, "current": {
+            "time": "2026-10-02T08:00", "temperature_2m": 19.0, "weather_code": 1}}).encode()
+        pendencias = LocalPendingSource(ler_planos=lambda: [
+            {"status": "ativo", "plan_id": "p", "tema": "SQL",
+             "etapas": [{"etapa": 1, "titulo": "JOINs", "concluida": False}]}])
+        for falha in (self._fonte(tokens=self._Tokens(BriefingSourceAuthRequired("revogado"))),
+                      self._fonte(http=self._http(exc=OSError("rede")))):
+            b = BriefingRuntime([falha, pendencias,
+                                 OpenMeteoSource(-23.5, -46.6, http_get=lambda u, t: (200, clima))])
+            estado, payload = b.run()
+            secoes = {x["section"]: x for x in payload["sections"]}
+            self.assertEqual(secoes["emails_relevantes"]["status"], "unavailable")
+            self.assertEqual((estado, secoes["tarefas_pendencias"]["status"],
+                              secoes["clima"]["status"]), ("ok", "ok", "ok"))
+
+    def test_producao_nao_liga_gmail_e_cache(self):
+        from datetime import date
+        from core.briefing_contract import BriefingQuery
+        from core.briefing_runtime import fontes_de_producao, motivos_sem_fonte
+        self.assertNotIn("emails_relevantes", [f.section for f in fontes_de_producao(None, env={})])
+        self.assertEqual(motivos_sem_fonte(None, env={})["emails_relevantes"],
+                         "oauth_client_missing")
+        agora = [0.0]
+        http = self._http([self._msg("m1")])
+        fonte = self._fonte(http=http, relogio=lambda: agora[0])
+        hoje = BriefingQuery("emails_relevantes", date(2026, 10, 2), 10)
+        a = fonte.fetch(hoje)
+        agora[0] += 299
+        self.assertIs(fonte.fetch(hoje), a)
+        self.assertEqual(len(http.chamadas), 2)
+        falha = self._http(exc=OSError("rede"))
+        instavel = self._fonte(http=falha)
+        for _ in range(2):
+            with self.assertRaises(Exception):
+                instavel.fetch(hoje)
+        self.assertEqual(len(falha.chamadas), 2)
+
+
+class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
+    """Sprint 2.3B (DEC-058): OAuth do Gmail separado do Calendar — JSON, scope, Keychain e
+    token próprios. Navegador, HTTP e `security` FALSOS; nenhuma Gmail API real."""
+
+    CAL_ID = "111111111111-calendario.apps.googleusercontent.com"
+    GMAIL_ID = "222222222222-gmailmeta.apps.googleusercontent.com"
+    SCOPE_CAL = "https://www.googleapis.com/auth/calendar.events.owned.readonly"
+    SCOPE_GMAIL = "https://www.googleapis.com/auth/gmail.metadata"
+    TOKEN_CAL = "1//0gTokenDaAgenda-AAA"
+    TOKEN_GMAIL = "1//0gTokenDoGmail-BBB"
+
+    class _Security:
+        """`/usr/bin/security` falso: guarda itens por (serviço, conta) em memória."""
+
+        def __init__(self, itens=None):
+            self.itens, self.chamadas = dict(itens or {}), []
+
+        def __call__(self, argv, input=None, **kw):
+            import re as _re
+            self.chamadas.append(list(argv))
+            if argv[1] == "-i":
+                m = _re.match(r'add-generic-password -U -s "([^"]+)" -a "([^"]+)" -w "([^"]+)"\n',
+                              input)
+                self.itens[(m.group(1), m.group(2))] = m.group(3)
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            chave = (argv[argv.index("-s") + 1], argv[argv.index("-a") + 1])
+            if argv[1] == "find-generic-password":
+                valor = self.itens.get(chave)
+                return mock.Mock(returncode=0 if valor else 44, stdout=(valor or "") + "\n",
+                                 stderr="")
+            existia = self.itens.pop(chave, None)
+            return mock.Mock(returncode=0 if existia else 44, stdout="", stderr="")
+
+    def _json_cliente(self, client_id):
+        pasta = tempfile.mkdtemp()
+        caminho = os.path.join(pasta, "client_secret_%s.json" % client_id[:12])
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"installed": {"client_id": client_id, "client_secret": "GOCSPX-" + client_id[:12]}}, f)
+        return caminho
+
+    def _env(self):
+        return {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._json_cliente(self.CAL_ID),
+                "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE": self._json_cliente(self.GMAIL_ID)}
+
+    def _clientes(self, env=None):
+        from core import google_oauth as go
+        env = env or self._env()
+        cal, m1 = go.carregar_cliente(env, go.CALENDAR)
+        gmail, m2 = go.carregar_cliente(env, go.GMAIL)
+        self.assertEqual((m1, m2), (None, None))
+        return cal, gmail
+
+    def _keychains(self, security):
+        from core.keychain_store import KeychainSecret
+        from core import google_oauth as go
+        return (KeychainSecret(go.CALENDAR.keychain_service, "refresh_token", runner=security),
+                KeychainSecret(go.GMAIL.keychain_service, "refresh_token", runner=security))
+
+    def _post(self, respostas):
+        chamadas = []
+
+        def _http_post(url, campos, timeout):
+            chamadas.append((url, dict(campos)))
+            r = respostas.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r[0], json.dumps(r[1]).encode()
+
+        _http_post.chamadas = chamadas
+        return _http_post
+
+    def _troca(self, scope, refresh):
+        return (200, {"access_token": "ya29.teste", "expires_in": 3599, "scope": scope,
+                      "token_type": "Bearer", "refresh_token": refresh})
+
+    def _navegador(self):
+        import http.client
+        import threading as _th
+        from urllib.parse import parse_qs as _pq, urlencode as _ue, urlsplit as _us
+        visto = {}
+
+        def _abrir(url):
+            q = {k: v[0] for k, v in _pq(_us(url).query).items()}
+            visto["q"] = q
+            r = _us(q["redirect_uri"])
+
+            def _chamar():
+                c = http.client.HTTPConnection(r.hostname, r.port, timeout=5)
+                c.request("GET", "/?" + _ue({"state": q["state"], "code": "4/0CodigoTeste-1"}))
+                c.getresponse().read()
+                c.close()
+
+            visto["t"] = _th.Thread(target=_chamar, daemon=True)
+            visto["t"].start()
+            return True
+
+        _abrir.visto = visto
+        return _abrir
+
+    # 1, 2, 3 e 10. JSON e scope próprios
+    def test_gmail_usa_json_e_scope_proprios_e_calendar_mantem_o_seu(self):
+        from urllib.parse import parse_qs, urlsplit
+        from core import google_oauth as go
+        cal, gmail = self._clientes()
+        self.assertEqual((cal.client_id, cal.integracao), (self.CAL_ID, go.CALENDAR))
+        self.assertEqual((gmail.client_id, gmail.integracao), (self.GMAIL_ID, go.GMAIL))
+        for cliente, scope in ((cal, self.SCOPE_CAL), (gmail, self.SCOPE_GMAIL)):
+            q = parse_qs(urlsplit(go.url_autorizacao(cliente, "http://127.0.0.1:1", "e", "d")).query)
+            self.assertEqual((q["scope"], q["client_id"]), ([scope], [cliente.client_id]))
+        self.assertEqual(go.carregar_cliente(self._env())[0].client_id, self.CAL_ID)   # padrão
+
+    def test_jsons_nao_se_misturam(self):
+        from core import google_oauth as go
+        env = self._env()
+        so_cal = {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": env["JARVIS_GOOGLE_OAUTH_CLIENT_FILE"]}
+        so_gmail = {"JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE": env["JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"]}
+        self.assertEqual(go.carregar_cliente(so_cal, go.GMAIL), (None, "oauth_client_missing"))
+        self.assertEqual(go.carregar_cliente(so_gmail, go.CALENDAR), (None, "oauth_client_missing"))
+        mesmo_arquivo = dict(env, JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE=env["JARVIS_GOOGLE_OAUTH_CLIENT_FILE"])
+        mesmo_id = dict(env, JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE=self._json_cliente(self.CAL_ID))
+        for caso in (mesmo_arquivo, mesmo_id):
+            self.assertEqual(go.carregar_cliente(caso, go.GMAIL), (None, "oauth_client_shared"))
+            self.assertEqual(go.carregar_cliente(caso, go.CALENDAR)[0].client_id, self.CAL_ID)
+
+    # 4 e 5. Keychain próprio
+    def test_itens_proprios_no_keychain(self):
+        from core import google_oauth as go
+        self.assertEqual((go.CALENDAR.keychain_service, go.GMAIL.keychain_service),
+                         ("jarvis-local.google-calendar", "jarvis-local.google-gmail"))
+        self.assertEqual(repr(go.keychain_de(go.GMAIL)),
+                         "KeychainSecret(service='jarvis-local.google-gmail', account='refresh_token')")
+        self.assertEqual(repr(go.keychain_padrao()),
+                         "KeychainSecret(service='jarvis-local.google-calendar', account='refresh_token')")
+
+    # 6, 13 e 14. conectar Gmail não altera Calendar; PKCE, state e loopback
+    def test_conectar_gmail_nao_altera_calendar(self):
+        from core import google_oauth as go
+        cal_item = ("jarvis-local.google-calendar", "refresh_token")
+        security = self._Security({cal_item: self.TOKEN_CAL})
+        _, kc_gmail = self._keychains(security)
+        _, gmail = self._clientes()
+        navegador = self._navegador()
+        http_post = self._post([self._troca(self.SCOPE_GMAIL, self.TOKEN_GMAIL)])
+        r = go.conectar(gmail, kc_gmail, abrir=navegador, http_post=http_post, timeout_s=5)
+        navegador.visto["t"].join(5)
+        self.assertEqual(r, {"conectado": True, "scope": self.SCOPE_GMAIL})
+        self.assertEqual(security.itens, {cal_item: self.TOKEN_CAL,
+                                          ("jarvis-local.google-gmail", "refresh_token"): self.TOKEN_GMAIL})
+        q = navegador.visto["q"]
+        self.assertEqual((q["scope"], q["code_challenge_method"], q["client_id"]),
+                         (self.SCOPE_GMAIL, "S256", self.GMAIL_ID))
+        self.assertTrue(q["redirect_uri"].startswith("http://127.0.0.1:"))
+        self.assertGreaterEqual(len(q["state"]), 32)
+        (url, campos), = http_post.chamadas
+        self.assertEqual((url, campos["client_id"]), (go.TOKEN_URL, self.GMAIL_ID))
+        self.assertEqual(go.desafio_pkce(campos["code_verifier"]), q["code_challenge"])
+        self.assertTrue(all(argv[argv.index("-s") + 1] == "jarvis-local.google-gmail"
+                            for argv in security.chamadas if "-s" in argv))   # só o item do Gmail
+
+    # 7. desconectar Gmail não remove Calendar
+    def test_desconectar_gmail_nao_remove_calendar(self):
+        from core import google_oauth as go
+        cal_item, gmail_item = (("jarvis-local.google-calendar", "refresh_token"),
+                                ("jarvis-local.google-gmail", "refresh_token"))
+        security = self._Security({cal_item: self.TOKEN_CAL, gmail_item: self.TOKEN_GMAIL})
+        _, kc_gmail = self._keychains(security)
+        http_post = self._post([(200, {})])
+        self.assertEqual(go.desconectar(kc_gmail, http_post=http_post),
+                         {"revogado_no_google": True, "removido_do_keychain": True})
+        self.assertEqual(http_post.chamadas, [(go.REVOKE_URL, {"token": self.TOKEN_GMAIL})])
+        self.assertEqual(security.itens, {cal_item: self.TOKEN_CAL})
+
+    # 8. conectar Calendar não altera Gmail
+    def test_conectar_calendar_nao_altera_gmail(self):
+        from core import google_oauth as go
+        gmail_item = ("jarvis-local.google-gmail", "refresh_token")
+        security = self._Security({gmail_item: self.TOKEN_GMAIL})
+        kc_cal, _ = self._keychains(security)
+        cal, _ = self._clientes()
+        navegador = self._navegador()
+        go.conectar(cal, kc_cal, abrir=navegador,
+                    http_post=self._post([self._troca(self.SCOPE_CAL, self.TOKEN_CAL)]), timeout_s=5)
+        navegador.visto["t"].join(5)
+        self.assertEqual(navegador.visto["q"]["scope"], self.SCOPE_CAL)
+        self.assertEqual(security.itens[gmail_item], self.TOKEN_GMAIL)
+        self.assertEqual(security.itens[("jarvis-local.google-calendar", "refresh_token")],
+                         self.TOKEN_CAL)
+
+    # 9. scopes não se misturam
+    def test_scopes_nao_se_misturam(self):
+        from core import google_oauth as go
+        from core.briefing_contract import BriefingSourceAuthRequired
+        cal, gmail = self._clientes()
+        ambos = self.SCOPE_CAL + " " + self.SCOPE_GMAIL
+        for cliente, scope_errado in ((gmail, self.SCOPE_CAL), (gmail, ambos),
+                                      (cal, self.SCOPE_GMAIL), (cal, ambos)):
+            security = self._Security({(cliente.integracao.keychain_service, "refresh_token"): "1//0gQualquer-1"})
+            kc = self._keychains(security)[0 if cliente is cal else 1]
+            tp = go.GoogleTokenProvider(cliente, kc, http_post=self._post([self._troca(scope_errado, None)]))
+            with self.assertRaises(BriefingSourceAuthRequired):
+                tp.access_token(4)
+            navegador = self._navegador()
+            with self.assertRaises(go.OAuthError) as ctx:
+                go.conectar(cliente, kc, abrir=navegador, timeout_s=5,
+                            http_post=self._post([self._troca(scope_errado, "1//0gNovo-xyz")]))
+            navegador.visto["t"].join(5)
+            self.assertEqual(str(ctx.exception), "scope_diferente_do_aprovado")
+
+    # 15. refresh invalid_grant → auth_required
+    def test_refresh_invalid_grant_vira_auth_required(self):
+        from core import google_oauth as go
+        from core.briefing_contract import BriefingRequest, BriefingSourceAuthRequired
+        from core.briefing_engine import BriefingEngine
+        _, gmail = self._clientes()
+        security = self._Security({("jarvis-local.google-gmail", "refresh_token"): self.TOKEN_GMAIL})
+        kc = self._keychains(security)[1]
+        tp = go.GoogleTokenProvider(gmail, kc, http_post=self._post([(400, {"error": "invalid_grant"})]))
+        with self.assertRaises(BriefingSourceAuthRequired):
+            tp.access_token(4)
+        from core.briefing_gmail import GmailMetadataSource
+        fonte = GmailMetadataSource(go.GoogleTokenProvider(
+            gmail, kc, http_post=self._post([(400, {"error": "invalid_grant"})])),
+            http_get=lambda *a: self.fail("não deve chamar o Gmail"))
+        s = BriefingEngine([fonte]).run(BriefingRequest(sections=("emails_relevantes",))).sections[0]
+        self.assertEqual((s.status, s.error_code), ("unavailable", "auth_required"))
+        self.assertEqual(security.itens[("jarvis-local.google-gmail", "refresh_token")], self.TOKEN_GMAIL)
+
+    # 12. status não revela segredo; CLI seleciona a integração
+    def test_cli_gmail_status_e_selecao(self):
+        import contextlib
+        import io
+        from core import google_oauth as go
+        env = self._env()
+        security = self._Security({("jarvis-local.google-gmail", "refresh_token"): self.TOKEN_GMAIL})
+        saida = io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("core.keychain_store.subprocess.run", security), \
+                contextlib.redirect_stdout(saida):
+            self.assertEqual(go.main(["x", "--gmail", "status"]), 0)
+            self.assertEqual(go.main(["x", "status"]), 0)                 # agenda: sem token
+        texto = saida.getvalue()
+        self.assertIn("conectado (refresh token no Keychain)", texto)
+        self.assertIn("não conectado", texto)
+        servicos = [argv[argv.index("-s") + 1] for argv in security.chamadas]
+        self.assertEqual(servicos, ["jarvis-local.google-gmail", "jarvis-local.google-calendar"])
+        for segredo in (self.TOKEN_GMAIL, "GOCSPX"):
+            self.assertNotIn(segredo, texto)
+        saida = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch("webbrowser.open") as nav, \
+                contextlib.redirect_stdout(saida):
+            os.environ.pop("JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", None)
+            self.assertEqual(go.main(["x", "--gmail", "conectar"]), 2)
+            self.assertEqual(go.main(["x", "--gmail", "--calendar", "status"]), 2)
+        self.assertFalse(nav.called)
+        self.assertIn("JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", saida.getvalue())
+
+    # 11 e 16. produção: sem rede real, sem tokens fora do Keychain
+    def test_producao_gmail_sem_rede_real_e_sem_tokens(self):
+        from core.briefing_runtime import criar_briefing_producao
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "s23b.db")).inicializar()
+        self.addCleanup(store.fechar)
+        env = self._env()
+        nao_conectado = self._Security()
+        with mock.patch("core.keychain_store.subprocess.run", nao_conectado), \
+                mock.patch("urllib.request.urlopen") as urlopen:
+            b = criar_briefing_producao(store, env=env)
+            self.assertIn("emails_relevantes", b.diagnostics()["configured_sections"])
+            _, payload = b.run()
+        emails = next(x for x in payload["sections"] if x["section"] == "emails_relevantes")
+        self.assertEqual((emails["status"], emails["error_code"]), ("unavailable", "auth_required"))
+        self.assertFalse(urlopen.called)
+        conectado = self._Security({("jarvis-local.google-gmail", "refresh_token"): self.TOKEN_GMAIL,
+                                    ("jarvis-local.google-calendar", "refresh_token"): self.TOKEN_CAL})
+        lista = json.dumps({"messages": [{"id": "msgX", "threadId": "thrX"}]}).encode()
+        msg = json.dumps({"id": "msgX", "threadId": "thrX", "labelIds": ["INBOX"], "payload": {
+            "headers": [{"name": "From", "value": "Ana <ana@exemplo.org>"},
+                        {"name": "Subject", "value": "Assunto sigiloso"},
+                        {"name": "Date", "value": "Fri, 2 Oct 2026 07:30:00 -0300"}]}}).encode()
+        gets = []
+
+        def _gmail_get(url, token, timeout):
+            gets.append(url)
+            return 200, (lista if url.split("?")[0].endswith("/messages") else msg)
+
+        def _token(url, campos, timeout):
+            escopo = (self.SCOPE_GMAIL if campos["client_id"] == self.GMAIL_ID else self.SCOPE_CAL)
+            return 200, json.dumps({"access_token": "ya29.Acesso-" + campos["client_id"][:3],
+                                    "expires_in": 3599, "scope": escopo}).encode()
+
+        cal_vazia = json.dumps({"updated": "2026-10-02T10:00:00Z", "items": []}).encode()
+        with mock.patch("core.keychain_store.subprocess.run", conectado), \
+                mock.patch("core.google_oauth._http_post", _token), \
+                mock.patch("core.briefing_gmail._google_get", _gmail_get), \
+                mock.patch("core.briefing_calendar._http_get", lambda *a: (200, cal_vazia)), \
+                mock.patch("urllib.request.urlopen") as urlopen:
+            b = criar_briefing_producao(store, env=env)
+            estado, payload = b.run()
+        secoes = {x["section"]: x for x in payload["sections"]}
+        self.assertEqual((secoes["emails_relevantes"]["status"], secoes["agenda"]["status"]),
+                         ("ok", "empty"))
+        self.assertFalse(urlopen.called)
+        self.assertTrue(all(u.startswith("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+                            for u in gets))
+        diag = json.dumps(b.diagnostics())
+        eventos = " ".join(e["detalhe"] for e in store.listar_eventos(limite=20)
+                           if e["evento"] == "briefing_run")
+        for bruto in (self.TOKEN_GMAIL, self.TOKEN_CAL, "ya29.", "GOCSPX", "Assunto sigiloso",
+                      "ana@exemplo.org", "msgX", "thrX"):
+            self.assertNotIn(bruto, diag, bruto)
+            self.assertNotIn(bruto, eventos, bruto)
+            self.assertNotIn(bruto, json.dumps(dict(os.environ)), bruto)
+
+    def test_modulo_oauth_nao_chama_gmail_e_fabrica_usa_itens_proprios(self):
+        import inspect
+        from core import google_oauth as go
+        from core.briefing_gmail import GmailMetadataSource
+        self.assertNotIn("gmail.googleapis.com", inspect.getsource(go))
+        env = self._env()
+        fonte, motivo = go.fonte_emails(env)
+        self.assertIsNone(motivo)
+        self.assertIsInstance(fonte, GmailMetadataSource)
+        tokens = fonte._tokens
+        self.assertEqual((tokens._cliente.integracao, repr(tokens._keychain)),
+                         (go.GMAIL, "KeychainSecret(service='jarvis-local.google-gmail', account='refresh_token')"))
+        agenda, _ = go.fonte_agenda(env)
+        self.assertEqual((agenda._tokens._cliente.integracao, repr(agenda._tokens._keychain)),
+                         (go.CALENDAR, "KeychainSecret(service='jarvis-local.google-calendar', account='refresh_token')"))
+        self.assertEqual(go.fonte_emails({}), (None, "oauth_client_missing"))
+
+    def test_producao_liga_cada_integracao_so_pela_propria_variavel(self):
+        from core.briefing_runtime import criar_briefing_producao
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "s23b-env.db")).inicializar()
+        self.addCleanup(store.fechar)
+        env = self._env()
+        for so, liga, desliga in (("JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", "emails_relevantes", "agenda"),
+                                  ("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "agenda", "emails_relevantes")):
+            with mock.patch("core.keychain_store.subprocess.run", self._Security()):
+                d = criar_briefing_producao(store, env={so: env[so]}).diagnostics()
+            self.assertIn(liga, d["configured_sections"], so)
+            self.assertNotIn(desliga, d["configured_sections"], so)
+            self.assertEqual(d["not_configured_reasons"][desliga], "oauth_client_missing", so)

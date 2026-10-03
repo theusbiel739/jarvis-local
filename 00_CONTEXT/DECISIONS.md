@@ -1774,6 +1774,177 @@ refresh token rotacionado pelo Google não seria regravado.
 **Fora da Sprint 2.3A:** Gmail, escrita no Calendar, criação/edição de eventos, notificações,
 scheduler, Claude/Ollama sobre eventos, voz, contatos e scopes amplos.
 
+## JARVIS-DEC-058 — Sprint 2.3B: Gmail read-only, metadata-first — Privacy & Auth Gate
+
+**Status:** Aceita — Sprint 2.3B concluída; base `41a2365`; OAuth real do Gmail e canário real de
+metadados PASS em 2026-10-02 (ver "QA real" abaixo); checkpoint de código pendente do commit
+humano. Google Cloud preparado pelo usuário: projeto "Jarvis Local Gmail", separado do projeto da
+agenda (Gmail API habilitada, consentimento External/Testing só com a própria conta, scope
+`gmail.metadata`, cliente "Desktop app" "Jarvis Local Gmail macOS", JSON fora do repositório com
+permissão 600).
+
+**Antes:** não existe integração Gmail no código. O OAuth Google da DEC-057 é específico da
+agenda (scope único conferido com igualdade exata, cliente em `JARVIS_GOOGLE_OAUTH_CLIENT_FILE`,
+Keychain `jarvis-local.google-calendar`).
+
+**Scope:** `https://www.googleapis.com/auth/gmail.metadata`, classificado pelo Google como
+**restricted**: vê labels e headers, nunca o corpo. Restrições documentadas: `messages.list` não
+aceita `q` com esse scope; `messages.get` não aceita `format=full` nem `raw`. `gmail.readonly`
+(restricted e com corpo) não se justifica, porque o briefing não precisa do conteúdo. Dados de
+scope restricted exigem avaliação de segurança só se forem armazenados ou transmitidos por
+servidores; aqui ficam locais e não são persistidos. Uso pessoal (menos de 100 usuários) dispensa
+verificação, com aviso de "app não verificado"; em "Testing" o refresh token dura 7 dias.
+
+**Impacto no OAuth da agenda (pesquisa na documentação oficial):** apps instalados não suportam
+autorização incremental; e a revogação "remove todos os escopos concedidos ao projeto,
+invalidando tokens de todos os clientes registrados nele". Consequências: (a) pedir Gmail no
+mesmo cliente exige novo consentimento, um token com os dois scopes, mudar a conferência exata
+de scope da agenda e juntar revogação e risco; (b) um segundo cliente no MESMO projeto não isola a
+revogação. **Estratégia recomendada:** credenciais separadas por integração — projeto Google
+Cloud próprio para o Gmail (por exemplo "Jarvis Local Gmail"), cliente "Desktop app" próprio,
+variável própria para o JSON do cliente, item próprio no Keychain (por exemplo
+`jarvis-local.google-gmail`) e token provider próprio com scope exato `gmail.metadata`. A agenda
+não muda nem precisa de novo consentimento; desconectar um não derruba o outro; o scope
+restricted fica fora do projeto da agenda. Precisa de uma nova autorização, só para o Gmail.
+Estratégia aprovada pelo usuário e implementada (abaixo).
+
+**Decisão — adapter (`core/briefing_gmail.py`):** `GmailMetadataSource` para `emails_relevantes`,
+só GET e só duas operações: (1) `users/me/messages` com `labelIds=INBOX`,
+`includeSpamTrash=false`, `maxResults` = 3 × limite (até 20) e `fields=messages(id,threadId),
+nextPageToken`; (2) `users/me/messages/{id}` com `format=metadata`, `metadataHeaders` = `From`,
+`Subject` e `Date` e `fields=id,threadId,labelIds,payload/headers` — sem snippet, corpo, partes,
+anexos, outros headers ou `internalDate`; mesmo que a resposta traga mais, o parser só usa esses
+campos. Reaproveita o GET do Google e a classificação de 403 da agenda; token por `TokenProvider`
+injetado.
+
+**Decisão — OAuth separado (`core/google_oauth.py`):** o módulo passa a ser parametrizado por
+`Integracao` (nome, scope, variável do JSON, serviço do Keychain). Agenda:
+`JARVIS_GOOGLE_OAUTH_CLIENT_FILE`, `calendar.events.owned.readonly`,
+`jarvis-local.google-calendar` — tudo como na DEC-057, que continua padrão de toda a API pública
+e da CLI sem flag. Gmail: `JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE`, scope exato
+`https://www.googleapis.com/auth/gmail.metadata` (conferido por igualdade na conexão e em cada
+renovação), Keychain `jarvis-local.google-gmail` (conta `refresh_token`), access token só em
+memória. O scope de cada
+pedido vem do cliente carregado, nunca de uma constante compartilhada. O cliente do Gmail é
+recusado (`oauth_client_shared`) se aponta para o mesmo arquivo ou o mesmo `client_id` da agenda;
+a agenda nunca é afetada por erro de configuração do Gmail. Mesmas garantias da DEC-057: loopback
+só em `127.0.0.1` com porta efêmera, PKCE S256 e `state` obrigatórios, `invalid_grant` →
+`auth_required` sem apagar nada, renovação nunca grava no Keychain, JSON nunca impresso nem
+copiado, caminho nunca fixo nem procurado. CLI: `python3 -m core.google_oauth --gmail
+status|conectar|desconectar` (`--calendar` ou nenhuma flag = agenda; as duas juntas = erro);
+`status` mostra só "configurado/conectado". Produção: `emails_relevantes` liga só com a
+variável do Gmail definida (sem ela o módulo OAuth nem é importado →
+`not_configured/oauth_client_missing`; com cliente e sem token → `unavailable/auth_required`). O
+antigo motivo `requires_oauth` saiu.
+
+**Relevância (determinística, sem IA, MKB, histórico ou perfil):** a ordem do Gmail (mais recentes
+primeiro); uma mensagem por conversa (a primeira listada; as demais nem são buscadas); no máximo 5;
+descarta SPAM e TRASH e mensagens com `Date` anterior a ontem (fuso local). "não lida" e
+"importante" só quando os labels `UNREAD`/`IMPORTANT` vêm na mensagem. Item: assunto (ou "(sem
+assunto)"), "de <nome ou endereço>" e as marcas, `Date` em `at`, `gmail:<id>` como referência
+local. Headers MIME codificados são decodificados.
+
+**Estados:** mensagens → `ok`; nada recente → `empty`; token ausente/revogado, 401 ou 403 de
+permissão → `unavailable/auth_required`; rede, 429, 5xx e 403 de cota → `unavailable`; timeout →
+`error/timeout`; resposta inválida → `error/invalid_output`; mensagem que sumiu entre as chamadas
+(404) ou header ausente → `partial`. Cache de 5 min só de sucesso.
+
+**Chamadas e cotas:** no máximo 1 lista + 5 mensagens por briefing (mais 1 renovação de token por
+hora) = 5 + 5 × 20 = 105 unidades de cota; limite de 6.000 unidades/min por usuário e 80 milhões
+por dia no projeto; uso padrão sem custo (cobrança anunciada só acima das cotas, com 90 dias de
+aviso).
+
+**Privacidade:** e-mail é dado de alta sensibilidade. O scope dá acesso aos metadados de TODA a
+caixa; o Jarvis lê só a lista de até 15 ids e os 3 headers de até 5 mensagens. Assunto e
+remetente podem revelar saúde, finanças e contatos: aparecem só no card e no texto locais; nunca
+vão a Brain, Claude ou Ollama; diagnostics e `operational_events` guardam só estado, contagem,
+latência, horário e erro seguro — nunca remetente, assunto, ids ou token (teste garante).
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingGmailSprint23B`, 14 testes OK
+cobrindo os 20 itens pedidos, só com fakes; demais classes do briefing seguem OK. Mutation
+testing com a trava de rede: 16 bugs injetados, 16 detectados (scope `gmail.readonly`,
+`format=full`, snippet pedido, header extra, snippet no detalhe, sem deduplicar por conversa,
+limite ignorado, SPAM/TRASH incluídos, mensagem antiga mantida, "não lida" inventada, 401 sem
+reautorização, 5xx como erro, 404 derrubando a seção, parcial perdido, busca por `q` e
+`email.utils` carregado no topo). Uma mutação sobreviveu na primeira rodada (import no topo pela
+forma `import`) e o teste foi reforçado. Grupos: Briefing+Keychain+OAuth+Gmail 132,
+Runtime/Core com Dashboard 236, Brain 120, Approval/Developer/Policy 364 e Contextual
+Intelligence 133, todos OK; suíte oficial offline (trava de rede) 264 classes, 2288 testes, OK
+(2 skipped), ≈ 202 s; `compileall`, `pip check` e `git diff --check` limpos.
+
+**Evidência — OAuth separado (2026-10-02):** `TestGoogleOAuthSeparacaoSprint23B`, 12 testes OK
+cobrindo os 16 itens pedidos com navegador, HTTP e `security` falsos (Keychain simulado por
+serviço/conta): JSON e scope próprios; agenda com o scope de sempre; itens próprios no Keychain;
+conectar Gmail não toca a agenda e vice-versa; desconectar Gmail revoga e apaga só o próprio item;
+scopes e JSONs não se misturam (mesmo arquivo ou `client_id` → `oauth_client_shared`); nenhum
+token em env, SQLite, eventos ou diagnostics; `status` sem segredo; PKCE S256, `state` e retorno
+só em 127.0.0.1; `invalid_grant` → `auth_required`; nenhuma chamada real (produção ponta a ponta
+com fakes). Mutation testing com a trava de rede: 25 bugs injetados, 25 detectados (variável,
+scope ou Keychain da agenda no Gmail; scope extra aceito; isolamento desligado ou só por arquivo;
+fábrica com Keychain ou cliente da agenda; CLI ignorando `--gmail`, usando o Keychain da agenda ou
+aceitando as duas flags; scope fixo na URL, na renovação ou na conexão; conectar/desconectar Gmail
+gravando/apagando a agenda; token impresso no `status` ou copiado para env; `invalid_grant`;
+PKCE plain; `state` ignorado; retorno em `localhost`; runtime importando OAuth sem variável,
+ligando o Gmail pela variável da agenda ou sem a seção). Uma mutação sobreviveu na primeira rodada
+(Gmail ligado pela variável da agenda: só o Gmail configurado ficava sem seção) e o teste foi
+reforçado. Briefing+Keychain+OAuth+Gmail 144 testes OK; suíte oficial offline (trava de rede)
+265 classes, 2300 testes, OK (2 skipped), ≈ 207 s; `compileall`, `pip check` e
+`git diff --check` limpos. Estado real conferido só com `status` (leitura local, sem rede): agenda
+segue conectada; Gmail sem item no Keychain.
+
+**QA real (autorizado, 2026-10-02):**
+- Conexão OAuth do Gmail: uma única autorização pelo comando `--gmail conectar` (navegador do
+  sistema aberto uma vez, `/authorize` do projeto do Gmail com o `client_id` do Gmail, retorno só
+  em 127.0.0.1 com porta efêmera, PKCE S256, `state` conferido, `access_type=offline`,
+  `prompt=consent`): sucesso; scope concedido exatamente `gmail.metadata`; única chamada de rede
+  `POST oauth2.googleapis.com/token` (HTTP 200); refresh token gravado só no item
+  `jarvis-local.google-gmail`; access token só em memória; servidor de retorno fechado; nenhuma
+  segunda autorização; nenhuma chamada a `gmail.googleapis.com` nem a `www.googleapis.com`.
+  Projeto, cliente, JSON e item do Keychain separados da agenda; o item
+  `jarvis-local.google-calendar` seguiu presente e inalterado (agenda continua conectada). Nenhum
+  code, `state`, token ou client secret em env, saída, diagnostics ou nos 9.647 arquivos
+  varridos (repositório, `data/` com o SQLite e `data/app_logs`, área temporária). **PASS.**
+- Canário pelo caminho de produção (`criar_briefing_producao` → `BriefingRuntime` →
+  `GmailMetadataSource` → `GoogleTokenProvider` → Gmail API), com cópia temporária do banco
+  (aberto só em leitura); agenda, clima e notícias desligados e com HTTP em stub-guarda (nenhuma
+  chamada); travas de ≤ 1 renovação, 1 lista, 5 leituras e hosts só `oauth2`/`gmail`. 1 refresh
+  OAuth real (HTTP 200, ≈ 362 ms, sem refresh token novo); exatamente 1 `messages.list`
+  (`labelIds=INBOX`, `includeSpamTrash=false`, `maxResults=15`, sem `q`, sem paginação, sem
+  retry; HTTP 200, ≈ 663 ms) com 15 ids em 15 conversas distintas; exatamente 5
+  `messages.get(format=metadata)` com `metadataHeaders` = From, Subject e Date (todas HTTP 200,
+  ≈ 410–495 ms). Recebidos e usados só `From`, `Subject`, `Date`, labels, message id e thread
+  id (cada resposta com 460–590 bytes e nenhuma chave além das pedidas); nenhum body, snippet,
+  anexo, raw ou HTML. 5 mensagens consultadas e 5 exibidas, todas dentro da regra de recência;
+  4/5 com `UNREAD`, nenhuma com `IMPORTANT`. `emails_relevantes=ok`. Seção em ≈ 3,2 s, dentro do
+  limite de 5 s por fonte. Diagnostics e `operational_events` (1 evento `briefing_run`) sem
+  remetente, assunto ou ids. Zero escrita no Gmail (só GET); zero execução de Brain, Claude,
+  Ollama, Approval Gate ou Developer (os módulos aparecem só pelo import já existente do pacote
+  `core`; nenhum host além de `oauth2`/`gmail`, nenhum evento além do briefing, approvals 13/13
+  na cópia). Tokens da agenda e do Gmail intactos; working tree inalterada. **PASS.**
+- Deduplicação por conversa (sem conversa repetida nesta amostra), assunto ausente, SPAM/TRASH,
+  mensagem antiga, 404 entre chamadas, `IMPORTANT` e os demais estados seguem cobertos pela suíte
+  hermética com dados sintéticos quando não exercitados pelo canário.
+
+**Riscos:** P1 — tempo da seção: 1 renovação + 1 lista + 5 leituras sequenciais levaram ≈ 3,2 s
+dos 5 s por fonte; em rede lenta a seção pode cair em `timeout`. P1 — o remetente pode colocar
+o próprio endereço de e-mail no nome de exibição do header `From`, que então aparece no card
+(só local; nunca em diagnostics, eventos, Brain, Claude ou Ollama). P1 — scope restricted dá
+acesso amplo aos metadados (mitigado pela leitura mínima e por nenhuma persistência);
+assunto/remetente sensíveis no card local; reautorização semanal em "Testing", independente para
+Gmail e agenda (7 dias cada). P2 — o `fields` da lista pede `nextPageToken`, que nunca é usado.
+P2 — sem `q`, a "recência" depende da ordem do Gmail e do header `Date` (que o remetente
+controla); conversas com muitas respostas contam uma vez; a pasta de destino é só INBOX.
+
+**Plano do primeiro canário (executado):** (1) projeto "Jarvis Local Gmail", Gmail API,
+consentimento External/Testing e cliente "Desktop app" criados pelo usuário; (2) OAuth
+generalizado por integração e `emails_relevantes` ligado na produção, testado com fakes; (3) uma
+autorização só com `gmail.metadata`, sem ler e-mail; (4) um briefing com 1 renovação, 1 lista e
+5 leituras de metadados; (5) diagnostics e eventos conferidos sem conteúdo. Todos PASS.
+
+**Fora da Sprint 2.3B:** corpo, anexos, snippet, envio, rascunhos, labels ou qualquer escrita,
+`gmail.readonly`/`gmail.modify`, IA de relevância, notificações, scheduler e Claude/Ollama sobre
+e-mails.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

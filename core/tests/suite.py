@@ -93,6 +93,10 @@ INTEGRACAO_LOCAL = frozenset({
     "TestMorningBriefingCalendarSprint23A",
     # Sprint 2.3A OAuth — navegador/HTTP/Keychain FALSOS + retorno simulado em 127.0.0.1.
     "TestGoogleOAuthSprint23A",
+    # Sprint 2.3B Gmail metadados — token e HTTP FALSOS + SQLite real (nunca Gmail real).
+    "TestMorningBriefingGmailSprint23B",
+    # Sprint 2.3B OAuth separado — navegador/HTTP/`security` FALSOS + retorno em 127.0.0.1.
+    "TestGoogleOAuthSeparacaoSprint23B",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
@@ -163,7 +167,9 @@ def _forcar_offline(bucket: str) -> None:
                      # Sprint 2.2.2: a suíte nunca consulta o feed real de notícias.
                      "JARVIS_BRIEFING_NEWS",
                      # Sprint 2.3A: a suíte nunca usa o cliente OAuth real do usuário.
-                     "JARVIS_GOOGLE_OAUTH_CLIENT_FILE"):
+                     "JARVIS_GOOGLE_OAUTH_CLIENT_FILE",
+                     # Sprint 2.3B: idem para o cliente OAuth do Gmail.
+                     "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"):
             os.environ.pop(nome, None)
         # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
         # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.

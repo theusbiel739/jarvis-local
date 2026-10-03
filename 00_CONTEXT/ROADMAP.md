@@ -179,6 +179,13 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
   adapter de agenda, Keychain e fluxo OAuth (`python3 -m core.google_oauth conectar`) prontos e
   testados com fakes; OAuth real conectado e canário real de `events.list` PASS (agenda vazia
   → `empty`).
+- **Sprint 2.3B — Gmail read-only, metadata-first** (DEC-058): Privacy & Auth Gate (scope
+  restricted `gmail.metadata`, credenciais separadas por integração) e adapter de metadados
+  (From, Subject, Date e labels; sem corpo); OAuth do Gmail separado da agenda (variável
+  `JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE`, Keychain `jarvis-local.google-gmail`, CLI
+  `python3 -m core.google_oauth --gmail status|conectar|desconectar`) e seção ligada na produção,
+  tudo testado com fakes; OAuth real do Gmail conectado (agenda intacta) e canário real PASS: 1
+  `messages.list` e 5 `messages.get(format=metadata)`, 5 e-mails exibidos (`ok`), sem corpo.
 - **Backlog imediato:** BUG operacional — `start_jarvis.py --headless stop` às vezes não
   reconhece processos existentes após reinícios e deixa Runtime/Dashboard órfãos nas portas
   8765/3000 (`core/runtime_manager.py`). Fora do escopo do briefing; tratar em correção própria.
