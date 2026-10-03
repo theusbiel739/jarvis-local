@@ -38,10 +38,11 @@ SECTION_STATUSES = (STATUS_OK, STATUS_EMPTY, STATUS_UNAVAILABLE, STATUS_ERROR)
 # Códigos curtos (sem conteúdo).
 CODE_NOT_CONFIGURED = "not_configured"          # nenhuma fonte registrada para a seção
 CODE_SOURCE_UNAVAILABLE = "source_unavailable"  # a fonte declarou que não pode responder agora
+CODE_AUTH_REQUIRED = "auth_required"            # autorização ausente, expirada ou revogada (2.3A)
 CODE_TIMEOUT = "timeout"                        # prazo da fonte ou do engine esgotado
 CODE_SOURCE_ERROR = "source_error"              # exceção da fonte (mensagem nunca exposta)
 CODE_INVALID_OUTPUT = "invalid_output"          # a fonte devolveu algo fora deste contrato
-UNAVAILABLE_CODES = (CODE_NOT_CONFIGURED, CODE_SOURCE_UNAVAILABLE)
+UNAVAILABLE_CODES = (CODE_NOT_CONFIGURED, CODE_SOURCE_UNAVAILABLE, CODE_AUTH_REQUIRED)
 ERROR_CODES = (CODE_TIMEOUT, CODE_SOURCE_ERROR, CODE_INVALID_OUTPUT)
 
 # Estado agregado da execução.
@@ -80,6 +81,7 @@ _MESSAGES = {
     (STATUS_EMPTY, None): "Nenhum item nesta seção.",
     (STATUS_UNAVAILABLE, CODE_NOT_CONFIGURED): "Fonte não configurada.",
     (STATUS_UNAVAILABLE, CODE_SOURCE_UNAVAILABLE): "Fonte indisponível no momento.",
+    (STATUS_UNAVAILABLE, CODE_AUTH_REQUIRED): "Autorização necessária: reconecte a fonte.",
     (STATUS_ERROR, CODE_TIMEOUT): "A fonte não respondeu a tempo.",
     (STATUS_ERROR, CODE_SOURCE_ERROR): "Falha ao consultar a fonte.",
     (STATUS_ERROR, CODE_INVALID_OUTPUT): "A fonte devolveu dados fora do contrato.",
@@ -95,6 +97,11 @@ class BriefingContractError(ValueError):
 class BriefingSourceUnavailable(Exception):
     """A fonte não pode ser consultada agora (desligada, sem conexão, sem autorização).
     Vira `unavailable`; a mensagem da exceção nunca é exposta."""
+
+
+class BriefingSourceAuthRequired(BriefingSourceUnavailable):
+    """A fonte exige autorização do usuário (token ausente, expirado ou revogado). Vira
+    `unavailable/auth_required`; nada é tentado de novo sem ação humana."""
 
 
 class BriefingSourceTimeout(Exception):

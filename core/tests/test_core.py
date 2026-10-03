@@ -28524,9 +28524,10 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                 if (isinstance(node, ast.ImportFrom)
                         and (node.module or "").startswith("briefing")):
                     usuarios.add(p.name)
-        self.assertEqual(usuarios, {"briefing_engine.py", "briefing_news.py",
-                                    "briefing_runtime.py", "briefing_sources.py",
-                                    "briefing_weather.py", "runtime.py"})
+        self.assertEqual(usuarios, {"briefing_calendar.py", "briefing_engine.py",
+                                    "briefing_news.py", "briefing_runtime.py",
+                                    "briefing_sources.py", "briefing_weather.py",
+                                    "google_oauth.py", "runtime.py"})
 
     def test_execucao_isolada_nao_carrega_approval_developer_cerebro_nem_rede(self):
         import sys
@@ -28853,7 +28854,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(diag, {
             "enabled": True, "configured_sources": 0, "configured_sections": [],
             "not_configured_reasons": {
-                "agenda": "requires_oauth", "emails_relevantes": "requires_oauth",
+                "agenda": "oauth_client_missing", "emails_relevantes": "requires_oauth",
                 "noticias": "news_disabled", "mkb": "no_structured_source",
                 "clima": "location_missing"},
             "max_items": 10, "running": False, "last_run_at": None,
@@ -29000,7 +29001,8 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual({n for n in vars(br.BriefingRuntime([])) if not n.startswith("_")},
                          {"configured_sources"})
         permitidos = {"__future__", "json", "os", "threading", "typing", "briefing_contract",
-                      "briefing_engine", "briefing_news", "briefing_sources", "briefing_weather"}
+                      "briefing_engine", "briefing_news", "briefing_sources", "briefing_weather",
+                      "google_oauth"}                       # só dentro de `_agenda`, com o cliente
         for node in ast.walk(ast.parse(inspect.getsource(br))):
             if isinstance(node, ast.ImportFrom):
                 self.assertIn(node.module, permitidos)
@@ -29623,7 +29625,7 @@ class TestMorningBriefingWeatherSprint221(unittest.TestCase):
         diag = b.diagnostics()
         self.assertEqual(diag["last_section_details"]["clima"],
                          {"status": "ok", "error_code": None, "as_of": "2026-10-02T08:15:00-03:00",
-                          "latency_ms": clima["duration_ms"]})
+                          "latency_ms": clima["duration_ms"], "items": 2})
         (evento,) = [e for e in store.listar_eventos(limite=100) if e["evento"] == "briefing_run"]
         expostos = {"diagnostics": json.dumps(diag), "evento": evento["detalhe"],
                     "origens_e_refs": json.dumps([[x["origin"]] + [i["ref"] for i in x["items"]]
@@ -29696,7 +29698,8 @@ class TestMorningBriefingWeatherSprint221(unittest.TestCase):
         self.assertFalse(no_topo & rede)                         # rede só dentro de _http_get
         pasta = Path(bw.__file__).parent
         for p in pasta.glob("briefing_*.py"):
-            if p.name not in ("briefing_weather.py", "briefing_news.py"):   # as fontes externas
+            if p.name not in ("briefing_weather.py", "briefing_news.py",
+                              "briefing_calendar.py"):                     # as fontes externas
                 texto = p.read_text(encoding="utf-8")
                 for termo in ("urllib", "socket", "http.client"):
                     self.assertNotIn(termo, texto, p.name)
@@ -30100,3 +30103,802 @@ class TestMorningBriefingNewsSprint222(unittest.TestCase):
         for marca in ("function bfLink(ref)", 'u.protocol === "https:"', "rel='noopener noreferrer'",
                       "target='_blank'", "bfTitulo(i)"):
             self.assertIn(marca, html)
+
+
+class TestMorningBriefingCalendarSprint23A(unittest.TestCase):
+    """Sprint 2.3A (DEC-057): agenda do Google Calendar, somente leitura, com provider de token
+    e HTTP FALSOS. Nenhum navegador, login, credencial, Keychain real ou rede Google."""
+
+    def setUp(self):
+        from datetime import timedelta, timezone
+        self.brt = timezone(timedelta(hours=-3))
+
+    def _ev(self, ident, titulo="Compromisso", inicio=None, fim=None, dia_inteiro=None,
+            status="confirmed"):
+        ev = {"id": ident, "status": status}
+        if titulo is not None:
+            ev["summary"] = titulo
+        if dia_inteiro:
+            ev["start"], ev["end"] = {"date": dia_inteiro[0]}, {"date": dia_inteiro[1]}
+        else:
+            ev["start"] = {"dateTime": inicio or "2026-10-02T09:00:00-03:00"}
+            ev["end"] = {"dateTime": fim or "2026-10-02T10:00:00-03:00"}
+        return ev
+
+    def _corpo(self, eventos=(), **extra):
+        p = {"updated": "2026-10-02T10:00:00.123Z", "items": list(eventos)}
+        p.update(extra)
+        return json.dumps(p).encode("utf-8")
+
+    class _Tokens:
+        def __init__(self, exc=None):
+            self.exc, self.chamadas = exc, 0
+
+        def access_token(self, timeout):
+            self.chamadas += 1
+            if self.exc is not None:
+                raise self.exc
+            return "token-falso"
+
+    def _http(self, status=200, corpo=None, exc=None):
+        chamadas = []
+
+        def _get(url, token, timeout):
+            chamadas.append((url, token, timeout))
+            if exc is not None:
+                raise exc
+            return status, corpo if corpo is not None else self._corpo([self._ev("e1")])
+
+        _get.chamadas = chamadas
+        return _get
+
+    def _fonte(self, tokens=None, http=None, **kw):
+        from core.briefing_calendar import GoogleCalendarSource
+        kw.setdefault("fuso", self.brt)
+        return GoogleCalendarSource(tokens or self._Tokens(), http_get=http or self._http(), **kw)
+
+    def _secao(self, fonte, max_items=10):
+        from datetime import datetime
+        from core.briefing_contract import BriefingRequest
+        from core.briefing_engine import BriefingEngine
+        r = BriefingEngine([fonte], clock=lambda: datetime(2026, 10, 2, 7, tzinfo=self.brt)).run(
+            BriefingRequest(sections=("agenda",), max_items=max_items))
+        return r.sections[0], r
+
+    # 1. agenda com eventos
+    def test_agenda_com_eventos(self):
+        from datetime import datetime
+        corpo = self._corpo([self._ev("e1", "Reunião de planejamento"),
+                             self._ev("e2", "Dentista", "2026-10-02T14:00:00-03:00",
+                                      "2026-10-02T15:00:00-03:00")])
+        s, _ = self._secao(self._fonte(http=self._http(corpo=corpo)))
+        self.assertEqual((s.status, s.origin, s.partial, s.error_code),
+                         ("ok", "google-calendar", False, None))
+        self.assertEqual([(i.title, i.detail, i.ref) for i in s.items], [
+            ("Reunião de planejamento", "até 10:00", "google-calendar:e1"),
+            ("Dentista", "até 15:00", "google-calendar:e2")])
+        self.assertEqual(s.items[0].at, datetime(2026, 10, 2, 9, tzinfo=self.brt))
+        self.assertIsNotNone(s.as_of)
+
+    # 2. agenda vazia
+    def test_agenda_vazia(self):
+        for corpo in (self._corpo([]), json.dumps({"updated": "2026-10-02T10:00:00Z"}).encode()):
+            s, _ = self._secao(self._fonte(http=self._http(corpo=corpo)))
+            self.assertEqual((s.status, s.items, s.error_code), ("empty", (), None))
+
+    # 3. evento de dia inteiro
+    def test_evento_de_dia_inteiro(self):
+        corpo = self._corpo([
+            self._ev("t", "Reunião"),
+            self._ev("h", "Feriado", dia_inteiro=("2026-10-02", "2026-10-03")),
+            self._ev("v", "Viagem", dia_inteiro=("2026-10-03", "2026-10-06")),
+            self._ev("c", "Congresso", dia_inteiro=("2026-10-01", "2026-10-04"))])
+        s, _ = self._secao(self._fonte(http=self._http(corpo=corpo)))
+        self.assertEqual([(i.title, i.detail, i.at) for i in s.items], [
+            ("Congresso", "dia inteiro · 01/10 · até 03/10", None),
+            ("Feriado", "dia inteiro", None),
+            ("Reunião", "até 10:00", s.items[2].at),
+            ("Viagem", "dia inteiro · 03/10 · até 05/10", None)])
+
+    # 4. timezone
+    def test_timezone(self):
+        from urllib.parse import parse_qs, urlsplit
+        from core.briefing_engine import render_text
+        http = self._http(corpo=self._corpo([
+            self._ev("utc", "Em UTC", "2026-10-02T12:00:00Z", "2026-10-02T13:30:00Z"),
+            self._ev("noite", "Plantão", "2026-10-01T23:00:00-03:00",
+                     "2026-10-02T06:00:00-03:00")]))
+        s, r = self._secao(self._fonte(http=http))
+        q = parse_qs(urlsplit(http.chamadas[0][0]).query)
+        self.assertEqual((q["timeMin"], q["timeMax"]),
+                         (["2026-10-02T00:00:00-03:00"], ["2026-10-04T00:00:00-03:00"]))
+        self.assertEqual([(i.title, i.detail) for i in s.items],
+                         [("Plantão", "até 02/10 06:00"), ("Em UTC", "até 10:30")])
+        texto = render_text(r)
+        self.assertIn("  - 01/10 23:00 Plantão", texto)          # começou ontem, termina hoje
+        self.assertIn("  - 09:00 Em UTC — até 10:30", texto)      # 12:00 UTC = 09:00 BRT
+
+    # 5. ordenação cronológica
+    def test_ordenacao_cronologica(self):
+        corpo = self._corpo([
+            self._ev("d", "Amanhã cedo", "2026-10-03T08:00:00-03:00", "2026-10-03T09:00:00-03:00"),
+            self._ev("b", "Tarde", "2026-10-02T15:00:00-03:00", "2026-10-02T16:00:00-03:00"),
+            self._ev("a", "Manhã", "2026-10-02T08:00:00-03:00", "2026-10-02T09:00:00-03:00"),
+            self._ev("x", "Dia todo amanhã", dia_inteiro=("2026-10-03", "2026-10-04"))])
+        s, _ = self._secao(self._fonte(http=self._http(corpo=corpo)))
+        self.assertEqual([i.title for i in s.items],
+                         ["Manhã", "Tarde", "Dia todo amanhã", "Amanhã cedo"])
+
+    # 6. limite de itens
+    def test_limite_de_itens(self):
+        from urllib.parse import parse_qs, urlsplit
+        eventos = [self._ev("e%02d" % n, "Evento %d" % n, "2026-10-02T%02d:00:00-03:00" % (n + 6),
+                            "2026-10-02T%02d:30:00-03:00" % (n + 6)) for n in range(12)]
+        http = self._http(corpo=self._corpo(eventos, nextPageToken="mais"))
+        s, _ = self._secao(self._fonte(http=http), max_items=4)
+        self.assertEqual(parse_qs(urlsplit(http.chamadas[0][0]).query)["maxResults"], ["5"])
+        self.assertEqual((len(s.items), s.truncated), (4, True))
+        self.assertEqual([i.title for i in s.items], ["Evento 0", "Evento 1", "Evento 2",
+                                                       "Evento 3"])
+
+    # 7, 8 e 9. token ausente, expirado, acesso revogado
+    def test_token_ausente_expirado_e_revogado(self):
+        from core.briefing_contract import BriefingSourceAuthRequired
+        for exc in (BriefingSourceAuthRequired("sem token"),
+                    BriefingSourceAuthRequired("invalid_grant")):
+            http = self._http()
+            s, _ = self._secao(self._fonte(tokens=self._Tokens(exc), http=http))
+            self.assertEqual((s.status, s.error_code, s.items, s.message),
+                             ("unavailable", "auth_required", (),
+                              "Autorização necessária: reconecte a fonte."))
+            self.assertEqual(http.chamadas, [])                   # nada é enviado ao Google
+        revogado = json.dumps({"error": {"code": 403, "errors": [
+            {"reason": "insufficientPermissions"}]}}).encode()
+        for status, corpo in ((401, b""), (403, revogado), (403, b"<html>")):
+            s, _ = self._secao(self._fonte(http=self._http(status=status, corpo=corpo)))
+            self.assertEqual((s.status, s.error_code), ("unavailable", "auth_required"), status)
+
+    # 10. timeout, rede e cota
+    def test_timeout_rede_e_cota(self):
+        cota = json.dumps({"error": {"errors": [{"reason": "rateLimitExceeded"}]}}).encode()
+        casos = [(self._fonte(tokens=self._Tokens(TimeoutError("t"))), ("error", "timeout")),
+                 (self._fonte(tokens=self._Tokens(OSError("dns"))),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(exc=TimeoutError("t"))), ("error", "timeout")),
+                 (self._fonte(http=self._http(exc=OSError("rede"))),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status=429, corpo=b"")),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status=503, corpo=b"")),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status=403, corpo=cota)),
+                  ("unavailable", "source_unavailable")),
+                 (self._fonte(http=self._http(status=404, corpo=b"")), ("error", "source_error"))]
+        for fonte, esperado in casos:
+            s, _ = self._secao(fonte)
+            self.assertEqual((s.status, s.error_code, s.items), esperado + ((),))
+
+    def test_http_real_tem_timeout_e_so_get(self):
+        import socket
+        import urllib.error
+        from core import briefing_calendar as bc
+        resposta = mock.MagicMock()
+        resposta.__enter__.return_value = resposta
+        resposta.status, resposta.read.return_value = 200, b"{}"
+        with mock.patch("urllib.request.urlopen", return_value=resposta) as urlopen:
+            bc._http_get(bc.EVENTS_URL + "?x=1", "tok", 3.5)
+        pedido = urlopen.call_args.args[0]
+        self.assertEqual((pedido.get_method(), pedido.data, urlopen.call_args.kwargs["timeout"]),
+                         ("GET", None, 3.5))
+        self.assertEqual({k.lower() for k in pedido.headers},
+                         {"authorization", "accept", "user-agent"})
+        resposta.read.assert_called_once_with(bc.MAX_BYTES + 1)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=urllib.error.URLError(socket.timeout("t"))):
+            with self.assertRaises(TimeoutError):
+                bc._http_get(bc.EVENTS_URL, "tok", 1)
+        with mock.patch("urllib.request.urlopen", side_effect=socket.timeout("leitura")):
+            with self.assertRaises(TimeoutError):
+                bc._http_get(bc.EVENTS_URL, "tok", 1)
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("dns")):
+            with self.assertRaises(OSError):
+                bc._http_get(bc.EVENTS_URL, "tok", 1)
+
+    # 11. payload inválido
+    def test_payload_invalido(self):
+        from core import briefing_calendar as bc
+        grande = self._corpo([self._ev("e1")]) + b" " * bc.MAX_BYTES
+        for corpo in (b"<html>", b"[1]", b"{}", json.dumps({"items": "x"}).encode(), b"\xff",
+                      grande, self._corpo([{"id": "x"}, "texto", {"start": {"date": "ontem"}}])):
+            s, _ = self._secao(self._fonte(http=self._http(corpo=corpo)))
+            self.assertEqual((s.status, s.error_code, s.items), ("error", "invalid_output", ()),
+                             corpo[:20])
+        parcial = self._corpo([self._ev("ok", "Válido"), {"id": "ruim", "start": {}}])
+        s, _ = self._secao(self._fonte(http=self._http(corpo=parcial)))
+        self.assertEqual((s.status, s.partial, [i.title for i in s.items]),
+                         ("ok", True, ["Válido"]))
+
+    def test_campos_minimos_sem_invencao(self):
+        from urllib.parse import parse_qs, urlsplit
+        from core import briefing_calendar as bc
+        ev = self._ev("e1", None)
+        ev.update(description="não pedir", attendees=[{"email": "a@b.c"}], location="Rua X",
+                  hangoutLink="https://meet", attachments=[{"title": "a"}])
+        http = self._http(corpo=self._corpo([ev, self._ev("e2", status="cancelled")]))
+        s, _ = self._secao(self._fonte(http=http))
+        (item,) = s.items                                         # cancelado fica de fora
+        self.assertEqual((item.title, item.detail, item.ref),
+                         ("(sem título)", "até 10:00", "google-calendar:e1"))
+        for proibido in ("não pedir", "a@b.c", "Rua X", "meet"):
+            self.assertNotIn(proibido, repr(s))
+        campos = parse_qs(urlsplit(http.chamadas[0][0]).query)["fields"][0]
+        self.assertEqual(campos, bc.FIELDS)
+        for proibido in ("description", "attendees", "location", "attachments", "hangoutLink",
+                         "conferenceData", "organizer", "creator", "htmlLink"):
+            self.assertNotIn(proibido, campos)
+
+    # 12. nenhuma capability de escrita
+    def test_nenhuma_capability_de_escrita(self):
+        import ast
+        import inspect
+        from urllib.parse import parse_qs, urlsplit
+        from core import briefing_calendar as bc
+        from core.briefing_contract import check_read_only_source
+        self.assertEqual(bc.SCOPE, "https://www.googleapis.com/auth/calendar.events.owned.readonly")
+        http = self._http()
+        fonte = self._fonte(http=http)
+        check_read_only_source(fonte)
+        self.assertEqual({n for n in dir(fonte) if not n.startswith("_")},
+                         {"section", "origin", "fetch"})
+        self.assertEqual({n for n in vars(bc.TokenProvider) if not n.startswith("_")},
+                         {"access_token"})
+        self._secao(fonte)
+        url, token, _ = http.chamadas[0]
+        partes = urlsplit(url)
+        self.assertEqual((partes.scheme, partes.netloc, partes.path),
+                         ("https", "www.googleapis.com", "/calendar/v3/calendars/primary/events"))
+        self.assertEqual(set(parse_qs(partes.query)), {"timeMin", "timeMax", "singleEvents",
+                                                       "orderBy", "maxResults", "fields"})
+        codigo = inspect.getsource(bc)
+        for escrita in ('"POST"', '"PUT"', '"PATCH"', '"DELETE"', "quickAdd", "/watch", "/move",
+                        "/import", "insert", "accounts.google.com", "webbrowser",
+                        "http.server", "keychain"):
+            self.assertNotIn(escrita, codigo, escrita)
+        permitidos = {"__future__", "json", "time", "datetime", "typing", "urllib.parse",
+                      "briefing_contract", "socket", "urllib.error", "urllib.request"}
+        arvore = ast.parse(codigo)
+        for node in ast.walk(arvore):
+            if isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, permitidos)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertIn(alias.name, permitidos)
+        no_topo = {a.name for n in arvore.body if isinstance(n, ast.Import) for a in n.names}
+        self.assertFalse(no_topo & {"socket", "urllib.error", "urllib.request"})
+
+    # 13, 14 e 15. diagnostics e eventos sem conteúdo; nenhuma cloud
+    def test_runtime_sem_conteudo_e_sem_cloud(self):
+        import contextlib
+        from core.brain_gateway import BrainGateway
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        from core.briefing_runtime import BriefingRuntime
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "c23.db")).inicializar()
+        self.addCleanup(store.fechar)
+        corpo = self._corpo([self._ev("evtsecreto1", "Consulta com Dr. Silva"),
+                             self._ev("evtsecreto2", "Entrevista na Empresa X",
+                                      "2026-10-02T15:00:00-03:00", "2026-10-02T16:00:00-03:00")])
+        b = BriefingRuntime([self._fonte(http=self._http(corpo=corpo))], store=store)
+        with contextlib.ExitStack() as pilha:
+            espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
+                (BrainGateway, "think"), (ClaudeSubscriptionProvider, "generate"),
+                (OllamaClient, "generate"))]
+            estado, payload = b.run()
+        for espiao in espioes:
+            self.assertFalse(espiao.called)
+        agenda = next(x for x in payload["sections"] if x["section"] == "agenda")
+        self.assertEqual((estado, agenda["status"], len(agenda["items"])), ("ok", "ok", 2))
+        diag = b.diagnostics()
+        self.assertEqual((diag["last_section_details"]["agenda"]["items"],
+                          diag["last_section_details"]["agenda"]["status"]), (2, "ok"))
+        (evento,) = [e for e in store.listar_eventos(limite=50) if e["evento"] == "briefing_run"]
+        for bruto in ("Consulta com Dr. Silva", "Entrevista", "evtsecreto", "google-calendar:"):
+            self.assertNotIn(bruto, json.dumps(diag), bruto)
+            self.assertNotIn(bruto, evento["detalhe"], bruto)
+
+    # 16. outras fontes continuam
+    def test_outras_fontes_continuam_quando_a_agenda_falha(self):
+        from core.briefing_contract import BriefingSourceAuthRequired
+        from core.briefing_runtime import BriefingRuntime
+        from core.briefing_sources import LocalPendingSource
+        from core.briefing_weather import OpenMeteoSource
+        clima = json.dumps({"utc_offset_seconds": -10800, "current": {
+            "time": "2026-10-02T08:00", "temperature_2m": 19.0, "weather_code": 1}}).encode()
+        pendencias = LocalPendingSource(ler_planos=lambda: [
+            {"status": "ativo", "plan_id": "p", "tema": "SQL",
+             "etapas": [{"etapa": 1, "titulo": "JOINs", "concluida": False}]}])
+        for falha in (self._fonte(tokens=self._Tokens(BriefingSourceAuthRequired("revogado"))),
+                      self._fonte(http=self._http(exc=OSError("rede")))):
+            b = BriefingRuntime([falha, pendencias,
+                                 OpenMeteoSource(-23.5, -46.6, http_get=lambda u, t: (200, clima))])
+            estado, payload = b.run()
+            secoes = {x["section"]: x for x in payload["sections"]}
+            self.assertEqual(secoes["agenda"]["status"], "unavailable")
+            self.assertEqual((estado, secoes["tarefas_pendencias"]["status"],
+                              secoes["clima"]["status"], payload["overall"]),
+                             ("ok", "ok", "ok", "partial"))
+
+    # 17. suíte sem rede Google, sem login e sem Keychain real
+    def test_producao_nao_liga_agenda_e_suite_sem_rede(self):
+        import threading as _th
+        from core.briefing_runtime import fontes_de_producao, motivos_sem_fonte
+        self.assertNotIn("agenda", [f.section for f in fontes_de_producao(None, env={})])
+        self.assertEqual(motivos_sem_fonte(None, env={})["agenda"], "oauth_client_missing")
+        from core.runtime import criar_servidor
+        with mock.patch("urllib.request.urlopen") as urlopen, \
+                mock.patch("subprocess.run") as run, mock.patch("webbrowser.open") as navegador:
+            srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "c.db"))
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (srv.shutdown(), srv.server_close(),
+                                     srv.jarvis_store.fechar()))
+            _, b = srv.jarvis_briefing.run()
+        self.assertFalse(urlopen.called or run.called or navegador.called)
+        agenda = next(x for x in b["sections"] if x["section"] == "agenda")
+        self.assertEqual((agenda["status"], agenda["error_code"]), ("unavailable", "not_configured"))
+        pasta = Path(__file__).resolve().parents[1]
+        for p in pasta.glob("*.py"):
+            if p.name not in ("keychain_store.py", "google_oauth.py"):
+                self.assertNotIn("keychain_store", p.read_text(encoding="utf-8"), p.name)
+
+    def test_janela_e_cache(self):
+        from datetime import date
+        from core.briefing_contract import BriefingContractError, BriefingQuery
+        for dias in (0, 8, True, "2"):
+            with self.assertRaises(BriefingContractError):
+                self._fonte(dias=dias)
+        agora = [0.0]
+        http = self._http()
+        fonte = self._fonte(http=http, relogio=lambda: agora[0])
+        hoje = BriefingQuery("agenda", date(2026, 10, 2), 10)
+        a = fonte.fetch(hoje)
+        agora[0] += 299
+        self.assertIs(fonte.fetch(hoje), a)
+        agora[0] += 2
+        fonte.fetch(hoje)
+        self.assertEqual(len(http.chamadas), 2)
+        falha = self._http(exc=OSError("rede"))
+        instavel = self._fonte(http=falha)
+        for _ in range(2):
+            with self.assertRaises(Exception):
+                instavel.fetch(hoje)
+        self.assertEqual(len(falha.chamadas), 2)                  # falha nunca é cacheada
+
+
+class TestKeychainSecretSprint23A(unittest.TestCase):
+    """Sprint 2.3A (DEC-057): refresh token no Keychain pelo `/usr/bin/security`, com runner
+    FALSO. O segredo nunca vai em argv, nunca aparece em erro ou repr; nada toca o Keychain real."""
+
+    SEGREDO = "1//0gSegredoDeTeste-abc_DEF.123"
+
+    class _Runner:
+        def __init__(self, respostas):
+            self.respostas, self.chamadas = list(respostas), []
+
+        def __call__(self, argv, **kw):
+            self.chamadas.append((argv, kw))
+            rc, out = self.respostas.pop(0)
+            if isinstance(rc, Exception):
+                raise rc
+            return mock.Mock(returncode=rc, stdout=out, stderr="")
+
+    def _kc(self, *respostas):
+        from core.keychain_store import KeychainSecret
+        runner = self._Runner(respostas)
+        return KeychainSecret("jarvis-local.google-calendar", "refresh_token", runner=runner), runner
+
+    def test_segredo_nunca_em_argv(self):
+        from core.keychain_store import SECURITY
+        kc, runner = self._kc((0, ""), (0, self.SEGREDO + "\n"))
+        kc.write(self.SEGREDO)
+        (argv_w, kw_w), (argv_r, kw_r) = runner.chamadas
+        self.assertEqual(argv_w, [SECURITY, "-i"])
+        self.assertIn(self.SEGREDO, kw_w["input"])               # só pelo stdin
+        for argv, kw in runner.chamadas:
+            self.assertNotIn(self.SEGREDO, " ".join(argv))
+            self.assertEqual((argv[0], kw["shell"], kw["capture_output"]), (SECURITY, False, True))
+            self.assertTrue(kw["timeout"])
+            self.assertEqual(kw["env"], {"PATH": "/usr/bin"})
+        self.assertEqual(argv_r[1:], ["find-generic-password", "-s", "jarvis-local.google-calendar",
+                                      "-a", "refresh_token", "-w"])
+        self.assertNotIn(self.SEGREDO, repr(kc))
+
+    def test_leitura_ausente_e_erros_sem_vazar(self):
+        from core.keychain_store import KeychainError
+        kc, _ = self._kc((44, ""))
+        self.assertIsNone(kc.read())
+        kc, _ = self._kc((0, self.SEGREDO + "\n"))
+        self.assertEqual(kc.read(), self.SEGREDO)
+        for resposta in ((1, self.SEGREDO), (0, "valor com espaço"), (OSError("x"), "")):
+            kc, _ = self._kc(resposta)
+            with self.assertRaises(KeychainError) as ctx:
+                kc.read()
+            self.assertNotIn(self.SEGREDO, str(ctx.exception))
+        kc, _ = self._kc((0, ""), (0, "outro-valor-gravado"))      # releitura não confere
+        with self.assertRaises(KeychainError):
+            kc.write(self.SEGREDO)
+        kc, _ = self._kc((1, ""))
+        with self.assertRaises(KeychainError):
+            kc.write(self.SEGREDO)
+
+    def test_rejeita_segredo_e_nomes_inseguros(self):
+        from core.keychain_store import KeychainSecret
+        kc, runner = self._kc()
+        for ruim in ('abc"; delete-generic-password', "com espaço 123", "linha\nnova12",
+                     "barra\\invertida", "curto", 123):
+            with self.assertRaises(ValueError):
+                kc.write(ruim)
+        self.assertEqual(runner.chamadas, [])                     # nada chegou ao `security`
+        for servico, conta in (("Serviço", "x"), ("ok", 'a"b'), ("", "x")):
+            with self.assertRaises(ValueError):
+                KeychainSecret(servico, conta, runner=runner)
+
+    def test_delete(self):
+        kc, runner = self._kc((0, ""), (44, ""))
+        self.assertTrue(kc.delete())
+        self.assertFalse(kc.delete())
+        self.assertEqual(runner.chamadas[0][0][1], "delete-generic-password")
+
+
+class TestGoogleOAuthSprint23A(unittest.TestCase):
+    """Sprint 2.3A (DEC-057): OAuth Desktop do Google Calendar com navegador, HTTP e Keychain
+    FALSOS. O retorno do navegador é simulado em 127.0.0.1; nada vai ao Google nem ao Keychain."""
+
+    REFRESH = "1//0gRefreshDeTeste-ABC_def"
+    ACESSO = "ya29.AcessoDeTeste-xyz"
+    CODE = "4/0AeCodigoDeTeste-123"
+    SCOPE = "https://www.googleapis.com/auth/calendar.events.owned.readonly"
+
+    class _Keychain:
+        def __init__(self, valor=None, erro=None):
+            self.valor, self.erro, self.gravados, self.apagado = valor, erro, [], 0
+
+        def read(self):
+            if self.erro:
+                raise self.erro
+            return self.valor
+
+        def write(self, segredo):
+            self.gravados.append(segredo)
+            self.valor = segredo
+
+        def delete(self):
+            self.apagado += 1
+            existia, self.valor = self.valor is not None, None
+            return existia
+
+    def _cliente_arquivo(self, conteudo=None):
+        pasta = tempfile.mkdtemp()                       # fora do repositório
+        caminho = os.path.join(pasta, "client_secret_teste.apps.googleusercontent.com.json")
+        if conteudo is None:
+            conteudo = {"installed": {"client_id": "123456789012-abcdefgh.apps.googleusercontent.com",
+                                      "client_secret": "GOCSPX-SegredoDeTeste",
+                                      "auth_uri": "https://evil.example/auth",
+                                      "token_uri": "https://evil.example/token"}}
+        with open(caminho, "w", encoding="utf-8") as f:
+            f.write(conteudo if isinstance(conteudo, str) else json.dumps(conteudo))
+        return caminho
+
+    def _cliente(self):
+        from core.google_oauth import carregar_cliente
+        cliente, motivo = carregar_cliente({"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._cliente_arquivo()})
+        self.assertIsNone(motivo)
+        return cliente
+
+    def _post(self, respostas):
+        chamadas = []
+
+        def _http_post(url, campos, timeout):
+            chamadas.append((url, dict(campos), timeout))
+            resposta = respostas.pop(0)
+            if isinstance(resposta, Exception):
+                raise resposta
+            status, corpo = resposta
+            return status, json.dumps(corpo).encode() if isinstance(corpo, dict) else corpo
+
+        _http_post.chamadas = chamadas
+        return _http_post
+
+    def _token_ok(self, **extra):
+        corpo = {"access_token": self.ACESSO, "expires_in": 3599, "scope": self.SCOPE,
+                 "token_type": "Bearer", "refresh_token": self.REFRESH}
+        corpo.update(extra)
+        return 200, {k: v for k, v in corpo.items() if v is not None}
+
+    def _navegador(self, parametros=None, caminho="/", antes=None):
+        """Simula o usuário: lê a URL de autorização e chama o retorno em 127.0.0.1."""
+        import http.client
+        import threading as _th
+        from urllib.parse import parse_qs as _pq, urlencode as _ue, urlsplit as _us
+        visto = {}
+
+        def _abrir(url):
+            q = {k: v[0] for k, v in _pq(_us(url).query).items()}
+            visto.update(url=url, q=q)
+            retorno = _us(q["redirect_uri"])
+
+            def _chamar():
+                if antes:
+                    c = http.client.HTTPConnection(retorno.hostname, retorno.port, timeout=5)
+                    c.request("GET", antes)
+                    c.getresponse().read()
+                    c.close()
+                p = {"state": q["state"], "code": self.CODE, "scope": self.SCOPE}
+                p.update(parametros or {})
+                p = {k: v for k, v in p.items() if v is not None}
+                c = http.client.HTTPConnection(retorno.hostname, retorno.port, timeout=5)
+                c.request("GET", caminho + "?" + _ue(p))
+                visto["pagina"] = c.getresponse().read().decode("utf-8")
+                c.close()
+
+            visto["thread"] = _th.Thread(target=_chamar, daemon=True)
+            visto["thread"].start()
+            return True
+
+        _abrir.visto = visto
+        return _abrir
+
+    # configuração do cliente
+    def test_cliente_so_por_configuracao_explicita_e_fora_do_repo(self):
+        from core.google_oauth import ENV_CLIENT_FILE, carregar_cliente
+        from core.briefing_runtime import ENV_GOOGLE_CLIENT
+        self.assertEqual(ENV_CLIENT_FILE, ENV_GOOGLE_CLIENT)
+        self.assertEqual(carregar_cliente({}), (None, "oauth_client_missing"))
+        repo_readme = str(Path(__file__).resolve().parents[1] / "README.md")
+        invalidos = ["relativo/client.json", repo_readme, "/caminho/inexistente.json",
+                     self._cliente_arquivo({"web": {   # tipo errado, campos válidos
+                         "client_id": "123456789012-abcdefgh.apps.googleusercontent.com",
+                         "client_secret": "GOCSPX-abcdefgh"}}),
+                     self._cliente_arquivo("{json quebrado"),
+                     self._cliente_arquivo({"installed": {"client_id": "sem-sufixo",
+                                                          "client_secret": "GOCSPX-abcdefgh"}})]
+        for caminho in invalidos:
+            self.assertEqual(carregar_cliente({ENV_CLIENT_FILE: caminho}),
+                             (None, "oauth_client_invalid"), caminho)
+        valido = self._cliente_arquivo()
+        from core import google_oauth as go
+        with mock.patch.object(go, "_REPO", Path(valido).resolve().parent):   # "dentro do repo"
+            self.assertEqual(carregar_cliente({ENV_CLIENT_FILE: valido}),
+                             (None, "oauth_client_invalid"))
+        cliente = self._cliente()
+        self.assertEqual(cliente.client_id, "123456789012-abcdefgh.apps.googleusercontent.com")
+        self.assertNotIn("GOCSPX", repr(cliente))                # segredo fora do repr
+
+    def test_pkce_s256_e_url_de_autorizacao(self):
+        from urllib.parse import parse_qs, urlsplit
+        from core.google_oauth import AUTH_URL, desafio_pkce, url_autorizacao
+        # vetor do RFC 7636, apêndice B
+        self.assertEqual(desafio_pkce("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+                         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        url = url_autorizacao(self._cliente(), "http://127.0.0.1:5555", "estado", "desafio")
+        partes = urlsplit(url)
+        self.assertEqual(partes.scheme + "://" + partes.netloc + partes.path, AUTH_URL)
+        q = {k: v[0] for k, v in parse_qs(partes.query).items()}
+        self.assertEqual(q, {"client_id": "123456789012-abcdefgh.apps.googleusercontent.com",
+                             "redirect_uri": "http://127.0.0.1:5555", "response_type": "code",
+                             "scope": self.SCOPE, "state": "estado", "code_challenge": "desafio",
+                             "code_challenge_method": "S256", "access_type": "offline",
+                             "prompt": "consent"})
+        self.assertNotIn("GOCSPX", url)                           # segredo nunca na URL
+
+    # conexão
+    def test_conectar_fluxo_completo(self):
+        import contextlib
+        import io
+        from urllib.parse import parse_qs, urlsplit
+        from core.google_oauth import TOKEN_URL, conectar, desafio_pkce
+        keychain, navegador = self._Keychain(), self._navegador()
+        http_post = self._post([self._token_ok()])
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(saida):
+            r = conectar(self._cliente(), keychain, abrir=navegador, http_post=http_post,
+                         timeout_s=5)
+        self.assertEqual(r, {"conectado": True, "scope": self.SCOPE})
+        self.assertEqual(keychain.gravados, [self.REFRESH])
+        q = navegador.visto["q"]
+        self.assertTrue(q["redirect_uri"].startswith("http://127.0.0.1:"))
+        self.assertGreaterEqual(len(q["state"]), 32)
+        (url, campos, _), = http_post.chamadas
+        self.assertEqual(url, TOKEN_URL)
+        self.assertEqual(desafio_pkce(campos["code_verifier"]), q["code_challenge"])
+        self.assertEqual((campos["code"], campos["redirect_uri"], campos["grant_type"]),
+                         (self.CODE, q["redirect_uri"], "authorization_code"))
+        navegador.visto["thread"].join(5)
+        self.assertIn("somente leitura", navegador.visto["pagina"])
+        for segredo in (self.REFRESH, self.ACESSO, self.CODE, q["state"], "GOCSPX"):
+            self.assertNotIn(segredo, saida.getvalue() + json.dumps(r) + navegador.visto["pagina"])
+            self.assertNotIn(segredo, json.dumps(dict(os.environ)))
+        porta = urlsplit(q["redirect_uri"]).port
+        import socket as _socket
+        with self.assertRaises(OSError):                        # servidor de retorno fechado
+            _socket.create_connection(("127.0.0.1", porta), timeout=1).close()
+
+    def test_state_errado_recusa_e_nada_e_guardado(self):
+        from core.google_oauth import OAuthError, conectar
+        casos = [({"state": "outro"}, "state_invalido"), ({"state": None}, "state_invalido"),
+                 ({"error": "access_denied", "code": None}, "autorizacao_recusada"),
+                 ({"code": "com espaço"}, "codigo_invalido")]
+        for parametros, codigo in casos:
+            keychain, http_post = self._Keychain(), self._post([self._token_ok()])
+            with self.assertRaises(OAuthError) as ctx:
+                conectar(self._cliente(), keychain, abrir=self._navegador(parametros),
+                         http_post=http_post, timeout_s=5)
+            self.assertEqual(str(ctx.exception), codigo)
+            self.assertEqual((keychain.gravados, http_post.chamadas), ([], []))
+
+    def test_retorno_em_outro_caminho_e_ignorado(self):
+        from core.google_oauth import conectar
+        keychain = self._Keychain()
+        conectar(self._cliente(), keychain, abrir=self._navegador(antes="/favicon.ico"),
+                 http_post=self._post([self._token_ok()]), timeout_s=5)
+        self.assertEqual(keychain.gravados, [self.REFRESH])
+
+    def test_timeout_e_navegador_que_falha_fecham_o_retorno(self):
+        import time as _time
+        from core.google_oauth import OAuthError, conectar
+
+        def _quebra(url):
+            raise RuntimeError("sem navegador")
+
+        from core import google_oauth as go
+        original, servidores = go._servidor_de_retorno, []
+
+        def _espiado():
+            servidor = original()
+            servidor.server_close = mock.Mock(wraps=servidor.server_close)
+            servidores.append(servidor)
+            return servidor
+
+        for abrir, codigo, prazo in ((lambda url: True, "tempo_esgotado", 0.3),
+                                     (lambda url: False, "navegador_nao_abriu", 5),
+                                     (_quebra, "navegador_nao_abriu", 5)):
+            keychain, http_post = self._Keychain(), self._post([])
+            t0 = _time.perf_counter()
+            with self.assertRaises(OAuthError) as ctx, \
+                    mock.patch.object(go, "_servidor_de_retorno", _espiado):
+                conectar(self._cliente(), keychain, abrir=abrir, http_post=http_post,
+                         timeout_s=prazo)
+            self.assertEqual(str(ctx.exception), codigo)
+            self.assertTrue(servidores[-1].server_close.called)    # o retorno sempre fecha
+            self.assertLess(_time.perf_counter() - t0, 3.0)
+            self.assertEqual((keychain.gravados, http_post.chamadas), ([], []))
+
+    def test_troca_recusada_scope_diferente_ou_sem_refresh_token(self):
+        from core.google_oauth import OAuthError, conectar
+        casos = [((400, {"error": "invalid_grant"}), "troca_recusada"),
+                 (self._token_ok(scope=self.SCOPE + " https://www.googleapis.com/auth/calendar"),
+                  "scope_diferente_do_aprovado"),
+                 (self._token_ok(scope=None), "scope_diferente_do_aprovado"),
+                 (self._token_ok(refresh_token=None), "sem_refresh_token"),
+                 (OSError("rede"), "rede_indisponivel")]
+        for resposta, codigo in casos:
+            keychain = self._Keychain()
+            with self.assertRaises(OAuthError) as ctx:
+                conectar(self._cliente(), keychain, abrir=self._navegador(),
+                         http_post=self._post([resposta]), timeout_s=5)
+            self.assertEqual(str(ctx.exception), codigo)
+            self.assertEqual(keychain.gravados, [])
+
+    # renovação do access token
+    def test_token_provider(self):
+        from core.briefing_contract import BriefingSourceAuthRequired, BriefingSourceUnavailable
+        from core.google_oauth import TOKEN_URL, GoogleTokenProvider
+        from core.keychain_store import KeychainError
+        agora = [0.0]
+        http_post = self._post([self._token_ok(refresh_token=None),
+                                self._token_ok(refresh_token=None, access_token="ya29.Novo")])
+        tp = GoogleTokenProvider(self._cliente(), self._Keychain(self.REFRESH),
+                                 http_post=http_post, relogio=lambda: agora[0])
+        self.assertEqual(tp.access_token(4), self.ACESSO)
+        self.assertEqual(tp.access_token(4), self.ACESSO)        # em memória, sem nova chamada
+        agora[0] += 3600
+        self.assertEqual(tp.access_token(4), "ya29.Novo")
+        url, campos, timeout = http_post.chamadas[0]
+        self.assertEqual((url, campos["grant_type"], campos["refresh_token"], timeout),
+                         (TOKEN_URL, "refresh_token", self.REFRESH, 4))
+        self.assertNotIn(self.REFRESH, repr(tp) + url)
+        self.assertNotIn(self.ACESSO, repr(tp))
+        self.assertEqual({n for n in dir(tp) if not n.startswith("_")}, {"access_token"})
+        casos = [(self._Keychain(None), [], BriefingSourceAuthRequired),
+                 (self._Keychain(erro=KeychainError("x")), [], BriefingSourceUnavailable),
+                 (self._Keychain(self.REFRESH), [(400, {"error": "invalid_grant"})],
+                  BriefingSourceAuthRequired),
+                 (self._Keychain(self.REFRESH), [(401, {"error": "invalid_client"})],
+                  BriefingSourceAuthRequired),
+                 (self._Keychain(self.REFRESH),
+                  [self._token_ok(scope="https://www.googleapis.com/auth/calendar")],
+                  BriefingSourceAuthRequired),
+                 (self._Keychain(self.REFRESH), [(503, b"")], OSError),
+                 (self._Keychain(self.REFRESH), [TimeoutError("t")], TimeoutError)]
+        for keychain, respostas, esperado in casos:
+            tp = GoogleTokenProvider(self._cliente(), keychain, http_post=self._post(respostas))
+            with self.assertRaises(esperado):
+                tp.access_token(4)
+            self.assertEqual(keychain.gravados, [])               # renovar nunca grava
+
+    def test_desconectar_revoga_e_apaga(self):
+        from core.google_oauth import REVOKE_URL, desconectar
+        keychain, http_post = self._Keychain(self.REFRESH), self._post([(200, b"")])
+        self.assertEqual(desconectar(keychain, http_post=http_post),
+                         {"revogado_no_google": True, "removido_do_keychain": True})
+        (url, campos, _), = http_post.chamadas
+        self.assertEqual((url, campos), (REVOKE_URL, {"token": self.REFRESH}))   # token no corpo
+        keychain = self._Keychain(self.REFRESH)
+        self.assertEqual(desconectar(keychain, http_post=self._post([OSError("rede")])),
+                         {"revogado_no_google": False, "removido_do_keychain": True})
+        self.assertEqual(desconectar(self._Keychain(None), http_post=self._post([])),
+                         {"revogado_no_google": None, "removido_do_keychain": False})
+
+    # produção, CLI e hermeticidade
+    def test_producao_com_cliente_configurado_e_sem_conexao(self):
+        from core.briefing_runtime import criar_briefing_producao
+        from core.persistence import PersistenceStore
+        store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "o.db")).inicializar()
+        self.addCleanup(store.fechar)
+        env = {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._cliente_arquivo()}
+        sem_item = mock.Mock(returncode=44, stdout="", stderr="")
+        with mock.patch("core.keychain_store.subprocess.run", return_value=sem_item) as run, \
+                mock.patch("urllib.request.urlopen") as urlopen, \
+                mock.patch("webbrowser.open") as navegador:
+            b = criar_briefing_producao(store, env=env)
+            self.assertIn("agenda", b.diagnostics()["configured_sections"])
+            estado, payload = b.run()
+        agenda = next(x for x in payload["sections"] if x["section"] == "agenda")
+        self.assertEqual((estado, agenda["status"], agenda["error_code"]),
+                         ("ok", "unavailable", "auth_required"))
+        self.assertFalse(urlopen.called or navegador.called)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ["/usr/bin/security", "find-generic-password"])
+        self.assertNotIn("agenda", b.diagnostics()["not_configured_reasons"])
+        (evento,) = [e for e in store.listar_eventos(limite=20) if e["evento"] == "briefing_run"]
+        self.assertNotIn("GOCSPX", evento["detalhe"] + json.dumps(b.diagnostics()))
+
+    def test_cli_nunca_imprime_segredo_nem_abre_navegador_sem_cliente(self):
+        import contextlib
+        import io
+        from core import google_oauth as go
+        saida = io.StringIO()
+        com_token = mock.Mock(returncode=0, stdout=self.REFRESH + "\n", stderr="")
+        with mock.patch.dict(os.environ, {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._cliente_arquivo()}), \
+                mock.patch("core.keychain_store.subprocess.run", return_value=com_token), \
+                contextlib.redirect_stdout(saida):
+            self.assertEqual(go.main(["x", "status"]), 0)
+        self.assertIn("conectado", saida.getvalue())
+        for segredo in (self.REFRESH, "GOCSPX"):
+            self.assertNotIn(segredo, saida.getvalue())
+        saida = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch("webbrowser.open") as navegador, contextlib.redirect_stdout(saida):
+            os.environ.pop("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", None)
+            self.assertEqual(go.main(["x", "conectar"]), 2)
+        self.assertFalse(navegador.called)
+
+    def test_sem_persistencia_de_token_e_sem_escrita(self):
+        import ast
+        import inspect
+        import re as _re
+        import subprocess as _sp
+        from core import google_oauth as go
+        codigo = inspect.getsource(go)
+        for node in ast.walk(ast.parse(codigo)):                  # nenhum arquivo é aberto/escrito
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                self.assertNotEqual(node.func.id, "open")
+        for proibido in ("write_text", "write_bytes", "salvar_evento", "environ[", "putenv",
+                         "logging", "https://www.googleapis.com/calendar", "/events",
+                         "googleapis.com/auth", "print(url", "print(refresh"):
+            self.assertNotIn(proibido, codigo, proibido)
+        self.assertEqual({go.AUTH_URL, go.TOKEN_URL, go.REVOKE_URL},
+                         set(_re.findall(r'"(https://[^"]+)"', codigo)))
+        raiz = Path(__file__).resolve().parents[2]
+        r = _sp.run(["git", "-C", str(raiz), "check-ignore", "client_secret_x.json"],
+                    capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)                          # .gitignore protege o JSON

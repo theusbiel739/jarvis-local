@@ -1603,6 +1603,177 @@ Calendar, notificações, scheduler, voz e API paga.
 sprint; ligar por padrão (faria GET real sem autorização); biblioteca de RSS ou `defusedxml`
 (dependência nova); guardar resposta, descrição ou corpo da matéria.
 
+## JARVIS-DEC-057 — Sprint 2.3A: Google Calendar read-only — Auth Gate e adapter com fakes
+
+**Status:** Aceita — Sprint 2.3A concluída; base `e5e8180`; OAuth real e canário real PASS em
+2026-10-02 (ver "QA real" abaixo); checkpoint de código pendente do commit humano. Google Cloud
+preparado pelo usuário: projeto "Jarvis Local", Calendar API habilitada, consentimento
+External/Testing só com a própria conta, cliente "Desktop app" fora do repositório (permissão
+600).
+
+**Antes:** o projeto não tinha integração Google nem OAuth; o `SecretProvider` (Sprint 3) só lê
+variáveis de ambiente e já previa trocar o backend por Keychain. Nenhuma biblioteca Google
+instalada; o app é Python 3.9.6 empacotado com py2app.
+
+**Decisões humanas (2026-10-02):**
+- scope único: `https://www.googleapis.com/auth/calendar.events.owned.readonly` (eventos de
+  agendas que o usuário possui; aceito por `events.list`); só a agenda principal (`primary`);
+- OAuth "Desktop app" com redirect loopback `http://127.0.0.1:<porta>`;
+- PKCE `S256` obrigatório **por política do Jarvis**. Correção: a documentação atual do Google
+  RECOMENDA PKCE para apps instalados (o relatório anterior disse "obrigatório pelo Google", o
+  que não está correto); o Jarvis o exige por decisão interna de segurança;
+- `state` obrigatório (proteção CSRF no retorno ao loopback);
+- refresh token só no Keychain do macOS; access token só em memória;
+- projeto Google Cloud inicialmente em "Testing" (o refresh token expira em 7 dias para tipo
+  de usuário externo; reautorização semanal aceita nesta fase);
+- nada de Gmail nesta sprint.
+
+**Auth Gate (pesquisa na documentação oficial, 2026-10-02):** endpoints
+`accounts.google.com/o/oauth2/v2/auth` (autorização), `oauth2.googleapis.com/token` (troca e
+renovação) e `oauth2.googleapis.com/revoke` (revogação); o fluxo manual de copiar/colar (OOB)
+foi descontinuado; o client secret de app desktop não é tratado como segredo. Access token dura
+cerca de 1 h; o refresh token vale até revogação, 6 meses sem uso, troca de senha com escopos
+Gmail (não é o caso), o limite de 100 tokens por conta e cliente ou, em "Testing", 7 dias. Uso
+pessoal com menos de 100 usuários dispensa verificação do app, com aviso de "app não
+verificado". Cotas: 600 requisições/min por usuário, 10.000/min por projeto e 1.000.000/dia sem
+cobrança (o Google anunciou cobrança futura só acima das cotas, com 90 dias de aviso); o
+briefing faz uma listagem por execução manual (cache de 5 min) e uma renovação de token por hora.
+Revogação: myaccount.google.com → "Terceiros com acesso", ou `revoke` com o token, mais remover o
+item do Keychain. Offline: sem rede → `unavailable`, sem afetar outras seções.
+
+**Dados:** o Google recebe o login e o consentimento (na página dele), o client id, o refresh
+token na renovação, o access token, a agenda `primary`, a janela `timeMin`/`timeMax`, os campos
+pedidos e o IP. O Jarvis recebe só `items(id,summary,status,start(date,dateTime),end(date,
+dateTime)),updated,nextPageToken` (parâmetro `fields`): nada de descrição, convidados, local,
+anexos, Meet, notas ou histórico. Eventos ficam locais: nunca vão a Brain, Claude ou Ollama;
+diagnostics e eventos só com estado, contagem, latência, horário de atualização e erro seguro.
+
+**Decisão — adapter (`core/briefing_calendar.py`):** `GoogleCalendarSource` para `agenda`, com
+UMA operação: `GET /calendar/v3/calendars/primary/events` com `timeMin` = hoje 00:00 e
+`timeMax` = fim da janela no fuso local (padrão hoje + amanhã, 1 a 7 dias),
+`singleEvents=true`, `orderBy=startTime`, `maxResults` = limite + 1 e `fields`. Sem SDK (o SDK
+oficial expõe escrita); HTTP pela stdlib, `urllib` importado só na consulta. Token por um
+`TokenProvider` injetado (só `access_token`). Item: título (ou "(sem título)" quando o evento não
+tem um — marcador, não conteúdo inventado), `at` = início do evento com hora, detalhe "até HH:MM"
+ou "dia inteiro" (com a data quando não é hoje e "até dd/mm" para vários dias; o `end.date` do
+Google é exclusivo), referência `google-calendar:<id>`. Cancelados ficam de fora; ordem
+cronológica, com "dia inteiro" primeiro no dia. Estados: eventos → `ok`; sem eventos → `empty`;
+token ausente, expirado, revogado, HTTP 401 ou 403 de permissão → `unavailable/auth_required`
+(novo código do contrato, mensagem "Autorização necessária: reconecte a fonte."); rede, 429, 5xx
+e 403 de cota → `unavailable`; timeout → `error/timeout`; outro 4xx → `error/source_error`;
+resposta inválida → `error/invalid_output`; eventos malformados ao lado de válidos → `partial`.
+Timeout de I/O 4 s, resposta até 256 KiB, cache de 5 min só de sucesso. O diagnostics ganhou a
+contagem de itens por seção.
+
+**Decisão — Keychain (`core/keychain_store.py`):** `KeychainSecret(serviço, conta)` com `read`,
+`write` e `delete`, pelo binário do sistema `/usr/bin/security` (sem dependência nova, funciona no
+py2app): a gravação usa `security -i` e passa o comando pelo stdin, porque `-w <segredo>` em argv
+é declarado inseguro pela própria ferramenta; a leitura usa `find-generic-password -w` com o
+valor capturado pelo pipe; o segredo só aceita caracteres de token (sem aspas, espaço, barra
+invertida ou quebra de linha, o que impede injeção na linha do `security -i`); a gravação é
+confirmada por releitura; sem shell, com timeout e `PATH` mínimo; erros e `repr` nunca carregam o
+segredo; nada em SQLite, env ou arquivo. Verificado só com leitura (`list-keychains` e
+item inexistente → código 44). Alternativas avaliadas: `ctypes` com Security.framework (sem
+subprocesso, mas muito mais código), `keyring` e PyObjC (dependências novas), arquivo 0600 e
+variável de ambiente (vetados).
+
+**Decisão — OAuth (`core/google_oauth.py`):**
+- cliente: JSON "Desktop app" indicado por `JARVIS_GOOGLE_OAUTH_CLIENT_FILE`, caminho absoluto
+  fora do repositório (dentro dele é recusado); só `installed.client_id` e
+  `installed.client_secret` são lidos; os endpoints do JSON são ignorados (fixos no código);
+  conteúdo nunca impresso, copiado ou registrado; nenhum arquivo é procurado automaticamente.
+  Sem a variável → agenda `not_configured` (`oauth_client_missing`); arquivo inválido, tipo "web"
+  ou fora do formato → `oauth_client_invalid`. `.gitignore` do repositório passou a ignorar
+  `client_secret*.json` (sem mexer na configuração global do Git);
+- `conectar` (comando humano): servidor de retorno só em `127.0.0.1:<porta efêmera>` (rejeita
+  outro caminho e outro cliente, não registra a URL), navegador do sistema (`webbrowser`), URL
+  com `client_id`, `redirect_uri`, `response_type=code`, scope único, `state` aleatório (32
+  bytes), `code_challenge` S256 de um verifier aleatório (64 bytes), `access_type=offline` e
+  `prompt=consent`; prazo de 180 s; o servidor sempre fecha; `state` conferido em tempo constante;
+  `error` do Google → recusa; troca do código no endpoint de token com o `code_verifier`; o
+  token só é aceito se o scope concedido for EXATAMENTE o aprovado e houver refresh token; o
+  refresh token vai direto ao Keychain. Erros são códigos seguros (nunca code, state ou token);
+- `GoogleTokenProvider`: só `access_token`; lê o refresh token do Keychain, renova no endpoint
+  de token (segredos no corpo do POST, nunca na URL), confere o scope, guarda o access token só em
+  memória até 60 s antes de expirar; sem token → `auth_required`; 400/401 (`invalid_grant`,
+  `invalid_client`) → `auth_required`; 429/5xx/rede → `unavailable`; Keychain indisponível →
+  `unavailable`; renovar nunca grava;
+- `desconectar`: revoga no Google (token no corpo) e apaga o item do Keychain mesmo se a
+  revogação falhar;
+- CLI: `python3 -m core.google_oauth status|conectar|desconectar`, sem imprimir segredo.
+
+**Produção:** a agenda só é registrada com `JARVIS_GOOGLE_OAUTH_CLIENT_FILE` válido; sem a
+variável, o módulo OAuth, o Keychain e `subprocess` nem são carregados pelo briefing. Com o
+cliente e sem conexão, a agenda aparece `unavailable/auth_required` (lê o Keychain, não faz rede).
+Variável removida do ambiente pela suíte.
+
+**Plano do primeiro canário real (só após aprovação humana):** (1) `export
+JARVIS_GOOGLE_OAUTH_CLIENT_FILE=<caminho absoluto do JSON baixado>`; (2) `python3 -m
+core.google_oauth conectar`: abre `accounts.google.com/o/oauth2/v2/auth` no navegador, o usuário
+autoriza, o retorno chega em `127.0.0.1`, o código é trocado em `oauth2.googleapis.com/token` e o
+refresh token vai para o Keychain (serviço `jarvis-local.google-calendar`, conta
+`refresh_token`); (3) `python3 -m core.google_oauth status`; (4) um único briefing pelo caminho
+de produção (`www.googleapis.com/calendar/v3/calendars/primary/events`), com estado, contagem e
+latência; (5) conferir diagnostics e eventos sem títulos; (6) `python3 -m core.google_oauth
+desconectar` (revoga em `oauth2.googleapis.com/revoke` e apaga o item) e conferir o retorno a
+`auth_required`.
+
+**Evidência (2026-10-02, Python 3.9.6):** `TestMorningBriefingCalendarSprint23A` (16 testes) e
+`TestKeychainSecretSprint23A` (4 testes), OK, só com fakes; classes 2.0 a 2.2.2 seguem OK.
+Mutation testing com a trava de rede ativa: 20 bugs injetados, 20 detectados (escopo amplo,
+descrição pedida, verbo de escrita, 401 sem reautorização, 403 de cota como autorização,
+`auth_required` perdido no engine, descrição como título, cancelado incluído, fim exclusivo do dia
+inteiro ignorado, sem ordenação, `maxResults` amplo, janela fora do fuso, `urlopen` sem timeout,
+cache sem TTL, rede no topo, segredo em argv, segredo sem validação, gravação sem confirmação,
+shell ligado e erro com o segredo). Grupos: Briefing+Keychain 106, Runtime/Core com Dashboard
+236, Brain 120, Approval/Developer/Policy 364 e Contextual Intelligence 133, todos OK; suíte
+oficial offline (com trava de rede) 262 classes, 2262 testes, OK (2 skipped), ≈ 202 s;
+`compileall`, `pip check` e `git diff --check` limpos.
+
+**Evidência do OAuth (2026-10-02):** `TestGoogleOAuthSprint23A`, 12 testes OK (estáveis em 3
+rodadas), com retorno do navegador simulado em 127.0.0.1, HTTP e Keychain falsos. Mutation testing
+com trava de rede: 16 bugs injetados, 16 detectados (PKCE `plain`, `state` não conferido, retorno
+fora de 127.0.0.1, scope maior aceito, sem `offline`, prazo ignorado, servidor de retorno sem
+fechar, refresh token em env, erro do Google ignorado, `invalid_grant` sem reautorização,
+renovação gravando no Keychain, segredo do cliente na URL, cliente dentro do repositório, cliente
+"web", desconexão que só apaga se revogar e OAuth carregado sem configuração). Duas mutações
+sobreviveram na primeira rodada (servidor sem fechar, cliente "web") por lacuna de teste; os
+testes foram reforçados e elas passaram a ser detectadas. Grupos: Briefing+Keychain+OAuth 118,
+Runtime/Core com Dashboard 236, Brain 120, Approval/Developer/Policy 364 e Contextual
+Intelligence 133, todos OK; suíte oficial offline (trava de rede) 263 classes, 2274 testes, OK
+(2 skipped), ≈ 204 s; `compileall`, `pip check` e `git diff --check` limpos.
+
+**QA real (autorizado, 2026-10-02):**
+- Conexão OAuth: uma única autorização pelo comando `conectar` (navegador do sistema, retorno em
+  127.0.0.1, PKCE S256, `state` conferido): sucesso; scope concedido exatamente
+  `calendar.events.owned.readonly`; única chamada de rede `POST oauth2.googleapis.com/token`
+  (HTTP 200); refresh token gravado no Keychain (primeira gravação real pelo `security -i`,
+  confirmada por releitura); access token só em memória; servidor de retorno fechado; nenhum
+  token em env, nos arquivos do projeto e de `data/` (inclui o SQLite), nos logs ou no
+  diagnostics do Runtime. **PASS.**
+- Canário de leitura pelo caminho de produção (`BriefingRuntime` → `GoogleCalendarSource` →
+  `GoogleTokenProvider` → Calendar API), com pendências numa cópia temporária do banco e clima e
+  notícias em stub local: 1 refresh OAuth real (HTTP 200) e exatamente 1 `events.list` real em
+  `calendars/primary/events`, HTTP 200, ≈ 432 ms, janela hoje + amanhã
+  (`2026-10-02T00:00-03:00` a `2026-10-04T00:00-03:00`), sem segunda página e sem retry. A
+  partial response (`fields`) confirmou na prática que só os campos mínimos voltaram (57 bytes,
+  nenhuma chave além das pedidas). A agenda real estava vazia na janela e a seção retornou
+  corretamente `empty`. Zero escrita no Calendar; zero chamadas a Brain, Claude, Ollama, Approval
+  Gate ou Developer; diagnostics e `operational_events` sem títulos ou IDs; working tree
+  inalterada. **PASS** (empty-state).
+- Ordenação cronológica, remoção de cancelados e eventos de dia inteiro seguem cobertos pela
+  suíte hermética com dados sintéticos, não por dados reais neste QA; uma confirmação
+  oportunística com agenda preenchida pode ocorrer depois, sem bloquear a sprint.
+
+**Riscos:** P1 — em "Testing" a reautorização é semanal (refresh token de 7 dias); título de
+evento é dado pessoal e aparece no card/texto local (só lá); ordenação, cancelados e dia inteiro
+ainda sem evidência com dados reais. P2 — eventos de agendas compartilhadas ou assinadas ficam
+de fora pelo scope; a classificação de 403 depende do motivo no corpo da resposta; um eventual
+refresh token rotacionado pelo Google não seria regravado.
+
+**Fora da Sprint 2.3A:** Gmail, escrita no Calendar, criação/edição de eventos, notificações,
+scheduler, Claude/Ollama sobre eventos, voz, contatos e scopes amplos.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

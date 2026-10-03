@@ -18,6 +18,8 @@
 *.key
 secrets/
 credentials/
+# Cliente OAuth do Google (Desktop app): fica FORA do repositório; nunca versionar
+client_secret*.json
 
 # Logs, temporários e caches
 *.log

@@ -43,7 +43,11 @@ RUN_ALREADY_RUNNING = "already_running"
 ENV_MAX_ITEMS = "JARVIS_BRIEFING_MAX_ITEMS"
 
 # Por que uma seção não tem fonte no Runtime (códigos curtos para o diagnostics).
-REASON_REQUIRES_OAUTH = "requires_oauth"            # agenda e e-mails: fora sem gate de OAuth
+REASON_REQUIRES_OAUTH = "requires_oauth"            # e-mails: fora sem gate de OAuth
+# Agenda (Sprint 2.3A): só com o JSON do cliente OAuth indicado explicitamente. O módulo OAuth
+# (e o Keychain) só é carregado quando a variável existe.
+ENV_GOOGLE_CLIENT = "JARVIS_GOOGLE_OAUTH_CLIENT_FILE"
+REASON_OAUTH_CLIENT_MISSING = "oauth_client_missing"
 REASON_NO_STRUCTURED_SOURCE = "no_structured_source"  # MKB: sem estrutura de "hoje" (DEC-054)
 REASON_STORE_UNAVAILABLE = "store_unavailable"      # pendências: Runtime sem persistência
 
@@ -143,7 +147,8 @@ class BriefingRuntime:
             # por seção: estado, erro seguro, validade dos dados e latência (sem conteúdo)
             "last_section_details": ({s["section"]: {
                 "status": s["status"], "error_code": s["error_code"], "as_of": s["as_of"],
-                "latency_ms": s["duration_ms"]} for s in last["sections"]} if last else {}),
+                "latency_ms": s["duration_ms"], "items": s["items"]}
+                for s in last["sections"]} if last else {}),
             "last_persisted": last["persisted"] if last else None,
             "cloud_used": False,
         }
@@ -153,22 +158,33 @@ def _ambiente(env=None):
     return os.environ if env is None else env
 
 
+def _agenda(env=None):
+    """(fonte, None) ou (None, motivo). Sem a variável, nada de OAuth é carregado."""
+    if not _ambiente(env).get(ENV_GOOGLE_CLIENT, "").strip():
+        return None, REASON_OAUTH_CLIENT_MISSING
+    from .google_oauth import fonte_agenda
+    return fonte_agenda(_ambiente(env))
+
+
 def fontes_de_producao(store, memory=None, env=None) -> tuple:
     """Fontes reais do Runtime, só se disponíveis e válidas: pendências locais (Sprint 2.2),
     clima do Open-Meteo com localização configurada (2.2.1) e notícias da Agência Brasil com
-    opt-in explícito (2.2.2). `mkb` fica `not_configured` (sem estrutura de "hoje"); agenda e
-    e-mails exigiriam OAuth (fora)."""
+    opt-in explícito (2.2.2) e agenda do Google Calendar com o cliente OAuth configurado
+    (2.3A). `mkb` fica `not_configured` (sem estrutura de "hoje"); e-mails exigiriam OAuth
+    (fora)."""
     pendencias = fonte_pendencias_local(store, memory)
     clima, _ = fonte_clima(_ambiente(env))
     noticias, _ = fonte_noticias(_ambiente(env))
-    return tuple(f for f in (pendencias, clima, noticias) if f is not None)
+    agenda, _ = _agenda(env)
+    return tuple(f for f in (pendencias, clima, noticias, agenda) if f is not None)
 
 
 def motivos_sem_fonte(store, env=None) -> dict:
     """Código do motivo por seção sem fonte (só metadado; nunca a localização)."""
     _, motivo_clima = fonte_clima(_ambiente(env))
     _, motivo_noticias = fonte_noticias(_ambiente(env))
-    motivos = {"agenda": REASON_REQUIRES_OAUTH, "emails_relevantes": REASON_REQUIRES_OAUTH,
+    _, motivo_agenda = _agenda(env)
+    motivos = {"agenda": motivo_agenda, "emails_relevantes": REASON_REQUIRES_OAUTH,
                "noticias": motivo_noticias, "mkb": REASON_NO_STRUCTURED_SOURCE,
                "clima": motivo_clima}
     if store is None:

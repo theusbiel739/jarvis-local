@@ -21,12 +21,13 @@ from datetime import date, datetime
 from typing import Iterable, Optional
 
 from .briefing_contract import (
-    CODE_INVALID_OUTPUT, CODE_NOT_CONFIGURED, CODE_SOURCE_ERROR, CODE_SOURCE_UNAVAILABLE,
-    CODE_TIMEOUT, RUN_COMPLETE, RUN_PARTIAL, RUN_UNAVAILABLE, SECTION_AGENDA, SECTION_EMAILS,
-    SECTION_MKB, SECTION_NEWS, SECTION_TASKS, SECTION_WEATHER, SECTIONS, STATUS_EMPTY, STATUS_ERROR,
-    STATUS_OK, STATUS_UNAVAILABLE, BriefingContractError, BriefingQuery, BriefingRequest,
-    BriefingResult, BriefingSection, BriefingSourceData, BriefingSourceTimeout,
-    BriefingSourceUnavailable, check_read_only_source,
+    CODE_AUTH_REQUIRED, CODE_INVALID_OUTPUT, CODE_NOT_CONFIGURED, CODE_SOURCE_ERROR,
+    CODE_SOURCE_UNAVAILABLE, CODE_TIMEOUT, RUN_COMPLETE, RUN_PARTIAL, RUN_UNAVAILABLE,
+    SECTION_AGENDA, SECTION_EMAILS, SECTION_MKB, SECTION_NEWS, SECTION_TASKS, SECTION_WEATHER,
+    SECTIONS, STATUS_EMPTY, STATUS_ERROR, STATUS_OK, STATUS_UNAVAILABLE, BriefingContractError,
+    BriefingQuery, BriefingRequest,
+    BriefingResult, BriefingSection, BriefingSourceAuthRequired, BriefingSourceData,
+    BriefingSourceTimeout, BriefingSourceUnavailable, check_read_only_source,
 )
 from .contract import novo_id
 
@@ -99,6 +100,8 @@ class BriefingEngine:
 
 
 def _falha(exc: Exception) -> dict:
+    if isinstance(exc, BriefingSourceAuthRequired):
+        return {"status": STATUS_UNAVAILABLE, "error_code": CODE_AUTH_REQUIRED}
     if isinstance(exc, BriefingSourceUnavailable):
         return {"status": STATUS_UNAVAILABLE, "error_code": CODE_SOURCE_UNAVAILABLE}
     if isinstance(exc, BriefingSourceTimeout):

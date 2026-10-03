@@ -279,6 +279,22 @@ Agência Brasil só com `export JARVIS_BRIEFING_NEWS=1`. Mostra até 5 itens rec
 data/hora, categoria (se houver), "Agência Brasil" e link para a publicação original; nunca o
 corpo da matéria. Sem a variável, "Notícias" fica "Fonte não configurada" e nada sai da máquina.
 
+Agenda (Sprint 2.3A, DEC-057): `core/briefing_calendar.py` lê só a agenda principal do Google
+Calendar (scope `calendar.events.owned.readonly`, apenas título, início, fim e "dia inteiro") e
+`core/keychain_store.py` guarda o refresh token no Keychain sem passá-lo em argv;
+`core/google_oauth.py` faz a conexão (loopback 127.0.0.1, PKCE S256, `state`). Configuração e
+comandos (a primeira conexão real depende de autorização humana):
+
+```bash
+export JARVIS_GOOGLE_OAUTH_CLIENT_FILE=/caminho/absoluto/fora/do/repo/client_secret.json
+python3 -m core.google_oauth status
+python3 -m core.google_oauth conectar      # abre o navegador; refresh token → Keychain
+python3 -m core.google_oauth desconectar   # revoga no Google e apaga do Keychain
+```
+
+Sem a variável, a agenda fica "Fonte não configurada"; com o cliente e sem conexão, aparece
+"Autorização necessária".
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,
