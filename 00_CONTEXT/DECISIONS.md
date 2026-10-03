@@ -2352,6 +2352,71 @@ menu bar não mostra o status do "Parar"; o dashboard abre a cada start, deixand
 briefing" a um clique; o pipeline de build não força `JARVIS_CONFIG_FILE=off` sozinho; menus de
 status não são automatizáveis pela ferramenta de QA (exigem clique humano).
 
+## JARVIS-DEC-063 — G0.4: protocolo do Product Utility Gate
+
+**Status:** Aceita — G0.4 concluído (2026-10-03); base `main @ 13fa51f`; somente documentação,
+sem código e sem telemetria nova. O Product Utility Gate segue em andamento: Dia 1/7 =
+03/10/2026 (exceção da DEC-061).
+
+**Problema:** o gate começou antes de existir um protocolo de registro (DEC-061); as duas
+execuções do Dia 1 precisavam ser registradas sem expor conteúdo e sem que a utilidade fosse
+decidida por inferência.
+
+**Inspeção da observabilidade (somente leitura):** cada `POST /briefing/run` já grava o evento
+`briefing_run` em `operational_events` com `BriefingResult.to_diagnostics()` (DEC-053): horário
+de início e fim, duração total e por seção, `overall`, `degraded_sections`, estado, `error_code`,
+origem, `partial` e `truncated` por seção, `cloud_used` e `model_calls` — sem título, detalhe ou
+referência de item. Isso cobre timestamp, duração, status de cada seção, `error_code`, partial,
+falhas de fonte e o evento operacional. "Manual/agendada" sai por construção: o único gatilho é o
+endpoint manual e não existe scheduler. Reconexão OAuth e as respostas subjetivas não têm (nem
+devem ter) evento: são relato humano. Conclusão: observabilidade suficiente; nenhuma evidência
+técnica indispensável falta.
+
+**Decisão:**
+- Protocolo e registro em [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md),
+  versionado e só com metadados do gate: nunca assunto/remetente de e-mail, evento de agenda,
+  notícia, MKB, mensagem, prompt, texto do briefing, contagem de itens ou dado pessoal.
+- Por execução contabilizada (Morning Briefing real acionado pelo usuário no Jarvis.app oficial,
+  com evento no banco oficial): data/hora, duração, manual/agendada, status das seções, partial,
+  falhas/`error_code`; avaliação humana (útil? correção substancial necessária? reduziu
+  tempo/passos/carga mental? usaria novamente amanhã?); fricções (`auth_required`, reconexão,
+  `timeout`, erro, outra); privacidade/custo (mutação externa inesperada? dado enviado fora do
+  necessário? custo/comportamento cloud inesperado?).
+- Execução útil = o usuário relata benefício concreto no dia **e** não houve correção
+  substancial que invalide o resultado. Falha isolada de uma seção não torna o briefing inútil
+  automaticamente; utilidade nunca é inferida dos metadados.
+- `partial` causado só por `mkb` `not_configured` é estrutural enquanto a MKB "relevante hoje"
+  estiver deferida e não conta como falha de fonte.
+- Gate final com os critérios canônicos, sem thresholds adicionais: sete dias de uso real; pelo
+  menos 5 execuções úteis em 7 dias (ou justificativa equivalente); qualidade aceita sem correção
+  substancial na maioria dos usos; redução observável de tempo, passos ou carga mental; custo e
+  privacidade dentro dos limites; reversibilidade, fallback e revogação evidenciados. PASS/FAIL é
+  decisão humana no G2.
+
+**Dia 1 (03/10/2026):** eventos `#347` (13:44:30, 5.144 ms) e `#348` (14:40:45, 5.539 ms)
+detectados no banco oficial; nos dois, agenda `empty`, e-mails, clima, notícias e pendências
+`ok`, `mkb` `unavailable/not_configured`, `overall` `partial` só pela MKB, nenhuma falha de fonte,
+`cloud_used=false`, `model_calls=0`. Só os dados técnicos foram preenchidos; os quatro campos da
+avaliação humana e "conta como útil" ficam pendentes até a resposta do usuário.
+
+**Alternativas rejeitadas:** tabela ou evento novo de avaliação no banco (duplica o evento
+existente e cria superfície de dado pessoal); campo de gatilho no evento (sem scheduler, toda
+execução é manual — entra com o gate da Sprint 5B); planilha ou DOCX fora do repositório (perde
+versionamento e revisão); marcar utilidade pela completude técnica do briefing.
+
+**Evidência (2026-10-03):** leitura do banco oficial só com `mode=ro`/`-readonly`, extraindo
+apenas campos técnicos (sem contagem de itens nem conteúdo); tamanho e mtime do banco iguais antes
+e depois; nenhum runtime iniciado, nenhuma rede, nenhum acesso a OAuth ou Keychain.
+
+**Riscos:** P1 — Calendar e Gmail ainda não reconectados (exceção da DEC-061); sem reconexão, os
+refresh tokens emitidos em 02/10 vencem por volta de 09/10 à noite, no Dia 7. P1 — e-mails em
+2.788 e 3.170 ms dos 5 s por fonte (risco já acompanhado; as fontes rodam em sequência e a
+duração total ≈ soma das seções). P2 — o `/diagnostics` guarda só a última execução, em RAM; o
+registro depende do evento no banco. P2 — o evento não distingue o botão do dashboard de uma
+chamada direta ao endpoint; durante o gate, só execução acionada pelo usuário é contabilizada.
+P2 — a avaliação subjetiva depende de registro no mesmo dia; o arquivo é editado à mão e precisa
+ser revisado contra conteúdo pessoal antes de cada commit.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

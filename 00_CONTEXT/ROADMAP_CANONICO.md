@@ -90,8 +90,10 @@ criada só para marcar o item.
 
 **Product Utility Gate em andamento (decisão humana):** 03/10/2026 = Dia 1/7. Os dois Morning
 Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; nenhuma conta
-automaticamente como "execução útil" até o G0.4 registrar a avaliação subjetiva do usuário.
-Exceção à DEC-061: o Dia 1 começou antes da reconexão OAuth; Calendar e Gmail devem ser
+automaticamente como "execução útil": o protocolo do G0.4 (DEC-063) registra os metadados
+técnicos e a avaliação subjetiva do usuário em
+[`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md), que segue pendente para as
+duas. Exceção à DEC-061: o Dia 1 começou antes da reconexão OAuth; Calendar e Gmail devem ser
 reconectados manualmente antes da próxima execução contabilizada, e isso conta como fricção.
 
 **Critério de conclusão (Product Utility Gate):**
@@ -227,7 +229,7 @@ main @ 64b9c53
 ```
 
 **G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3 ✅ ·
-G0.4 pendente.
+G0.4 ✅ · Product Utility Gate: Dia 1/7 em andamento.
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
    `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
    `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10
@@ -247,7 +249,11 @@ G0.4 pendente.
    (restart, crash/reabertura com recuperação de posse, APP × TERMINAL com exit 3). Lifecycle
    oficial = Jarvis.app pelo menu bar; `start_jarvis.py` não controla o domínio APP e
    `foreign_instance` nunca concede autoridade;
-4. protocolo simples de registro das execuções úteis — **pendente (G0.4)**.
+4. protocolo simples de registro das execuções úteis — **G0.4 concluído** (DEC-063): protocolo
+   e registro em [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md), só com
+   metadados do gate; reaproveita o evento `briefing_run` existente (sem telemetria nova);
+   execução útil = benefício concreto relatado pelo usuário no dia e sem correção substancial
+   que invalide o resultado, nunca inferida; critérios canônicos do gate sem thresholds novos.
 
 **Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
 se a principal fricção observada for reconexão/expiração de integrações, reavaliar a ordem entre
@@ -294,8 +300,8 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 ## 8. Decisões humanas ainda abertas
 
-- G0.4: protocolo e definição de "execução útil" (o gate já começou; a avaliação das execuções
-  do Dia 1 depende dele).
+- Avaliação subjetiva das duas execuções do Dia 1 (G0.4 concluído; campos pendentes em
+  [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md)).
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
