@@ -219,12 +219,20 @@ main @ 64b9c53
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
-**G0 — Preparação operacional** (cada item é um gate futuro separado; nenhum foi implementado):
+**G0 — Preparação operacional** (cada item é um gate separado):
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
-   `export` do shell;
-2. política de OAuth em "Testing" (refresh token de 7 dias) e de reconexão;
-3. correção do defeito `start_jarvis.py --headless stop` (processos órfãos nas portas 8765/3000);
-4. protocolo simples de registro das execuções úteis.
+   `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
+   `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10
+   adotado como banco operacional do App (v7 antigo preservado em `backups/`); Jarvis.app
+   reconstruído e reinstalado; QA pelo Finder PASS, com agenda, Gmail, clima e notícias
+   reconhecidos sem `export`. Regra temporária do Product Utility Gate: runtime oficial =
+   Jarvis.app; banco oficial = `~/Library/Application Support/Jarvis/jarvis_operational.db`; não
+   iniciar runtime pelo repositório durante os 7 dias;
+2. política de OAuth em "Testing" (refresh token de 7 dias) e de reconexão — **pendente
+   (G0.2)**;
+3. correção do defeito `start_jarvis.py --headless stop` (processos órfãos nas portas 8765/3000)
+   — **pendente (G0.3)**;
+4. protocolo simples de registro das execuções úteis — **pendente (G0.4)**.
 
 **Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
 se a principal fricção observada for reconexão/expiração de integrações, reavaliar a ordem entre
@@ -268,8 +276,8 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 ## 8. Decisões humanas ainda abertas
 
-- Cada item do G0 (configuração persistente, política OAuth/reconexão, correção do
-  `--headless stop`, protocolo e definição de "execução útil") — gates separados.
+- Itens restantes do G0 (G0.2 política OAuth/reconexão, G0.3 correção do `--headless stop`,
+  G0.4 protocolo e definição de "execução útil") — gates separados.
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.

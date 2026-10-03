@@ -387,7 +387,8 @@ def main(argv) -> int:
         print("escolha uma integração: --gmail ou --calendar")
         return 2
     comando = args[0] if args else "status"
-    cliente, motivo = carregar_cliente(None, integracao)
+    from .config_local import ambiente_efetivo       # G0.1A: ambiente + config.json não secreto
+    cliente, motivo = carregar_cliente(ambiente_efetivo(), integracao)
     keychain = keychain_de(integracao)
     if comando == "status":
         print("cliente OAuth:", "configurado" if cliente else "não configurado (%s)" % motivo)
@@ -399,8 +400,9 @@ def main(argv) -> int:
         return 0
     if comando == "conectar":
         if cliente is None:
-            print("cliente OAuth não configurado (%s): defina %s"
-                  % (motivo, integracao.env_client_file))
+            print("cliente OAuth não configurado (%s): defina %s no ambiente ou com "
+                  "`python3 -m core.config_local set %s <caminho>`"
+                  % (motivo, integracao.env_client_file, integracao.env_client_file))
             return 2
         print("Abrindo o navegador para autorizar %s" % _PEDIDO[integracao.nome])
         print("scope: %s · retorno em 127.0.0.1 · prazo %d s"

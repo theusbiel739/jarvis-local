@@ -2014,6 +2014,142 @@ com a numeração nova); renomear arquivos e docstrings legados (churn sem ganho
 referências); criar Sprints 10–12 para UX, Daily Intelligence ou arquitetura híbrida (cabem nas
 Sprints 2→3, 5 e 8).
 
+## JARVIS-DEC-060 — G0.1: configuração local persistente e não secreta do Runtime
+
+**Status:** Aceita — G0.1 concluído (G0.1A código e testes; G0.1B QA operacional; G0.1C
+reconciliação dos bancos e cutover); base `main @ 6c9f531`; QA real PASS em 2026-10-03 (ver "QA
+operacional" abaixo); checkpoint de código pendente do commit humano. Sprint 2 segue ativa: o
+Product Utility Gate não começou e o G0.2–G0.4 continuam pendentes.
+
+**Problema:** o Runtime lia a configuração das integrações só do ambiente do processo. Aberto pelo
+Jarvis.app (Finder ou LaunchAgent, via `/usr/bin/open -a Jarvis`), ele não recebe os `export` do
+shell, e agenda, e-mails, clima e notícias ficariam `not_configured` — o que distorceria o
+Product Utility Gate. Rejeitados: `EnvironmentVariables` no LaunchAgent (o `open` não repassa ao
+app e só vale com o agente ligado), `launchctl setenv` (vaza para todos os apps e não sobrevive a
+reinício), `LSEnvironment` (acopla ao bundle), UserDefaults (cache do `cfprefsd`, sem schema),
+`.zshrc`/`.env` (só o shell; `.env` atrai segredo) e Keychain para valores não secretos.
+
+**Decisão:**
+- `core/config_local.py`: JSON `{"version": 1, "env": {...}}` em
+  `~/Library/Application Support/Jarvis/config.json`, lido pelo PRÓPRIO processo consumidor
+  (`runtime.servir` e `google_oauth.main`), então qualquer lançador funciona. `JARVIS_CONFIG_FILE`
+  aponta outro arquivo (absoluto) ou `off` desliga; `JARVIS_APP_DATA_DIR` muda a pasta base.
+- Allowlist de 6 chaves não secretas: os dois caminhos de cliente OAuth, latitude, longitude,
+  ativação de notícias e limite de itens do briefing. Nenhuma flag de Brain/cloud.
+- Fail-closed, nunca parcial: chave fora da allowlist → `unsupported_key`; nome com cara de
+  segredo (`JARVIS_SECRET_*`, `ANTHROPIC_*`, `OPENAI_*`, SECRET/TOKEN/PASSW/PRIVATE/REFRESH/
+  CREDENTIAL/API_KEY/KEY) → `forbidden_key`; valor com cara de token (`ya29.`, `1//`, `GOCSPX-`,
+  `-----BEGIN`) → `forbidden_value`; valor fora do formato (caminho não absoluto ou dentro do
+  repositório, coordenada fora da faixa, notícias ≠ 0/1, itens fora de 1–20, espaço, controle,
+  vazio, > 1 KiB) → `invalid_value`; estrutura, versão, chave duplicada ou > 16 KiB → `invalid`.
+  Em qualquer recusa nenhuma chave do arquivo é aplicada.
+- Permissões: arquivo regular, do próprio usuário, sem bit de grupo/outros (0600), aberto com
+  `O_NOFOLLOW` e `O_NONBLOCK`; symlink, dono diferente ou permissão aberta →
+  `insecure_permissions`; pasta ou FIFO → `invalid`.
+- Precedência: variável presente no ambiente (mesmo vazia) vence o arquivo; `os.environ` nunca
+  é alterado — `ambiente_efetivo` devolve uma cópia, entregue ao briefing por
+  `criar_servidor(briefing_env=...)`. Sem o parâmetro, `criar_servidor` segue lendo só
+  `os.environ` (testes e chamadores antigos inalterados).
+- Diagnóstico: `/diagnostics.config_local` = `file` (estado), `location`
+  (`default`/`override`/`disabled`), `version`, `keys_from_file`, `keys_overridden_by_env` e
+  `supported_keys`; nunca valor, caminho ou coordenada; sem carga, `{"file": "not_loaded"}`. O
+  log de início do Runtime diz só o estado.
+- CLI `python3 -m core.config_local status|set|unset|remove|importar-env`: escrita atômica
+  (temporário 0600 + `os.replace`, pasta nova 0700); `set` valida chave e valor; `importar-env`
+  copia do shell só as 6 chaves, tudo ou nada; recusa editar um arquivo recusado e qualquer
+  escrita com `off`; nunca imprime valor nem ecoa chave desconhecida. `status` diz por chave
+  "definido no arquivo"/"sobrescrito pelo ambiente"/"só no ambiente"/"ausente" e, para os
+  clientes OAuth, se o arquivo existe e é privado, sem abri-lo nem mostrar o caminho.
+- Suíte: `_forcar_offline` define `JARVIS_CONFIG_FILE=off`; os testes da CLI do OAuth também.
+- Local estável recomendado para os JSON dos clientes OAuth: `~/Library/Application
+  Support/Jarvis/oauth/` (pasta 0700, arquivos 0600), fora do repositório e do bundle. A
+  movimentação dos arquivos reais é QA operacional separado.
+
+**Mantido:** refresh tokens só no Keychain; access tokens só em memória; nada de token em
+configuração, `.env`, SQLite, logs ou diagnostics; JSON OAuth fora do repositório e nunca
+copiado para o bundle. Sem mudança em `app/*`, `start_jarvis.py` ou `runtime_manager.py`.
+
+**Evidência (2026-10-02, Python 3.9.6, só pastas temporárias e HOME falso):**
+`TestConfigLocalG01A`, 16 testes OK (caminho padrão/override/`off`; ausente, válido e
+precedência sem mutar `os.environ`; chave desconhecida recusa tudo; nome e valor de segredo;
+valores inválidos e limites; estrutura; permissões, symlink, dono, pasta e FIFO; diagnóstico
+só com estado e nomes; CLI `set`/`unset`/`remove`/`status` sem valores; recusa de arquivo
+recusado e modo `off`; `importar-env` tudo ou nada; `servir` entrega o ambiente efetivo;
+`criar_servidor` sem parâmetro ignora a configuração e `/diagnostics` traz só o estado; CLI do
+OAuth lê a configuração sem `export`; suíte desliga uma configuração plantada; módulo só com
+stdlib e OAuth só lendo). Classes do briefing, Keychain e OAuth: 144 testes OK. Mutation
+testing com a trava de rede: 30 bugs injetados, 30 detectados (chave desconhecida filtrada;
+nome ou valor de segredo aceito; permissão aberta; dono não conferido; symlink seguido; arquivo
+vencendo o ambiente; env vazia ignorada; `os.environ` mutado; `off` ignorado; diagnóstico com
+valores; `status` com valor; arquivo 0644; escrita não atômica; `importar-env` parcial; `set`
+sem validar; edição de arquivo recusado; latitude sem faixa; versão não conferida; chave
+duplicada; arquivo recusado aplicando valores; `servir` sem o ambiente efetivo; `criar_servidor`
+lendo a configuração; `/diagnostics` sem o bloco; CLI do OAuth ignorando a configuração; suíte
+sem `off`; limite de itens sem teto; caminho dentro do repositório; caminho relativo; CLI
+ecoando chave desconhecida). Uma mutação sobreviveu na primeira rodada (caminho relativo: o teste
+rodava com o diretório atual no repositório) e o teste foi reforçado. O mutante "FIFO sem
+`O_NONBLOCK`" não foi rodado (travaria a rodada até o timeout). Suíte oficial offline (trava de
+rede): 266 classes, 2.316 testes, OK (2 skipped), ≈ 207 s; `compileall`, `pip check` e
+`git diff --check` limpos. O `config.json` real não existe e não foi criado.
+
+**QA operacional (G0.1B e G0.1C, autorizado, 2026-10-02/03):**
+- `config_local` aprovado em três níveis: suíte oficial (266 classes, 2.316 testes), mutation
+  testing (30/30) e QA real abaixo.
+- Clientes OAuth estabilizados: os dois JSON saíram de `~/Downloads` (sem cópia remanescente)
+  para `~/Library/Application Support/Jarvis/oauth/` (pasta 0700) como `calendar_client.json` e
+  `gmail_client.json` (0600). O validador do OAuth aceitou os dois, o isolamento Gmail × agenda
+  passou e os clientes seguem distintos; nenhum conteúdo foi impresso.
+- `config.json` real criado só pela CLI (`set` das 6 chaves), 0600, estado `present`; `status`
+  sem valores; nenhum token, client secret ou client id no arquivo; zero tentativa de rede.
+- G0.1C, análise somente leitura (`mode=ro&immutable=1`): os dois bancos íntegros (`quick_check`
+  ok, 0 violações de FK) e com históricos disjuntos — o banco do App (v7) só tinha dados de
+  07–20/08; o do Terminal (v10), o estado recente. Decisão humana: opção B.
+- Cutover: o Runtime e o Dashboard antigos do repositório (processos órfãos) foram encerrados com
+  `TERM`, sem escrita no banco. O banco do Terminal v10 (1.728.512 bytes, sha256 `582adcb5…`) foi
+  copiado para um temporário no mesmo diretório, conferido (tamanho e sha256 iguais) e promovido
+  por rename atômico a `~/Library/Application Support/Jarvis/jarvis_operational.db`. Sem
+  migration e sem merge; o banco do repositório ficou intacto.
+- Backup preservado: o banco antigo do App (v7) está intacto em
+  `Application Support/Jarvis/backups/jarvis_operational_v7_pre_g01_20261003T133113.db` (245.760
+  bytes, sha256 `e0656857…`, pasta 0700), recuperável e nunca apagado.
+- Rebuild e reinstalação PASS: `app/build.py ship` (preflight, 980 testes, build, validação,
+  instalação e smoke). O bundle instalado traz briefing, Google OAuth, Keychain, Brain Gateway,
+  `config_local` e Runtime idênticos ao working tree. O `.bak` anterior foi renomeado de lado em
+  vez de apagado.
+- QA pelo Finder PASS: Jarvis.app aberto pelo LaunchServices, sem nenhuma das 6 variáveis no
+  ambiente do Runtime. O `/diagnostics` mostrou `config_local` `present`/`default`, as 6 chaves
+  vindas do arquivo e nenhuma sobrescrita pelo ambiente; agenda, e-mails, clima, notícias e
+  pendências configurados (só `mkb` segue `no_structured_source`); banco em Application Support,
+  schema v10. Nenhum valor, caminho, coordenada, client id ou token no `/diagnostics` nem nos logs
+  do app. Zero conexão externa durante o QA (só `127.0.0.1`). Refresh tokens da agenda e do Gmail
+  presentes no Keychain (leitura local). Nenhum briefing executado e nenhuma migration: o banco
+  ficou idêntico byte a byte após o start.
+
+**Regra temporária do Product Utility Gate (7 dias):**
+
+```
+runtime oficial = Jarvis.app
+banco oficial = ~/Library/Application Support/Jarvis/jarvis_operational.db
+não iniciar runtime pelo repositório durante os 7 dias
+```
+
+O banco do repositório (`data/jarvis_operational.db`) fica preservado e passa a divergir do banco
+oficial; `JARVIS_DB_PATH` não entra na allowlist. A unificação dos dois caminhos é decisão
+posterior ao gate.
+
+**Riscos:** P0 — nenhum aberto: a leitura da configuração real pela suíte está bloqueada
+(`off` + carga só em `servir`/`google_oauth.main`) e coberta por teste e mutação. P1 — HTTPS a
+partir do Python empacotado ainda não foi exercitado (o primeiro briefing real pelo app será o
+primeiro teste); refresh tokens em "Testing" vencem por volta de 09/10, dentro da janela do gate
+(G0.2); o defeito do `--headless stop` segue aberto (G0.3; os processos órfãos encerrados no
+cutover são evidência dele); protocolo de execuções úteis pendente (G0.4); o banco do repositório
+diverge do oficial a partir do cutover. P2 — mudança de configuração só vale após reiniciar o
+Jarvis; o banco oficial ficou 0644 e a pasta `Application Support/Jarvis` 0755 (o pai 0700
+protege; endurecer é decisão separada); `/Applications` mantém dois bundles antigos
+(`Jarvis.app.bak` e `Jarvis.app.bak-20260817T0824`); o app ainda se declara 9.7.0; o pipeline de
+build não força `JARVIS_CONFIG_FILE=off` sozinho (o QA rodou com ela); `importar-env` usa valores
+do shell sem confirmação interativa; o mutante de FIFO não foi exercitado.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

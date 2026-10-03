@@ -97,6 +97,8 @@ INTEGRACAO_LOCAL = frozenset({
     "TestMorningBriefingGmailSprint23B",
     # Sprint 2.3B OAuth separado — navegador/HTTP/`security` FALSOS + retorno em 127.0.0.1.
     "TestGoogleOAuthSeparacaoSprint23B",
+    # G0.1A configuração local — tempdirs + Runtime local em 127.0.0.1 (/diagnostics).
+    "TestConfigLocalG01A",
     # Fase 1 Developer — estados Git reais + prova de não-mutação (subprocesso git local).
     "TestDeveloperWorkspacePhase1Git",
     # Fase 2 Developer — prova de não-mutação/não-execução com repo Git real.
@@ -171,6 +173,8 @@ def _forcar_offline(bucket: str) -> None:
                      # Sprint 2.3B: idem para o cliente OAuth do Gmail.
                      "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"):
             os.environ.pop(nome, None)
+        # G0.1A (DEC-060): a suíte nunca lê o `config.json` real do usuário.
+        os.environ["JARVIS_CONFIG_FILE"] = "off"
         # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
         # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
         for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):

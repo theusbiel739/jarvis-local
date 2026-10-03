@@ -314,6 +314,31 @@ Sem `--gmail` (ou com `--calendar`), os comandos continuam sendo os da agenda. S
 "E-mails relevantes" fica "Fonte não configurada"; com o cliente e sem conexão, "Autorização
 necessária".
 
+Configuração local (G0.1A, DEC-060): o Runtime e a CLI do OAuth leem, além do ambiente, um
+arquivo privado e **não secreto** em `~/Library/Application Support/Jarvis/config.json` (0600).
+Assim o Jarvis aberto pelo Jarvis.app, pelo Finder ou pelo LaunchAgent recebe a mesma
+configuração que o Terminal, sem `export`. Só 6 chaves são aceitas
+(`JARVIS_GOOGLE_OAUTH_CLIENT_FILE`, `JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE`,
+`JARVIS_BRIEFING_WEATHER_LAT`, `JARVIS_BRIEFING_WEATHER_LON`, `JARVIS_BRIEFING_NEWS`,
+`JARVIS_BRIEFING_MAX_ITEMS`); chave desconhecida, nome ou valor com cara de segredo, valor
+inválido, permissão aberta ou symlink recusam o arquivo inteiro. Variável exportada (mesmo
+vazia) vence o arquivo. Tokens nunca vão para lá: continuam no Keychain (refresh) e em memória
+(access). A CLI nunca imprime valores; a mudança vale depois de "Reiniciar Jarvis":
+
+```bash
+python3 -m core.config_local status
+python3 -m core.config_local set JARVIS_BRIEFING_NEWS 1
+python3 -m core.config_local unset JARVIS_BRIEFING_NEWS
+python3 -m core.config_local importar-env   # copia só as 6 chaves do shell atual (tudo ou nada)
+python3 -m core.config_local remove         # apaga o config.json; o Keychain fica intacto
+```
+
+`JARVIS_CONFIG_FILE=/outro/config.json` usa outro arquivo e `JARVIS_CONFIG_FILE=off` desliga a
+leitura (a suíte de testes usa `off`). O `/diagnostics` mostra só o estado do arquivo e os nomes
+das chaves aplicadas, nunca valores, caminhos ou coordenadas. Local estável recomendado para os
+JSON dos clientes OAuth (fora do repositório e do bundle): `~/Library/Application
+Support/Jarvis/oauth/`, com a pasta em 0700 e os arquivos em 0600.
+
 ## Runtime Manager / inicialização com um clique (Sprint 9.5)
 
 `core/runtime_manager.py` sobe e derruba o Runtime e o Dashboard como um aplicativo,

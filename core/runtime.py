@@ -935,6 +935,9 @@ class _Handler(BaseHTTPRequestHandler):
         brief = getattr(self.server, "jarvis_briefing", None)
         d["briefing"] = brief.diagnostics() if brief is not None else {"enabled": False,
                                                                        "cloud_used": False}
+        # G0.1A (DEC-060) — configuração local: só estado e nomes de chaves, nunca valores.
+        d["config_local"] = (getattr(self.server, "jarvis_config_local", None)
+                             or {"file": "not_loaded"})
         return self._redigir(d)
 
     def _privacy_payload(self, store) -> dict:
@@ -1337,11 +1340,16 @@ class _Handler(BaseHTTPRequestHandler):
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
                    db_path: str = None, memory=None, ingestion=None,
-                   graph=None) -> ThreadingHTTPServer:
+                   graph=None, briefing_env=None,
+                   config_local: dict = None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
 
     Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
-    pendente mais recente, se houver, para o Approval Gate do Core."""
+    pendente mais recente, se houver, para o Approval Gate do Core.
+
+    G0.1A (DEC-060): `briefing_env` é o ambiente efetivo das fontes do briefing (ambiente +
+    `config.json`), montado só por `servir`; sem ele, as fontes leem `os.environ` como antes.
+    `config_local` é o diagnóstico da configuração local (só estado e nomes)."""
     servidor = ThreadingHTTPServer((host, port), _Handler)
     servidor.jarvis_core = core or JarvisCore()
     # Contextual Intelligence v1 / Fase B: Ollama LOCAL, fila bounded e worker daemon.
@@ -1422,9 +1430,11 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     from .briefing_runtime import criar_briefing_producao
     try:
         servidor.jarvis_briefing = criar_briefing_producao(servidor.jarvis_store,
-                                                           servidor.jarvis_memory)
+                                                           servidor.jarvis_memory,
+                                                           env=briefing_env)
     except BriefingContractError:
         servidor.jarvis_briefing = None
+    servidor.jarvis_config_local = config_local
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
     # aqui, quando há persistência, ligamos o engine para efeitos colaterais seguros
@@ -1447,11 +1457,19 @@ def _injetar_memory_engine(core, store) -> None:
 
 
 def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO, db_path: str = None) -> int:
-    servidor = criar_servidor(host, port, db_path=db_path)
+    # G0.1A (DEC-060): o próprio processo lê `config.json` (não secreto), então Terminal,
+    # Jarvis.app e LaunchAgent recebem a mesma configuração; o ambiente explícito vence e
+    # `os.environ` não é alterado.
+    from .config_local import ambiente_efetivo, carregar, diagnostico
+    config = carregar()
+    servidor = criar_servidor(host, port, db_path=db_path,
+                              briefing_env=ambiente_efetivo(config=config),
+                              config_local=diagnostico(config))
     real_host, real_port = servidor.server_address[0], servidor.server_address[1]
     print(f"[{SERVICE_NAME}] runtime {RUNTIME_VERSION} em http://{real_host}:{real_port} "
           f"(GET /health, /executions, /history; POST /process). "
-          f"Banco: {servidor.jarvis_store.caminho}. Ctrl-C para encerrar.")
+          f"Banco: {servidor.jarvis_store.caminho}. Configuração local: {config.estado}. "
+          f"Ctrl-C para encerrar.")
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:

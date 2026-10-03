@@ -30868,7 +30868,8 @@ class TestGoogleOAuthSprint23A(unittest.TestCase):
         from core import google_oauth as go
         saida = io.StringIO()
         com_token = mock.Mock(returncode=0, stdout=self.REFRESH + "\n", stderr="")
-        with mock.patch.dict(os.environ, {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._cliente_arquivo()}), \
+        with mock.patch.dict(os.environ, {"JARVIS_GOOGLE_OAUTH_CLIENT_FILE": self._cliente_arquivo(),
+                                          "JARVIS_CONFIG_FILE": "off"}), \
                 mock.patch("core.keychain_store.subprocess.run", return_value=com_token), \
                 contextlib.redirect_stdout(saida):
             self.assertEqual(go.main(["x", "status"]), 0)
@@ -30876,7 +30877,7 @@ class TestGoogleOAuthSprint23A(unittest.TestCase):
         for segredo in (self.REFRESH, "GOCSPX"):
             self.assertNotIn(segredo, saida.getvalue())
         saida = io.StringIO()
-        with mock.patch.dict(os.environ, {}, clear=False), \
+        with mock.patch.dict(os.environ, {"JARVIS_CONFIG_FILE": "off"}), \
                 mock.patch("webbrowser.open") as navegador, contextlib.redirect_stdout(saida):
             os.environ.pop("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", None)
             self.assertEqual(go.main(["x", "conectar"]), 2)
@@ -31455,7 +31456,7 @@ class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
         env = self._env()
         security = self._Security({("jarvis-local.google-gmail", "refresh_token"): self.TOKEN_GMAIL})
         saida = io.StringIO()
-        with mock.patch.dict(os.environ, env), \
+        with mock.patch.dict(os.environ, dict(env, JARVIS_CONFIG_FILE="off")), \
                 mock.patch("core.keychain_store.subprocess.run", security), \
                 contextlib.redirect_stdout(saida):
             self.assertEqual(go.main(["x", "--gmail", "status"]), 0)
@@ -31468,8 +31469,8 @@ class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
         for segredo in (self.TOKEN_GMAIL, "GOCSPX"):
             self.assertNotIn(segredo, texto)
         saida = io.StringIO()
-        with mock.patch.dict(os.environ, {}, clear=False), mock.patch("webbrowser.open") as nav, \
-                contextlib.redirect_stdout(saida):
+        with mock.patch.dict(os.environ, {"JARVIS_CONFIG_FILE": "off"}), \
+                mock.patch("webbrowser.open") as nav, contextlib.redirect_stdout(saida):
             os.environ.pop("JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", None)
             self.assertEqual(go.main(["x", "--gmail", "conectar"]), 2)
             self.assertEqual(go.main(["x", "--gmail", "--calendar", "status"]), 2)
@@ -31563,3 +31564,428 @@ class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
             self.assertIn(liga, d["configured_sections"], so)
             self.assertNotIn(desliga, d["configured_sections"], so)
             self.assertEqual(d["not_configured_reasons"][desliga], "oauth_client_missing", so)
+
+
+class TestConfigLocalG01A(unittest.TestCase):
+    """G0.1A (DEC-060): configuração local persistente e NÃO secreta. Só pastas temporárias:
+    HOME e JARVIS_CONFIG_FILE sempre apontam para tempdirs; o `~/Library` real nunca é lido."""
+
+    LAT_SENTINELA = "-23.5512345"
+    CHAVES = ("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE",
+              "JARVIS_BRIEFING_WEATHER_LAT", "JARVIS_BRIEFING_WEATHER_LON",
+              "JARVIS_BRIEFING_NEWS", "JARVIS_BRIEFING_MAX_ITEMS")
+
+    def setUp(self):
+        import shutil
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        self.valido = {
+            "JARVIS_GOOGLE_OAUTH_CLIENT_FILE": os.path.join(self.pasta, "SENTINELA_CAL.json"),
+            "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE": os.path.join(self.pasta, "SENTINELA_GM.json"),
+            "JARVIS_BRIEFING_WEATHER_LAT": self.LAT_SENTINELA,
+            "JARVIS_BRIEFING_WEATHER_LON": "-46.6301234",
+            "JARVIS_BRIEFING_NEWS": "1",
+            "JARVIS_BRIEFING_MAX_ITEMS": "7"}
+
+    def _arquivo(self, conteudo, modo=0o600, nome="config.json"):
+        caminho = os.path.join(self.pasta, nome)
+        dados = conteudo if isinstance(conteudo, (str, bytes)) else json.dumps(conteudo)
+        with open(caminho, "wb") as f:
+            f.write(dados if isinstance(dados, bytes) else dados.encode("utf-8"))
+        os.chmod(caminho, modo)
+        return caminho
+
+    def _config(self, env_valores, **kw):
+        return self._arquivo({"version": 1, "env": env_valores}, **kw)
+
+    def _carregar(self, caminho):
+        from core import config_local as cl
+        return cl.carregar({"JARVIS_CONFIG_FILE": caminho})
+
+    def _sem_chaves(self):
+        """Patch do os.environ sem as 6 chaves e com HOME temporário."""
+        patch = mock.patch.dict(os.environ, {"HOME": self.pasta})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for chave in self.CHAVES + ("JARVIS_CONFIG_FILE", "JARVIS_APP_DATA_DIR"):
+            os.environ.pop(chave, None)
+
+    def _cli(self, *args):
+        import contextlib
+        import io
+        from core import config_local as cl
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            codigo = cl.main(["config_local"] + list(args))
+        return codigo, saida.getvalue()
+
+    def test_caminho_padrao_override_e_desligado(self):
+        from pathlib import Path as _P
+        from core import config_local as cl
+        with mock.patch.dict(os.environ, {"HOME": self.pasta}):
+            self.assertEqual(cl.caminho_config({}), (
+                _P(self.pasta) / "Library" / "Application Support" / "Jarvis" / "config.json",
+                "default"))
+        self.assertEqual(cl.caminho_config({"JARVIS_APP_DATA_DIR": "/x/y"}),
+                         (_P("/x/y/config.json"), "override"))
+        self.assertEqual(cl.caminho_config({"JARVIS_CONFIG_FILE": "/a/b.json",
+                                            "JARVIS_APP_DATA_DIR": "/x"}),
+                         (_P("/a/b.json"), "override"))
+        desligado = {"JARVIS_CONFIG_FILE": " OFF "}
+        self.assertEqual(cl.caminho_config(desligado), (None, "disabled"))
+        self.assertEqual(cl.carregar(desligado).estado, "disabled")
+        self.assertEqual(cl.ambiente_efetivo(desligado), desligado)
+        self.assertEqual(cl.carregar({"JARVIS_CONFIG_FILE": "relativo/config.json"}).estado,
+                         "invalid")
+
+    def test_ausente_valido_e_precedencia_sem_mutar_environ(self):
+        from core import config_local as cl
+        antes = dict(os.environ)
+        ausente = os.path.join(self.pasta, "nao_existe.json")
+        self.assertEqual(self._carregar(ausente).estado, "absent")
+        caminho = self._config(self.valido)
+        config = self._carregar(caminho)
+        self.assertEqual((config.estado, dict(config.valores)), ("present", self.valido))
+        self.assertNotIn(self.LAT_SENTINELA, repr(config))
+        env = {"JARVIS_CONFIG_FILE": caminho, "JARVIS_BRIEFING_NEWS": "",
+               "JARVIS_BRIEFING_WEATHER_LAT": "10"}
+        efetivo = cl.ambiente_efetivo(env)
+        self.assertIsNot(efetivo, env)
+        self.assertEqual(efetivo["JARVIS_BRIEFING_NEWS"], "")              # env vazia vence
+        self.assertEqual(efetivo["JARVIS_BRIEFING_WEATHER_LAT"], "10")     # env vence
+        self.assertEqual(efetivo["JARVIS_BRIEFING_MAX_ITEMS"], "7")        # arquivo completa
+        self.assertEqual(env, {"JARVIS_CONFIG_FILE": caminho, "JARVIS_BRIEFING_NEWS": "",
+                               "JARVIS_BRIEFING_WEATHER_LAT": "10"})
+        self.assertEqual(dict(os.environ), antes)                         # nada mutado
+
+    def test_chave_desconhecida_recusa_o_arquivo_inteiro(self):
+        from core import config_local as cl
+        for extra in ({"JARVIS_BRIEFING_NEWZ": "1"},                       # typo
+                      {"JARVIS_BRAIN_CLAUDE_SUBSCRIPTION": "1"},           # Brain/cloud fora
+                      {"OLLAMA_HOST": "http://127.0.0.1:11434"}):
+            caminho = self._config(dict(self.valido, **extra))
+            config = self._carregar(caminho)
+            self.assertEqual((config.estado, dict(config.valores)), ("unsupported_key", {}))
+            efetivo = cl.ambiente_efetivo({"JARVIS_CONFIG_FILE": caminho})
+            self.assertFalse(set(self.CHAVES) & set(efetivo), extra)
+
+    def test_nome_ou_valor_de_segredo_recusa(self):
+        for chave in ("JARVIS_SECRET_N8N_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_X", "MEU_TOKEN",
+                      "GOOGLE_REFRESH", "CLIENT_SECRET", "API_KEY", "jarvis_password"):
+            caminho = self._config(dict(self.valido, **{chave: "x"}))
+            self.assertEqual(self._carregar(caminho).estado, "forbidden_key", chave)
+        for valor in ("ya29.AcessoQualquer", "1//0gRefreshQualquer", "GOCSPX-Segredo",
+                      "/p/-----BEGIN PRIVATE KEY-----"):
+            caminho = self._config(dict(self.valido, JARVIS_GOOGLE_OAUTH_CLIENT_FILE=valor))
+            self.assertEqual(self._carregar(caminho).estado, "forbidden_value", valor)
+            caminho = self._config(dict(self.valido, JARVIS_DESCONHECIDA=valor))
+            self.assertEqual(self._carregar(caminho).estado, "forbidden_value", valor)
+
+    def test_valores_invalidos_recusam_e_limites_valem(self):
+        from core import config_local as cl
+        repo = str(Path(cl.__file__).resolve().parents[1])
+        ruins = [("JARVIS_BRIEFING_WEATHER_LAT", "91"), ("JARVIS_BRIEFING_WEATHER_LAT", "abc"),
+                 ("JARVIS_BRIEFING_WEATHER_LAT", "nan"), ("JARVIS_BRIEFING_WEATHER_LON", "-181"),
+                 ("JARVIS_BRIEFING_NEWS", "yes"), ("JARVIS_BRIEFING_NEWS", "true"),
+                 ("JARVIS_BRIEFING_MAX_ITEMS", "0"), ("JARVIS_BRIEFING_MAX_ITEMS", "21"),
+                 ("JARVIS_BRIEFING_MAX_ITEMS", "5.0"),
+                 ("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "oauth/client.json"),
+                 ("JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", os.path.join(repo, "c.json")),
+                 ("JARVIS_BRIEFING_NEWS", "1\n"), ("JARVIS_BRIEFING_NEWS", " 1"),
+                 ("JARVIS_BRIEFING_NEWS", ""), ("JARVIS_BRIEFING_MAX_ITEMS", 5),
+                 ("JARVIS_BRIEFING_NEWS", None), ("JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "/" + "a" * 2000)]
+        for chave, valor in ruins:
+            caminho = self._config(dict(self.valido, **{chave: valor}))
+            self.assertEqual(self._carregar(caminho).estado, "invalid_value", (chave, valor))
+        cwd = os.getcwd()                         # relativo é recusado mesmo fora do repositório
+        os.chdir(self.pasta)
+        self.addCleanup(os.chdir, cwd)
+        for relativo in ("oauth/client.json", "./client.json"):
+            caminho = self._config(dict(self.valido, JARVIS_GOOGLE_OAUTH_CLIENT_FILE=relativo))
+            self.assertEqual(self._carregar(caminho).estado, "invalid_value", relativo)
+        for chave, valor in (("JARVIS_BRIEFING_WEATHER_LAT", "-90"),
+                             ("JARVIS_BRIEFING_WEATHER_LON", "180"),
+                             ("JARVIS_BRIEFING_MAX_ITEMS", "20"),
+                             ("JARVIS_BRIEFING_MAX_ITEMS", "1"), ("JARVIS_BRIEFING_NEWS", "0")):
+            caminho = self._config(dict(self.valido, **{chave: valor}))
+            self.assertEqual(self._carregar(caminho).estado, "present", (chave, valor))
+
+    def test_estrutura_invalida(self):
+        casos = ["{", "[]", json.dumps({"env": {}}), json.dumps({"version": 2, "env": {}}),
+                 json.dumps({"version": True, "env": {}}),
+                 json.dumps({"version": 1, "env": {}, "extra": 1}),
+                 json.dumps({"version": 1, "env": []}),
+                 '{"version": 1, "env": {"JARVIS_BRIEFING_NEWS": "1", "JARVIS_BRIEFING_NEWS": "0"}}',
+                 json.dumps({"version": 1, "env": {"JARVIS_BRIEFING_NEWS": "1"}, "x": "y" * 17000}),
+                 b"\xff\xfe{}"]
+        for conteudo in casos:
+            self.assertEqual(self._carregar(self._arquivo(conteudo)).estado, "invalid",
+                             str(conteudo)[:40])
+        self.assertEqual(self._carregar(self._config({})).estado, "present")
+
+    def test_permissoes_symlink_dono_pasta_e_fifo(self):
+        for modo in (0o644, 0o640, 0o602, 0o660):
+            caminho = self._config(self.valido, modo=modo)
+            self.assertEqual(self._carregar(caminho).estado, "insecure_permissions", oct(modo))
+        alvo = self._config(self.valido, nome="alvo.json")
+        link = os.path.join(self.pasta, "link.json")
+        os.symlink(alvo, link)
+        self.assertEqual(self._carregar(link).estado, "insecure_permissions")
+        self.assertEqual(self._carregar(self.pasta).estado, "invalid")       # pasta
+        fifo = os.path.join(self.pasta, "fifo.json")
+        os.mkfifo(fifo, 0o600)
+        self.assertEqual(self._carregar(fifo).estado, "invalid")             # não bloqueia
+        with mock.patch("core.config_local.os.getuid", return_value=os.getuid() + 1):
+            self.assertEqual(self._carregar(alvo).estado, "insecure_permissions")
+        self.assertEqual(self._carregar(alvo).estado, "present")
+
+    def test_diagnostico_so_estado_e_nomes(self):
+        from core import config_local as cl
+        caminho = self._config(self.valido)
+        env = {"JARVIS_CONFIG_FILE": caminho, "JARVIS_BRIEFING_NEWS": "0"}
+        diag = cl.diagnostico(cl.carregar(env), env)
+        self.assertEqual(diag, {
+            "file": "present", "location": "override", "version": 1,
+            "keys_from_file": sorted(set(self.CHAVES) - {"JARVIS_BRIEFING_NEWS"}),
+            "keys_overridden_by_env": ["JARVIS_BRIEFING_NEWS"], "supported_keys": 6})
+        texto = json.dumps(diag)
+        for proibido in ("SENTINELA", self.LAT_SENTINELA, "-46.63", self.pasta, caminho):
+            self.assertNotIn(proibido, texto)
+        recusado = self._config(dict(self.valido, JARVIS_SENTINELA_TYPO="1"))
+        env = {"JARVIS_CONFIG_FILE": recusado}
+        diag = cl.diagnostico(cl.carregar(env), env)
+        self.assertEqual((diag["file"], diag["keys_from_file"], diag["version"]),
+                         ("unsupported_key", [], None))
+        self.assertNotIn("SENTINELA", json.dumps(diag))
+
+    def test_cli_set_unset_remove_status_sem_valores(self):
+        self._sem_chaves()
+        destino = os.path.join(self.pasta, "nova", "config.json")
+        os.environ["JARVIS_CONFIG_FILE"] = destino
+        cliente = os.path.join(self.pasta, "SENTINELA_cliente.json")
+        with open(cliente, "w") as f:
+            f.write("{}")
+        os.chmod(cliente, 0o600)
+        saidas = []
+        for args in (("set", "JARVIS_BRIEFING_NEWS", "1"),
+                     ("set", "JARVIS_BRIEFING_WEATHER_LAT", self.LAT_SENTINELA),
+                     ("set", "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE", cliente)):
+            codigo, saida = self._cli(*args)
+            self.assertEqual(codigo, 0, saida)
+            saidas.append(saida)
+        self.assertEqual(oct(os.stat(destino).st_mode & 0o777), oct(0o600))
+        self.assertEqual(oct(os.stat(os.path.dirname(destino)).st_mode & 0o777), oct(0o700))
+        self.assertEqual(os.listdir(os.path.dirname(destino)), ["config.json"])  # sem temporário
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 0)
+        saidas.append(saida)
+        self.assertIn("JARVIS_BRIEFING_NEWS: definido no arquivo", saida)
+        self.assertIn("arquivo do cliente existe, privado (0600)", saida)
+        self.assertIn("JARVIS_BRIEFING_MAX_ITEMS: ausente", saida)
+        with open(destino, "rb") as f:
+            antes = f.read()
+        for args, esperado in ((("set", "JARVIS_BRIEFING_WEATHER_LAT", "999"), 1),
+                               (("set", "JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "1"), 1),
+                               (("set", "JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "ya29.SENTINELA"), 1),
+                               (("set", "JARVIS_BRIEFING_NEWS"), 2), (("apagar",), 2)):
+            codigo, saida = self._cli(*args)
+            self.assertEqual(codigo, esperado, args)
+            saidas.append(saida)
+        with open(destino, "rb") as f:
+            self.assertEqual(f.read(), antes)                               # nada alterado
+        self.assertEqual(self._cli("unset", "JARVIS_BRIEFING_WEATHER_LAT")[0], 0)
+        with open(destino, encoding="utf-8") as f:
+            self.assertNotIn("JARVIS_BRIEFING_WEATHER_LAT", json.load(f)["env"])
+        self.assertEqual(self._cli("remove"), (0, mock.ANY))
+        self.assertFalse(os.path.exists(destino))
+        codigo, saida = self._cli("remove")
+        self.assertEqual(codigo, 0)
+        self.assertIn("nenhum arquivo", saida)
+        texto = "".join(saidas)
+        for proibido in (self.LAT_SENTINELA, "999", "SENTINELA", cliente,
+                         "JARVIS_BRAIN_CLAUDE_SUBSCRIPTION"):
+            self.assertNotIn(proibido, texto, proibido)
+
+    def test_cli_recusa_arquivo_recusado_e_modo_off(self):
+        self._sem_chaves()
+        recusado = self._config(dict(self.valido, JARVIS_BRIEFING_NEWZ="1"))
+        with open(recusado, "rb") as f:
+            antes = f.read()
+        os.environ["JARVIS_CONFIG_FILE"] = recusado
+        codigo, saida = self._cli("set", "JARVIS_BRIEFING_NEWS", "1")
+        self.assertEqual(codigo, 1)
+        self.assertIn("unsupported_key", saida)
+        self.assertEqual(self._cli("status")[0], 1)
+        with open(recusado, "rb") as f:
+            self.assertEqual(f.read(), antes)
+        os.environ["JARVIS_CONFIG_FILE"] = "off"
+        codigo, saida = self._cli("set", "JARVIS_BRIEFING_NEWS", "1")
+        self.assertEqual(codigo, 1)
+        self.assertIn("desligada", saida)
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 0)
+        self.assertIn("desligada", saida)
+        self.assertEqual(self._cli("remove")[0], 1)
+
+    def test_importar_env_tudo_ou_nada(self):
+        self._sem_chaves()
+        destino = os.path.join(self.pasta, "config.json")
+        os.environ.update({"JARVIS_CONFIG_FILE": destino, "JARVIS_BRIEFING_NEWS": "1",
+                           "JARVIS_BRIEFING_WEATHER_LAT": self.LAT_SENTINELA,
+                           "JARVIS_BRIEFING_WEATHER_LON": "999"})
+        codigo, saida = self._cli("importar-env")
+        self.assertEqual(codigo, 1)
+        self.assertIn("JARVIS_BRIEFING_WEATHER_LON (invalid_value)", saida)
+        self.assertFalse(os.path.exists(destino))
+        for proibido in ("999", self.LAT_SENTINELA):
+            self.assertNotIn(proibido, saida)
+        os.environ["JARVIS_BRIEFING_WEATHER_LON"] = "-46.63"
+        codigo, saida = self._cli("importar-env")
+        self.assertEqual(codigo, 0, saida)
+        with open(destino, encoding="utf-8") as f:
+            self.assertEqual(set(json.load(f)["env"]), {"JARVIS_BRIEFING_NEWS",
+                                                        "JARVIS_BRIEFING_WEATHER_LAT",
+                                                        "JARVIS_BRIEFING_WEATHER_LON"})
+        self.assertNotIn(self.LAT_SENTINELA, saida)
+
+    def test_servir_entrega_ambiente_efetivo_ao_briefing(self):
+        import contextlib
+        import io
+        from core import runtime
+        self._sem_chaves()
+        os.environ["JARVIS_CONFIG_FILE"] = self._config(self.valido)
+        capturado = {}
+
+        class _Store:
+            caminho = "/tmp/x.db"
+
+            def fechar(self):
+                capturado["fechado"] = True
+
+        class _Srv:
+            server_address = ("127.0.0.1", 1)
+            jarvis_store = _Store()
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+
+        def _criar(*args, **kw):
+            capturado.update(kw)
+            return _Srv()
+
+        saida = io.StringIO()
+        with mock.patch.object(runtime, "criar_servidor", _criar), \
+                contextlib.redirect_stdout(saida):
+            self.assertEqual(runtime.servir("127.0.0.1", 0), 0)
+        self.assertEqual(capturado["briefing_env"]["JARVIS_BRIEFING_NEWS"], "1")
+        self.assertEqual(capturado["config_local"]["file"], "present")
+        self.assertNotIn("JARVIS_BRIEFING_NEWS", os.environ)                # nada mutado
+        self.assertIn("Configuração local: present", saida.getvalue())
+        self.assertNotIn(self.LAT_SENTINELA, saida.getvalue())
+
+    def test_criar_servidor_sem_parametro_ignora_config_e_diagnostics_so_estado(self):
+        import threading
+        import urllib.request
+        from core import config_local as cl
+        from core.runtime import criar_servidor
+        self._sem_chaves()
+        os.environ["JARVIS_CONFIG_FILE"] = self._config(dict(self.valido))
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(self.pasta, "a.db"))
+        try:
+            self.assertNotIn("clima", srv.jarvis_briefing.diagnostics()["configured_sections"])
+            self.assertIsNone(srv.jarvis_config_local)
+        finally:
+            srv.server_close()
+            srv.jarvis_store.fechar()
+        config = cl.carregar()
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(self.pasta, "b.db"),
+                             briefing_env={k: v for k, v in cl.ambiente_efetivo(config=config)
+                                           .items() if not k.startswith("JARVIS_GOOGLE")},
+                             config_local=cl.diagnostico(config))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            secoes = srv.jarvis_briefing.diagnostics()["configured_sections"]
+            self.assertTrue({"clima", "noticias"} <= set(secoes))
+            url = "http://127.0.0.1:%d/diagnostics" % srv.server_address[1]
+            sem_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            corpo = sem_proxy.open(url, timeout=10).read().decode("utf-8")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            srv.jarvis_store.fechar()
+        bloco = json.loads(corpo)["config_local"]
+        self.assertEqual((bloco["file"], bloco["supported_keys"]), ("present", 6))
+        self.assertIn("JARVIS_BRIEFING_WEATHER_LAT", bloco["keys_from_file"])
+        for proibido in (self.LAT_SENTINELA, "SENTINELA"):
+            self.assertNotIn(proibido, corpo)
+        self.assertNotIn(self.pasta, json.dumps(bloco))      # o bloco não traz caminho algum
+
+    def test_cli_oauth_le_config_sem_export(self):
+        import contextlib
+        import io
+        from core import google_oauth as go
+        self._sem_chaves()
+        cliente = os.path.join(self.pasta, "client_secret_gmail_teste.json")
+        with open(cliente, "w", encoding="utf-8") as f:
+            json.dump({"installed": {"client_id": "222222222222-gmailmeta.apps.googleusercontent.com",
+                                     "client_secret": "GOCSPX-SegredoDeTeste"}}, f)
+        os.chmod(cliente, 0o600)
+        config = self._config({"JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE": cliente})
+        ausente = mock.Mock(returncode=44, stdout="", stderr="")
+        saida = io.StringIO()
+        with mock.patch("core.keychain_store.subprocess.run", return_value=ausente), \
+                contextlib.redirect_stdout(saida):
+            os.environ["JARVIS_CONFIG_FILE"] = config
+            self.assertEqual(go.main(["x", "--gmail", "status"]), 0)
+            os.environ["JARVIS_CONFIG_FILE"] = "off"
+            self.assertEqual(go.main(["x", "--gmail", "status"]), 0)
+        linhas = saida.getvalue().splitlines()
+        self.assertEqual(linhas[0], "cliente OAuth: configurado")
+        self.assertEqual(linhas[2], "cliente OAuth: não configurado (oauth_client_missing)")
+        for proibido in (cliente, "GOCSPX", self.pasta):
+            self.assertNotIn(proibido, saida.getvalue())
+        saida = io.StringIO()
+        with mock.patch("webbrowser.open") as navegador, contextlib.redirect_stdout(saida):
+            self.assertEqual(go.main(["x", "--gmail", "conectar"]), 2)
+        self.assertFalse(navegador.called)
+        self.assertIn("core.config_local set JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE",
+                      saida.getvalue())
+
+    def test_suite_desliga_config_plantada(self):
+        from core import config_local as cl
+        from core.tests import suite
+        planta = os.path.join(self.pasta, "Library", "Application Support", "Jarvis")
+        os.makedirs(planta)
+        with open(os.path.join(planta, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "env": {"JARVIS_BRIEFING_NEWS": "1"}}, f)
+        os.chmod(os.path.join(planta, "config.json"), 0o600)
+        with mock.patch.dict(os.environ, {"HOME": self.pasta}):
+            os.environ.pop("JARVIS_CONFIG_FILE", None)
+            os.environ.pop("JARVIS_APP_DATA_DIR", None)
+            self.assertEqual(cl.carregar().estado, "present")                # seria lida...
+            suite._forcar_offline("offline")
+            self.assertEqual(os.environ["JARVIS_CONFIG_FILE"], "off")
+            self.assertEqual(cl.carregar().estado, "disabled")               # ...mas não é
+            self.assertNotIn("JARVIS_BRIEFING_NEWS", cl.ambiente_efetivo())
+
+    def test_modulo_sem_dependencia_de_segredo_e_oauth_so_le(self):
+        import ast
+        import inspect
+        from core import config_local as cl
+        from core import google_oauth as go
+        importados = set()
+        for no in ast.walk(ast.parse(inspect.getsource(cl))):
+            if isinstance(no, ast.Import):
+                importados |= {a.name.split(".")[0] for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                importados.add((no.module or "").split(".")[0] or "." * no.level)
+        self.assertEqual(importados, {"__future__", "errno", "json", "math", "os", "re", "stat",
+                                      "sys", "tempfile", "dataclasses", "pathlib", "types",
+                                      "typing"})
+        codigo = inspect.getsource(go)
+        self.assertEqual(codigo.count("from .config_local import ambiente_efetivo"), 1)
+        self.assertEqual(codigo.count("from .config_local import"), 1)   # o OAuth só lê
+        self.assertEqual(cl.CHAVES, self.CHAVES)
