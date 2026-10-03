@@ -1,5 +1,10 @@
 # Jarvis Local — Roadmap
 
+> **Documento legado/histórico.** Desde 02/10/2026 a fonte canônica de prioridade, sequência e
+> estado é [`ROADMAP_CANONICO.md`](ROADMAP_CANONICO.md) (Roadmap Canônico v2.1, DEC-059). Esta
+> página fica como histórico (Fases 1–5, trilhas e registro das sub-sprints) e não decide
+> prioridade; em caso de divergência, vale o roadmap canônico e o estado real do projeto.
+
 Status: Planejamento incremental
 Regra: cada fase deve entregar valor verificável antes da expansão seguinte
 
@@ -137,9 +142,11 @@ Trabalho assistido sobre repositórios de código explicitamente autorizados, co
 
 ## Foco atual
 
-- **Fonte de prioridade e sequência (desde 2026-09-30): Roadmap Jarvis Canônico 2026 — v2.0.**
-  Ele substitui esta página como fonte principal de prioridade; as fases acima ficam como
-  histórico e critério de escopo.
+- **Fonte canônica de prioridade, sequência e estado (desde 2026-10-02):
+  [`00_CONTEXT/ROADMAP_CANONICO.md`](ROADMAP_CANONICO.md)** (Roadmap Canônico v2.1, DEC-059). Ele
+  substitui esta página como fonte de prioridade; as fases acima ficam como histórico e critério
+  de escopo. O DOCX "Roadmap Jarvis Canônico 2026 — v2.0" (2026-09-30) é apenas snapshot
+  histórico.
 - **Sprint 0 — Fechamento e congelamento da Contextual Intelligence** (DEC-043): concluída.
 - **Sprint 1 — Brain Gateway híbrido, etapa 1.0 (Contract Gate):** contrato proposto em
   [BRAIN_GATEWAY_CONTRACT.md](../01_DOCUMENTATION/BRAIN_GATEWAY_CONTRACT.md) (DEC-044). Sem

@@ -1,0 +1,296 @@
+# JARVIS — Roadmap Canônico de Produto e Engenharia
+
+**Versão 2.1** · Estado reconciliado em 02/10/2026 · Baseline: `main @ 64b9c53`
+
+Este arquivo é a **fonte canônica** de prioridade, sequência e estado do Jarvis (DEC-059). O
+DOCX "Roadmap Jarvis Canônico 2026 — v2.0" (30/09/2026, fora do repositório) passa a ser
+snapshot/exportação histórica. [`ROADMAP.md`](ROADMAP.md) fica como roadmap legado (Fases 1–5,
+trilhas e registro das sub-sprints) e não decide prioridade.
+
+## 1. Regras de governança deste roadmap
+
+- **Estado real prevalece.** Código, `git log`, testes e QA real valem mais que qualquer status
+  escrito. Divergência encontrada se corrige aqui, com registro em [DECISIONS.md](DECISIONS.md).
+- **Ideia registrada não autoriza implementação.** Itens de backlog, gates futuros e conceitos de
+  UX deste documento só viram trabalho com decisão humana explícita para aquele gate.
+- **Toda sprint fecha por gate humano**, com evidência (testes herméticos, QA real quando houver
+  integração, Product Utility Gate quando houver promessa de utilidade).
+- **Leitura antes de escrita; local primeiro; cloud só por opt-in** (orçamento padrão 0); o Brain
+  Gateway gera texto, nunca autoriza ação; nenhuma porta pública direta (runtime só em
+  127.0.0.1); candidatura, envio e qualquer ação externa irreversível continuam humanos.
+- **Sem Sprint 10/11/12.** Ideias novas entram numa sprint existente, no backlog ou num gate
+  futuro; nova sprint só com razão arquitetural ou de governança concreta.
+- **"Sprint N" sem qualificador significa a numeração deste documento.** As numerações antigas
+  estão no glossário (seção 9) e não são renomeadas nos arquivos históricos.
+
+## 2. Estado geral em 02/10/2026
+
+- Baseline `main @ 64b9c53` ("feat(briefing): adiciona Gmail metadata read-only"), árvore limpa.
+  Suíte oficial offline (`python3 -m core.tests.suite`, trava de rede): 265 classes, 2.300
+  testes, OK (2 skipped), medida na árvore publicada nesse commit.
+- Contextual Intelligence congelada (DEC-043). Developer Agent v1 concluído e congelado
+  (DEC-031).
+- Brain Gateway concluído para o escopo atual: local por padrão; Claude pela assinatura só por
+  opt-in `@claude` no Study (DEC-044 a DEC-051).
+- Morning Briefing funcional e manual (DEC-052 a DEC-058): pendências locais, clima
+  (Open-Meteo), notícias (Agência Brasil), agenda (Google Calendar read-only) e e-mails (Gmail só
+  metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Aguarda o
+  Product Utility Gate.
+- App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
+  diagnóstico) já existe, herdado das sprints legadas.
+
+## 3. Mapa das Sprints
+
+| Sprint | Nome | Status v2.1 |
+|---|---|---|
+| 0 | Contextual Intelligence | Concluída / Congelada |
+| 1 | Brain Gateway híbrido | Concluída para o escopo atual |
+| 2 | Morning Briefing | **Ativa / Product Utility Gate pendente** |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint |
+| 3 | Voice Gateway | Planejada |
+| 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
+| 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
+| 6 | Developer Agent | Planejada — v1 existe; reabertura controlada; próxima capability TBD |
+| 7 | Distribuição / App | Planejada — parcialmente antecipada pelo app legado |
+| 8 | Always-On Infrastructure | Planejada — gateada |
+| 9 | Jarvis Home / IoT | Longo prazo |
+
+## 4. Sprints
+
+### Sprint 0 — Contextual Intelligence · Concluída / Congelada
+
+Baseline consolidada em `c2416c7` (DEC-043). Legacy é a única autoridade de rota; Fast/Hybrid em
+shadow; Semantic fora do caminho crítico; D.4 não promovida. Nenhuma heurística nova por
+perfeccionismo. Correção de defeito que quebre invariante é permitida; reabrir a D.4 exige as
+quatro condições da DEC-043 e decisão humana.
+
+### Sprint 1 — Brain Gateway híbrido · Concluída para o escopo atual
+
+Entregue (DEC-044 a DEC-051): Gateway local, barreira de privacidade, orçamento e cost ledger com
+hard stop, providers simulados e reliability gate, Claude pela assinatura via Claude Code com
+feature flag, cota e diagnóstico, Study como primeiro caller produtivo por opt-in `@claude`
+(Product Utility Gate PASS). Nenhuma autoridade de tool foi transferida para a cloud.
+
+"Concluída para o escopo atual" **não** encerra o roteamento cloud futuro: outros providers
+(OpenAI/API paga), seleção automática de modelo, novos callers e síntese de texto do briefing
+são gates futuros, cada um com decisão própria.
+
+### Sprint 2 — Morning Briefing · Ativa / Product Utility Gate pendente
+
+Entregue: contrato e engine read-only; Runtime manual e botão no dashboard; pendências locais;
+clima Open-Meteo; notícias Agência Brasil; Google Calendar read-only
+(`calendar.events.owned.readonly`); Gmail metadata read-only (`gmail.metadata`, sem corpo,
+snippet ou anexo); OAuth separado e revogável por integração (refresh token no Keychain, access
+token só em memória); testes herméticos, mutation testing e QA real PASS de cada fonte externa.
+Calendar e Gmail foram antecipados da Sprint 4 para dar dados reais ao briefing.
+
+**MKB "relevante hoje" está deferida** e não bloqueia o fechamento da Sprint 2 enquanto não
+existir um contrato determinístico útil. A seção continua `not_configured`; nenhuma heurística é
+criada só para marcar o item.
+
+**Critério de conclusão (Product Utility Gate):**
+- sete dias de uso real;
+- pelo menos cinco execuções úteis, ou justificativa equivalente;
+- revisão de qualidade;
+- economia de tempo, passos ou carga mental;
+- custo e privacidade;
+- reversibilidade.
+
+Riscos conhecidos que o gate deve observar: seção do Gmail em ≈ 3,2 s dos 5 s por fonte (P1,
+rede lenta → `timeout`); endereço de e-mail dentro do nome de exibição do `From`, só no card
+local (P1); refresh tokens de 7 dias com os projetos Google em "Testing".
+
+### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
+
+Não é sprint de produto: não cria capability, dado novo nem autoridade; muda a superfície de uso.
+A Home deixa de ser principalmente chat e passa a ser central pessoal diária (Meu dia, Estudos,
+Carreira, Projetos, Memória, Integrações, Sistema). Direção visual: dark, glass discreto,
+azul/violeta elétrico com detalhes amarelos, identidade urbana/tecnológica original, sidebar
+recolhível, cards, System/Diagnostics separado, avatar pessoal e Orb do Jarvis. Princípio:
+"interface futurista, comportamento familiar".
+
+Entregas: Design Bible, mapa de telas, Home, Briefing redesenhado, Chat/input, System, Orb visual
+básico, avatar, responsividade e acessibilidade.
+
+**Regra da Design Bible:** "A UI nunca apresenta como disponível uma capability que o runtime não
+possui ou não tem autoridade para executar." Consequências: nenhum número sem fonte (progresso,
+percentuais); lacuna e indisponibilidade sempre visíveis; nada de "Sempre com você" antes do
+Always-On; "Automático" é o modo de **roteamento** de conversa que já existe, não proatividade;
+Voz e Jarvis Home aparecem desabilitados/"em breve"; Job Scout e Career Navigator não fingem
+funcionar; nenhuma ação "Candidatar" — candidatura continua humana.
+
+**Orb (visualização de estado, nunca autoridade), pré-voz:** local ativo · processando ·
+degradado · offline · erro — derivados do health e das requisições reais do runtime. Estados de
+voz (ouvindo, transcrevendo, pensando, falando) só entram na Sprint 3.
+
+Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS.
+
+### Sprint 3 — Voice Gateway · Planejada
+
+ElevenLabs como caminho preferido; push-to-talk; indicação clara de microfone; transcrição
+revisável; cancelamento; fallback textual; retenção mínima. Hands-free e wake word continuam
+bloqueados. Áudio é dado pessoal: barreira de privacidade, orçamento e opt-in valem como no Brain.
+
+### Sprint 4 — Integration Gateway · Planejada, parcialmente antecipada
+
+Antecipado na Sprint 2: **Calendar read-only ✅**, **Gmail metadata read-only ✅**, OAuth por
+integração com Keychain. A Sprint 4 consolida isso num Integration Gateway, sem refazer o que
+existe: consentimento; health; revogação; expiração e reconexão; capabilities de leitura e escrita
+separadas; integração com o celular (futura); mensagens read-only (futuras); adapters de
+integrações educacionais (por exemplo, portal da faculdade). A primeira mutação, isolada, só
+depois de uma bateria read-only aprovada. A Sprint 4 não está concluída.
+
+### Sprint 5 — Daily Intelligence + Proatividade · Planejada, sub-gates 5A–5E
+
+Daily Intelligence nasce como read-model/agregação derivada das fontes, sem autoridade nova — não
+como "mega agente". Cada sub-gate tem Product Utility Gate próprio.
+
+```
+Sources → Daily Snapshot → Daily Intelligence → Home · Morning Briefing ·
+                                                Academic Intelligence · Job Scout · Career Navigator
+```
+
+- **5A — Daily Snapshot:** agregação do dia a partir das fontes existentes; persistência de
+  conteúdo pessoal só com decisão de privacidade própria.
+- **5B — Scheduler / Proatividade controlada:** triggers, relevância, prioridade, cooldown,
+  deduplicação, orçamento, sugestões e notificações limitadas.
+- **5C — Academic Intelligence:** Calendar, tarefas, MKB autorizada e futuras integrações
+  educacionais (adapter e autenticação na Sprint 4; inteligência derivada aqui).
+- **5D — Job Scout:** até 3 vagas relevantes por dia, deduplicadas, filtradas pelo perfil
+  profissional autorizado, com explicação de relevância; abrir, salvar, ignorar ou preparar
+  candidatura. **Nunca** candidatura automática, envio automático de currículo ou contato
+  automático com recrutador. Antes de qualquer reimplementação, verificar o que já existe: Job
+  Hunter no n8n (DEC-009, `03_N8N/`), modo "Vagas & Carreira" com busca sob demanda e Candidatura
+  Assistida legada (gera pacote, não envia).
+- **5E — Career Navigator:** um próximo passo de carreira por vez (projeto, tema de estudo,
+  curso, GitHub, currículo, candidatura, portfólio); nunca lista infinita de recomendações.
+
+### Sprint 6 — Developer Agent · Planejada, reabertura controlada
+
+Developer Agent v1 (Developer 0–9) já existe, concluído e congelado (DEC-031). A Sprint 6 é
+reabertura controlada sobre ele; **a próxima capability ainda é TBD** e exige decisão humana. Sem
+expansão de autonomia. Preservados: `INVESTIGAR → PROPOR → APROVAR → EXECUTAR → VALIDAR → RELATAR`
+e gates separados para processo, escrita, rede, instalação, Git, publicação e secrets.
+
+### Sprint 7 — Distribuição / App · Planejada, parcialmente antecipada
+
+Já existe (sprints legadas 9.5–9.7 e série de endurecimento): Jarvis.app via py2app, menu bar,
+LaunchAgent "Iniciar com o Mac", pipeline `app/build.py ship` (preflight → test → build →
+validate → install → smoke), instalação com rollback, health e diagnóstico exportável sem PII.
+Falta consolidar: atualização, onboarding, operação sem ambiente de desenvolvimento (a
+verificar), configuração e health das integrações, integração com providers. O Dashboard v2 não
+antecipa a Sprint 7.
+
+### Sprint 8 — Always-On Infrastructure · Planejada, gateada
+
+Renomeada de "Always-On e Home Server". Sequência obrigatória:
+
+```
+Fase A — Hardware Discovery → Go / Go limitado / No Go
+→ Architecture Decision Gate (Local × Cloud × Híbrido)
+→ Threat / Privacy / Cost Gate
+→ protótipo autorizado
+```
+
+A máquina antiga disponível (≈ 2 GB de RAM, Windows 7) pode resultar em No Go como servidor
+principal; isso **não** autoriza cloud automaticamente. Arquitetura conceitual candidata — Cloud
+Node, Home Edge, Mac e iPhone — **não escolhida**. Qualquer mudança para cloud exige gate próprio
+para credenciais, dados pessoais, storage, identidade, custo, disponibilidade, backup e threat
+model (incluindo o enquadramento do scope restrito `gmail.metadata` no Google). Tokens não são
+copiados entre hosts. Nenhuma porta pública direta. A Fase A segue bloqueada até decisão humana.
+
+### Sprint 9 — Jarvis Home / IoT · Longo prazo
+
+Estrutura conceitual: Rooms, Devices, Scenes e Automations. Adapters candidatos: Home Assistant,
+MQTT e APIs oficiais de dispositivos. Começa por baixo risco (luzes; possivelmente TV), com
+allowlist de dispositivos, preview antes de agir e fail-safe. Cenas candidatas: Jogar, Filme, Boa
+noite, Saindo. Smart plug não corta energia de console. Fora: fechaduras, gás, alarmes, cargas
+críticas, descoberta irrestrita e automação física sem preview/fail-safe. Depende do host
+definido na Sprint 8.
+
+## 5. Sequência e próximos gates
+
+```
+main @ 64b9c53
+→ G0 — Preparação operacional (gates separados, antes do relógio dos sete dias)
+→ G1 — Product Utility Gate da Sprint 2 (7 dias; em paralelo só design/documentação da UX Bridge)
+→ G2 — PASS / FAIL
+→ G3 — UX Bridge: implementação do Dashboard v2
+→ Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
+```
+
+**G0 — Preparação operacional** (cada item é um gate futuro separado; nenhum foi implementado):
+1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
+   `export` do shell;
+2. política de OAuth em "Testing" (refresh token de 7 dias) e de reconexão;
+3. correção do defeito `start_jarvis.py --headless stop` (processos órfãos nas portas 8765/3000);
+4. protocolo simples de registro das execuções úteis.
+
+**Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
+se a principal fricção observada for reconexão/expiração de integrações, reavaliar a ordem entre
+Sprint 3 e Sprint 4.
+
+## 6. Backlog explícito e gates futuros
+
+**Backlog explícito (sem prioridade implícita):** contrato determinístico de MKB "relevante
+hoje"; notícias de tecnologia (nova fonte, com gate de licença); remover `nextPageToken` não
+usado da lista do Gmail (P2); leituras do Gmail em paralelo só se o G1 mostrar timeout (P1); teste
+intermitente `TestSemanticShadowRuntimePhaseB` (busca web real); `MODULES.md` com status
+desatualizado ("Estrutura prevista"); cenas da Sprint 9.
+
+**Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
+providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily
+Snapshot, scheduler, notificações, Academic Intelligence, Job Scout e Career Navigator (Sprint 5);
+celular, mensagens read-only e portal da faculdade (Sprint 4); Hardware Discovery, Cloud Node,
+Home Edge e acesso pelo iPhone (Sprint 8); Rooms/Devices/Scenes/Automations (Sprint 9).
+
+**Rejeitado ou adiado indefinidamente:** botão "Candidatar" ou qualquer candidatura automática;
+métricas de progresso sem fonte; "Visão" (câmera) fora de qualquer sprint; "Sempre com você"
+antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás e alarmes.
+
+## 7. Riscos de arquitetura acompanhados
+
+- **Cloud Node:** tira dados pessoais e credenciais do Mac; scope restrito do Gmail processado em
+  servidor pode mudar as exigências do Google; exige identidade, cofre de segredos, backup, custo
+  e acesso sem porta pública. Risco de "cloud por conveniência" após um No Go do hardware local.
+- **Credenciais Google:** expiração semanal em "Testing"; tokens nunca exportados; qualquer scope
+  novo (por exemplo, `gmail.readonly`) é gate novo.
+- **Dados pessoais na UI:** o Dashboard v2 deixa assunto, remetente e agenda visíveis de relance;
+  Daily Snapshot persistido é decisão de privacidade própria.
+- **Always-On:** processo 24/7 amplia a superfície de ataque; Windows 7 sem atualização de
+  segurança não guarda credencial nem como edge.
+- **iPhone:** exige caminho remoto e, para push, serviço externo; começar só por leitura.
+- **Home Edge / IoT:** efeitos físicos, tokens de longa duração; allowlist, preview, fail-safe e
+  rede local.
+- **UX prometendo o que não existe:** mitigado pela regra da Design Bible; a disponibilidade de
+  cada capability deve vir do que o runtime declara, não de flags fixas no front.
+- **Escopo:** Sprint 5 virar "mega agente"; Dashboard v2 virar Sprint 7 disfarçada.
+
+## 8. Decisões humanas ainda abertas
+
+- Cada item do G0 (configuração persistente, política OAuth/reconexão, correção do
+  `--headless stop`, protocolo e definição de "execução útil") — gates separados.
+- Próxima capability da Sprint 6.
+- Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
+- Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
+
+## 9. Glossário de numerações
+
+Três sistemas antigos convivem no repositório e **não** são renomeados nos arquivos históricos:
+
+| Sistema | Onde aparece | Exemplos |
+|---|---|---|
+| Fases 1–5 + trilhas | [`ROADMAP.md`](ROADMAP.md) (legado) | Fase 4 — Especialistas; Fase 5 — Evolução |
+| Sprints legadas de desenvolvimento | docstrings de `core/` e `app/`, commits até 01/09/2026 | Sprint 5.3 (candidatura assistida), 7.1–8 (dashboard), 9.5–9.7 (app), 11, "pré-sprint 12" |
+| Série de endurecimento | `01_DOCUMENTATION/QA_SPRINT2_INSTALL.md`, `SECURITY_SPRINT3.md`, `MEMORY_SPRINT4.md`, `app/instalador.py`, `app/diagnostico.py`, `core/health.py` | "Sprint 2" instalação, "Sprint 3" segurança/health, "Sprint 4" memória |
+
+Numerações internas de trilha continuam válidas dentro da própria trilha: Developer 0–9
+(DEC-023/031) e Contextual Intelligence Fases A–D (DEC-032 a DEC-043). Em documento novo, uma
+referência antiga deve vir qualificada (por exemplo, "Sprint legada 9.6" ou "Fase 4 do roadmap
+legado").
+
+## 10. Histórico de versões
+
+- **v2.0** — 30/09/2026, DOCX externo (não versionado). Snapshot histórico.
+- **v2.1** — 02/10/2026, este arquivo (DEC-059): reconciliação com o estado real em
+  `main @ 64b9c53`; fonte canônica passa a ser versionada no repositório.

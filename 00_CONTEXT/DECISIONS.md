@@ -1945,6 +1945,75 @@ autorização só com `gmail.metadata`, sem ler e-mail; (4) um briefing com 1 re
 `gmail.readonly`/`gmail.modify`, IA de relevância, notificações, scheduler e Claude/Ollama sobre
 e-mails.
 
+## JARVIS-DEC-059 — Roadmap Canônico v2.1: uma única fonte versionada, reconciliada com o estado real
+
+**Status:** Aceita — decisão humana de 02/10/2026 (reconciliação revisada e aprovada); baseline
+`main @ 64b9c53`; somente documentação e governança, sem código.
+
+**Motivo:** o Roadmap Canônico 2026 v2.0 (DOCX de 30/09/2026) não estava versionado no
+repositório (P2 da DEC-043) e divergia do estado real: Google Calendar e Gmail read-only foram
+antecipados da Sprint 4 para a Sprint 2; o Developer Agent v1 (Sprint 6) já existe, congelado
+(DEC-031); a Sprint 7 (Distribuição/App) já tem base no app legado (Jarvis.app, LaunchAgent,
+build/instalação com rollback, health e diagnóstico); "Modo Automático" já existe como modo de
+roteamento, não como proatividade; e a configuração das integrações depende de `export` do shell,
+o que o Jarvis.app não recebe. Além disso, três sistemas antigos de numeração convivem e colidem
+com a numeração canônica:
+1. **Fases 1–5 + trilhas** do `ROADMAP.md`;
+2. **sprints legadas de desenvolvimento** (Sprint 5.3, 7.1–8, 9.5–9.7, 11, "pré-sprint 12"), nas
+   docstrings de `core/`/`app/` e nos commits até 01/09/2026;
+3. **série de endurecimento** ("Sprint 2" instalação, "Sprint 3" segurança/health, "Sprint 4"
+   memória), em `01_DOCUMENTATION/` e em `app/`/`core/health.py`.
+
+**Decisão:**
+- **Uma única fonte canônica versionada:** `00_CONTEXT/ROADMAP_CANONICO.md` ("JARVIS — Roadmap
+  Canônico de Produto e Engenharia", versão 2.1, estado reconciliado em 02/10/2026). O DOCX v2.0
+  externo passa a ser snapshot/exportação histórica (não editado nesta etapa).
+- **Estado real prevalece** sobre documentação: código, `git log`, testes e QA real decidem o
+  status; divergência se corrige no roadmap canônico com registro aqui.
+- **Roadmap legado permanece como histórico:** `ROADMAP.md` não é apagado; ganha aviso no topo
+  apontando para o canônico. Arquivos e docstrings antigos não são renomeados; o canônico traz o
+  glossário das numerações e "Sprint N" sem qualificador passa a significar a numeração canônica.
+- **Novas ideias não autorizam implementação:** backlog, gates futuros e conceitos de UX
+  registrados no canônico só viram trabalho com decisão humana explícita para aquele gate.
+- **Estados v2.1:** Sprint 0 Concluída/Congelada; Sprint 1 Concluída para o escopo atual (não
+  encerra roteamento cloud futuro); Sprint 2 Ativa/Product Utility Gate pendente; UX Bridge como
+  trilha entre Sprint 2 e 3, não sprint; Sprint 3 Voice Gateway planejada; Sprint 4 Integration
+  Gateway parcialmente antecipada (Calendar/Gmail read-only); Sprint 5 Daily Intelligence +
+  Proatividade em sub-gates 5A–5E (Daily Snapshot; Scheduler/Proatividade controlada; Academic
+  Intelligence; Job Scout com até 3 vagas/dia e nunca candidatura automática; Career Navigator com
+  um próximo passo por vez), verificando o Job Hunter/n8n existente antes de qualquer
+  reimplementação; Sprint 6 reabertura controlada sobre o Developer v1, próxima capability TBD;
+  Sprint 7 Distribuição/App parcialmente antecipada; Sprint 8 renomeada para "Always-On
+  Infrastructure", gateada (Hardware Discovery → Go/Go limitado/No Go → Architecture Decision Gate
+  → Local/Cloud/Híbrido → Threat/Privacy/Cost Gate → protótipo autorizado), sem escolher cloud e
+  com a Fase A bloqueada; Sprint 9 renomeada para "Jarvis Home / IoT", longo prazo, com baixo
+  risco, allowlist, preview e fail-safe. Nenhuma Sprint 10/11/12.
+- **Sprint 2:** MKB "relevante hoje" deferida; não bloqueia o fechamento enquanto não existir
+  contrato determinístico útil. A sprint encerra só após sete dias de uso real, pelo menos cinco
+  execuções úteis (ou justificativa equivalente) e revisão de qualidade, economia de
+  tempo/passos/carga mental, custo e privacidade e reversibilidade.
+- **Sequência:** G0 Preparação operacional (gates separados e futuros: configuração persistente
+  para o Runtime/Jarvis.app receber as integrações sem `export` do shell; política de OAuth
+  "Testing"/reconexão; correção do defeito `start_jarvis.py --headless stop`; protocolo de
+  registro das execuções úteis) → G1 Product Utility Gate de 7 dias → G2 PASS/FAIL → G3
+  implementação da UX Bridge → Sprints 3 a 9. Se o G1 falhar, corrige-se a Sprint 2 antes do
+  Dashboard v2. Durante o G1 só design/documentação da UX Bridge avançam.
+- **UX Bridge:** regra da Design Bible — "A UI nunca apresenta como disponível uma capability que
+  o runtime não possui ou não tem autoridade para executar." Orb pré-voz só com estados reais
+  (local ativo, processando, degradado, offline, erro); estados de voz só na Sprint 3.
+
+**Consequências:** prioridade e status passam a ser lidos só no roadmap canônico; mudança de
+status de sprint atualiza o canônico e registra DEC. Nenhum item do G0, do Product Utility Gate,
+do Dashboard v2, da voz ou da Sprint 8 foi iniciado por esta decisão. Pendências documentais
+conhecidas e não tratadas aqui: `MODULES.md` ainda diz "Estrutura prevista" (P2) e a seção "Foco
+atual" do `ROADMAP.md` continua citando o DOCX v2.0 como fonte (coberto pelo aviso do topo).
+
+**Alternativas rejeitadas:** editar o DOCX e mantê-lo canônico (continua fora do repositório e
+sem histórico de diff); reescrever o `ROADMAP.md` como canônico (mistura histórico das Fases 1–5
+com a numeração nova); renomear arquivos e docstrings legados (churn sem ganho e quebra de
+referências); criar Sprints 10–12 para UX, Daily Intelligence ou arquitetura híbrida (cabem nas
+Sprints 2→3, 5 e 8).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
