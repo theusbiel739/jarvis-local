@@ -219,7 +219,8 @@ main @ 64b9c53
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
-**G0 — Preparação operacional** (cada item é um gate separado):
+**G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3
+pendente · G0.4 pendente.
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
    `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
    `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10
@@ -228,8 +229,11 @@ main @ 64b9c53
    reconhecidos sem `export`. Regra temporária do Product Utility Gate: runtime oficial =
    Jarvis.app; banco oficial = `~/Library/Application Support/Jarvis/jarvis_operational.db`; não
    iniciar runtime pelo repositório durante os 7 dias;
-2. política de OAuth em "Testing" (refresh token de 7 dias) e de reconexão — **pendente
-   (G0.2)**;
+2. política de OAuth em "Testing" (refresh token de 7 dias) e de reconexão — **G0.2
+   concluído** (DEC-061): projetos seguem em Testing, scopes inalterados; token expirado ou
+   revogado → `auth_required`, sem retry, sem navegador automático, sem apagar token;
+   reconexão só manual, logo antes do primeiro briefing do Dia 1 (depois do G0.3 e do G0.4);
+   durante o gate, reconexão conta como fricção e `auth_required` é separado de erro técnico;
 3. correção do defeito `start_jarvis.py --headless stop` (processos órfãos nas portas 8765/3000)
    — **pendente (G0.3)**;
 4. protocolo simples de registro das execuções úteis — **pendente (G0.4)**.
@@ -244,7 +248,10 @@ Sprint 3 e Sprint 4.
 hoje"; notícias de tecnologia (nova fonte, com gate de licença); remover `nextPageToken` não
 usado da lista do Gmail (P2); leituras do Gmail em paralelo só se o G1 mostrar timeout (P1); teste
 intermitente `TestSemanticShadowRuntimePhaseB` (busca web real); `MODULES.md` com status
-desatualizado ("Estrutura prevista"); cenas da Sprint 9.
+desatualizado ("Estrutura prevista"); cenas da Sprint 9; OAuth O1–O4 da DEC-061 (P2: `status`
+da CLI por presença e não validade; teste explícito de independência agenda × Gmail;
+`invalid_client`/API desligada mapeados como `auth_required`; access token em memória após
+revogação).
 
 **Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
 providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily
@@ -276,8 +283,8 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 ## 8. Decisões humanas ainda abertas
 
-- Itens restantes do G0 (G0.2 política OAuth/reconexão, G0.3 correção do `--headless stop`,
-  G0.4 protocolo e definição de "execução útil") — gates separados.
+- Itens restantes do G0 (G0.3 correção do `--headless stop`, G0.4 protocolo e definição de
+  "execução útil") — gates separados.
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.

@@ -2150,6 +2150,72 @@ protege; endurecer é decisão separada); `/Applications` mantém dois bundles a
 build não força `JARVIS_CONFIG_FILE=off` sozinho (o QA rodou com ela); `importar-env` usa valores
 do shell sem confirmação interativa; o mutante de FIFO não foi exercitado.
 
+## JARVIS-DEC-061 — G0.2: política OAuth do Product Utility Gate
+
+**Status:** Aceita — G0.2 concluído (decisão humana de 2026-10-03, após inspeção somente leitura);
+base `main @ 892b94e`; somente documentação, sem código. Nenhuma reconexão, navegador, chamada às
+APIs Google ou mudança no Google Cloud Console nesta etapa.
+
+**Política Google:**
+- Os projetos "Jarvis Local" (agenda) e "Jarvis Local Gmail" permanecem em **Testing**; nenhuma
+  mudança para Production está autorizada, e qualquer mudança futura é decisão humana separada.
+- Scopes inalterados: `calendar.events.owned.readonly` e `gmail.metadata`.
+- Projetos, clientes OAuth e tokens continuam separados por integração (DEC-057, DEC-058,
+  DEC-060).
+
+**Comportamento aceito (já implementado, confirmado na inspeção do código e nos testes):**
+- refresh token válido → renovação normal, access token só em memória;
+- token expirado (refresh token de 7 dias em "Testing"), revogado ou `invalid_grant` →
+  `unavailable/auth_required` ("Autorização necessária: reconecte a fonte.");
+- sem retry (no máximo 1 renovação por execução manual; não há scheduler);
+- sem abertura automática de navegador (só o `conectar` da CLI abre, e o Runtime nunca o chama);
+- sem apagar token automaticamente (a renovação nunca grava nem apaga o Keychain);
+- sem ampliação de scope (scope fixo por integração; scope concedido diferente →
+  `auth_required`);
+- reconexão exclusivamente manual: `python3 -m core.google_oauth --calendar conectar` e
+  `python3 -m core.google_oauth --gmail conectar` (a CLI lê o `config.json`, sem `export`; o
+  Jarvis.app usa o novo token na próxima renovação);
+- agenda e Gmail falham de forma independente, e uma fonte não derruba o briefing inteiro
+  (fontes isoladas e com prazo próprio no engine; resultado `partial`).
+
+**Sequência até o gate:**
+
+```
+G0.3 e G0.4 primeiro
+↓
+imediatamente antes do Dia 1:
+reconectar Calendar
+reconectar Gmail
+↓
+primeiro Morning Briefing real inicia a janela do Product Utility Gate
+```
+
+Os tokens atuais (emitidos em 2026-10-02, segundo os metadados do Keychain) vencem por volta de
+2026-10-09 à noite; reconectando logo antes do primeiro briefing do Dia 1, o vencimento cai por
+volta do mesmo horário do Dia 8, cobrindo os 7 dias.
+
+**Durante o gate:**
+- reconexão manual conta como fricção observável;
+- `auth_required` é classificado separadamente de erro técnico da fonte (`error/*` e
+  `unavailable/source_unavailable`);
+- nenhuma mudança para Production e nenhuma mudança de scope;
+- se, após reconectar, a seção permanecer em `auth_required`, usar "Reiniciar Jarvis" no menu bar.
+
+**Backlog (P2, nada implementado agora):**
+- O1 — o `status` da CLI diz "conectado" pela presença do token, não pela validade; mostrar
+  "token presente" e, opcionalmente, a data do item no Keychain com o vencimento estimado em
+  "Testing" (sem rede e sem segredo);
+- O2 — teste explícito de agenda em `auth_required` com Gmail `ok` no mesmo briefing de produção
+  (e o inverso); hoje o isolamento é coberto de forma genérica pelo engine;
+- O3 — `invalid_client` e API desligada (`accessNotConfigured`) também viram `auth_required`,
+  cuja mensagem sugere reconectar, o que não resolve nesses casos;
+- O4 — após uma revogação no Google, o access token em memória (até ~59 min) continua sendo
+  usado até expirar, mesmo depois de reconectar (mitigação operacional: "Reiniciar Jarvis").
+
+**Diagnóstico disponível:** `configured` e `not_configured` (com motivo) no `/diagnostics`;
+"token presente" só no `status` da CLI; `auth_required` e erros técnicos por seção em
+`last_section_details` depois de uma execução. Nada expõe token, client id, e-mail ou conteúdo.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
