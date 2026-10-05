@@ -1,7 +1,7 @@
 # JARVIS — Product Utility Gate da Sprint 2 (Morning Briefing)
 
 **Protocolo:** G0.4 ([DEC-063](DECISIONS.md)) · **Janela:** Dia 1/7 = 03/10/2026 → Dia 7/7 =
-09/10/2026 · **Estado:** Dia 1/7 em andamento — 1 execução útil, progresso 1/5 · Fonte de
+09/10/2026 · **Estado:** Dia 3/7 em andamento — 3 execuções úteis, progresso 3/5 · Fonte de
 prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (Sprint 2).
 
 Este arquivo registra **somente metadados do gate**. Ele nunca contém assunto ou remetente de
@@ -16,8 +16,9 @@ errado e deve ser removido antes de qualquer commit.
   repositório durante os 7 dias (DEC-060, DEC-062).
 - OAuth em "Testing", scopes inalterados; reconexão só manual e registrada como fricção;
   `auth_required` separado de erro técnico (DEC-061).
-- Exceção do Dia 1 (DEC-061): o gate começou antes da reconexão; Calendar e Gmail devem ser
-  reconectados manualmente antes da próxima execução contabilizada.
+- Exceção do Dia 1 (DEC-061): o gate começou antes da reconexão; Calendar e Gmail deveriam ser
+  reconectados manualmente antes da próxima execução contabilizada — cumprido em 03/10/2026
+  (seção 6, nota de reconexão).
 
 ## 2. Evidência técnica: observabilidade existente (sem telemetria nova)
 
@@ -122,6 +123,12 @@ O gate valida o Morning Briefing **manual** e read-only; o modo agendado está f
 - latência e custo aceitáveis durante uso real (DEC-064);
 - reversibilidade, fallback e revogação evidenciados.
 
+**Evidência humana de latência (05/10/2026):** a espera de ≈ 5–8 s não incomodou o usuário,
+porque a interface mostra "Gerando briefing…" e deixa claro que o sistema está processando e que é
+preciso aguardar alguns segundos. É evidência positiva de UX, não threshold numérico; o princípio
+"processamento sempre com estado visível" fica preservado para a UX Bridge
+([DESIGN_BIBLE.md](DESIGN_BIBLE.md), seção 2).
+
 **Latência e custo (DEC-064):** princípio preservado do critério v2.0 "o briefing termina dentro
 do limite de latência e custo definido", sem threshold novo. Não existe limite canônico de
 latência total aceitável; os limites vigentes são técnicos — prazo de 5 s por fonte, que vira
@@ -215,19 +222,129 @@ privacidade/custo:
 conta como útil:  sim
 ```
 
-**Antes da próxima execução contabilizada:** reconectar Calendar e Gmail manualmente
-(`python3 -m core.google_oauth --calendar conectar` e `--gmail conectar`) e registrar a
-reconexão como fricção na execução seguinte.
+**Reconexão (fricção operacional, DEC-061):** Calendar e Gmail foram reconectados manualmente em
+03/10/2026 por volta de 16:28 (−03:00), depois da D1-2 e antes da D3-1. Evidência: data de
+modificação dos dois itens do Keychain (19:28 UTC, com 15 s de diferença), lida sem segredo nem
+conta; a renovação de token nunca grava no Keychain (DEC-061), então a gravação vem do `conectar`
+manual. Registrada como fricção na D3-1. Os refresh tokens novos (projetos em "Testing") vencem
+por volta de 10/10/2026 à tarde, depois do Dia 7.
 
-### Dias 2/7 a 7/7 — 04/10/2026 a 09/10/2026
+### Dia 2/7 — 04/10/2026
+
+Sem execução.
+
+### Dia 3/7 — 05/10/2026
+
+Duas execuções manuais pelo botão do dashboard. Dados técnicos preenchidos pelos eventos;
+avaliação humana registrada pelo usuário em 05/10/2026, associada às duas execuções. Duas
+execuções no mesmo dia contam como execuções úteis separadas; a janela continua sendo de sete
+dias.
+
+Observações do usuário (sem conteúdo): clima, notícias e e-mails foram úteis; as notícias estavam
+atualizadas; a execução posterior refletiu clima e e-mails mais recentes; nenhuma informação
+importante precisou ser corrigida; o briefing ajuda no cotidiano e o usuário pretende continuar
+usando. Latência percebida: ≈ 5–8 s não incomodaram, porque "Gerando briefing…" fica visível
+(evidência positiva de UX; seção 5). Principal incômodo atual: visual/UX da interface, não
+funcional — fricção visual, evidência para a UX Bridge, não falha de utilidade.
+
+```
+Execução D3-1 — evento #349
+data/hora:            05/10/2026 07:27:29 (−03:00) → 07:27:37
+duração:              8037 ms
+execução:             manual
+status das seções:    agenda empty · emails_relevantes ok · clima ok · noticias ok ·
+                      tarefas_pendencias ok · mkb unavailable
+partial:              sim (só mkb not_configured — estrutural, MKB deferida)
+falhas/error_codes:   nenhuma falha de fonte (mkb: not_configured)
+latência por seção:   agenda 2212 · emails_relevantes 3163 · clima 1337 · noticias 1317 ·
+                      tarefas_pendencias 5 ms
+
+avaliação humana:
+  útil?                                         sim
+  correção substancial necessária?              não
+  reduziu tempo/passos/carga mental?            sim
+  usaria novamente amanhã?                      sim
+
+fricções:
+  auth_required:  não
+  reconexão:      sim (Calendar e Gmail, 03/10 ≈ 16:28 — nota de reconexão acima)
+  timeout:        não
+  erro:           não
+  outra:          visual — aparência da interface atual (não funcional)
+
+privacidade/custo:
+  mutação externa inesperada?                   não observada (scopes read-only)
+  dado enviado fora do necessário?              não observado (só as 5 origens configuradas)
+  custo/comportamento cloud inesperado?         não (cloud_used=false, model_calls=0)
+
+conta como útil:  sim
+```
+
+```
+Execução D3-2 — evento #350
+data/hora:            05/10/2026 08:17:54 (−03:00) → 08:17:59
+duração:              5067 ms
+execução:             manual
+status das seções:    agenda empty · emails_relevantes ok · clima ok · noticias ok ·
+                      tarefas_pendencias ok · mkb unavailable
+partial:              sim (só mkb not_configured — estrutural, MKB deferida)
+falhas/error_codes:   nenhuma falha de fonte (mkb: not_configured)
+latência por seção:   agenda 534 · emails_relevantes 3216 · clima 1094 · noticias 215 ·
+                      tarefas_pendencias 7 ms
+
+avaliação humana:
+  útil?                                         sim
+  correção substancial necessária?              não
+  reduziu tempo/passos/carga mental?            sim
+  usaria novamente amanhã?                      sim
+
+fricções:
+  auth_required:  não
+  reconexão:      não
+  timeout:        não
+  erro:           não
+  outra:          visual — aparência da interface atual (não funcional)
+
+privacidade/custo:
+  mutação externa inesperada?                   não observada (scopes read-only)
+  dado enviado fora do necessário?              não observado (só as 5 origens configuradas)
+  custo/comportamento cloud inesperado?         não (cloud_used=false, model_calls=0)
+
+conta como útil:  sim
+```
+
+### Dias 4/7 a 7/7 — 06/10/2026 a 09/10/2026
 
 Sem registro.
 
-## 7. Placar
+## 7. Evidências de reversibilidade (pré-G2)
+
+- **Rollback do Jarvis.app — validação somente leitura do backup (05/10/2026): PASS.**
+  `PYTHONDONTWRITEBYTECODE=1 python3 app/validar_bundle.py /Applications/Jarvis.app.bak` →
+  `BUNDLE OK`, 9/9 checagens (`app_existe`, `macos_python`, `info_plist`, `lsuielement`, `core`,
+  `_sqlite3`, `sqlite3_link`, `python_link`, `import_chain` com o Python do próprio backup). A
+  variável impede que o import do backup grave `.pyc` dentro dele; o manifesto do `.bak`
+  (caminho, tamanho, mtime e permissões de 812 entradas) ficou idêntico antes e depois. Nada foi
+  instalado, iniciado, substituído ou modificado, e o app instalado não foi tocado. O backup é o
+  build do G0.1 (DEC-062); a restauração real (procedimento manual em
+  `01_DOCUMENTATION/QA_SPRINT2_INSTALL.md`) não foi executada.
+- **Reconexão real:** 03/10/2026 (seção 6), seguida de execuções com Calendar e Gmail normais em
+  05/10.
+- **Parar/reiniciar:** QA real PASS do G0.3B (DEC-062).
+- **Cloud desligada / fallback local:** o briefing não usa modelo (`model_calls=0` em todas as
+  execuções); orçamento cloud com limites 0 e Claude desligado (`flag_off`).
+- **Pendente — drill de revogação e isolamento de fonte** (depois da última execução útil do
+  gate, antes do G2; execução de teste, não contabilizada): `--gmail desconectar` → "Reiniciar
+  Jarvis" → briefing com e-mails em `auth_required` → demais fontes continuam funcionando →
+  `--gmail conectar` → "Reiniciar Jarvis".
+
+## 8. Placar
 
 | Dia | Execução | Evento | partial | Falha de fonte | Útil | Conta |
 |---|---|---|---|---|---|---|
 | 1 — 03/10 | 13:44 | #347 | sim (mkb) | nenhuma | não se aplica (teste técnico/exploratório) | não |
 | 1 — 03/10 | 14:40 | #348 | sim (mkb) | nenhuma | sim | sim |
+| 3 — 05/10 | 07:27 | #349 | sim (mkb) | nenhuma | sim | sim |
+| 3 — 05/10 | 08:17 | #350 | sim (mkb) | nenhuma | sim | sim |
 
-**Dia 1/7 — 2 execuções reais — 1 execução útil — progresso 1/5**
+**Dia 3/7 — 4 execuções reais — 3 execuções úteis — progresso 3/5**

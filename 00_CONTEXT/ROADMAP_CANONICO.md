@@ -35,8 +35,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - Morning Briefing funcional e manual (DEC-052 a DEC-058): pendências locais, clima
   (Open-Meteo), notícias (Agência Brasil), agenda (Google Calendar read-only) e e-mails (Gmail só
   metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Product
-  Utility Gate em andamento desde 03/10/2026 (Dia 1/7). Modo agendado deferido para a Sprint 5B
-  (DEC-064).
+  Utility Gate em andamento desde 03/10/2026 (Dia 3/7, progresso 3/5). Modo agendado deferido
+  para a Sprint 5B (DEC-064).
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065) e arquitetura do
@@ -103,10 +103,13 @@ continua fora (Always-On, Sprint 8).
 Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; o protocolo do G0.4
 (DEC-063) registra os metadados técnicos e a avaliação subjetiva do usuário em
 [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md). Avaliação do usuário: a de
-13:44 foi teste técnico/exploratório e não conta; a de 14:40 conta como útil. Placar: **Dia 1/7 —
-2 execuções reais — 1 execução útil — progresso 1/5**. Exceção à DEC-061: o Dia 1 começou antes
-da reconexão OAuth; Calendar e Gmail devem ser reconectados manualmente antes da próxima execução
-contabilizada, e isso conta como fricção.
+13:44 foi teste técnico/exploratório e não conta; a de 14:40 conta como útil. O Dia 2 (04/10) não
+teve execução; as duas do Dia 3 (05/10, 07:27 e 08:17) contam como úteis. Placar: **Dia 3/7 — 4
+execuções reais — 3 execuções úteis — progresso 3/5**. Exceção à DEC-061: o Dia 1 começou antes
+da reconexão OAuth; Calendar e Gmail foram reconectados manualmente em 03/10 (≈ 16:28), antes da
+execução seguinte, e isso está registrado como fricção. Rollback do Jarvis.app validado somente
+leitura (backup `.bak` íntegro); o drill de revogação e isolamento de fonte fica para depois da
+última execução útil, antes do G2.
 
 **Critério de conclusão (Product Utility Gate):**
 - sete dias de uso real;
@@ -275,7 +278,7 @@ main @ 64b9c53
 ```
 
 **G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3 ✅ ·
-G0.4 ✅ · Product Utility Gate: Dia 1/7 em andamento.
+G0.4 ✅ · Product Utility Gate: Dia 3/7 em andamento.
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
    `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
    `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10

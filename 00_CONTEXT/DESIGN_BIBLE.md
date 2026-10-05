@@ -38,6 +38,10 @@ Consequências diretas:
 7. **Texto honesto:** pt-BR direto; nenhuma promessa antropomórfica ("estou sempre ouvindo",
    "cuido de tudo").
 8. **Toast é da página:** avisos efêmeros dentro da UI; nunca notificação do sistema operacional.
+9. **Processamento sempre visível:** toda ação em curso mostra estado explícito (como o "Gerando
+   briefing…" do dashboard atual). Evidência do Product Utility Gate (05/10/2026): a espera de
+   ≈ 5–8 s do briefing não incomodou porque o processamento estava visível. Princípio, não
+   threshold numérico.
 
 ## 3. Identidade visual
 
