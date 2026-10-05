@@ -42,8 +42,9 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
   Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067),
   contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068), escopo da M1B —
-  verdade da interface atual — fixado (DEC-069) e contrato da M3 — Meu Dia — fixado (DEC-070);
-  implementação bloqueada até o G2 PASS (a M1B, até a M1A PASS; a M3, depois da M2). Risco
+  verdade da interface atual — fixado (DEC-069), contrato da M3 — Meu Dia — fixado (DEC-070) e
+  contrato da M4 — Integrações e Sistema — fixado (DEC-071); implementação bloqueada até o G2
+  PASS, na ordem M1A → M1B → M1C → M2 → M3 → M4. Risco
   aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de exploração; nenhum código
   da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
 
@@ -54,7 +55,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-070) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-071) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -204,13 +205,27 @@ M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1
 **M3 — Meu Dia (DEC-070):** só endpoints existentes (`/health`, `/diagnostics`, `/conversations`,
 `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core. Faixa global só para offline e
 persistência; "Precisa da sua ação" só com `auth_required` do briefing ("Como reconectar (método
-atual)" até a M4), sem aprovações nem contador delas até a M4; briefing manual, nunca ao carregar,
-só na memória da página, com `partial`/`truncated`/`error_code` honestos; Continuar só com a
-última conversa ("Continuar no Dashboard atual"), plano só se for da mesma conversa; modo discreto
-ligado (e-mail, agenda, pendências, título da conversa e tema do plano); Orb degradado só com
-sinal atual, sem `falhas_recentes`, e sem clique até a M4. Subfases: M3.1 shell + estados → M3.2
-briefing → M3.3 Precisa da sua ação → M3.4 Continuar → M3.5 modo discreto + acessibilidade →
-M3.6 estado/Orb + testes + rebuild + QA real.
+atual)" até a M4), sem aprovações nem contador delas até a M5 (DEC-071); briefing manual, nunca
+ao carregar, só na memória da página, com `partial`/`truncated`/`error_code` honestos; Continuar
+só com a última conversa ("Continuar no Dashboard atual"), plano só se for da mesma conversa;
+modo discreto ligado (e-mail, agenda, pendências, título da conversa e tema do plano); Orb
+degradado só com sinal atual, sem `falhas_recentes`, e sem clique até a M4. Subfases: M3.1 shell +
+estados → M3.2 briefing → M3.3 Precisa da sua ação → M3.4 Continuar → M3.5 modo discreto +
+acessibilidade → M3.6 estado/Orb + testes + rebuild + QA real.
+
+**M4 — Integrações e Sistema (DEC-071):** Integrações só leitura (Contas pessoais: Agenda, Gmail;
+Fontes: Clima, Notícias; IA opcional: Claude) com Configurado / Não configurado / Autorização
+necessária / Indisponível / Desligado (só com opt-in em OFF), "Último uso OK" × "Último estado
+conhecido" e reidratação só dos metadados do último `briefing_run`; conectar e desconectar só pelo
+método atual da CLI (opção A; menu bar só com DEC própria; OAuth pelo Dashboard rejeitado);
+nenhum restart pela web. Sistema com Saúde (mesma função do Orb, que passa a ser clicável),
+Aprovações só leitura (`conversation_id` por join, `encerramento`, `decidable`; pendências
+interativas expiram no reinício, na exclusão e no descarte da conversa; sem conversa: inalteradas
+e fora do produto), Capacidades (`conectado`), Privacidade comprovável e Avançado fechado
+(Execuções internas do Jarvis, Timeline e Skills pelo Dashboard atual). Sem endpoint novo nem
+migration. Contador e aprovações na Home só na M5. Subfases: M4.1 estado + Integrações → M4.2
+Sistema + Saúde + Orb + Capacidades + Privacidade → M4.3 aprovações → M4.4 reservada → M4.5 testes
++ rebuild + QA.
 
 **Arquitetura (DEC-066):** Dashboard v2 como assets estáticos em `core/dashboard_assets/`
 (estrutura plana, ES modules nativos), sem build frontend nem recurso externo; allowlist com MIME
@@ -384,8 +399,11 @@ módulos inexistentes como falha temporária, especialistas não conectados cont
 conversa ativa, contador de propostas sem fonte, Fontes sem aviso de uso e briefing sem parcial e
 truncado (P2, corrigir na M1B — DEC-069); unificação de aprovação chat × Operações, com
 `conversation_id` e pendências que continuam decidíveis depois de reinício, pré-requisito para
-aprovações e contador na Home (M4 — DEC-069/DEC-070); avisos técnicos com janela de tempo (M4 —
-DEC-070); plano de estudo de outra conversa em Continuar (M5 — DEC-070);
+aprovações e contador na Home (contrato e lifecycle na M4, exibição na M5 — DEC-069/DEC-070/
+DEC-071); avisos técnicos com janela de tempo (M4 — DEC-070); plano de estudo de outra conversa em
+Continuar (M5 — DEC-070); aprovações sem conversa (CLI/n8n) — política futura específica; OAuth
+e desconexão iniciados pelo menu bar (opção C) — só com DEC própria; Tasks, Timeline e Skills no
+v2 — sem obrigação antes do G3 (DEC-071);
 Developer read-only acessível pelo chat (P3 — DEC-069); perímetro web local do Dashboard e do
 Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1,
 corrigir na M1A — DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário,

@@ -2,11 +2,12 @@
 
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
 Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
-Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual) e
-[DEC-070](DECISIONS.md) (M3 — Meu Dia) · **Estado:** G1 — design/documentação em andamento;
-implementação bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065),
-`main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067), `main @ 97eff07` (DEC-068),
-`main @ 7549b97` (DEC-069) e `main @ 22fa31e` (DEC-070) · Fonte de prioridade:
+Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
+[DEC-070](DECISIONS.md) (M3 — Meu Dia) e [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) ·
+**Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2 PASS ·
+**Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428`
+(DEC-067), `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070) e
+`main @ 2c4782a` (DEC-071) · Fonte de prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
@@ -134,9 +135,9 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 | Candidatura Assistida | `/upload`, `/process`, `/executions` | gera pacote para revisão humana; **não envia** |
 | Anexos da Conversa (a partir da M1C) | rotas de attachments por conversa e `attachment_ids` no `/process` (DEC-067) | local-only (`restricted`, nunca vai à cloud); Automático, Estudos e Documentos; PDF, DOCX, TXT, MD, CSV, XLSX; na v1, nenhuma gravação na MKB nem ingestão automática; sem preview/download; antes da M1C, a UI não mostra 📎 |
 | Memória | `/memory`, `/memory/proposals`, `/ingest/*`, `/graph/*` | propostas exigem aprovação; grafo read-only; Fontes alimentam o Grafo, não as respostas do chat; foco e plano só com a conversa ativa (DEC-069) |
-| Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7; reconexão só pela CLI (DEC-061) |
-| Sistema | `/status`, `/diagnostics`, `/tasks`, `/history`, `/approvals`, `/privacy`, `/skills`, `/agents` | parar/reiniciar só pelo menu bar; especialistas contados só com `conectado=true` em `/agents` (DEC-069) |
-| Aprovações | card do chat (decisão pelo Core); `/approvals` só leitura até a M4 | decisão humana, uso único; **decisão ≠ execução**: nesta versão nada externo é executado (DEC-069) |
+| Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7 (inclui "Desligado"); conectar, reconectar e desconectar só pelo método atual da CLI, sem ação web (DEC-061, DEC-071) |
+| Sistema | `/health`, `/diagnostics`, `/approvals`, `/privacy`, `/agents`; `/tasks`, `/history` e `/skills` só em Avançado | parar/reiniciar só pelo menu bar; especialistas contados só com `conectado=true` em `/agents` (DEC-069); Orb e Saúde com a mesma função (DEC-071) |
+| Aprovações | card do chat (decisão pelo Core); `/approvals` só leitura, com `conversation_id`, `encerramento` e `decidable` a partir da M4 (DEC-071) | decisão humana, uso único; **decisão ≠ execução**: nesta versão nada externo é executado (DEC-069); a conversa é o único lugar de decisão; contador e Home só na M5 |
 
 Limites que a UI não pode esconder:
 - `auth_required` só é conhecido depois de um briefing (`last_section_details`, em RAM; reinício
@@ -172,8 +173,9 @@ Limites que a UI não pode esconder:
 ## 5. Navegação do Dashboard v2
 
 Shell: sidebar recolhível + barra superior (Orb com texto de estado, contador de aprovações,
-avatar). O contador de aprovações só entra com a unificação de aprovações da M4; até lá, a barra
-superior não o exibe (DEC-070). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …):
+avatar). O contador de aprovações só entra na M5, contando só aprovações `decidable=true` com
+`conversation_id` válido e navegação exata; até lá, a barra superior não o exibe (DEC-070,
+DEC-071). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …):
 nenhuma rota nova no servidor do Runtime.
 
 ```
@@ -183,16 +185,19 @@ Estudos          modo Estudos, planos de estudo, estado do @claude
 Carreira         Candidatura Assistida, biblioteca (CVs, vagas, candidaturas)
                  · Em breve (Sprint 5): Job Scout, Career Navigator — sem ação
 Memória          perfil, foco, plano, propostas, fontes/ingestão, grafo
-Integrações      agenda, Gmail, clima, notícias, pendências, MKB, Claude — só estado
-Sistema          saúde, aprovações, tasks, timeline, privacidade, skills & agentes
+Integrações      contas pessoais (Agenda, Gmail) · fontes (Clima, Notícias) · IA opcional (Claude)
+                 — só estado
+Sistema          saúde · aprovações (só leitura) · capacidades · privacidade ·
+                 avançado (tasks, timeline, skills — links para o Dashboard atual)
 ───────
 Voz   (Em breve)
 Casa  (Em breve)
 ```
 
-Consolidações: uma só tela de Aprovações (em Sistema), com contador global e bloco na Home a
-partir da M4, quando houver caminho confiável até a conversa de origem (DEC-070) — antes
-de remover a fila da sidebar, a G3 verifica se `/approvals` cobre as pendências do chat; um só
+Consolidações: uma só lista de Aprovações (em Sistema, só leitura a partir da M4), com contador
+global e bloco na Home a partir da M5, quando houver navegação exata até a conversa de origem
+(DEC-070, DEC-071); a decisão continua só no card da conversa — antes de remover a fila da
+sidebar, a G3 verifica se `/approvals` cobre as pendências do chat; um só
 Grafo (em Memória); a Home do painel Operações vira o bloco "Precisa da sua ação". Lifecycle não
 aparece como ação web: Sistema aponta para o menu bar.
 
@@ -204,7 +209,7 @@ Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
 ┌ ● Jarvis local ativo · seg, 05/10 ─────────────────────────────────── [av] ┐
 │ ▲ faixa global — só offline ou persistência indisponível                   │
 │ 1 Precisa da sua ação   só ação humana resolvível: "Autorização            │
-│                         necessária" no último briefing (aprovações: M4)    │
+│                         necessária" no último briefing (aprovações: M5)    │
 │ 2 Briefing de hoje   [Gerar briefing]   último: 14:40 · conteúdo não salvo │
 │   Agenda · E-mails · Clima · Notícias · Pendências · MKB (não configurado) │
 │ 3 Continuar   última conversa (+ plano de estudo, se for da mesma conversa)│
@@ -218,9 +223,11 @@ Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
 - **Precisa da sua ação:** só `auth_required` de seção do último briefing
   (`/diagnostics.briefing.last_section_details`), com o horário dele e o disclosure "Como
   reconectar (método atual)" — `python3 -m core.google_oauth --calendar conectar` ou
-  `--gmail conectar` e, se continuar, "Reiniciar Jarvis" pelo menu bar (DEC-061) — até a M4.
-  Aprovações pendentes ficam fora da Home até a M4 (sem `conversation_id`, podem não ser decidíveis
-  após reinício, `/legacy` não abre a conversa de origem). Sem item: "Nenhuma ação pendente."; sem
+  `--gmail conectar` e, se continuar, "Reiniciar Jarvis" pelo menu bar (DEC-061) — até a M4; a
+  partir da M4, o item leva a Integrações, que mostra o mesmo método (DEC-071). Aprovações
+  pendentes ficam fora da Home até a M5 (DEC-071: só `decidable=true`, `conversation_id` válido e
+  navegação exata; hoje sem `conversation_id`, podem não ser decidíveis após reinício e `/legacy`
+  não abre a conversa de origem). Sem item: "Nenhuma ação pendente."; sem
   verificação: "Não foi possível verificar agora." `acao_necessaria` e `falhas_recentes` nunca
   geram tarefa, contador ou degradação.
 - **Briefing de hoje:** ordem canônica das seções (DEC-052), sem ranking por relevância (5B).
@@ -246,24 +253,40 @@ Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
 
 ## 7. Integrações: vocabulário e evidência
 
-Não se usa "conectado" nem "autorizado": a evidência disponível prova configuração, não validade
-de token. Vocabulário:
+Não se usa "conectado", "autorizado", "online" nem "sincronizado": a evidência disponível prova
+configuração, não validade de token. Contrato da tela Integrações na [DEC-071](DECISIONS.md), que
+ajusta esta seção. Estrutura: Contas pessoais (Google Agenda, Gmail) · Fontes (Clima, Notícias) ·
+IA opcional (Claude); Ollama fica em Sistema; n8n é infraestrutura; MKB e Pendências ficam fora.
+Vocabulário:
 
 | Estado | Evidência exigida | Fonte |
 |---|---|---|
-| **Configurado** | seção em `configured_sections` e nenhuma evidência negativa na última execução (ou nenhuma execução desde o início do Runtime) | `/diagnostics.briefing` |
-| **Não configurado** | seção em `not_configured_reasons` (ex.: `oauth_client_missing`, `no_structured_source`) | `/diagnostics.briefing` |
-| **Autorização necessária** | `error_code = auth_required` na última execução real | `last_section_details` |
-| **Indisponível** | `unavailable/source_unavailable` ou `error/*` (`timeout`, `source_error`, `invalid_output`) na última execução real; o código aparece como detalhe secundário | `last_section_details` |
+| **Configurado** | seção em `configured_sections` e nenhuma evidência negativa na última execução (ou nenhuma execução desde o início do Runtime); nunca prova de funcionamento | `/diagnostics.briefing` |
+| **Não configurado** | seção em `not_configured_reasons` (ex.: `oauth_client_missing`, `oauth_client_invalid`, `location_missing`); Claude com modelo ausente ou limite inválido | `/diagnostics.briefing`, `brain_claude` |
+| **Desligado** | só com enable/opt-in explícito em OFF: notícias `news_disabled`; Claude `flag_off` (DEC-071) | `/diagnostics.briefing`, `brain_claude` |
+| **Autorização necessária** | `error_code = auth_required` no último briefing | `last_section_details` |
+| **Indisponível** | `unavailable/source_unavailable` ou `error/*` (`timeout`, `source_error`, `invalid_output`) no último briefing, com o código como detalhe secundário; Claude com cota diária esgotada | `last_section_details`, `brain_claude` |
 
-- Estados vindos da última execução trazem o horário dela ("no briefing das 14:40"); depois de um
-  reinício, voltam a "Configurado"/"Não configurado".
-- Nenhum probe de rede novo é criado só para alimentar a UI.
-- Reconexão: a tela mostra o comando da CLI (`python3 -m core.google_oauth --calendar conectar` /
-  `--gmail conectar`) e lembra de reiniciar pelo menu bar se persistir; nenhum botão "Conectar".
-- Claude (opt-in): "Configurado"/"Não configurado" a partir de `brain_claude.enabled` e
-  `config_blocked_reason`; cota (`daily_limit`, `used_today`, `remaining`) mostrada como veio.
-  Modelo local: padrão do Brain, sem estado de disponibilidade (não observável pela UI).
+- Qualificadores (DEC-071): execução desta instância do Runtime → "Último uso OK no briefing das
+  HH:MM" ou o estado com "no briefing das HH:MM"; depois de reinício, com os metadados reidratados
+  do `briefing_run` em SQLite → "Último estado conhecido no briefing das HH:MM". Estado histórico
+  nunca vira afirmação atual nem altera o Orb. Calendar e Gmail nunca aparecem como funcionando só
+  porque a credencial OAuth está indicada; presença de token não é mostrada.
+- Escopos, em texto fiel às constantes `SCOPE`: Agenda — permissão pedida para ver eventos das
+  agendas que você possui, somente leitura (o Jarvis consulta só a agenda principal); Gmail —
+  metadados (cabeçalhos e marcadores), sem o corpo (o Jarvis usa só remetente, assunto, data e
+  marcadores da caixa de entrada).
+- Nenhum probe de rede novo é criado só para alimentar a UI. Nunca exibir tokens, client secret,
+  caminho do arquivo de credencial, e-mail ou lat/lon.
+- Conectar/reconectar (opção A): a tela mostra o método atual (`python3 -m core.google_oauth
+  --calendar conectar` / `--gmail conectar`) e lembra de "Reiniciar Jarvis" pelo menu bar quando
+  necessário; nenhum botão "Conectar" ou "Reconectar". Desconectar: só o método atual em ajuda
+  (`python3 -m core.google_oauth [--gmail] desconectar`), sem execução pela web; ação gráfica
+  futura pertence ao app/menu bar, com DEC própria.
+- Claude (IA opcional): Desligado / Não configurado / Configurado / Indisponível (cota) a partir de
+  `brain_claude.enabled` e `config_blocked_reason`; cota (`daily_limit`, `used_today`, `remaining`)
+  mostrada como veio; uso só com `@claude` em Estudos. Modelo local (Ollama) fica em Sistema como
+  "Modelo local — não verificado pela interface".
 
 ## 8. Orb pré-voz
 
@@ -281,8 +304,10 @@ Precedência: **offline > processando > erro > degradado > local ativo**. Uma no
 andamento mostra `processando` mesmo que a anterior tenha falhado. Ao terminar: sucesso →
 recalcula o estado pelos sinais; falha → `erro`. Sempre com texto ao lado (nunca só cor),
 `role="status"`. Clique abre Sistema › Saúde a partir da M4; antes disso, o Orb não é clicável
-(DEC-070). Proibidos: ouvindo, transcrevendo, pensando como voz,
-falando, wake word, onda sonora, anel de escuta. "Local ativo" não significa "modelo local
+(DEC-070). O Orb e Sistema › Saúde usam a mesma função pura e o mesmo estado compartilhado;
+`falhas_recentes` e estado histórico (última falha, briefing reidratado) nunca alteram o Orb
+(DEC-071). Proibidos: ouvindo, transcrevendo, pensando como voz, falando, wake word, onda sonora,
+anel de escuta. "Local ativo" não significa "modelo local
 pronto".
 
 ## 9. Estados de tela
@@ -317,7 +342,8 @@ separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da p
   como execução, preparação como envio, módulo ausente como falha temporária, dado não consultado
   como estado real nem capability futura como disponível. Remove "Enviar candidatura" e "Envio
   bloqueado" sem CTA substituto; aprovações só como decisão ("Decisão registrada" só com
-  confirmação do Core; fila da sidebar e Operações → Aprovações somente leitura até a M4);
+  confirmação do Core; fila da sidebar e Operações → Aprovações somente leitura; a conversa segue
+  como único lugar de decisão — DEC-071);
   Automático, Geral (oculto) e Documentos com texto honesto; módulo inexistente com mensagem
   própria; briefing com estados vindos do payload; especialistas por `conectado` em `/agents`
   (exceção B); strings do Core ajustadas (exceção A). Subfases: M1B.1 P1 candidatura + aprovações →
@@ -340,8 +366,15 @@ separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da p
   carregamento independente + estados + faixa global → M3.2 briefing → M3.3 Precisa da sua ação →
   M3.4 Continuar → M3.5 modo discreto + responsividade + acessibilidade → M3.6 estado/Orb + testes
   + rebuild + QA real.
-- **M4 — Integrações e Sistema:** Integrações só leitura sobre `/diagnostics` (seção 7); Sistema
-  consolida Saúde, Tasks, Timeline, Aprovações, Privacidade e Skills & Agentes.
+- **M4 — Integrações e Sistema (DEC-071):** Integrações só leitura sobre `/diagnostics` (seção
+  7), com "Desligado", qualificadores de horário e reidratação dos metadados do último briefing;
+  conectar, desconectar e reiniciar sem ação web. Sistema com Saúde (mesma função do Orb, agora
+  clicável), Aprovações (só leitura, com `conversation_id`, `encerramento` e `decidable`; expiração
+  das pendências interativas no reinício, na exclusão e no descarte da conversa), Capacidades
+  (`conectado`), Privacidade (só afirmações comprováveis) e Avançado fechado (Tasks como
+  "Execuções internas do Jarvis", Timeline e Skills por links ao Dashboard atual). Subfases: M4.1
+  modelo de estado + Integrações → M4.2 Sistema + Saúde + Orb + Capacidades + Privacidade → M4.3
+  aprovações (contrato, lifecycle, lista só leitura) → M4.4 reservada → M4.5 testes + rebuild + QA.
 - **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados, migrando a UX de anexos
   da M1C para o Dashboard v2 (não é criada pela primeira vez); deduplicação de Aprovações e Grafo;
   "Em breve" de Carreira.
@@ -569,3 +602,30 @@ M1C → M2. Ajusta a DEC-065 nas seções 6, 8 e 9. Decisões:
   `/approvals`; nunca `POST /briefing/run` ao carregar.
 - Backend congelado (sem endpoint, schema ou mudança no Runtime/Core); política de testes da
   DEC-066 mantida, com a lista obrigatória da DEC-070.
+
+**M4 — Integrações e Sistema (G1.6, DEC-071, 2026-10-05):** implementação depois de G2 PASS →
+M1A → M1B → M1C → M2 → M3. Ajusta a DEC-070 (aprovações e contador passam para a M5) e a seção 7
+(DEC-065). Decisões:
+- Integrações: Contas pessoais (Agenda, Gmail), Fontes (Clima, Notícias), IA opcional (Claude);
+  Ollama em Sistema; n8n é infraestrutura; MKB e Pendências fora.
+- Vocabulário: Configurado, Não configurado, Autorização necessária, Indisponível e Desligado (só
+  com enable/opt-in explícito em OFF: Claude `flag_off`, notícias `news_disabled`); nunca
+  Conectado, Online ou Sincronizado sem evidência.
+- Estado conhecido: "Último uso OK no briefing das HH:MM" (execução desta instância) × "Último
+  estado conhecido no briefing das HH:MM" (reidratado do `briefing_run` em SQLite, só metadados);
+  estado histórico nunca vira afirmação atual.
+- Conectar/reconectar: opção A (método atual da CLI + "Reiniciar Jarvis"); B rejeitada; C só com DEC
+  própria. Desconectar: só o método atual em ajuda. Nenhum restart pela web.
+- Sistema: Saúde (mesma função do Orb; Orb clicável → Sistema › Saúde; Ollama "não verificado pela
+  interface"), Aprovações (só leitura), Capacidades (`conectado`), Privacidade (afirmações
+  comprováveis) e Avançado fechado (Execuções internas do Jarvis, Timeline e Skills por links ao
+  Dashboard atual; última falha técnica só como histórico).
+- Aprovações: campos aditivos `conversation_id` (join), `encerramento` e `decidable`, sem
+  migration; pendência interativa expira no reinício, na exclusão e no descarte da conversa;
+  aprovações sem conversa (CLI/n8n) inalteradas e fora do produto; Developer com contrato próprio;
+  estados pendente decidível, pendente obsoleta/órfã, aprovada, recusada e expirada; sem botões na
+  M4.
+- TopBar e Meu Dia sem aprovações até a M5 (`decidable=true` + `conversation_id` válido +
+  navegação exata).
+- Polling: `/health` no shell; `/diagnostics` ao abrir Integrações/Sistema, após o briefing e ao
+  recuperar o foco; sem poll de aprovações, agents, skills ou privacy.

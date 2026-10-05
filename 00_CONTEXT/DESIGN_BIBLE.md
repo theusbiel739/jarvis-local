@@ -2,8 +2,9 @@
 
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
 DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) (perímetro web,
-cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual) e
-[DEC-070](DECISIONS.md) (Meu Dia) · **Estado:** G1 — inicial, só documentação · Especificação de
+cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual),
+[DEC-070](DECISIONS.md) (Meu Dia) e [DEC-071](DECISIONS.md) (Integrações e Sistema) ·
+**Estado:** G1 — inicial, só documentação · Especificação de
 telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
 escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
@@ -121,13 +122,15 @@ peso 600.
 |---|---|
 | AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main` |
 | Sidebar | itens reais da navegação; "Voz" e "Casa" como ComingSoonItem no rodapé |
-| TopBar | Orb com texto, avatar; contador de aprovações só a partir da M4, com a unificação de aprovações (DEC-070) |
-| Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz |
+| TopBar | Orb com texto, avatar; contador de aprovações só a partir da M5, contando só `decidable=true` com `conversation_id` válido e navegação exata (DEC-070, DEC-071) |
+| Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz; a partir da M4, clicável → Sistema › Saúde, com a mesma função de estado da Saúde; estado histórico nunca o altera (DEC-071) |
+| IntegrationCard | nome de produto, estado no vocabulário da seção 6 e um qualificador com horário ("Último uso OK no briefing das HH:MM" ou "Último estado conhecido no briefing das HH:MM"); escopo em texto fiel; ajuda "Como reconectar/desconectar (método atual)" só como texto, nunca como ação; nunca token, segredo, caminho, e-mail ou lat/lon (DEC-071) |
+| ApprovalRow (Sistema) | só leitura: pendente e decidível · pendente obsoleta/órfã · aprovada · recusada · expirada; sem Aprovar, Recusar ou Abrir conversa na M4 (DEC-071) |
 | StatusPill | só vocabulário da seção 6; sempre texto + cor |
 | SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado; antes de gerar, só horário e estado da última execução, sem itens (DEC-070) |
 | StateBlock | os cinco estados da spec (seção 9) |
 | GlobalBanner (Meu Dia) | só offline ou persistência indisponível; texto fixo e ação possível ("inicie pelo menu bar"); nunca para falha histórica (DEC-070) |
-| ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)"; nunca aprovação até a M4, nunca erro técnico (DEC-070) |
+| ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)" (a partir da M4, leva a Integrações); nunca aprovação até a M5, nunca erro técnico (DEC-070, DEC-071) |
 | ContinueCard (Meu Dia) | só a última conversa, com CTA "Continuar no Dashboard atual"; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
 | ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
 | ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 5") |
@@ -145,7 +148,14 @@ mesmas regras (DEC-067).
 - Idioma pt-BR; frases curtas; mensagens de estado fixas, vindas do contrato (nunca texto de
   exceção, traceback ou caminho).
 - Estado de integração: **Configurado**, **Não configurado**, **Autorização necessária**,
-  **Indisponível** (spec, seção 7).
+  **Indisponível** e **Desligado** (só com enable/opt-in explícito em OFF: Claude, notícias) —
+  spec, seção 7; DEC-071. Qualificadores: **Último uso OK no briefing das HH:MM** (execução desta
+  instância) e **Último estado conhecido no briefing das HH:MM** (histórico depois de reinício).
+  Nunca "Conectado", "Online" ou "Sincronizado" sem evidência correspondente.
+- Sistema (DEC-071): **Para reiniciar: menu bar → Reiniciar Jarvis**; **Modelo local — não
+  verificado pela interface**; tasks como **Execuções internas do Jarvis** (nunca "Minhas
+  tarefas"); capacidades como "<produto> — disponível" ou **Não conectado**; histórico como
+  **Última falha técnica registrada: <tipo redigido> · <horário>**, só em Avançado.
 - Estado do Orb: **Local ativo**, **Processando**, **Degradado**, **Offline**, **Erro**.
 - "Automático" sempre qualificado como modo de roteamento da conversa: **"✨ Automático (escolhe
   pela mensagem)"**, com a ajuda "Automático só decide como responder cada mensagem. O Jarvis não
@@ -200,6 +210,12 @@ qualquer ação que envie o anexo à cloud e leitura de imagem/OCR.
 - **Anexos (DEC-067):** nome, conteúdo e caminho nunca vão para `localStorage`, URL ou logs da UI;
   os anexos pendentes de uma conversa são recuperados do servidor depois de um reload; a UI nunca
   recebe caminho absoluto.
+- **Integrações e Sistema (DEC-071):** nunca exibir refresh/access token, client secret, caminho
+  do arquivo de credencial, conta/e-mail, lat/lon ou nome físico do banco na área principal; nomes
+  técnicos de variáveis ou segredos, se úteis, só em Avançado. Privacidade só com afirmações
+  comprováveis ("Provedor cloud pago: nenhum configurado", "Orçamento cloud: desligado", "Claude:
+  <estado real>", "Agenda e Gmail: somente leitura", "Histórico operacional: armazenado
+  localmente"); nunca "100% privado" ou "nada sai do seu Mac".
 
 ## 8. Acessibilidade e reduced-motion
 

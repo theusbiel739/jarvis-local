@@ -3286,6 +3286,188 @@ conversa de origem); P2 — `auth_required` some depois de um reinício até o p
 lógica da Home não tem teste oficial (funções puras, JXA suplementar e QA real); P3 — plano de
 outra conversa não aparece em Continuar até a M5; P3 — reconexão só pela CLI até a M4.
 
+## JARVIS-DEC-071 — M4: Integrações e Sistema
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.6), após investigação somente leitura
+(leitura de código; nenhum serviço chamado, nenhuma integração conectada ou desconectada, Keychain
+não lido); base `main @ 2c4782a`; somente documentação. Implementação na ordem canônica: G2 PASS →
+M1A → M1B → M1C → M2 → M3 → M4. É a M4 da UX Bridge, não a Sprint 4 do roadmap. **Ajusta a
+DEC-070:** aprovações em "Precisa da sua ação" e o contador da barra superior passam da M4 para a
+M5. Ajusta também a seção 7 da UX_BRIDGE_SPEC (DEC-065) com o estado "Desligado" e os
+qualificadores de horário.
+
+**Diagnóstico:**
+- Integrações e Sistema somente leitura saem com os endpoints existentes; não há `/system` nem
+  `/integrations` agregado.
+- Calendar e Gmail: cliente OAuth indicado por `JARVIS_GOOGLE_OAUTH_CLIENT_FILE` /
+  `JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE` (ambiente ou `config.json`); refresh token no Keychain
+  (serviços `jarvis-local.google-calendar` e `jarvis-local.google-gmail`); access token só em
+  memória, renovado a cada uso. Sem rede, só se sabe a configuração do cliente
+  (`not_configured_reasons`) e o resultado do último uso (RAM). Presença de token exigiria ler o
+  Keychain; validade, rede.
+- Clima (`JARVIS_BRIEFING_WEATHER_LAT/LON`) e notícias (opt-in `JARVIS_BRIEFING_NEWS=1`) não têm
+  credencial. Claude: flag `JARVIS_BRAIN_CLAUDE_SUBSCRIPTION` (desligada por padrão), modelo
+  obrigatório e cota diária em `/diagnostics.brain_claude`; login do CLI só verificado a cada
+  chamada. Ollama: verificado só pelo RuntimeManager (menu bar). n8n: cliente do Runtime, não
+  executor.
+- O último briefing já fica em SQLite como metadados (evento `briefing_run`), mas o
+  `/diagnostics.briefing` só lê a RAM.
+- Aprovações: `approvals` não tem `conversation_id`, mas a origem é derivável por join
+  (`approvals.request_id` → `messages.request_id` → `messages.conversation_id`). Depois de um
+  reinício, a pendência mais recente é restaurada no contexto "sem conversa", então nenhuma
+  pendência é decidível a partir da conversa; excluir a conversa e descartá-la da memória de
+  trabalho (limite de 200) também deixam pendências que não se decidem mais. "Expirada" é gravada
+  como `recusada` + `decisao='expirada_reinicio'` e o `/approvals` não expõe `decisao`.
+- A navegação exata até uma conversa só existe na M5: o `/legacy` sempre abre a mais recente.
+- `/tasks` são execuções internas (turnos orquestrados do `job_hunter`), não tarefas pessoais.
+
+**Integrações — estrutura:**
+
+```
+Integrações
+├── Contas pessoais
+│   ├── Google Agenda
+│   └── Gmail
+├── Fontes
+│   ├── Clima
+│   └── Notícias
+└── IA opcional
+    └── Claude
+```
+
+Ollama fica em Sistema (modelo local). n8n é infraestrutura, não integração de usuário. MKB e
+Pendências ficam fora (o estado delas aparece no briefing).
+
+**Vocabulário:** **Configurado**, **Não configurado**, **Autorização necessária**,
+**Indisponível** e **Desligado**. "Desligado" só quando existir configuração explícita de opt-in
+ou enable em OFF: Claude com `flag_off` → Desligado (não "Não configurado"); notícias com
+`news_disabled` (sem `JARVIS_BRIEFING_NEWS=1`) → Desligado; vale para qualquer outra fonte opcional
+com enable explícito. Claude com modelo ausente ou limite inválido → Não configurado; cota diária
+esgotada → Indisponível (hoje). Nunca "Conectado", "Online" ou "Sincronizado" sem evidência
+correspondente.
+
+**Estado conhecido:** distinguir configuração, último estado conhecido e estado atual. Calendar e
+Gmail nunca aparecem como funcionando só porque a credencial OAuth está indicada.
+- Evidência de execução nesta execução do Runtime: "Último uso OK no briefing das HH:MM".
+- Estado vindo de execução histórica, depois de reinício: "Último estado conhecido no briefing das
+  HH:MM".
+- Estado histórico nunca vira afirmação atual: não sustenta "Configurado" como prova de
+  funcionamento e não altera o Orb.
+
+**Reidratação do briefing (aprovada):** com a RAM do briefing vazia depois de um reinício,
+`/diagnostics.briefing` pode usar somente os metadados do `briefing_run` mais recente persistido em
+SQLite — estado, códigos, timestamps, durações, origens e contagens já permitidos pelo contrato de
+observabilidade —, marcados como vindos do histórico para que a UI use "Último estado conhecido".
+Nunca conteúdo do briefing, assunto, remetente, agenda, notícias ou qualquer item pessoal. Sem
+endpoint novo.
+
+**Conectar / reconectar Google — opção A:** UI somente leitura + instrução do método atual:
+`python3 -m core.google_oauth --calendar conectar`, `python3 -m core.google_oauth --gmail
+conectar` e, quando necessário, menu bar → Reiniciar Jarvis. Nenhum botão web "Conectar" ou
+"Reconectar". Opção B (OAuth iniciado pelo Dashboard): rejeitada. Opção C (OAuth iniciado pelo menu
+bar): candidata futura, só com DEC própria.
+
+**Desconectar:** fora da UI ativa na M4. A ajuda pode mostrar o método atual
+(`python3 -m core.google_oauth [--gmail] desconectar` + Reiniciar Jarvis) sem executá-lo. Uma ação
+gráfica de desconectar/revogar pertence ao app/menu bar e exige DEC própria.
+
+**Restart:** nenhum restart pela web. Sistema diz "Para reiniciar: menu bar → Reiniciar Jarvis". O
+RuntimeManager continua dono do lifecycle (DEC-062).
+
+**Sistema — estrutura:**
+
+```
+Sistema
+├── Saúde
+├── Aprovações
+├── Capacidades
+├── Privacidade
+└── Avançado   (fechado por padrão)
+```
+
+- **Saúde e Orb:** a mesma função pura e o mesmo estado compartilhado para os dois; sem divergência
+  possível. O Orb passa a ser clicável: Orb → Sistema → Saúde. `falhas_recentes` nunca é estado
+  atual; última falha histórica não altera o Orb. Ollama: "Modelo local — não verificado pela
+  interface"; nenhum IPC com o RuntimeManager só para isso.
+- **Capacidades:** a partir do campo `conectado` da DEC-069, com nomes de produto ("Estudos —
+  disponível", "Pesquisa — disponível", "Vagas & Carreira — disponível"…); módulos não conectados:
+  "Não conectado". Skills técnicas e DEV-ONLY ficam em Avançado.
+- **Privacidade:** só afirmações comprováveis — "Provedor cloud pago: nenhum configurado",
+  "Orçamento cloud: desligado", "Claude: <estado real>", "Agenda e Gmail: somente leitura",
+  "Histórico operacional: armazenado localmente". Fora da área principal: nome físico do banco,
+  caminhos, segredos, tokens, conta/e-mail e lat/lon; nomes técnicos de variáveis ou segredos, se
+  úteis, só em Avançado. Nunca "100% privado" ou "nada sai do seu Mac".
+- **Avançado:** Tasks, Timeline e Skills não são portados integralmente na M4; ficam como links
+  rotulados "Dashboard atual" quando o destino for exato. Tasks se chamam "Execuções internas do
+  Jarvis", nunca "Minhas tarefas". Não há obrigação de portá-los ao v2 antes do G3. Pode mostrar,
+  só como histórico, "Última falha técnica registrada: <tipo redigido> · <horário>", sem conteúdo
+  pessoal; ela nunca altera o Orb nem o estado atual.
+
+**Aprovações — contrato:** campos aditivos na visão de `/approvals`, além dos atuais:
+- `conversation_id`, derivado pelo join `approvals.request_id` → `messages.request_id` →
+  `messages.conversation_id`; sem coluna nova e sem migration;
+- `encerramento`, que expõe **expirada** separadamente de **recusada** (e de aprovada);
+- `decidable`: a aprovação ainda tem o contexto real necessário para a decisão.
+
+**Aprovações — lifecycle:** para aprovação interativa ligada a uma conversa, restart do Runtime,
+exclusão da conversa e descarte da conversa da memória de trabalho expiram a pendência. Nenhum
+registro fica `pendente` sem poder ser decidido.
+- Aprovações sem `conversation_id` (CLI, n8n): comportamento atual inalterado nesta DEC; ficam fora
+  do contador do produto, de Meu Dia e de qualquer CTA na interface v2, até decisão futura
+  específica.
+- Developer mantém seu contrato próprio (DEC-029).
+
+**Sistema › Aprovações (M4):** somente leitura, com os estados **pendente e decidível**,
+**pendente obsoleta/órfã**, **aprovada**, **recusada** e **expirada**. Sem "Aprovar", "Recusar" ou
+"Abrir conversa" na M4: a navegação exata até a conversa só existe na M5. A conversa continua sendo
+o único lugar de decisão.
+
+**TopBar e Meu Dia:** continuam sem contador de aprovação e sem aprovações em "Precisa da sua ação"
+na M4. Ambos entram só na M5, com `decidable=true` + `conversation_id` válido + navegação exata.
+
+**Polling:** `/health` como poll único do shell (intervalo é detalhe de implementação);
+`/diagnostics` ao abrir Integrações ou Sistema, depois do briefing e ao recuperar o foco. Sem poll
+periódico de aprovações, agents, skills ou privacy.
+
+**Backend:** nenhum endpoint novo. Mudanças permitidas no Runtime/Core: reidratação dos metadados
+do briefing em `/diagnostics.briefing`; campos aditivos de `/approvals`; expiração das aprovações
+interativas no reinício, na exclusão da conversa e no descarte da memória de trabalho. Sem schema
+novo e sem migration. Conectar, desconectar e reiniciar não ganham ação web.
+
+**Sequência:**
+- **M4.1** — modelo de estado + Integrações somente leitura.
+- **M4.2** — Sistema + Saúde + Orb + Capacidades + Privacidade.
+- **M4.3** — contrato e lifecycle de aprovações + lista somente leitura.
+- **M4.4** — reservada; ações de integração ficam fora desta M4.
+- **M4.5** — testes + rebuild + QA.
+
+**Testes (herméticos, sem serviço externo; política da DEC-066):** integração não configurada;
+configurada sem observação; último uso OK; `auth_required`; indisponível; Desligado só com enable em
+OFF; reinício com reidratação ("Último estado conhecido", sem item pessoal); estado nunca vira
+"Conectado"; nenhum segredo, caminho, e-mail ou lat/lon renderizado; texto de escopo igual às
+constantes `SCOPE`; aprovação decidível; obsoleta depois de reinício, de exclusão e de descarte;
+expirada distinta de recusada; `conversation_id` correto pelo join; aprovação sem conversa fora do
+produto; nenhum botão de decisão ou de abrir conversa em Sistema › Aprovações; Orb e Saúde com o
+mesmo estado; última falha histórica não altera o Orb; tasks como "Execuções internas do Jarvis";
+DEV-ONLY preservado; Sistema offline; link para `/legacy` rotulado "Dashboard atual".
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 3, 5, 6, 7, 8, 10 e
+12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 5, 6 e 7) e `ROADMAP_CANONICO.md`
+(estado, mapa, UX Bridge e backlog).
+
+**Alternativas rejeitadas:** OAuth iniciado pelo Dashboard (opção B); botão web de conectar,
+desconectar ou reiniciar; IPC com o RuntimeManager só para a saúde do Ollama; "Não configurado"
+para opt-in desligado; mostrar presença de token (exige ler o Keychain); `/system` ou
+`/integrations` agregados; coluna `conversation_id` com migration; reconstruir pendências na
+memória depois do reinício; decidir aprovações em Sistema; contador ou aprovação na Home já na M4;
+portar Tasks, Timeline e Skills integralmente; `falhas_recentes` como estado atual.
+
+**Riscos:** P2 — aprovações sem conversa (CLI/n8n) seguem com o comportamento atual e fora do
+produto até decisão futura; P2 — expirar no reinício descarta pendências interativas (nenhuma
+executa ação hoje); P2 — presença de token e saúde do Ollama não são observáveis pela interface;
+P3 — a CLI ainda diz "conectado" no próprio terminal; P3 — login do Claude só é verificado na
+chamada.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
