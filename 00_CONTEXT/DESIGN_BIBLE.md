@@ -1,10 +1,10 @@
 # JARVIS — Design Bible (UX Bridge)
 
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
-DOM/XSS) e [DEC-067](DECISIONS.md) (anexos na Conversa) · **Estado:** G1 — inicial, só
-documentação · Especificação de telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo:
-Dashboard v2 na G3 (só tema escuro); os componentes de anexo (seção 5) valem também para a M1C no
-Dashboard atual.
+DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa) e [DEC-068](DECISIONS.md) (perímetro web,
+cabeçalhos e arquivos) · **Estado:** G1 — inicial, só documentação · Especificação de telas e
+estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema escuro); os
+componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
 ## 1. Regra central
 
@@ -194,9 +194,10 @@ Alvo: WCAG 2.2 AA.
 ## 10. Segurança da página: CSP e DOM
 
 Arquitetura e servidor de assets: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md), seção 10.1 (DEC-066).
-O perímetro web local (validação de `Host`, `Origin`, métodos e `Content-Type`) e a fronteira de
-arquivos (DEC-067) são contrato da M1A — Local Web + File Boundary Security —, definido por
-investigação própria depois do G2; não é decidido aqui.
+O perímetro web local (`Host`, `Origin`, métodos e `Content-Type`) e a fronteira de arquivos são
+contrato da M1A — Local Web + File Boundary Security — na [DEC-068](DECISIONS.md). Para a página,
+valem: a página só chama a própria origem (o Dashboard); o Runtime nunca é chamado pelo navegador;
+CORS nunca é habilitado; anexos são referenciados por id, nunca por caminho absoluto.
 
 ### 10.1 CSP
 
@@ -208,9 +209,14 @@ investigação própria depois do G2; não é decidido aqui.
   base-uri 'none'; form-action 'self'; frame-ancestors 'none'
   ```
 
-- **`/legacy`, durante a coexistência:** `Content-Security-Policy: frame-ancestors 'none'` e
-  `X-Frame-Options: DENY`, sem `script-src` incompatível com os handlers inline legados.
-- **Nas duas:** `X-Content-Type-Options: nosniff` e `Cache-Control: no-store`.
+- **`/legacy`, durante a coexistência (e a página atual em `/` até a M2):**
+  `Content-Security-Policy: frame-ancestors 'none'`, sem `script-src` incompatível com os handlers
+  inline legados.
+- **Nas duas:** `X-Frame-Options: DENY` (no v2, junto da CSP — DEC-068),
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` e `Referrer-Policy: no-referrer`
+  (links externos não vazam o endereço local).
+- **Respostas JSON:** `X-Content-Type-Options: nosniff` e `Cache-Control: no-store`; nenhum
+  cabeçalho `Access-Control-*`.
 - **Consequências para o código do v2:** sem `<script>` inline, sem handler inline (`onclick=` e
   afins) e sem atributo `style=` em markup; eventos por `addEventListener`; estilo por classe
   (ajuste pontual via `element.style` em JS é permitido).

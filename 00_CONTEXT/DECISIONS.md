@@ -2816,6 +2816,152 @@ do documento e não calcula sobre planilhas; a resposta precisa mostrar parcial 
 página atual recebe mais uma mudança antes de virar `/legacy` (mitigação: escopo fechado acima e
 rollback pelo bundle anterior).
 
+## JARVIS-DEC-068 — M1A: Local Web + File Boundary Security
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.3), após investigação somente leitura
+(leitura de código e chamadas puras aos métodos de checagem; nenhum servidor iniciado, nenhuma
+requisição à instância operacional); base `main @ 97eff07`; somente documentação. Implementação
+bloqueada até o G2 PASS; a M1A é a primeira implementação logo depois. Fixa, como documento, o
+contrato que a DEC-066 e a DEC-067 deixavam para depois do G2.
+
+**Decisão temporária de risco (Product Utility Gate):** os P1 abaixo são reais, mas não há P0 nem
+evidência de exploração. Durante o gate: nenhum código da M1A, nenhum rebuild, nenhuma mudança no
+candidato em uso; o Jarvis permanece só em loopback (`127.0.0.1`). Risco aceito até o G2 PASS.
+
+**Diagnóstico:**
+- **Superfícies:** Dashboard `:3000` (navegador; as 21 chamadas `fetch` da página atual são
+  same-origin), Runtime `:8765` (não navegador: proxy do Dashboard, RuntimeManager/menu bar, n8n,
+  CLI e testes) e o servidor efêmero de retorno do OAuth (CLI; `state` + PKCE + prazo).
+- **P1 — borda web:**
+  - Runtime: mutações sem `Host`, `Origin` ou `Content-Type` — `/process`, `/conversations`,
+    `/memory/proposals` (inclusive aceitar proposta com `aprovado: true` no corpo),
+    `/ingest/sources` (inclusive excluir fonte) e `/developer/workspaces`; PATCH/DELETE de
+    conversa sem checagem.
+  - Dashboard: `POST /process` e `POST /conversations` sem checagem; nenhum GET (página, proxies
+    e `/uploads`) valida `Host`, o que permite leitura por DNS rebinding.
+  - Anti-CSRF da Sprint 11 contornável: `Origin` comparado por substring
+    (`http://localhost.evil.example` passa — confirmado com os métodos reais) e `Content-Type`
+    ausente aceito (corpo Blob sem tipo é requisição simples, sem preflight).
+  - O Dashboard é deputado confuso: o proxy reescreve `Host`, remove `Origin` e fixa
+    `application/json`, então o Runtime não vê o que o navegador mandou.
+  - Clickjacking: nenhuma resposta impede framing.
+- **P1 — arquivos:** Estudos, Carreira e Candidatura leem qualquer caminho citado no texto; a
+  ingestão do Runtime roda sem allowlist em produção; DOCX lido sem limite de descompressão; o
+  Python 3.9.6 do bundle traz expat 2.2.8 (anterior à proteção contra expansão de entidades) e o
+  openpyxl roda sem `defusedxml`; o upload não usa stream nem confere o tamanho real.
+- **P2:** `Host` vazio e `[::1]` aceitos; `--host` fora de loopback sem autenticação; `aprovado:
+  true` declarado pelo próprio cliente; escrita do upload segue symlink; nomes diferentes podem
+  sanitizar para o mesmo; caminhos absolutos devolvidos por `/upload` e `/uploads`;
+  `conversation_id` livre vindo do cliente; outros usuários do Mac alcançam as portas locais;
+  parsers sem isolamento de processo; `/developer/workspaces` ativo no app empacotado.
+
+**Decisão — Local Web Boundary:**
+- **Host** (todas as rotas e métodos dos dois servidores, inclusive `/health` e HTML): hostname
+  exato `127.0.0.1` ou `localhost`, sem curinga, subdomínio ou ponto final. `[::1]` não entra
+  enquanto Dashboard e Runtime forem IPv4-only. Se o `Host` tiver porta, ela corresponde à porta
+  real do servidor (lida do socket, não de configuração). `Host` ausente ou vazio é recusado.
+- **Origin no Dashboard (superfície de navegador):** igual, após parse, a
+  `http://127.0.0.1:<porta>` ou `http://localhost:<porta>` → permitido; ausente → permitido
+  (cliente não navegador ou GET same-origin; o rebinding é coberto pelo `Host`); `null` ou externo,
+  inclusive outra porta local → 403 em qualquer método. `Referer` não é usado.
+- **Runtime (superfície não-browser):** rejeita requisição com `Origin` de navegador ou sinal
+  equivalente incompatível com cliente interno legítimo (por exemplo, `Sec-Fetch-Site` diferente
+  de `none`). Os clientes legítimos — proxy do Dashboard, RuntimeManager/menu bar, n8n, CLI e
+  testes — não enviam esses sinais.
+- **Métodos e `Content-Type`:** allowlist explícita por rota, com roteamento exato (nunca por
+  prefixo). POST/PATCH JSON exigem `application/json` (`charset` permitido); ausente,
+  `text/plain`, `application/x-www-form-urlencoded` e `multipart/form-data` → 415. DELETE só nas
+  rotas explícitas. `/upload` legado exige `X-Filename` e `Content-Length` e recusa
+  `Transfer-Encoding: chunked`. Upload de anexo (M1C) exige `application/octet-stream`. Nunca
+  multipart.
+- **CORS não é habilitado:** nenhum cabeçalho `Access-Control-*`, nenhuma resposta positiva a
+  `OPTIONS`.
+- **Cabeçalhos:** HTML (página atual/`/legacy` e Dashboard v2) com CSP `frame-ancestors 'none'`
+  (no v2, dentro da CSP estrita) **e** `X-Frame-Options: DENY`, mais `Referrer-Policy:
+  no-referrer`; todas as respostas, inclusive JSON, com `X-Content-Type-Options: nosniff` e
+  `Cache-Control: no-store`. Ajusta a DEC-066, que previa `X-Frame-Options` só no `/legacy`.
+- **Bind:** `--host` fora de loopback é recusado nos dois serviços.
+- **Fora da política:** o servidor efêmero de retorno do OAuth (o retorno do Google é navegação
+  cross-site; já protegido por `state`, PKCE e prazo).
+
+**Decisão — File Boundary (invariantes):**
+- roots absolutos e explícitos; o RuntimeManager passa os roots absolutos aos processos;
+  operações críticas não dependem de `cwd`;
+- todo acesso resolve por `realpath` + `commonpath` dentro de um root autorizado; symlink não pode
+  escapar da raiz;
+- caminhos locais digitados fora dos roots autorizados são bloqueados já na M1A (Estudos,
+  Documentos, Carreira e Candidatura); não há allowlist de pastas arbitrárias em `config.json`;
+- a API nunca aceita nem devolve caminho absoluto de attachment; nenhum caminho é montado a partir
+  de `conversation_id`, que vem do cliente;
+- ingestão confinada;
+- escrita `0600` e diretórios privados (`0700`);
+- `.part` + rename atômico;
+- limites finitos (tamanho, quantidade, descompressão e caracteres extraídos);
+- assinatura de conteúdo conferida com a extensão;
+- cleanup determinístico de `.part` e órfãos.
+
+O `/upload` legado é endurecido na M1A (stream, tamanho real, `.part`, troca atômica e assinatura)
+sem mudar o comportamento funcional: slots, nomes, "substituir" e formato da resposta seguem iguais.
+Estrutura de referência, confirmada na M1A.4: os uploads existentes ficam em
+`<data_root>/uploads/{curriculo,vaga,fonte}` e os anexos em `<data_root>/attachments/`, por
+`attachment_id` (App: `~/Library/Application Support/Jarvis/data`; Terminal: `<repo>/data`).
+
+**Decisão — XML/ZIP:**
+- Invariante: DOCX/XLSX não chegam a parser XML/ZIP sem limites e proteção contra conteúdo
+  malicioso.
+- Limites de ZIP são obrigatórios, qualquer que seja o parser XML: número de entradas, entradas
+  criptografadas, nomes suspeitos (absoluto, `..`, `\`, NUL), leitura descomprimida com teto (nunca
+  confiando no tamanho declarado) e razão de compressão.
+- Preferência: `defusedxml`, só se a M1A.1 provar Python 3.9, openpyxl, `DocumentReader`, py2app e
+  build reproduzível. Se a prova falhar, parar para decisão humana; nenhum fallback silencioso de
+  segurança inferior.
+- `defusedxml` não é instalado no G1; requirements e build não mudam agora.
+
+**Sequência:** M1A.1 políticas puras + prova do parser XML → M1A.2 Runtime → M1A.3 Dashboard
+boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real. Depois: M1B → M1C (Attachments) →
+M2 (Dashboard v2).
+- **M1A.1:** módulos de política pura (web e arquivos; nomes a confirmar) com testes unitários,
+  sem ligação aos servidores; prova do `defusedxml`.
+- **M1A.2:** contrato aplicado ao Runtime; as checagens por substring saem.
+- **M1A.3:** borda do Dashboard. Nenhuma mudança no JS da página atual: as 21 chamadas já cumprem o
+  contrato, e um teste as reproduz.
+- **M1A.4:** roots passados pelo RuntimeManager, ingestão e leitores confinados, `/upload` legado
+  endurecido, limites de ZIP e parser XML.
+- **M1A.5:** rebuild e QA real (menu bar, briefing, chat, Candidatura, Operações → Importar,
+  Estudos com upload, smoke do n8n, rollback). Ataques só na suíte hermética, nunca contra a
+  instância operacional.
+
+**Testes (suíte oficial, hermética: porta 0, diretórios temporários, sem rede):** `Host`
+válido/inválido (inclusive porta errada, `localhost.evil…`, `0.0.0.0`, `[::1]` e vazio);
+`Origin` válido/externo/`null`; `Content-Type` errado ou ausente; método errado; ausência de CORS;
+cabeçalhos de framing; traversal (inclusive `%2e%2e`); symlink; arquivo e caminho digitado fora do
+root; assinatura falsa; oversize e `Content-Length` mentiroso; zip bomb e expansão de entidades;
+`.part` órfão; chamadores legítimos (proxy, as 21 chamadas da página, RuntimeManager, payload do
+n8n, curl do README) e servidor do OAuth intocado.
+
+**Compatibilidade:** Morning Briefing, Dashboard atual/`/legacy`, menu bar, CLI, n8n, OAuth,
+Candidatura e Estudos via upload seguem funcionando; py2app sem módulo fora de `core` (código
+compatível com Python 3.9); testes offline só ajustados onde dependem de `Host` vazio, de
+`Content-Type` ausente ou de `Origin` de outra porta local. Quebra aceita: caminho digitado fora dos
+roots deixa de funcionar em Estudos, Documentos e Candidatura até a M1C entregar o 📎.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 1, 2.4, 10, 10.1, 11 e
+12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho e seção 10) e `ROADMAP_CANONICO.md` (estado,
+mapa, UX Bridge, sequência, backlog e decisões abertas).
+
+**Alternativas rejeitadas:** manter a checagem de `Origin` por substring; aceitar `Content-Type`
+ausente; aceitar `[::1]` sem bind IPv6; ignorar a porta do `Host`; habilitar CORS; multipart;
+token compartilhado entre proxy e Runtime nesta etapa (quebraria n8n e CLI); allowlist de pastas em
+`config.json`; manter a leitura de caminho arbitrário até a M1C; corrigir os P1 durante o gate
+(mudaria o candidato em uso); fallback XML silencioso; `X-Frame-Options` só no `/legacy`.
+
+**Riscos residuais:** P1 — os achados acima seguem abertos durante o gate (risco aceito: loopback,
+sem P0, sem evidência de exploração). P2 — outros usuários locais do Mac alcançam as portas
+(exigiria autenticação local); `aprovado: true` declarado pelo cliente continua sendo desenho (a
+borda fecha o vetor web); parsers sem isolamento de processo; caminho absoluto na resposta do
+`/upload` legado até a Candidatura migrar; `/developer/workspaces` ativo no app empacotado; quem
+hoje digita caminho fora dos roots perde esse uso entre a M1A e a M1C.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

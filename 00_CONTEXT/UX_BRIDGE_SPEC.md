@@ -1,11 +1,12 @@
 # JARVIS — UX Bridge: especificação canônica (Dashboard v2 / Personal AI OS)
 
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
-Dashboard v2) e [DEC-067](DECISIONS.md) (Chat Attachments v1) · **Estado:** G1 —
-design/documentação em andamento; implementação bloqueada até G2 PASS · **Baseline inspecionado:**
-`main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066) e `main @ f55d428` (DEC-067) · Fonte de
-prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
-acessibilidade: [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
+Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1) e [DEC-068](DECISIONS.md) (M1A — Local
+Web + File Boundary Security) · **Estado:** G1 — design/documentação em andamento; implementação
+bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20`
+(DEC-066), `main @ f55d428` (DEC-067) e `main @ 97eff07` (DEC-068) · Fonte de prioridade:
+[ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
+[DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
 A UX Bridge é uma trilha entre a Sprint 2 e a Sprint 3, não uma sprint: não cria capability, dado
 novo nem autoridade; muda a superfície de uso, do dashboard técnico atual para uma central pessoal
@@ -20,6 +21,10 @@ o que não está nela aparece como "Em breve", sem ação, ou fica fora.
 Durante o G1 (Product Utility Gate da Sprint 2) só avançam design e documentação: nenhuma
 mudança em código, Dashboard, Runtime, APIs, Jarvis.app, banco operacional ou build; nenhum
 protótipo. A implementação começa só depois do G2 PASS, pela M1A (seção 10).
+
+**Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
+de exploração. Até o G2 PASS: nenhum código da M1A, nenhum rebuild, nenhuma mudança no candidato em
+uso; o Jarvis fica só em loopback.
 
 ## 2. Inventário da UI atual
 
@@ -78,14 +83,22 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
   `POST /process`, `/upload` e `/conversations` não validam `Host`, `Origin` nem `Content-Type`
   (só as rotas de mutação da sprint legada 11 validam), o que torna plausível CSRF por requisição
   simples; o `/process` do Runtime (`:8765`) também não valida; nenhuma resposta impede framing
-  (clickjacking dos botões de aprovação). Achado por inspeção de código, não explorado. O contrato
-  exato da correção é investigação própria depois do G2.
+  (clickjacking dos botões de aprovação). Achado por inspeção de código, não explorado. Contrato
+  da correção na DEC-068.
+- **Achados da G1.3 — P1, corrigir na M1A (DEC-068):** o Runtime aceita mutações sem `Host`,
+  `Origin` ou `Content-Type` também em `/conversations`, `/memory/proposals` (inclusive aceitar
+  proposta com `aprovado: true` no corpo), `/ingest/sources` (inclusive excluir fonte) e
+  `/developer/workspaces`; o anti-CSRF da sprint legada 11 é contornável (`Origin` comparado por
+  substring — `http://localhost.evil.example` passa — e `Content-Type` ausente aceito); o proxy do
+  Dashboard reescreve `Host`, remove `Origin` e fixa JSON, então a validação tem de ser feita na
+  borda. Achado por inspeção e por chamadas puras aos métodos de checagem, não explorado.
 - **Fronteira de arquivos — P1, pré-requisito da M1C, corrigir na M1A (DEC-067):** o Estudos lê
   qualquer caminho local citado no texto da mensagem (regex `_DOC_RE` do `StudySpecialist`), não
   só arquivos enviados; o `IngestionEngine` do Runtime roda sem allowlist de diretório em produção
   (ninguém define `JARVIS_UPLOADS_DIR`); o `/upload` checa só a extensão, confia no
   `Content-Length`, lê o corpo inteiro em memória e grava seguindo symlink; DOCX e XLSX são lidos
-  sem limite de descompressão (zip bomb). Achado por inspeção de código, não explorado.
+  sem limite de descompressão (zip bomb), e o Python 3.9.6 do bundle traz expat 2.2.8, anterior à
+  proteção contra expansão de entidades XML. Achado por inspeção de código, não explorado.
 - **Conversa sem anexo (uso real no G1):** não há como anexar arquivo; hoje só funciona escrevendo
   o caminho na mensagem, nos modos Estudos e Documentos. Resolvido na M1C (DEC-067).
 - Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
@@ -250,15 +263,17 @@ Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de A
 separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da página nova:
 [DEC-066](DECISIONS.md) (seção 10.1).
 
-- **M0 — agora (G1):** esta especificação, a Design Bible, a DEC-066 e a DEC-067.
-- **M1A — Local Web + File Boundary Security (primeira etapa de código após o G2 PASS):** corrige
-  os P1 de segurança da seção 2.4 (perímetro web local e fronteira de arquivos) de forma coerente
-  para o perímetro atual do Dashboard (`:3000`) e do Runtime (`:8765`) — GETs, proxies, POSTs e
-  leitura de arquivos. Antes de implementar, investigação própria define o contrato exato de
-  `Host`, `Origin`, métodos, `Content-Type`, clientes internos legítimos, framing e regressões de
-  CLI/app e, para arquivos (DEC-067), confinamento de diretório, symlink e traversal, tipo por
-  assinatura, limites de descompressão e upload em streaming com tamanho real — pré-requisito
-  obrigatório da M1C. Esse contrato não é decidido nesta especificação.
+- **M0 — agora (G1):** esta especificação, a Design Bible e as DEC-066, DEC-067 e DEC-068.
+- **M1A — Local Web + File Boundary Security (primeira etapa de código após o G2 PASS; contrato
+  na DEC-068):** corrige os P1 de segurança da seção 2.4 no Dashboard (`:3000`, superfície de
+  navegador) e no Runtime (`:8765`, superfície não-browser) — `Host` exato em todas as rotas,
+  `Origin` exato ou ausente no Dashboard, recusa de sinal de navegador no Runtime, allowlist de
+  métodos e `Content-Type` por rota, sem CORS, cabeçalhos de framing — e na fronteira de arquivos
+  — roots absolutos, `realpath` + `commonpath`, caminho digitado fora dos roots bloqueado,
+  ingestão confinada, `.part` + rename atômico, assinatura, limites de ZIP/XML e cleanup
+  determinístico. Pré-requisito obrigatório da M1C. Subfases: M1A.1 políticas puras + prova do
+  parser XML → M1A.2 Runtime → M1A.3 Dashboard boundary → M1A.4 File boundary/uploads/parsers →
+  M1A.5 QA real. Nenhuma mudança no JS da página atual.
 - **M1B — verdade da interface:** corrige o P1 "Enviar candidatura" (remover a ação ou trocar por
   rótulo que não prometa envio); qualifica "Automático" como roteamento.
 - **M1C — Chat Attachments v1 (DEC-067):** anexos locais na Conversa do Dashboard atual — 📎,
@@ -310,9 +325,10 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
   `text/javascript`, com `charset=utf-8`), comparação exata do caminho, nenhum caminho de arquivo
   montado a partir da URL, sem listagem de diretório; qualquer outro caminho → 404.
 - **Cabeçalhos:** v2 com CSP estrita, incluindo `frame-ancestors 'none'` (detalhe na Design Bible,
-  seção 10); `/legacy` com `Content-Security-Policy: frame-ancestors 'none'` e
-  `X-Frame-Options: DENY`, sem `script-src` incompatível com os handlers inline legados; as duas
-  com `X-Content-Type-Options: nosniff` e `Cache-Control: no-store`.
+  seção 10); `/legacy` com `Content-Security-Policy: frame-ancestors 'none'`, sem `script-src`
+  incompatível com os handlers inline legados; as duas com `X-Frame-Options: DENY` (estendido ao
+  v2 pela DEC-068), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` e
+  `Referrer-Policy: no-referrer`. Respostas JSON com `nosniff` e `no-store`; CORS nunca habilitado.
 - **Offline-first:** tudo local; a CSP impede recurso externo por engano.
 - **Rotas por hash:** o servidor só recebe `/`; `#/hoje`, `#/conversa` etc. ficam no navegador
   (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela, nunca
@@ -378,7 +394,8 @@ comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 
    de que nenhum rótulo proibido (Design Bible, seção 6) aparece como funcional e de que todo
    "Em breve" está desabilitado.
 2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria
-   (a M1C tem a DEC-067); perímetro web e fronteira de arquivos conforme o contrato da M1A;
+   (a M1C tem a DEC-067); perímetro web e fronteira de arquivos conforme o contrato da M1A
+   (DEC-068);
    Dashboard só proxy.
 3. Paridade: todas as capacidades do inventário continuam acessíveis, inclusive os anexos da M1C;
    suíte oficial offline verde com os testes novos de UI.
@@ -428,4 +445,26 @@ demais modos com estado explícito de não suportado; PDF, DOCX, TXT, MD, CSV e 
 (`restricted`); na v1, nenhuma gravação na MKB nem ingestão automática (memória a partir de anexo
 só com ação explícita e decisão própria); exclusão da conversa apaga anexos e arquivos sem deixar
 conteúdo do anexo em outros stores. A fronteira de arquivos é P1 e pré-requisito da M1C,
-corrigida na M1A; o contrato completo da M1A continua decisão pós-G2.
+corrigida na M1A; o contrato completo da M1A ficou para a G1.3 (DEC-068, abaixo).
+
+**M1A — Local Web + File Boundary Security (G1.3, DEC-068, 2026-10-05):** contrato fixado como
+documento; implementação só depois do G2 PASS, como primeira etapa de código. Risco aceito durante
+o gate: P1 reais, sem P0 nem evidência de exploração; nenhum código da M1A, rebuild ou mudança no
+candidato em uso; Jarvis só em loopback. Decisões:
+- `Host` exato (`127.0.0.1` ou `localhost`); `[::1]` fora enquanto os serviços forem IPv4-only;
+  porta, se presente, igual à real do servidor; `Host` ausente ou vazio recusado.
+- Dashboard: `Origin` exato ou ausente; `null` ou externo → 403. Runtime: superfície não-browser,
+  recusa `Origin` de navegador ou sinal equivalente.
+- Allowlist de métodos e `Content-Type` por rota; JSON estrito; nunca multipart; CORS nunca
+  habilitado.
+- `X-Frame-Options: DENY` também no v2, com `frame-ancestors 'none'`; `nosniff`, `no-store` e
+  `Referrer-Policy: no-referrer`.
+- `--host` fora de loopback recusado.
+- Caminho digitado fora dos roots autorizados bloqueado já na M1A, sem allowlist de pastas em
+  `config.json`.
+- `/upload` legado endurecido sem mudar o comportamento funcional.
+- RuntimeManager passa roots absolutos aos processos; operações críticas sem dependência de `cwd`.
+- DOCX/XLSX nunca chegam a parser XML/ZIP sem limites; `defusedxml` preferido só se a M1A.1 provar
+  Python 3.9, openpyxl, `DocumentReader`, py2app e build reproduzível — senão, parar para decisão
+  humana, sem fallback silencioso; limites de ZIP obrigatórios em qualquer caso.
+- Sequência M1A.1 → M1A.5, depois M1B → M1C → M2.

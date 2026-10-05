@@ -40,8 +40,10 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
-  Dashboard v2 definida (DEC-066) e Chat Attachments v1 local-only aprovado como M1C (DEC-067);
-  implementação bloqueada até o G2 PASS.
+  Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067) e
+  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068); implementação bloqueada
+  até o G2 PASS. Risco aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de
+  exploração; nenhum código da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
 
 ## 3. Mapa das Sprints
 
@@ -50,7 +52,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065, DEC-066, DEC-067) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-068) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -166,16 +168,19 @@ degradado · offline · erro — derivados do health e das requisições reais d
 precedência offline > processando > erro > degradado > local ativo (DEC-065). Estados de voz
 (ouvindo, transcrevendo, pensando, falando) só entram na Sprint 3.
 
-**P1 conhecidos (não corrigidos durante o G1):**
+**P1 conhecidos (não corrigidos durante o G1; risco aceito até o G2 PASS — DEC-068):**
 - **Segurança do perímetro web local → M1A:** no Dashboard (`:3000`), GETs sem validação de `Host`
   (inclusive proxies de dados pessoais), `POST /process`, `/upload` e `/conversations` sem
-  validação de `Host`, `Origin` ou `Content-Type`, e nenhuma proteção contra framing; o
-  `/process` do Runtime (`:8765`) também não valida. Achado por inspeção, não explorado (DEC-066).
+  validação de `Host`, `Origin` ou `Content-Type`, e nenhuma proteção contra framing; o Runtime
+  (`:8765`) aceita mutações sem checagem também em `/conversations`, `/memory/proposals`
+  (inclusive aceitar proposta com `aprovado: true`), `/ingest/sources` e `/developer/workspaces`;
+  o anti-CSRF da sprint legada 11 é contornável (`Origin` por substring, `Content-Type` ausente
+  aceito). Achado por inspeção, não explorado (DEC-066, DEC-068).
 - **Fronteira de arquivos → M1A, pré-requisito da M1C:** o Estudos lê qualquer caminho local
   citado na mensagem; a ingestão do Runtime roda sem confinamento de diretório em produção; o
   `/upload` checa só a extensão (sem assinatura), confia no `Content-Length` e grava seguindo
-  symlink; DOCX/XLSX sem limite de descompressão (zip bomb). Achado por inspeção, não explorado
-  (DEC-067).
+  symlink; DOCX/XLSX sem limite de descompressão (zip bomb), com expat 2.2.8 no Python do bundle.
+  Achado por inspeção, não explorado (DEC-067, DEC-068).
 - **"Enviar candidatura" → M1B:** o botão "Enviar candidatura (requer aprovação)" do dashboard
   atual promete um envio que não existe (aprovado, o Core responde `execucao: nao_conectada`).
 
@@ -184,6 +189,17 @@ precedência offline > processando > erro > degradado > local ativo (DEC-065). E
 explícito; CSP estrita com `frame-ancestors 'none'`; `innerHTML` nunca com conteúdo dinâmico
 externo ou pessoal; assets provados no bundle pelo `ship` (presença, conteúdo, autoverificação com
 o Python empacotado, SHA-256 repositório × bundle).
+
+**M1A (DEC-068):** `Host` exato (`127.0.0.1`/`localhost`, porta igual à real, sem `[::1]` enquanto
+IPv4-only); Dashboard como superfície de navegador (`Origin` exato ou ausente) e Runtime como
+superfície não-browser (recusa sinal de navegador); allowlist de métodos e `Content-Type` por
+rota, sem CORS; `X-Frame-Options: DENY` + `frame-ancestors 'none'`, `nosniff`, `no-store`,
+`no-referrer`; `--host` fora de loopback recusado; roots absolutos passados pelo RuntimeManager,
+`realpath` + `commonpath`, caminho digitado fora dos roots bloqueado, ingestão confinada, escrita
+`0600`, `.part` + rename atômico, assinatura, limites finitos e cleanup determinístico; DOCX/XLSX
+nunca chegam a parser XML/ZIP sem limites (`defusedxml` só com prova na M1A.1; se falhar, decisão
+humana). Subfases: M1A.1 políticas puras + prova do parser XML → M1A.2 Runtime → M1A.3 Dashboard
+boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real.
 
 Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS, em
 fases **M1A** (Local Web + File Boundary Security, primeira etapa de código), **M1B** (verdade da
@@ -287,7 +303,7 @@ main @ 64b9c53
 → G1 — Product Utility Gate da Sprint 2 (7 dias; em paralelo só design/documentação da UX Bridge)
        [em andamento: Dia 1/7 = 03/10/2026, por decisão humana, antes do G0.4 — exceção na DEC-061]
 → G2 — PASS / FAIL
-→ G3 — UX Bridge: implementação do Dashboard v2 (M1A, M1B, M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
+→ G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
@@ -336,9 +352,13 @@ da CLI por presença e não validade; teste explícito de independência agenda 
 revogação); botão "Enviar candidatura (requer aprovação)" promete envio inexistente (P1, corrigir
 na M1B da UX Bridge — DEC-065/DEC-066); perímetro web local do Dashboard e do Runtime sem
 validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1, corrigir na M1A —
-DEC-066); fronteira de arquivos — Estudos lê caminho local arbitrário, ingestão sem confinamento
-de diretório, symlink/traversal, tipo sem assinatura, zip bomb em DOCX/XLSX, upload sem streaming
-nem tamanho real (P1, pré-requisito da M1C, corrigir na M1A — DEC-067).
+DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário, ingestão sem
+confinamento de diretório, symlink/traversal, tipo sem assinatura, zip bomb e expansão de entidades
+em DOCX/XLSX, upload sem streaming nem tamanho real (P1, pré-requisito da M1C, corrigir na M1A —
+DEC-067/DEC-068); residuais da DEC-068 (P2): outros usuários do Mac alcançam as portas locais
+(exigiria autenticação local), `aprovado: true` declarado pelo cliente em `/memory` e `/ingest`,
+parsers sem isolamento de processo, caminho absoluto na resposta do `/upload` legado até a
+Candidatura migrar, `/developer/workspaces` ativo no app empacotado.
 
 **Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
 providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily
@@ -378,11 +398,10 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
 - Reavaliação da ordem do briefing agendado no fechamento do G2, se ter de lembrar de executar
   manualmente for uma das principais fricções (DEC-064).
-- Próxima decisão pós-G2: contrato do Local Web + File Boundary Security (M1A) — `Host`,
-  `Origin`, métodos, `Content-Type`, clientes internos legítimos, framing e regressões de CLI/app;
-  e, para arquivos, confinamento de diretório, symlink/traversal, tipo por assinatura, limites de
-  descompressão e upload em streaming — a partir de investigação própria (DEC-066, DEC-067). A
-  arquitetura do Dashboard v2 foi decidida na DEC-066; Chat Attachments v1, na DEC-067.
+- Parser XML da M1A: `defusedxml` só se a M1A.1 provar Python 3.9, openpyxl, `DocumentReader`,
+  py2app e build reproduzível; se a prova falhar, decisão humana (sem fallback silencioso). O
+  contrato da M1A foi decidido na DEC-068; a arquitetura do Dashboard v2, na DEC-066; Chat
+  Attachments v1, na DEC-067.
 
 ## 9. Glossário de numerações
 
