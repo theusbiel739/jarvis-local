@@ -2,10 +2,10 @@
 
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
 DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) (perímetro web,
-cabeçalhos e arquivos) e [DEC-069](DECISIONS.md) (verdade da interface atual) · **Estado:** G1 —
-inicial, só documentação · Especificação de telas e
-estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema escuro); os
-componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
+cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual) e
+[DEC-070](DECISIONS.md) (Meu Dia) · **Estado:** G1 — inicial, só documentação · Especificação de
+telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
+escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
 ## 1. Regra central
 
@@ -121,11 +121,14 @@ peso 600.
 |---|---|
 | AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main` |
 | Sidebar | itens reais da navegação; "Voz" e "Casa" como ComingSoonItem no rodapé |
-| TopBar | Orb com texto, contador de aprovações (de `/status`), avatar |
+| TopBar | Orb com texto, avatar; contador de aprovações só a partir da M4, com a unificação de aprovações (DEC-070) |
 | Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz |
 | StatusPill | só vocabulário da seção 6; sempre texto + cor |
-| SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado |
+| SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado; antes de gerar, só horário e estado da última execução, sem itens (DEC-070) |
 | StateBlock | os cinco estados da spec (seção 9) |
+| GlobalBanner (Meu Dia) | só offline ou persistência indisponível; texto fixo e ação possível ("inicie pelo menu bar"); nunca para falha histórica (DEC-070) |
+| ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)"; nunca aprovação até a M4, nunca erro técnico (DEC-070) |
+| ContinueCard (Meu Dia) | só a última conversa, com CTA "Continuar no Dashboard atual"; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
 | ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
 | ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 5") |
 | DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
@@ -163,6 +166,11 @@ mesmas regras (DEC-067).
 - Rascunho de candidatura: **⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o
   envio é feito por você fora do Jarvis.**
 - Fontes: **Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas.**
+- Meu Dia (DEC-070): **Nenhuma ação pendente.**; **Não foi possível verificar agora.**; **O
+  briefing de hoje ainda não foi gerado.**; **Gerando briefing…**; **Nada para continuar ainda.**;
+  CTA para o legado sempre com **Dashboard atual** (ex.: **Continuar no Dashboard atual**);
+  **Como reconectar (método atual)**. "Aqui está seu dia" só com briefing real; nenhum contador de
+  "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas urgentes" ou aprovações.
 
 **Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Envio bloqueado",
 "Candidatar", "Candidatura automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake
@@ -178,9 +186,11 @@ qualquer ação que envie o anexo à cloud e leitura de imagem/OCR.
 ## 7. Privacidade na interface — modo discreto
 
 - **Ligado por padrão.** Oculta de relance remetente e assunto de e-mail e os detalhes de agenda
-  (título, local, descrição); o horário do compromisso continua visível. Clima e notícias não são
-  ocultados.
-- Revelar é ação explícita por cartão e temporária: não persiste e volta a ocultar ao recarregar.
+  (título, local, descrição); o horário do compromisso continua visível. No Meu Dia (DEC-070),
+  oculta também os títulos pessoais de pendências, o título da conversa e o tema do plano de
+  estudo. Clima e notícias não são ocultados.
+- Revelar é ação explícita por cartão ou seção e temporária: não persiste e volta a ocultar ao
+  recarregar.
 - A preferência ligado/desligado fica só no navegador (`localStorage`), como valor booleano, sem
   nenhum conteúdo pessoal. Leitura e escrita protegidas: se o armazenamento falhar ou estiver
   vazio, vale **ligado**.

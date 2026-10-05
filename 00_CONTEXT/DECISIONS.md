@@ -3133,6 +3133,159 @@ não leva até ela; P2 — conversas antigas em Geral ficam sem conversa livre; 
 que fixam "Enviar candidatura" e "E-mails relevantes" mudam; P3 — o Developer read-only segue
 acessível pelo chat.
 
+## JARVIS-DEC-070 — M3: Meu Dia — fontes, critérios e estados
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.5), após investigação somente leitura
+(leitura de código; nenhum servidor, serviço ou briefing executado); base `main @ 22fa31e`;
+somente documentação. Implementação: G2 PASS → M1A PASS → M1B → M1C → M2 → M3. **Ajusta a
+DEC-065** nos trechos da Home (UX_BRIDGE_SPEC, seção 6: "Precisa da sua ação", "Continuar" e o
+desenho), do Orb (seção 8: sinais de degradado e de local ativo; clique) e do texto de carregamento
+do briefing (seção 9), e adia para a M4 o contador de aprovações da barra superior e o bloco de
+aprovações na Home (seção 5). A DEC-065 não é editada.
+
+**Diagnóstico:**
+- A M3 cabe nos endpoints existentes.
+- `/status.acao_necessaria` mistura aprovação pendente com falha técnica; `falhas_recentes` são as
+  5 primeiras entre os últimos 200 eventos, sem janela de tempo.
+- Aprovações: `/approvals` não traz `conversation_id`; depois de um reinício só a pendência mais
+  recente volta, no contexto "sem conversa"; `/legacy` só abre a conversa mais recente.
+- `auth_required` vive só na RAM do Runtime (último briefing desde o start).
+- O briefing não tem conteúdo persistido reutilizável; só metadados (`/diagnostics` e o evento
+  `briefing_run`).
+- Na M3, Conversa e Estudos v2 (M5) e Integrações e Sistema (M4) ainda não existem.
+- O `/health` do Dashboard já traz `persistencia`.
+
+**Composição:**
+
+```
+Meu Dia
+├── faixa global — somente offline / persistência indisponível
+├── Precisa da sua ação
+├── Briefing de hoje
+├── Continuar
+└── estado / modo discreto
+```
+
+**Precisa da sua ação:**
+- Só ações humanas com caminho realmente resolvível. Na M3, apenas `auth_required` de seção do
+  briefing (`/diagnostics.briefing.last_section_details[*].error_code`), apresentado como estado
+  do último briefing ("no briefing das HH:MM").
+- Aprovações pendentes ficam fora da Home até a M4: `/approvals` não traz `conversation_id`, uma
+  aprovação registrada pode não continuar decidível depois de um reinício e `/legacy` não garante
+  abrir a conversa de origem. Nenhuma aprovação aparece como "ação necessária" sem caminho
+  confiável para resolvê-la; nenhum contador de aprovações na Home.
+- Sem `auth_required`: "Nenhuma ação pendente." Fonte não verificável: "Não foi possível verificar
+  agora."
+- Reconexão temporária: disclosure "Como reconectar (método atual)" com só o procedimento real da
+  DEC-061 — `python3 -m core.google_oauth --calendar conectar` (agenda) ou
+  `python3 -m core.google_oauth --gmail conectar` (e-mails) e, se a seção continuar em
+  `auth_required`, "Reiniciar Jarvis" pelo menu bar. Nenhum comando inventado; nenhuma conta, token
+  ou segredo. Sai quando Integrações chegar na M4.
+
+**Falhas técnicas:** `/status.acao_necessaria` e `falhas_recentes` não geram tarefa pessoal,
+contador nem estado degradado na Home. `falhas_recentes` fica fora da M3 (sem janela temporal
+adequada); avisos técnicos históricos pertencem à M4/Sistema. Na M3, só sinais atuais alteram
+estado.
+
+**Briefing de hoje:**
+- Manual; nunca executado ao carregar; resultado só na memória da página; o reload perde o
+  conteúdo; sem agendamento, atualização em segundo plano, notificação ou Daily Snapshot.
+- Estados: nunca gerado ("O briefing de hoje ainda não foi gerado.", sem "Aqui está seu dia");
+  gerado antes nesta execução do Runtime (horário e estado por seção da última execução, sem itens,
+  "o conteúdo não é salvo"); outra janela gerando (`running`, botão desabilitado); **"Gerando
+  briefing…"** (live region); pronto; parcial; sem dados; 409 ("Já existe um briefing em
+  execução."); erro ("Não foi possível gerar o briefing agora." + "Tentar de novo").
+- Por seção: `partial` → "parcial"; `truncated` → "mais itens não exibidos"; `error_code`
+  `not_configured` → "Não configurado" (neutro), `auth_required` → "Autorização necessária",
+  `source_unavailable` e `error/*` → "Indisponível" com o código como detalhe secundário.
+- Preservar "somente leitura" e "conteúdo não salvo". "Sem cloud" só aparece quando o próprio
+  payload trouxer `cloud_used == false`.
+- As pendências da seção "Tarefas e pendências" são retrato do momento da geração e aparecem
+  rotuladas "no briefing das HH:MM".
+
+**Modo discreto:** ligado por padrão. Oculta assunto e remetente de e-mail, título e detalhes de
+agenda (o horário continua visível), títulos pessoais de pendências, título da conversa e tema do
+plano. Clima e notícias permanecem visíveis. Revelar é temporário e por card ou seção; o reload
+volta a ocultar. Só o booleano da preferência fica no navegador; nenhum conteúdo pessoal em
+`localStorage`.
+
+**Continuar:**
+- Na v1, só um destino garantidamente navegável: a **última conversa** (`/conversations`, maior
+  `atualizado_em`), com o CTA "Continuar no Dashboard atual" → `/legacy` até a M5 (o legado abre
+  exatamente a conversa mais recente).
+- Plano de estudo ativo só aparece como informação adicional no mesmo card quando
+  `plan.conversation_id == ultima_conversa.id` ("Plano de estudo · etapa n de m"). Plano de outra
+  conversa não aparece em Continuar até a M5.
+- Candidatura, task e execução nunca aparecem como "Continuar". Sem conversa: "Nada para continuar
+  ainda."
+
+**Navegação temporária:** todo CTA para o legado diz explicitamente "Dashboard atual". O Orb segue
+sem clique até a M4.
+
+**Orb:** precedência offline > processando > erro > degradado > local ativo.
+- offline: `/health` falha ou `online == false`;
+- processando: requisição desta janela em curso ou `diagnostics.briefing.running`;
+- erro: a última ação desta janela falhou;
+- degradado: só sinal atual e explícito — persistência indisponível agora; último briefing
+  conhecido com `auth_required` ou erro de fonte, apresentado como estado do último briefing;
+  falha atual de uma fonte usada pela Home. Nunca `falhas_recentes`; falha histórica antiga não é
+  estado atual;
+- local ativo: `/health` online e persistência ok ("local ativo" não significa modelo local pronto).
+
+**Carregamento:** baseline de quatro GETs — `/health`, `/diagnostics`, `/conversations` e
+`/study/plans`. `/status` não é usado na M3 (o `/health` já traz a persistência; só entraria com
+campo indispensável sem fonte mais precisa). `/approvals` não é usado. Nunca `POST /briefing/run`
+no carregamento. Os cards resolvem de forma independente; uma fonte lenta não bloqueia as outras;
+sem spinner eterno (o proxy do Dashboard desiste em 5 s e a falha vira estado de erro com ação).
+Polling, se houver, só de `/health`, para offline e Orb.
+
+**Contadores:** proibidos "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas
+urgentes" e qualquer contador de aprovações — inclusive o da barra superior do shell, que só entra
+com a unificação de aprovações da M4. Permitidos: itens realmente exibidos, "etapa n de m" e
+contagens de conjunto completo com semântica objetiva.
+
+**Estado e rodapé:** texto do Orb ("Jarvis local ativo" etc.); horário do último briefing com "o
+conteúdo não é salvo"; "sem cloud neste briefing" só com o payload; estado do modo discreto com o
+controle. Nunca e-mail, caminho, token, versão em destaque ou "online"; nenhum aviso técnico
+histórico (M4).
+
+**Responsividade e acessibilidade:** na largura estreita, uma coluna na ordem ação → briefing →
+continuar → estado; nada crítico depende de hover. `main` com `h1` "Meu dia" e uma `section` com
+`h2` por bloco; live region para "Gerando briefing…"; `role="alert"` só para erro; modo discreto
+como `role="switch"`; revelar com `aria-expanded`; botões com nome explícito; contraste e
+reduced-motion da Design Bible; Orb decorativo quando o texto já está no rodapé.
+
+**Backend congelado:** a M3 não cria endpoint, não muda schema e não altera Runtime nem Core. A
+unificação de aprovações com `conversation_id` fica para a M4.
+
+**Testes:** política da DEC-066 mantida — lógica da Home em funções JS puras; JXA só suplementar;
+QA real obrigatório; a política de testes de JS não é reaberta. Cobrir obrigatoriamente: nenhum
+briefing automático; Home sem ações; `auth_required`; briefing pronto, parcial e com erro; modo
+discreto; revelar não persistente; última conversa; plano da mesma conversa; plano de outra
+conversa fora de Continuar; falha de fonte isolada; precedência do Orb; nenhum uso de
+`falhas_recentes`; nenhum contador inventado; CTA para `/legacy` rotulado "Dashboard atual". Também:
+rótulos de seção usados antes da geração iguais aos do contrato (`SECTION_LABELS`).
+
+**Sequência:** M3.1 shell Meu Dia + carregamento independente + estados de bloco + faixa global →
+M3.2 briefing → M3.3 Precisa da sua ação (`auth_required` + reconexão temporária) → M3.4
+Continuar (última conversa + plano da mesma conversa) → M3.5 modo discreto + revelar +
+responsividade + acessibilidade → M3.6 estado/Orb + testes + rebuild + QA real.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 5, 6, 8, 9, 10 e
+12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 5, 6 e 7) e `ROADMAP_CANONICO.md`
+(estado, mapa, UX Bridge e backlog).
+
+**Alternativas rejeitadas:** aprovações pendentes na Home com texto honesto (sem caminho confiável
+para resolver); usar `acao_necessaria` ou `falhas_recentes`; janela de N horas para falhas já na
+M3; plano de outra conversa em Continuar; candidatura, task ou execução em Continuar; endpoint
+`/home` agregado; `conversation_id` em `/approvals` já na M3; reabrir a política de testes de JS;
+persistir o briefing; gerar o briefing ao abrir a Home.
+
+**Riscos:** P2 — aprovações pendentes não aparecem na Home até a M4 (seguem decididas no card da
+conversa de origem); P2 — `auth_required` some depois de um reinício até o próximo briefing; P2 — a
+lógica da Home não tem teste oficial (funções puras, JXA suplementar e QA real); P3 — plano de
+outra conversa não aparece em Continuar até a M5; P3 — reconexão só pela CLI até a M4.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

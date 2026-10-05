@@ -41,10 +41,11 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   diagnóstico) já existe, herdado das sprints legadas.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
   Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067),
-  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068) e escopo da M1B —
-  verdade da interface atual — fixado (DEC-069); implementação bloqueada até o G2 PASS (a M1B, até
-  a M1A PASS). Risco aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de
-  exploração; nenhum código da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
+  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068), escopo da M1B —
+  verdade da interface atual — fixado (DEC-069) e contrato da M3 — Meu Dia — fixado (DEC-070);
+  implementação bloqueada até o G2 PASS (a M1B, até a M1A PASS; a M3, depois da M2). Risco
+  aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de exploração; nenhum código
+  da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
 
 ## 3. Mapa das Sprints
 
@@ -53,7 +54,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-069) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-070) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -199,6 +200,17 @@ conversa ativa; contador de propostas oculto (exceção C rejeitada); strings do
 (exceção A); `@claude` e integrações fora (M5/M4). Subfases: M1B.1 P1 candidatura + aprovações →
 M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1B.4 testes consolidados
 → M1B.5 rebuild + QA visual.
+
+**M3 — Meu Dia (DEC-070):** só endpoints existentes (`/health`, `/diagnostics`, `/conversations`,
+`/study/plans`), sem endpoint, schema ou mudança no Runtime/Core. Faixa global só para offline e
+persistência; "Precisa da sua ação" só com `auth_required` do briefing ("Como reconectar (método
+atual)" até a M4), sem aprovações nem contador delas até a M4; briefing manual, nunca ao carregar,
+só na memória da página, com `partial`/`truncated`/`error_code` honestos; Continuar só com a
+última conversa ("Continuar no Dashboard atual"), plano só se for da mesma conversa; modo discreto
+ligado (e-mail, agenda, pendências, título da conversa e tema do plano); Orb degradado só com
+sinal atual, sem `falhas_recentes`, e sem clique até a M4. Subfases: M3.1 shell + estados → M3.2
+briefing → M3.3 Precisa da sua ação → M3.4 Continuar → M3.5 modo discreto + acessibilidade →
+M3.6 estado/Orb + testes + rebuild + QA real.
 
 **Arquitetura (DEC-066):** Dashboard v2 como assets estáticos em `core/dashboard_assets/`
 (estrutura plana, ES modules nativos), sem build frontend nem recurso externo; allowlist com MIME
@@ -370,7 +382,10 @@ na M1B da UX Bridge — DEC-065/DEC-066/DEC-069); aprovação apresentada como e
 fila e em Operações (P1, corrigir na M1B — DEC-069); modo "Geral" com texto fixo da "Fase 2",
 módulos inexistentes como falha temporária, especialistas não conectados contados, Memória sem a
 conversa ativa, contador de propostas sem fonte, Fontes sem aviso de uso e briefing sem parcial e
-truncado (P2, corrigir na M1B — DEC-069); unificação de aprovação chat × Operações (M4 — DEC-069);
+truncado (P2, corrigir na M1B — DEC-069); unificação de aprovação chat × Operações, com
+`conversation_id` e pendências que continuam decidíveis depois de reinício, pré-requisito para
+aprovações e contador na Home (M4 — DEC-069/DEC-070); avisos técnicos com janela de tempo (M4 —
+DEC-070); plano de estudo de outra conversa em Continuar (M5 — DEC-070);
 Developer read-only acessível pelo chat (P3 — DEC-069); perímetro web local do Dashboard e do
 Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1,
 corrigir na M1A — DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário,

@@ -2,10 +2,11 @@
 
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
 Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
-Web + File Boundary Security) e [DEC-069](DECISIONS.md) (M1B — verdade da interface atual) ·
-**Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2 PASS ·
-**Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428`
-(DEC-067), `main @ 97eff07` (DEC-068) e `main @ 7549b97` (DEC-069) · Fonte de prioridade:
+Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual) e
+[DEC-070](DECISIONS.md) (M3 — Meu Dia) · **Estado:** G1 — design/documentação em andamento;
+implementação bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065),
+`main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067), `main @ 97eff07` (DEC-068),
+`main @ 7549b97` (DEC-069) e `main @ 22fa31e` (DEC-070) · Fonte de prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
@@ -171,8 +172,9 @@ Limites que a UI não pode esconder:
 ## 5. Navegação do Dashboard v2
 
 Shell: sidebar recolhível + barra superior (Orb com texto de estado, contador de aprovações,
-avatar). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …): nenhuma rota nova no
-servidor do Runtime.
+avatar). O contador de aprovações só entra com a unificação de aprovações da M4; até lá, a barra
+superior não o exibe (DEC-070). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …):
+nenhuma rota nova no servidor do Runtime.
 
 ```
 Meu dia (Home)   ← tela inicial
@@ -188,36 +190,59 @@ Voz   (Em breve)
 Casa  (Em breve)
 ```
 
-Consolidações: uma só tela de Aprovações (em Sistema), com contador global e bloco na Home — antes
+Consolidações: uma só tela de Aprovações (em Sistema), com contador global e bloco na Home a
+partir da M4, quando houver caminho confiável até a conversa de origem (DEC-070) — antes
 de remover a fila da sidebar, a G3 verifica se `/approvals` cobre as pendências do chat; um só
 Grafo (em Memória); a Home do painel Operações vira o bloco "Precisa da sua ação". Lifecycle não
 aparece como ação web: Sistema aponta para o menu bar.
 
 ## 6. Home ("Meu dia")
 
+Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
+
 ```
-┌ ● Jarvis local ativo · seg, 05/10 ───────────────── [2 aprovações]  [av] ┐
-│ 1 Precisa da sua ação   só com algo real: aprovações, falhas recentes,     │
-│                         integração com "Autorização necessária"            │
-│ 2 Meu dia   [Gerar briefing]   último: 14:40 · conteúdo não é salvo        │
+┌ ● Jarvis local ativo · seg, 05/10 ─────────────────────────────────── [av] ┐
+│ ▲ faixa global — só offline ou persistência indisponível                   │
+│ 1 Precisa da sua ação   só ação humana resolvível: "Autorização            │
+│                         necessária" no último briefing (aprovações: M4)    │
+│ 2 Briefing de hoje   [Gerar briefing]   último: 14:40 · conteúdo não salvo │
 │   Agenda · E-mails · Clima · Notícias · Pendências · MKB (não configurado) │
-│ 3 Continuar   última conversa · plano de estudo ativo · candidatura recente│
-│ 4 Rodapé      local · sem cloud neste briefing · origem por seção           │
+│ 3 Continuar   última conversa (+ plano de estudo, se for da mesma conversa)│
+│ 4 Estado      Jarvis local ativo · modo discreto · sem cloud neste briefing│
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- "Precisa da sua ação": `/status` (`aprovacoes_pendentes`, `falhas_recentes`) e
-  `last_section_details`; some quando não há nada.
-- "Meu dia": ordem canônica das seções (DEC-052), sem ranking por relevância (5B). Antes de gerar,
-  os cartões dizem "ainda não gerado nesta sessão" e mostram só o horário da última execução
-  (`/diagnostics.briefing.last_run_at`, metadado). Depois de gerar, cada cartão mostra rótulo,
-  estado, origem, horário, itens, `partial` e `truncated`.
-- "Continuar": só dados reais (`/conversations`, `/memory`, `/executions`); nenhum número sem
-  fonte. Job Scout e Career Navigator nunca aparecem na Home.
-- **Modo discreto — ligado por padrão:** oculta de relance remetente e assunto de e-mail e os
-  detalhes de agenda (título, local, descrição; o horário continua visível); revelar é ação
-  explícita e temporária, sem persistir. Clima e notícias não são ocultados. A preferência
-  (ligado/desligado) fica só no navegador, sem conteúdo pessoal (Design Bible, seção 7).
+- **Fontes ao carregar:** `/health`, `/diagnostics`, `/conversations` e `/study/plans`, em paralelo
+  e com cards independentes. `/status` e `/approvals` não são usados na M3. Nunca
+  `POST /briefing/run` ao carregar.
+- **Precisa da sua ação:** só `auth_required` de seção do último briefing
+  (`/diagnostics.briefing.last_section_details`), com o horário dele e o disclosure "Como
+  reconectar (método atual)" — `python3 -m core.google_oauth --calendar conectar` ou
+  `--gmail conectar` e, se continuar, "Reiniciar Jarvis" pelo menu bar (DEC-061) — até a M4.
+  Aprovações pendentes ficam fora da Home até a M4 (sem `conversation_id`, podem não ser decidíveis
+  após reinício, `/legacy` não abre a conversa de origem). Sem item: "Nenhuma ação pendente."; sem
+  verificação: "Não foi possível verificar agora." `acao_necessaria` e `falhas_recentes` nunca
+  geram tarefa, contador ou degradação.
+- **Briefing de hoje:** ordem canônica das seções (DEC-052), sem ranking por relevância (5B).
+  Manual, nunca ao carregar; resultado só na memória da página (o reload perde). Antes de gerar:
+  "O briefing de hoje ainda não foi gerado." ou o horário e o estado por seção da última execução
+  (metadados de `/diagnostics.briefing`), com "o conteúdo não é salvo". Durante: "Gerando
+  briefing…". Depois: rótulo, estado, origem, horário, itens, "parcial" (`partial`), "mais itens não
+  exibidos" (`truncated`) e o vocabulário da seção 7 pelo `error_code`. "Sem cloud" só com
+  `cloud_used == false` no payload.
+- **Continuar:** só a última conversa, com o CTA "Continuar no Dashboard atual" (`/legacy`, que
+  abre exatamente a mais recente) até a M5. Plano de estudo ativo aparece no mesmo card só quando
+  `plan.conversation_id == ultima_conversa.id` ("Plano de estudo · etapa n de m"); de outra
+  conversa, não aparece até a M5. Nunca candidatura, task ou execução. Sem conversa: "Nada para
+  continuar ainda." Job Scout e Career Navigator nunca aparecem na Home.
+- **Contadores:** só itens realmente exibidos, "etapa n de m" e conjuntos completos de semântica
+  objetiva; nunca "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas urgentes"
+  ou aprovações.
+- **Modo discreto — ligado por padrão:** oculta assunto e remetente de e-mail, título e detalhes de
+  agenda (o horário continua visível), títulos pessoais de pendências, título da conversa e tema do
+  plano. Revelar é explícito, temporário e por card ou seção; o reload volta a ocultar. Clima e
+  notícias não são ocultados. A preferência (ligado/desligado) fica só no navegador, sem conteúdo
+  pessoal (Design Bible, seção 7).
 
 ## 7. Integrações: vocabulário e evidência
 
@@ -249,13 +274,14 @@ O Orb é visualização de estado, nunca autoridade nem atalho para "falar com o
 | **offline** | `/health` falha ou o Dashboard não responde |
 | **processando** | há requisição desta janela em curso (`/process`, `/briefing/run`) ou `briefing.running = true` |
 | **erro** | a última ação terminou em falha (5xx, 403, briefing com falha) |
-| **degradado** | Runtime responde, mas persistência ≠ ok, há `falhas_recentes` ou seção configurada com `auth_required`/`error` na última execução (`mkb` `not_configured` não conta) |
-| **local ativo** | `/health` online e `/status.online = ok` |
+| **degradado** | só sinal atual e explícito (DEC-070): persistência indisponível agora; último briefing conhecido com `auth_required` ou erro de fonte, apresentado como estado do último briefing; falha atual de uma fonte usada pela tela (`mkb` `not_configured` não conta). Nunca `falhas_recentes` nem falha histórica antiga |
+| **local ativo** | `/health` online e persistência ok (DEC-070; `/status` não é necessário) |
 
 Precedência: **offline > processando > erro > degradado > local ativo**. Uma nova ação em
 andamento mostra `processando` mesmo que a anterior tenha falhado. Ao terminar: sucesso →
 recalcula o estado pelos sinais; falha → `erro`. Sempre com texto ao lado (nunca só cor),
-`role="status"`. Clique abre Sistema › Saúde. Proibidos: ouvindo, transcrevendo, pensando como voz,
+`role="status"`. Clique abre Sistema › Saúde a partir da M4; antes disso, o Orb não é clicável
+(DEC-070). Proibidos: ouvindo, transcrevendo, pensando como voz,
 falando, wake word, onda sonora, anel de escuta. "Local ativo" não significa "modelo local
 pronto".
 
@@ -263,7 +289,7 @@ pronto".
 
 | Estado | Gatilho | Comportamento |
 |---|---|---|
-| loading | requisição em curso | esqueleto do cartão; no briefing, indicador único "consultando fontes… (pode levar até ~30 s)" — sem barra de progresso falsa, porque a resposta chega de uma vez; 409 vira "Já existe um briefing em execução"; `aria-busy` |
+| loading | requisição em curso | esqueleto do cartão, nunca eterno (o proxy desiste em 5 s e vira `error`); no briefing, indicador único "Gerando briefing…" (DEC-070) — sem barra de progresso falsa, porque a resposta chega de uma vez; 409 vira "Já existe um briefing em execução"; `aria-busy` |
 | empty | `empty` ou lista vazia | "Nenhum item" + próximo passo possível |
 | degraded | "Autorização necessária", "Indisponível", `partial`, `truncated` | aviso no próprio cartão; os demais seguem; `not_configured` é neutro ("Não configurado"), não degradação |
 | offline | `/health` falha | faixa fixa "Jarvis offline — inicie pelo menu bar"; ações que dependem do Runtime desabilitadas; conteúdo já exibido marcado como desatualizado; nova tentativa pelo polling existente |
@@ -307,8 +333,13 @@ separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da p
   breve") e link permanente para `/legacy`. Áreas ainda não migradas dizem **"Ainda disponível no
   Dashboard atual"** e apontam para `/legacy`. A página atual passa a ser servida em `/legacy` sem
   ser reescrita além da M1B e da M1C.
-- **M3 — Meu dia:** Home e briefing redesenhados sobre o payload atual de `/briefing/run`; modo
-  discreto; "Precisa da sua ação".
+- **M3 — Meu dia (DEC-070):** Home sobre endpoints existentes (`/health`, `/diagnostics`,
+  `/conversations`, `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core; briefing
+  manual sobre o payload atual de `/briefing/run`; "Precisa da sua ação" só com `auth_required`
+  (aprovações na M4); Continuar só com a última conversa; modo discreto. Subfases: M3.1 shell +
+  carregamento independente + estados + faixa global → M3.2 briefing → M3.3 Precisa da sua ação →
+  M3.4 Continuar → M3.5 modo discreto + responsividade + acessibilidade → M3.6 estado/Orb + testes
+  + rebuild + QA real.
 - **M4 — Integrações e Sistema:** Integrações só leitura sobre `/diagnostics` (seção 7); Sistema
   consolida Saúde, Tasks, Timeline, Aprovações, Privacidade e Skills & Agentes.
 - **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados, migrando a UX de anexos
@@ -519,3 +550,22 @@ G2 PASS → M1A PASS. Decisões:
 - Sequência M1B.1 → M1B.5; preservar "Gerando briefing…", loader, erros reais do Ollama, rodapés,
   análise de candidatura, prévia A4, plano de estudos, DEV-ONLY, Grafo somente leitura e menu
   bar.
+
+**M3 — Meu Dia (G1.5, DEC-070, 2026-10-05):** implementação depois de G2 PASS → M1A PASS → M1B →
+M1C → M2. Ajusta a DEC-065 nas seções 6, 8 e 9. Decisões:
+- Composição: faixa global (só offline/persistência) → Precisa da sua ação → Briefing de hoje →
+  Continuar → estado/modo discreto.
+- Precisa da sua ação: só `auth_required` do briefing, com "Como reconectar (método atual)" até a
+  M4; aprovações fora da Home até a M4; "Nenhuma ação pendente." / "Não foi possível verificar
+  agora."; `acao_necessaria` e `falhas_recentes` fora da M3.
+- Briefing manual, nunca ao carregar, só na memória da página; "Gerando briefing…"; `partial`,
+  `truncated` e `error_code` honestos; "sem cloud" só com o payload.
+- Modo discreto ligado: e-mail, agenda, títulos de pendências, título da conversa e tema do plano
+  ocultos; revelar temporário por card/seção.
+- Continuar: só a última conversa ("Continuar no Dashboard atual"); plano só se for da mesma
+  conversa; nada de candidatura, task ou execução.
+- Orb: precedência mantida; degradado só com sinal atual; sem clique até a M4.
+- Carregamento: `/health`, `/diagnostics`, `/conversations`, `/study/plans`; sem `/status` e sem
+  `/approvals`; nunca `POST /briefing/run` ao carregar.
+- Backend congelado (sem endpoint, schema ou mudança no Runtime/Core); política de testes da
+  DEC-066 mantida, com a lista obrigatória da DEC-070.
