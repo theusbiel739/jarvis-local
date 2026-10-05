@@ -1,9 +1,10 @@
 # JARVIS — Design Bible (UX Bridge)
 
-**Decisões:** [DEC-065](DECISIONS.md) e [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
-DOM/XSS) · **Estado:** G1 — inicial, só documentação ·
-Especificação de telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2
-na G3 (só tema escuro).
+**Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
+DOM/XSS) e [DEC-067](DECISIONS.md) (anexos na Conversa) · **Estado:** G1 — inicial, só
+documentação · Especificação de telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo:
+Dashboard v2 na G3 (só tema escuro); os componentes de anexo (seção 5) valem também para a M1C no
+Dashboard atual.
 
 ## 1. Regra central
 
@@ -30,7 +31,8 @@ Consequências diretas:
    mostra o comando da CLI); sem parar/reiniciar pela web (aponta para o menu bar); sem toggle de
    agendamento.
 4. **Local primeiro e visível:** uso de cloud (`@claude`) sempre sinalizado; o briefing mostra
-   "sem cloud" quando `cloud_used=false`.
+   "sem cloud" quando `cloud_used=false`. Anexo é sempre local: com anexo presente, `@claude` não
+   envia nada à cloud e a resposta diz que o arquivo permaneceu local (DEC-067).
 5. **Privacidade de relance:** modo discreto ligado por padrão (seção 7); nada pessoal em URL,
    `localStorage` ou logs da UI.
 6. **Nenhum recurso externo:** sem webfont, CDN, imagem ou script remoto; a UI funciona offline e
@@ -117,6 +119,11 @@ peso 600.
 | DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
 | Dialog | foco preso, Esc fecha, foco volta ao gatilho |
 | Toast | efêmero, dentro da página, `role="status"` (ou `alert` para erro) |
+| AttachButton | 📎 com nome acessível "Anexar arquivo"; abre o seletor limitado aos formatos da v1 (PDF, DOCX, TXT, MD, CSV, XLSX); só existe a partir da M1C |
+| AttachmentChip | nome do arquivo sempre por `textContent`, tipo e tamanho; estado com texto — Enviando… · Pronto · Erro (mensagem fixa do contrato, `role="alert"`); mudança de estado anunciada com `aria-live="polite"`; ✕ com nome acessível "Remover <arquivo>" até o envio; no histórico, só informativo; sem preview, miniatura ou download |
+
+AttachButton e AttachmentChip nascem na M1C, no Dashboard atual, e migram para o v2 na M5 com as
+mesmas regras (DEC-067).
 
 ## 6. Texto e vocabulário
 
@@ -126,11 +133,16 @@ peso 600.
   **Indisponível** (spec, seção 7).
 - Estado do Orb: **Local ativo**, **Processando**, **Degradado**, **Offline**, **Erro**.
 - "Automático" sempre qualificado como modo de roteamento da conversa.
+- Estado de anexo: **Enviando**, **Pronto**, **Erro**. Modo sem suporte a anexo na v1 (Pesquisa,
+  Vagas & Carreira, Geral) recebe mensagem explícita, nunca troca silenciosa de modo.
 
 **Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Candidatar", "Candidatura
 automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake word, "Sempre com você",
 "Sempre ativo", "Conectado"/"Autorizado" para integrações, "Agendar briefing"/"Briefing
-agendado", notificações proativas, "Projetos", qualquer percentual de progresso sem fonte.
+agendado", notificações proativas, "Projetos", qualquer percentual de progresso sem fonte;
+para anexos na v1, "Salvar na MKB"/"Salvar na memória" (memória a partir de anexo só com ação
+explícita e decisão própria futura, nunca como consequência do upload), "Adicionar às Fontes",
+qualquer ação que envie o anexo à cloud e leitura de imagem/OCR.
 
 ## 7. Privacidade na interface — modo discreto
 
@@ -144,6 +156,9 @@ agendado", notificações proativas, "Projetos", qualquer percentual de progress
 - Fora o modo discreto, `localStorage` guarda só preferências de tela (ex.: sidebar recolhida).
   Nada de conteúdo do briefing, mensagens, prompts ou dados de integração em URL, armazenamento do
   navegador ou logs da UI.
+- **Anexos (DEC-067):** nome, conteúdo e caminho nunca vão para `localStorage`, URL ou logs da UI;
+  os anexos pendentes de uma conversa são recuperados do servidor depois de um reload; a UI nunca
+  recebe caminho absoluto.
 
 ## 8. Acessibilidade e reduced-motion
 
@@ -179,8 +194,9 @@ Alvo: WCAG 2.2 AA.
 ## 10. Segurança da página: CSP e DOM
 
 Arquitetura e servidor de assets: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md), seção 10.1 (DEC-066).
-O perímetro web local (validação de `Host`, `Origin`, métodos e `Content-Type`) é contrato da M1A,
-definido por investigação própria depois do G2 — não é decidido aqui.
+O perímetro web local (validação de `Host`, `Origin`, métodos e `Content-Type`) e a fronteira de
+arquivos (DEC-067) são contrato da M1A — Local Web + File Boundary Security —, definido por
+investigação própria depois do G2; não é decidido aqui.
 
 ### 10.1 CSP
 

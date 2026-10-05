@@ -2691,6 +2691,131 @@ em cache (mitigado por `no-store`); lógica JS sem executor de testes oficial (J
 puras, JXA suplementar, QA real); duas páginas convivendo até o G3 PASS; subpasta de assets no
 futuro exige `__init__.py` e a mesma checagem.
 
+## JARVIS-DEC-067 — Chat Attachments v1 local-only
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.2), após investigação somente leitura; base
+`main @ f55d428`; somente documentação. Nenhum código, schema, Runtime, Dashboard, rebuild ou
+mudança no Jarvis.app. Implementação só depois do G2 PASS, como **M1C** da UX Bridge, sem Sprint
+nova. Ajusta a sequência da DEC-066 (M1A ampliada; M1C nova).
+
+**Contexto:** no uso real do Dashboard durante o G1 apareceu uma lacuna de produto: a Conversa não
+tem como anexar arquivo. A investigação mostrou que o Jarvis já responde sobre um arquivo
+localmente, mas de forma implícita: o caminho absoluto vai escrito no texto da mensagem e o
+`StudySpecialist` o encontra por regex (`_DOC_RE`) — o mesmo padrão da Candidatura Assistida.
+Limites desse caminho: só funciona nos modos Estudos e Documentos (no Automático, "resuma
+<arquivo>.pdf" cai no módulo `document`, que não tem especialista); pergunta livre vira resumo; só
+o primeiro caminho da mensagem; só PDF, DOCX, TXT e MD; só os primeiros 8.000 caracteres.
+Reaproveitáveis: `DocumentReader` (`texto_paginado`, `doc_meta` com partes usadas e truncamento),
+extratores CSV/XLSX da ingestão (sem a persistência), prompts que já aceitam documento, modo
+Documentos, Privacy Barrier (`document_excerpt` = `restricted`) e chat renderizado por
+`textContent`. Classificação: pequeno contrato no Runtime e no Core, mais UI — não arquitetura
+nova, desde que local-only e só com formatos que já têm leitor.
+
+**Decisão:**
+- **Ownership:** o attachment pertence a exatamente uma `conversation_id` e dura enquanto a
+  conversa existir; não é reutilizado em outra conversa. O Runtime é o dono do registro e do
+  arquivo; o Dashboard só faz proxy. O cliente nunca envia nem recebe caminho absoluto.
+- **Registro persistido:** `attachment_id`, `conversation_id`, `filename` (sanitizado, só para
+  exibição), `media_type`, `size`, `storage_ref` (relativo), `sha256`, `created_at`,
+  `processing_state` e `error_code`. O arquivo físico é nomeado pelo `attachment_id`, nunca pelo
+  nome original.
+- **Upload:** começa ao selecionar o arquivo, com estado visível enviando → pronto ou erro. O
+  attachment só participa de uma mensagem quando o usuário aciona Enviar. Remover antes do envio =
+  `DELETE` do attachment. Depois de um reload, os attachments pendentes daquela conversa são
+  recuperados pelo servidor; nome, conteúdo e caminho nunca vão para `localStorage`.
+- **`/process`:** campo aditivo e opcional `attachment_ids[]`. Cada id precisa existir, pertencer
+  à mesma conversa e estar `ready`; qualquer falha → `400 anexo_invalido`, sem expor detalhe de
+  filesystem.
+- **Modos na v1:** com attachment, o Automático é document-aware (lê o documento em vez de cair no
+  módulo `document` sem especialista); Estudos e Documentos são permitidos. Pesquisa, Vagas &
+  Carreira e Geral não trocam de modo em silêncio: respondem com estado/erro explícito de modo não
+  suportado na v1. Anexos não se misturam com o fluxo da Candidatura Assistida: `/upload`,
+  `/uploads`, slots e Biblioteca seguem como estão.
+- **Perguntas sobre o arquivo:** anexar não implica só resumir. A v1 atende pedidos como
+  "resuma", "explique", "o que fala sobre X?", "compare A e B" e "me ajude com esta parte", com as
+  primitivas locais existentes.
+- **Formatos v1:** PDF, DOCX, TXT, MD, CSV e XLSX. XLSX usa os valores armazenados, sem prometer
+  avaliação de fórmulas. Fora: imagens, OCR, áudio e vídeo.
+- **Local-only:** attachment é `restricted`; anexar ≠ autorizar cloud. Com qualquer attachment
+  presente, Claude/OpenAI não recebem seu conteúdo; `@claude` não contorna isso pelo fato de o
+  arquivo ser referenciado por id (o bloqueio não depende de achar caminho no texto); a resposta
+  diz explicitamente que o arquivo permaneceu local. Qualquer saída futura de conteúdo de anexo
+  para cloud exige DEC própria.
+- **Memória:** anexar arquivo ≠ salvar na memória/MKB. Na v1: nenhuma gravação na MKB; nenhuma
+  ingestão automática (o fluxo de anexos nunca chama `IngestionEngine.ingerir()`, que grava
+  chunks, índice FTS e conceitos no grafo); nenhuma UI "Salvar na MKB". Uma futura capability de
+  transformar conteúdo do attachment em memória ou proposta exige ação explícita e decisão
+  própria; nunca será consequência automática do upload. "Adicionar às Fontes" fica fora da v1,
+  como ação separada futura.
+- **Exclusão e conteúdo derivado — requisito de privacidade da M1C:** excluir a conversa remove os
+  registros de attachments, remove os arquivos físicos e não deixa conteúdo do attachment
+  persistido em outros stores (inclusive `executions`, que hoje sobrevivem à exclusão da
+  conversa). Metadados mínimos de auditoria podem permanecer, mas sem filename, caminho, texto
+  extraído, conteúdo original ou resposta derivada do attachment. A implementação exata dessa
+  limpeza é investigada antes da M1C. As mensagens seguem o lifecycle da conversa. Artefatos
+  criados explicitamente pelo usuário, como um plano de estudos, mantêm lifecycle próprio e não
+  são apagados automaticamente.
+- **Eventos e auditoria:** nunca persistem conteúdo nem filename do attachment.
+- **UX da M1C no Dashboard atual:** botão 📎 com nome acessível; seletor de arquivo; chip com
+  enviando/pronto/erro; remover; envio com `attachment_ids`; no histórico, só chip informativo;
+  sem preview nem download; drag-and-drop não obrigatório na v1. Na M5, essa UX é migrada para o
+  Dashboard v2 — não é criada pela primeira vez.
+
+**M1A — dependência obrigatória:** a M1A passa a ser **Local Web + File Boundary Security**. São
+P1 e pré-requisito da M1C:
+- o perímetro web local já identificado (DEC-066);
+- o Estudos hoje aceita caminho local arbitrário citado na mensagem, não só arquivos enviados;
+- a ingestão precisa de confinamento de diretório (em produção ninguém define
+  `JARVIS_UPLOADS_DIR`, e o `IngestionEngine` do Runtime fica sem allowlist);
+- symlink e path traversal;
+- tipo por assinatura (MIME/signature), não só por extensão;
+- zip bomb em DOCX e XLSX;
+- upload em streaming, contando o tamanho real (hoje o `/upload` confia no `Content-Length` e lê o
+  corpo inteiro em memória).
+
+O contrato completo da M1A continua decisão pós-G2, por investigação própria.
+
+**Sequência da UX Bridge (ajusta a DEC-066):** M1A — Local Web + File Boundary Security → M1B —
+verdade da interface atual → **M1C — Chat Attachments v1** → M2 — fundação do Dashboard v2 →
+M3–M6. A M1C entrega a capability funcional também no Dashboard atual; com a M1B, são as únicas
+mudanças da página atual antes de ela virar `/legacy`. É a única capability nova da UX Bridge e
+vem por decisão própria, como exige a UX_BRIDGE_SPEC para qualquer API nova no Runtime.
+
+**Fica para a implementação da M1C (sem valor exato aqui):** nomes finais das rotas (a
+investigação esboçou `POST`, `GET` e `DELETE` em `/conversations/{id}/attachments`); versão do
+schema; tamanho máximo; quantidade máxima; lista de `error_code`; política concreta de limpeza;
+textos fixos de "modo não suportado na v1" e de "o arquivo permaneceu local". Invariantes que a
+implementação não pode quebrar:
+- limites obrigatórios e finitos (tamanho e quantidade);
+- lista fechada de `error_code`;
+- cleanup determinístico de `.part` e órfãos;
+- migration reversível;
+- ownership sempre por `conversation_id`;
+- a API nunca expõe caminho absoluto.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, introdução, seções 2.4, 3,
+4, 10, 10.2 nova, 11 e 12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 2, 5, 6, 7 e
+10) e `ROADMAP_CANONICO.md` (estado, mapa, UX Bridge, sequência, backlog e decisões abertas).
+
+**Alternativas rejeitadas:** deixar anexos para a M5 (a lacuna veio do uso real; a capability
+chega antes e a M5 só migra a UX); caminho absoluto no texto como contrato (é a origem da leitura
+de caminho arbitrário, da colisão de nomes e do caminho no histórico); reaproveitar `/upload` e
+os slots da Candidatura (mistura fluxos, e o mesmo nome sobrescreve o arquivo entre conversas);
+usar a ingestão como anexo (`ingerir()` transforma o conteúdo em memória buscável); anexo global
+reutilizável entre conversas (vira memória e quebra a exclusão por conversa); upload só ao
+Enviar (validação e erro tardios); pendentes em `localStorage`; trocar de modo em silêncio; cloud
+com consentimento por anexo na v1 (hoje `restricted` nunca sai; mudar exige DEC própria);
+imagens ou OCR por conveniência.
+
+**Riscos:** P1 — até a M1A, o Estudos segue lendo qualquer caminho citado e a ingestão segue sem
+confinamento (não corrigidos no G1). P2 — arquivos pessoais em repouso, sem cifra, em
+`~/Library/Application Support/Jarvis` enquanto a conversa existir (como o banco). Conteúdo
+derivado do anexo em `executions` sobreviveria hoje à exclusão da conversa — deixa de ser risco
+aceito e vira requisito de privacidade da M1C (acima). P2 — o modelo local lê um recorte limitado
+do documento e não calcula sobre planilhas; a resposta precisa mostrar parcial e truncado. P2 — a
+página atual recebe mais uma mudança antes de virar `/legacy` (mitigação: escopo fechado acima e
+rollback pelo bundle anterior).
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

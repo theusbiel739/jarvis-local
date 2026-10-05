@@ -1,14 +1,15 @@
 # JARVIS — UX Bridge: especificação canônica (Dashboard v2 / Personal AI OS)
 
-**Decisões:** [DEC-065](DECISIONS.md) (especificação) e [DEC-066](DECISIONS.md) (arquitetura do
-Dashboard v2) · **Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2
-PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065) e `main @ 71e8f20` (DEC-066) · Fonte
-de prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
+**Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
+Dashboard v2) e [DEC-067](DECISIONS.md) (Chat Attachments v1) · **Estado:** G1 —
+design/documentação em andamento; implementação bloqueada até G2 PASS · **Baseline inspecionado:**
+`main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066) e `main @ f55d428` (DEC-067) · Fonte de
+prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
 acessibilidade: [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
 A UX Bridge é uma trilha entre a Sprint 2 e a Sprint 3, não uma sprint: não cria capability, dado
 novo nem autoridade; muda a superfície de uso, do dashboard técnico atual para uma central pessoal
-diária.
+diária. Única exceção, decidida à parte: Chat Attachments v1 (M1C, DEC-067).
 
 **Regra central:** a UI nunca apresenta como disponível uma capability que o runtime não possui
 ou para a qual não tem autoridade. Toda ação visível aponta para uma linha da matriz da seção 3;
@@ -79,6 +80,14 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
   simples; o `/process` do Runtime (`:8765`) também não valida; nenhuma resposta impede framing
   (clickjacking dos botões de aprovação). Achado por inspeção de código, não explorado. O contrato
   exato da correção é investigação própria depois do G2.
+- **Fronteira de arquivos — P1, pré-requisito da M1C, corrigir na M1A (DEC-067):** o Estudos lê
+  qualquer caminho local citado no texto da mensagem (regex `_DOC_RE` do `StudySpecialist`), não
+  só arquivos enviados; o `IngestionEngine` do Runtime roda sem allowlist de diretório em produção
+  (ninguém define `JARVIS_UPLOADS_DIR`); o `/upload` checa só a extensão, confia no
+  `Content-Length`, lê o corpo inteiro em memória e grava seguindo symlink; DOCX e XLSX são lidos
+  sem limite de descompressão (zip bomb). Achado por inspeção de código, não explorado.
+- **Conversa sem anexo (uso real no G1):** não há como anexar arquivo; hoje só funciona escrevendo
+  o caminho na mensagem, nos modos Estudos e Documentos. Resolvido na M1C (DEC-067).
 - Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
   dois Grafos, duas "Home".
 - O Morning Briefing é um botão na barra do chat; o card é efêmero e some ao trocar de conversa
@@ -100,6 +109,7 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 | Chat | `/process`, `/conversations` | "Automático" é roteamento de conversa, não proatividade |
 | Estudos | modo Estudos, `/study/plans`, `@claude` | cloud só por opt-in `@claude` (DEC-051), sempre sinalizada |
 | Candidatura Assistida | `/upload`, `/process`, `/executions` | gera pacote para revisão humana; **não envia** |
+| Anexos da Conversa (a partir da M1C) | rotas de attachments por conversa e `attachment_ids` no `/process` (DEC-067) | local-only (`restricted`, nunca vai à cloud); Automático, Estudos e Documentos; PDF, DOCX, TXT, MD, CSV, XLSX; na v1, nenhuma gravação na MKB nem ingestão automática; sem preview/download; antes da M1C, a UI não mostra 📎 |
 | Memória | `/memory`, `/memory/proposals`, `/ingest/*`, `/graph/*` | propostas exigem aprovação; grafo read-only |
 | Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7; reconexão só pela CLI (DEC-061) |
 | Sistema | `/status`, `/diagnostics`, `/tasks`, `/history`, `/approvals`, `/privacy`, `/skills`, `/agents` | parar/reiniciar só pelo menu bar |
@@ -127,6 +137,10 @@ Limites que a UI não pode esconder:
 | Always-On, "Sempre com você", iPhone | Sprint 8 | fora |
 | Síntese do briefing por modelo | gate futuro (Sprint 1) | fora |
 | Candidatura automática, "Candidatar", visão/câmera, progresso sem fonte | rejeitados | nunca |
+| Anexo → "Adicionar às Fontes" | ação separada futura (DEC-067) | fora da v1 |
+| Conteúdo de anexo → memória/MKB ou proposta | ação explícita e decisão própria (DEC-067); nunca consequência automática do upload | fora da v1; sem UI "Salvar na MKB" |
+| Conteúdo de anexo para cloud (`@claude` ou outro provider) | DEC própria (DEC-067) | fora; com anexo, a resposta diz que o arquivo permaneceu local |
+| Imagens, OCR, áudio e vídeo como anexo | fora da v1 (DEC-067) | fora |
 
 ## 5. Navegação do Dashboard v2
 
@@ -233,29 +247,37 @@ pronto".
 
 Só depois do G2 PASS. Cada fase é um checkpoint próprio com testes, rebuild e QA real; o
 Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de API é decisão
-separada). Arquitetura da página nova: [DEC-066](DECISIONS.md) (seção 10.1).
+separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da página nova:
+[DEC-066](DECISIONS.md) (seção 10.1).
 
-- **M0 — agora (G1):** esta especificação, a Design Bible e a DEC-066.
-- **M1A — Local Web Boundary Security (primeira etapa de código após o G2 PASS):** corrige o P1 de
-  segurança da seção 2.4 de forma coerente para o perímetro atual do Dashboard (`:3000`) e do
-  Runtime (`:8765`) — GETs, proxies e POSTs. Antes de implementar, investigação própria define o
-  contrato exato de `Host`, `Origin`, métodos, `Content-Type`, clientes internos legítimos,
-  framing e regressões de CLI/app; esse contrato não é decidido nesta especificação.
+- **M0 — agora (G1):** esta especificação, a Design Bible, a DEC-066 e a DEC-067.
+- **M1A — Local Web + File Boundary Security (primeira etapa de código após o G2 PASS):** corrige
+  os P1 de segurança da seção 2.4 (perímetro web local e fronteira de arquivos) de forma coerente
+  para o perímetro atual do Dashboard (`:3000`) e do Runtime (`:8765`) — GETs, proxies, POSTs e
+  leitura de arquivos. Antes de implementar, investigação própria define o contrato exato de
+  `Host`, `Origin`, métodos, `Content-Type`, clientes internos legítimos, framing e regressões de
+  CLI/app e, para arquivos (DEC-067), confinamento de diretório, symlink e traversal, tipo por
+  assinatura, limites de descompressão e upload em streaming com tamanho real — pré-requisito
+  obrigatório da M1C. Esse contrato não é decidido nesta especificação.
 - **M1B — verdade da interface:** corrige o P1 "Enviar candidatura" (remover a ação ou trocar por
-  rótulo que não prometa envio); qualifica "Automático" como roteamento. Na página atual, essas
-  são as únicas mudanças aprovadas antes de ela virar `/legacy`.
+  rótulo que não prometa envio); qualifica "Automático" como roteamento.
+- **M1C — Chat Attachments v1 (DEC-067):** anexos locais na Conversa do Dashboard atual — 📎,
+  chips, enviando/pronto/erro, remover e envio com `attachment_ids`; o Runtime é dono do registro
+  e do arquivo. Única capability nova da UX Bridge; comportamento na seção 10.2. Depende da M1A.
+  Na página atual, M1B e M1C são as únicas mudanças aprovadas antes de ela virar `/legacy`.
 - **M2 — fundação do Dashboard v2 (sem portar as telas atuais):** shell do Dashboard v2 em
   `core/dashboard_assets/`, tokens `--jv-*`, sidebar e barra superior, rotas por hash, Orb básico
   (a derivação completa da seção 8 fica na M6), itens futuros honestos ("Voz" e "Casa" como "Em
   breve") e link permanente para `/legacy`. Áreas ainda não migradas dizem **"Ainda disponível no
   Dashboard atual"** e apontam para `/legacy`. A página atual passa a ser servida em `/legacy` sem
-  ser reescrita além da M1B.
+  ser reescrita além da M1B e da M1C.
 - **M3 — Meu dia:** Home e briefing redesenhados sobre o payload atual de `/briefing/run`; modo
   discreto; "Precisa da sua ação".
 - **M4 — Integrações e Sistema:** Integrações só leitura sobre `/diagnostics` (seção 7); Sistema
   consolida Saúde, Tasks, Timeline, Aprovações, Privacidade e Skills & Agentes.
-- **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados; deduplicação de
-  Aprovações e Grafo; "Em breve" de Carreira.
+- **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados, migrando a UX de anexos
+  da M1C para o Dashboard v2 (não é criada pela primeira vez); deduplicação de Aprovações e Grafo;
+  "Em breve" de Carreira.
 - **M6 — acabamento:** Orb com estados derivados (seção 8), avatar (monograma), responsividade e
   passe de acessibilidade; o overlay Operações sai quando houver paridade.
 
@@ -306,6 +328,47 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 - Os testes atuais que importam `INDEX_HTML` seguem valendo para `/legacy`; os que fazem `GET /`
   passam a usar `/legacy` quando a M2 mudar a raiz.
 
+### 10.2 M1C — Chat Attachments v1 (DEC-067)
+
+Contrato do Runtime (registro, validação do `/process`, exclusão e auditoria) na DEC-067. Aqui, o
+comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 (M5).
+
+- **Escopo:** um attachment pertence a uma só conversa e dura enquanto ela existir; não é
+  reutilizado em outra. O Runtime guarda registro e arquivo; a UI nunca envia nem recebe caminho
+  absoluto.
+- **Fluxo:** 📎 com nome acessível ("Anexar arquivo") abre o seletor de arquivo, limitado aos
+  formatos da v1. Ao selecionar, o upload começa e um chip aparece na hora, em "Enviando…" →
+  "Pronto" ou "Erro" (mensagem fixa do contrato); nada sobe sem chip visível. O anexo só entra numa
+  mensagem quando o usuário aciona Enviar (`attachment_ids`). ✕ remove antes do envio (`DELETE`).
+  Depois de um reload, os pendentes da conversa voltam do servidor. No histórico, o chip é só
+  informativo. Sem preview, download ou drag-and-drop obrigatório na v1.
+- **Modos:**
+
+  | Modo | Com anexo |
+  |---|---|
+  | Automático | document-aware: lê o documento |
+  | Estudos, Documentos | permitido |
+  | Pesquisa, Vagas & Carreira, Geral | estado/erro explícito de modo não suportado na v1; nunca troca de modo em silêncio |
+
+- **Perguntas:** não só resumo — "resuma", "explique", "o que fala sobre X?", "compare A e B", "me
+  ajude com esta parte", com as primitivas locais. Quando o documento é recortado, a resposta
+  mostra parcial/truncado (regra central).
+- **Formatos:** PDF, DOCX, TXT, MD, CSV e XLSX (valores armazenados; fórmulas não são avaliadas).
+  Fora: imagens, OCR, áudio e vídeo.
+- **Local-only:** anexo é `restricted`. Com anexo presente, `@claude` não envia nada à cloud, e a
+  resposta diz que o arquivo permaneceu local.
+- **Memória:** anexar arquivo ≠ salvar na memória/MKB. Na v1: nenhuma gravação na MKB, nenhuma
+  ingestão automática, nenhuma UI "Salvar na MKB". Transformar conteúdo do anexo em memória ou
+  proposta exige ação explícita e decisão própria, nunca consequência do upload. "Adicionar às
+  Fontes" fica para uma ação separada futura.
+- **Exclusão:** excluir a conversa remove anexos e arquivos e não deixa conteúdo do anexo em
+  outros stores (requisito de privacidade da M1C); auditoria mínima sem filename, caminho, texto
+  extraído, conteúdo ou resposta derivada. Artefatos criados explicitamente pelo usuário (como um
+  plano de estudos) mantêm lifecycle próprio.
+- **Separação:** não usa `/upload`, os slots nem a Biblioteca da Candidatura Assistida.
+- **Privacidade:** nome, conteúdo e caminho do anexo nunca em URL, `localStorage` ou logs;
+  eventos e auditoria sem conteúdo nem filename.
+
 ## 11. G3 — gate humano da UX Bridge
 
 **Entrada:** G2 PASS; esta especificação, a Design Bible e a DEC-065 aceitas.
@@ -314,16 +377,18 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 1. Verdade da interface: cada elemento interativo mapeado à matriz da seção 3; teste automático
    de que nenhum rótulo proibido (Design Bible, seção 6) aparece como funcional e de que todo
    "Em breve" está desabilitado.
-2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria;
-   perímetro web conforme o contrato da M1A; Dashboard só proxy.
-3. Paridade: todas as capacidades do inventário continuam acessíveis; suíte oficial offline verde
-   com os testes novos de UI.
+2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria
+   (a M1C tem a DEC-067); perímetro web e fronteira de arquivos conforme o contrato da M1A;
+   Dashboard só proxy.
+3. Paridade: todas as capacidades do inventário continuam acessíveis, inclusive os anexos da M1C;
+   suíte oficial offline verde com os testes novos de UI.
 4. Estados: os cinco estados da seção 9 cobertos por testes; no QA real, ao menos offline (parar
    pelo menu bar) e degradado.
 5. Orb: derivação e precedência testadas com entradas determinísticas; nenhum estado de voz.
 6. Acessibilidade e reduced-motion conforme a Design Bible (seção 8).
 7. Privacidade: modo discreto ligado por padrão; nenhum conteúdo pessoal em URL, `localStorage`,
-   logs ou tráfego externo; briefing continua não persistido.
+   logs ou tráfego externo; briefing continua não persistido; nome, caminho e conteúdo de anexo
+   nunca em URL, `localStorage`, logs ou tráfego externo.
 8. QA real no Jarvis.app reconstruído e rollback testado (`/legacy` e bundle anterior); assets
    provados no bundle conforme a seção 10.1.
 9. **Uso real:** mínimo de **2 dias diferentes** e **pelo menos 3 sessões reais**, cobrindo
@@ -352,3 +417,15 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 fundação, com "Ainda disponível no Dashboard atual" → `/legacy`; JXA só suplementar; P1 de
 segurança registrado e corrigido na M1A, primeira etapa de código após o G2 PASS; fases
 reorganizadas em M1A, M1B, M2 e M3–M6; regra DOM/XSS da Design Bible (seção 10.2).
+
+**Chat Attachments (G1.2, DEC-067, 2026-10-05):** implementado depois do G2 PASS e antes da
+fundação do Dashboard v2, como **M1C**, sem Sprint nova; sequência M1A (Local Web + File Boundary
+Security) → M1B → M1C → M2 → M3–M6. Attachment de uma só conversa, durando enquanto ela existir;
+Runtime dono do registro e do arquivo; cliente sem caminho absoluto; upload ao selecionar, com
+chip enviando/pronto/erro; pendentes recuperados do servidor após reload; `attachment_ids[]` no
+`/process` com `400 anexo_invalido`; Automático document-aware, Estudos e Documentos permitidos,
+demais modos com estado explícito de não suportado; PDF, DOCX, TXT, MD, CSV e XLSX; local-only
+(`restricted`); na v1, nenhuma gravação na MKB nem ingestão automática (memória a partir de anexo
+só com ação explícita e decisão própria); exclusão da conversa apaga anexos e arquivos sem deixar
+conteúdo do anexo em outros stores. A fronteira de arquivos é P1 e pré-requisito da M1C,
+corrigida na M1A; o contrato completo da M1A continua decisão pós-G2.
