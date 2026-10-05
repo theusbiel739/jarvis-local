@@ -35,7 +35,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - Morning Briefing funcional e manual (DEC-052 a DEC-058): pendências locais, clima
   (Open-Meteo), notícias (Agência Brasil), agenda (Google Calendar read-only) e e-mails (Gmail só
   metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Product
-  Utility Gate em andamento desde 03/10/2026 (Dia 1/7).
+  Utility Gate em andamento desde 03/10/2026 (Dia 1/7). Modo agendado deferido para a Sprint 5B
+  (DEC-064).
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
 
@@ -77,6 +78,9 @@ são gates futuros, cada um com decisão própria.
 
 ### Sprint 2 — Morning Briefing · Ativa / Product Utility Gate em andamento
 
+**Morning Briefing manual read-only. Modo agendado deferido por DEC-064. Product Utility Gate em
+andamento.**
+
 Entregue: contrato e engine read-only; Runtime manual e botão no dashboard; pendências locais;
 clima Open-Meteo; notícias Agência Brasil; Google Calendar read-only
 (`calendar.events.owned.readonly`); Gmail metadata read-only (`gmail.metadata`, sem corpo,
@@ -88,13 +92,19 @@ Calendar e Gmail foram antecipados da Sprint 4 para dar dados reais ao briefing.
 existir um contrato determinístico útil. A seção continua `not_configured`; nenhuma heurística é
 criada só para marcar o item.
 
+**Modo agendado está deferido para a Sprint 5B** (DEC-064). O v2.0 previa "modo manual e
+agendado" na Sprint 2; o v2.1 o omitiu sem decisão, e a DEC-064 formaliza o deferimento. Nenhum
+scheduler na Sprint 2, e o modo agendado não bloqueia o fechamento. Execução com o app fechado
+continua fora (Always-On, Sprint 8).
+
 **Product Utility Gate em andamento (decisão humana):** 03/10/2026 = Dia 1/7. Os dois Morning
-Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; nenhuma conta
-automaticamente como "execução útil": o protocolo do G0.4 (DEC-063) registra os metadados
-técnicos e a avaliação subjetiva do usuário em
-[`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md), que segue pendente para as
-duas. Exceção à DEC-061: o Dia 1 começou antes da reconexão OAuth; Calendar e Gmail devem ser
-reconectados manualmente antes da próxima execução contabilizada, e isso conta como fricção.
+Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; o protocolo do G0.4
+(DEC-063) registra os metadados técnicos e a avaliação subjetiva do usuário em
+[`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md). Avaliação do usuário: a de
+13:44 foi teste técnico/exploratório e não conta; a de 14:40 conta como útil. Placar: **Dia 1/7 —
+2 execuções reais — 1 execução útil — progresso 1/5**. Exceção à DEC-061: o Dia 1 começou antes
+da reconexão OAuth; Calendar e Gmail devem ser reconectados manualmente antes da próxima execução
+contabilizada, e isso conta como fricção.
 
 **Critério de conclusão (Product Utility Gate):**
 - sete dias de uso real;
@@ -102,6 +112,9 @@ reconectados manualmente antes da próxima execução contabilizada, e isso cont
 - revisão de qualidade;
 - economia de tempo, passos ou carga mental;
 - custo e privacidade;
+- latência e custo aceitáveis durante uso real — princípio do critério v2.0 preservado pela
+  DEC-064, sem threshold novo; o G2 avalia com a observabilidade existente (duração total e por
+  seção, falhas/`timeout`, `cloud_used`, `model_calls` e fricções dos sete dias);
 - reversibilidade.
 
 Riscos conhecidos que o gate deve observar: seção do Gmail em ≈ 3,2 s dos 5 s por fonte (P1,
@@ -160,8 +173,9 @@ Sources → Daily Snapshot → Daily Intelligence → Home · Morning Briefing �
 
 - **5A — Daily Snapshot:** agregação do dia a partir das fontes existentes; persistência de
   conteúdo pessoal só com decisão de privacidade própria.
-- **5B — Scheduler / Proatividade controlada:** triggers, relevância, prioridade, cooldown,
-  deduplicação, orçamento, sugestões e notificações limitadas.
+- **5B — Scheduler / Proatividade controlada:** scheduler governado; triggers, relevância,
+  prioridade, cooldown, deduplicação, orçamento, sugestões e notificações limitadas. Briefing
+  agendado como primeiro caso candidato, sujeito à reavaliação do G2 (DEC-064).
 - **5C — Academic Intelligence:** Calendar, tarefas, MKB autorizada e futuras integrações
   educacionais (adapter e autenticação na Sprint 4; inteligência derivada aqui).
 - **5D — Job Scout:** até 3 vagas relevantes por dia, deduplicadas, filtradas pelo perfil
@@ -257,7 +271,9 @@ G0.4 ✅ · Product Utility Gate: Dia 1/7 em andamento.
 
 **Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
 se a principal fricção observada for reconexão/expiração de integrações, reavaliar a ordem entre
-Sprint 3 e Sprint 4.
+Sprint 3 e Sprint 4. Se uma das principais fricções for ter de lembrar de executar manualmente o
+briefing, reavaliar a ordem do briefing agendado antes de avançar — reavaliação, não autorização
+para implementar; sem essa fricção de forma relevante, o agendamento permanece na 5B (DEC-064).
 
 ## 6. Backlog explícito e gates futuros
 
@@ -300,11 +316,11 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 ## 8. Decisões humanas ainda abertas
 
-- Avaliação subjetiva das duas execuções do Dia 1 (G0.4 concluído; campos pendentes em
-  [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md)).
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
+- Reavaliação da ordem do briefing agendado no fechamento do G2, se ter de lembrar de executar
+  manualmente for uma das principais fricções (DEC-064).
 
 ## 9. Glossário de numerações
 

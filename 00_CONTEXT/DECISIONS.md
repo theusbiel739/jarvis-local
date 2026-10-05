@@ -2396,13 +2396,17 @@ técnica indispensável falta.
 **Dia 1 (03/10/2026):** eventos `#347` (13:44:30, 5.144 ms) e `#348` (14:40:45, 5.539 ms)
 detectados no banco oficial; nos dois, agenda `empty`, e-mails, clima, notícias e pendências
 `ok`, `mkb` `unavailable/not_configured`, `overall` `partial` só pela MKB, nenhuma falha de fonte,
-`cloud_used=false`, `model_calls=0`. Só os dados técnicos foram preenchidos; os quatro campos da
-avaliação humana e "conta como útil" ficam pendentes até a resposta do usuário.
+`cloud_used=false`, `model_calls=0`. Só os dados técnicos foram preenchidos automaticamente; a
+avaliação humana veio depois, do usuário (2026-10-03): `#347` = teste técnico/exploratório, não
+contabilizada; `#348` = útil (sem correção substancial, reduziu tempo/passos/carga mental,
+usaria de novo, sem outra fricção). Placar: Dia 1/7 — 2 execuções reais — 1 execução útil —
+progresso 1/5.
 
 **Alternativas rejeitadas:** tabela ou evento novo de avaliação no banco (duplica o evento
 existente e cria superfície de dado pessoal); campo de gatilho no evento (sem scheduler, toda
-execução é manual — entra com o gate da Sprint 5B); planilha ou DOCX fora do repositório (perde
-versionamento e revisão); marcar utilidade pela completude técnica do briefing.
+execução é manual — entra com o gate da Sprint 5B [inferência sem decisão; ver "Reconciliação"
+abaixo]); planilha ou DOCX fora do repositório (perde versionamento e revisão); marcar utilidade
+pela completude técnica do briefing.
 
 **Evidência (2026-10-03):** leitura do banco oficial só com `mode=ro`/`-readonly`, extraindo
 apenas campos técnicos (sem contagem de itens nem conteúdo); tamanho e mtime do banco iguais antes
@@ -2416,6 +2420,97 @@ registro depende do evento no banco. P2 — o evento não distingue o botão do 
 chamada direta ao endpoint; durante o gate, só execução acionada pelo usuário é contabilizada.
 P2 — a avaliação subjetiva depende de registro no mesmo dia; o arquivo é editado à mão e precisa
 ser revisado contra conteúdo pessoal antes de cada commit.
+
+**Reconciliação (DEC-064, 2026-10-03):** a afirmação acima de que o gatilho/agendamento "entra
+com o gate da Sprint 5B" (também na linha "manual/agendada" do
+`PRODUCT_UTILITY_GATE_SPRINT2.md`, commit `ce60bdc`) era inferência sem decisão humana: o v2.1
+não tratava o modo agendado. O texto original fica preservado; a decisão que formaliza o
+deferimento para a 5B é a DEC-064, que também acrescenta ao gate final o princípio de latência e
+custo aceitáveis durante uso real.
+
+## JARVIS-DEC-064 — Fronteira do Morning Briefing agendado
+
+**Status:** Aceita — decisão humana de 2026-10-03, após análise somente leitura; base
+`main @ ce60bdc`; somente documentação, sem código, sem rebuild e sem nova execução do briefing.
+Sprint 2 segue ativa; Product Utility Gate em Dia 1/7; G0.1–G0.4 ✅.
+
+**Omissão encontrada (v2.0 → v2.1):**
+- O DOCX v2.0 (30/09/2026, snapshot histórico pela DEC-059) põe no escopo da Sprint 2 "Modo
+  manual e agendado, ambos sem mutações" e, nos critérios de saída, "o briefing termina dentro do
+  limite de latência e custo definido".
+- O v2.1 (DEC-059) não manteve nem deferiu nenhum dos dois: não aparecem em entregue, critério de
+  conclusão, deferidos ou backlog. Outros itens do mesmo escopo v2.0 receberam decisão explícita
+  (síntese pelo Brain → gates futuros; MKB "relevante hoje" → deferida).
+- As DEC-052 a DEC-058 põem "scheduler"/"execução automática" em cada lista "Fora da Sprint
+  2.x" — fora da sub-sprint, nunca da Sprint 2 e nunca atribuído a outra sprint; as DEC-060 a
+  DEC-062 só constatam que não há scheduler.
+- A DEC-063 e o `PRODUCT_UTILITY_GATE_SPRINT2.md` afirmaram que o agendamento "entra com o gate
+  da Sprint 5B": inferência sem decisão, reconciliada por esta DEC com o histórico preservado.
+- O silêncio do v2.1 não é tratado como remoção.
+
+**Estado verificado (somente leitura):** o único gatilho é `POST /briefing/run` (botão do
+dashboard); o Runtime não tem scheduler nem thread de fundo; o LaunchAgent existente só tem
+`RunAtLoad` ("Iniciar com o Mac"); o n8n do repositório só tem gatilho manual. O resultado do
+briefing existe só na resposta ao chamador e o card do dashboard é efêmero (DEC-053): uma execução
+agendada hoje geraria só o evento `briefing_run`, sem canal de entrega que não exija guardar
+conteúdo (5A) ou notificar (5B).
+
+**Decisão:**
+- **Modo agendado deferido formalmente para a Sprint 5B.** Nenhum scheduler na Sprint 2, que
+  continua validando o Morning Briefing manual e read-only.
+- **Motivos:** o v2.1 não manteve o item; a DEC-059 não o removeu nem deferiu; o v2.0 já põe na
+  Sprint 5 "triggers por horário, evento e condição explícita" e a proatividade "limitada
+  inicialmente ao briefing e lembretes read only"; hoje uma execução agendada não tem entrega útil
+  sem antecipar decisões da 5A/5B; mudar o comportamento durante o Product Utility Gate
+  contaminaria a janela iniciada em 03/10.
+- **Fronteira Sprint 2 × Sprint 5B:**
+  - Sprint 2 — Morning Briefing sob demanda, acionado pelo usuário, read-only, sem gatilho
+    automático.
+  - Sprint 5B — scheduler governado (triggers por horário, evento e condição; quiet hours,
+    cooldown, deduplicação, relevância, prioridade e orçamento de notificações), com o briefing
+    agendado como primeiro caso candidato, sujeito à reavaliação do G2.
+  - Esta DEC não antecipa notificações, persistência de conteúdo, triggers inteligentes nem
+    Always-On; cada um segue com o próprio gate (5A, 5B, Sprint 8).
+  - Execução com o Jarvis.app fechado continua fora deste escopo (Always-On, Sprint 8).
+  - Referência para a reavaliação, não autorizada: a menor forma analisada é um único horário
+    diário escolhido pelo usuário, só para o briefing, desligado por padrão, só com o app aberto e
+    o Mac acordado, sem recuperar execução perdida e sem notificação; a entrega do resultado exige
+    decisão de privacidade própria.
+- **Cláusula de reavaliação no G2:** se uma das principais fricções observadas for ter de lembrar
+  de executar manualmente o briefing, reavaliar a ordem do briefing agendado antes de avançar. É
+  reavaliação, não autorização automática para implementar; sem essa fricção de forma relevante,
+  o agendamento permanece na 5B. A evidência vem do campo "fricções: outra" do protocolo
+  (DEC-063), sem campo novo.
+- **Latência e custo:** o critério v2.0 é preservado como princípio da Sprint 2 e do Product
+  Utility Gate — latência e custo precisam permanecer aceitáveis durante uso real — sem threshold
+  novo. Não existe limite canônico de latência total aceitável; os limites vigentes são técnicos:
+  prazo de 5 s por fonte, que vira `timeout` (DEC-052), e proxy do dashboard de 45 s (DEC-053).
+  Para custo: cloud só por opt-in com orçamento padrão 0 (roadmap v2.1; DEC-047), e o briefing não
+  chama modelo. O G2 avalia com a observabilidade existente: duração total e por seção, falhas e
+  `timeout`, `cloud_used`, `model_calls` e as fricções registradas nos sete dias.
+- **Reconciliação da inferência:** a DEC-063 e o `PRODUCT_UTILITY_GATE_SPRINT2.md` ganham nota de
+  que a atribuição à 5B era inferência; o texto original fica registrado e esta DEC passa a ser a
+  fonte.
+
+**Mantido:** Sprint 2 ativa; Product Utility Gate em Dia 1/7 (1 execução útil, progresso 1/5);
+G0.1–G0.4 ✅; regras do gate (Jarvis.app e banco oficiais, nenhum runtime pelo repositório,
+lifecycle pelo menu bar — DEC-060 a DEC-062).
+
+**Consequências:** o `ROADMAP_CANONICO.md` registra na Sprint 2 o modo agendado deferido e o
+princípio de latência e custo, na 5B o briefing agendado como primeiro caso candidato e, no G2, a
+cláusula de reavaliação. Nenhum código, rebuild, reinstalação ou execução do briefing nesta etapa.
+
+**Alternativas rejeitadas:** implementar durante o gate (o roadmap só permite design/documentação
+da UX Bridge em paralelo ao G1, e trocar o build no meio da janela mistura duas versões e muda o
+padrão de uso); implementar depois do G2 ainda na Sprint 2 (exigiria validar o agendado à parte,
+atrasaria a UX Bridge e anteciparia a decisão de entrega da 5A/5B); `launchd
+StartCalendarInterval` como atalho (recupera execução perdida ao acordar o Mac e exigiria abrir o
+app inteiro ou um caminho HTTP sem o anti-CSRF); tratar o silêncio do v2.1 como remoção; criar
+threshold de latência nesta DEC.
+
+**Riscos:** P2 — sem agendamento, o uso depende de o usuário lembrar de abrir o briefing; é o que
+a cláusula do G2 observa. P2 — a Sprint 5 vem depois das Sprints 3 e 4; sem a fricção no G2, o
+briefing agendado fica distante.
 
 ## Como registrar novas decisões
 
