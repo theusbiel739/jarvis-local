@@ -2962,6 +2962,177 @@ borda fecha o vetor web); parsers sem isolamento de processo; caminho absoluto n
 `/upload` legado até a Candidatura migrar; `/developer/workspaces` ativo no app empacotado; quem
 hoje digita caminho fora dos roots perde esse uso entre a M1A e a M1C.
 
+## JARVIS-DEC-069 — M1B: verdade da interface atual
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.4), após investigação somente leitura (leitura
+de código; classificador e avaliador de risco reais em chamadas puras; uma chamada hermética ao
+Core com rede bloqueada e diretório temporário, sem gravar nada); base `main @ 7549b97`; somente
+documentação. Implementação bloqueada: G2 PASS → M1A PASS → M1B. Detalha a M1B prevista na DEC-065
+e na DEC-066.
+
+**Regra central da M1B.** A UI nunca apresenta:
+- decisão como execução;
+- preparação como envio;
+- módulo ausente como falha temporária;
+- dado não consultado como estado real;
+- capability futura como disponível.
+
+A UI diferencia explicitamente **decisão** (o que o usuário registrou), **execução** (o que o
+Jarvis realmente fez), **capability** (o que o Runtime sabe fazer) e **estado** (o que foi
+consultado de fato).
+
+**Diagnóstico (provado pelo código):**
+- **P1 — Candidatura:** "Enviar candidatura (requer aprovação)" manda ao chat `envie minha
+  candidatura para esta vaga`; o avaliador de risco classifica como alto ("envia conteudo a
+  terceiros"); o card pede aprovação; aprovado, o Core responde `execucao: nao_conectada`. A
+  aprovação autoriza um **envio** que não existe; a preparação ("Analisar candidatura") é risco
+  baixo e não passa por aprovação. "Envio bloqueado — rascunho incompleto" e os textos "antes de
+  qualquer envio" reforçam a promessa.
+- **P1 — aprovações:** o gate pede aprovação para qualquer ação de risco alto (enviar, publicar,
+  candidatar, comprar, agendar…) sem executor; a verdade só aparece depois, com jargão ("sem
+  n8n/especialistas"). O card e a fila da sidebar marcam "✅ Aprovado." sem conferir a resposta; a
+  fila manda "sim/não" para a conversa **ativa**, não para a dona da aprovação. Em Operações →
+  Aprovações, Aprovar/Recusar só fazem `UPDATE approvals` no banco, sem passar pelo Core, e o
+  diálogo afirma "passará pelo Approval Gate do Core".
+- **P2:** "💬 Geral" sempre devolve o texto fixo "Jarvis Core ativo (Fase 2). Ainda não há
+  especialistas integrados…" (confirmado na chamada hermética); módulos inexistentes (`document`,
+  `personal_organization`) aparecem como "Não recebi uma resposta legível do Runtime. Tente
+  novamente.", e a sugestão de pedido não reconhecido cita "organização"; Operações conta 6
+  especialistas (2 não conectados); Operações → Memória chama `/memory` sem `conversation_id`
+  (foco e plano sempre vazios) e mostra "0 propostas" sem fonte; Fontes ingeridas não são usadas
+  pelo chat, sem aviso; briefing esconde `partial`/`truncated` por seção e chama de "relevantes"
+  e-mails escolhidos por recência; "✅ Aprovada" na validação factual; editor de currículo que não
+  salva; modos Automático e Documentos sem explicação.
+- **P3:** "Online" no cabeçalho; textos de vazio e de rótulo menores.
+- **Já verdadeiro:** briefing manual e somente leitura; ausência de qualquer promessa de Claude,
+  cloud, integração, voz ou agendamento; rodapés Claude/local; selo DEV-ONLY; análise de
+  candidatura com avisos; prévia A4; plano de estudos; menu bar.
+
+**Decisão — Candidatura:**
+- "Enviar candidatura" é removido da UI, junto com "Envio bloqueado — rascunho incompleto". Não há
+  CTA substituto: preparação e análise já têm ações verdadeiras.
+- Faixa do rascunho e bloco de revisão humana: "⚠ RASCUNHO — revise antes de usar. O Jarvis não
+  envia candidaturas: o envio é feito por você fora do Jarvis."
+- "Ver candidatura gerada" → "Ver rascunho da candidatura".
+- Validação automática: "✅ Aprovada" → "✅ Sem problemas factuais detectados".
+- Editor: "Editar texto temporariamente", com o aviso "Alterações não são salvas."
+
+**Decisão — Aprovações** (invariante: aprovação = decisão; aprovação ≠ execução; nenhum estado de
+aprovação afirma que algo externo ocorreu):
+- Card da conversa, sempre conforme a resposta do Core:
+  - aprovação confirmada: "✅ Decisão registrada." seguido de "Nada foi executado: o Jarvis não
+    executa ações externas nesta versão.";
+  - recusa confirmada: "⛔ Recusa registrada." seguido de "Nada foi executado.";
+  - sem pendência na conversa: "Não havia aprovação pendente nesta conversa."
+- Execução reaberta e rótulos da fila seguem o mesmo vocabulário (decisão registrada, nada
+  executado), sem verde de "feito".
+- Fila da sidebar: somente leitura; Aprovar/Recusar ocultos; texto "Decida no card da conversa de
+  origem."
+- Operações → Aprovações: somente leitura durante a M1B; Aprovar/Recusar ocultos ou desabilitados
+  enquanto só alterarem o banco sem passar pelo fluxo real da conversa/Core. A unificação de
+  aprovação entre chat e Operações fica para a M4; nenhum contrato ou backend novo na M1B.
+
+**Exceção A — strings do Core (aprovada):** a M1B pode alterar somente as strings já retornadas por
+`_resposta_pendente`, `_resposta_aprovada`, `_resposta_geral`, `_resposta_desconhecida` e
+`SECTION_LABELS["emails_relevantes"]`. Nenhum campo, status, código, schema ou rota nova por causa
+desta exceção; `execucao: nao_conectada` e as lacunas atuais permanecem. A mutação do Developer
+mantém seu fluxo próprio e fica fora destes textos. Textos fixados:
+- pendente (ação externa): "Esta ação não é executada pelo Jarvis nesta versão. Aprovar apenas
+  registra sua decisão. Você aprova? (sim/não)";
+- aprovada: "Decisão registrada. Nada foi executado: o Jarvis não executa ações externas nesta
+  versão." (sem "n8n/especialistas");
+- geral: "Conversa livre ainda não está disponível. Use Automático, Estudos, Pesquisa ou Vagas &
+  Carreira.";
+- desconhecida: sugestão sem "organização";
+- seção de e-mails: "E-mails recentes" (o id `emails_relevantes` permanece).
+
+**Decisão — modos e respostas do chat:**
+- "✨ Automático (escolhe pela mensagem)", com a ajuda: "Automático só decide como responder cada
+  mensagem. O Jarvis não age sozinho, não agenda nada e não usa a nuvem por conta própria."
+- "💬 Geral" fica oculto para novas escolhas; conversas antigas nesse modo continuam abrindo e
+  recebem o texto de `_resposta_geral` acima. Conversa livre não é implementada na M1B.
+- "📚 Documentos (leitura local)", com a ajuda: "Trabalha com documentos que já estejam disponíveis
+  nas pastas autorizadas do Jarvis. Anexos pela conversa ainda não estão disponíveis." O 📎 não é
+  simulado antes da M1C.
+- Módulo inexistente (lacuna `especialista_indisponivel`) é diferenciado de erro temporário: "Ainda
+  não sei fazer isso: este módulo não está disponível nesta versão.", sem "tente novamente".
+
+**Exceção B — `/agents` (aprovada):** campo aditivo read-only `conectado: true | false`, derivado
+exclusivamente do estado real do Core (especialistas registrados). Não habilita módulo nem cria
+capability. A UI conta só `conectado=true` (a Home deixa de exibir a contagem do catálogo vinda de
+`/status`, que não muda), rotula explicitamente os módulos não conectados e não mantém lista
+fixa no front.
+
+**Exceção C — rejeitada:** nenhum proxy para `/memory/proposals`. O contador de propostas que hoje
+mostra `0` sem fonte é ocultado; ações sobre propostas ficam para a etapa futura prevista.
+
+**Decisão — Operações, briefing, Fontes e status:**
+- Operações → Memória usa a `conversation_id` ativa no endpoint que já aceita o parâmetro; sem
+  conversa ativa, estado vazio honesto. Nenhum endpoint novo.
+- Briefing: preservar "☀️ Gerar briefing", "Gerando briefing…", "somente leitura" e "não fica
+  salvo na conversa". Acrescentar só quando houver evidência no payload: "não configurado",
+  "autorização necessária" (pelo `error_code`), "parcial" e "mais itens não exibidos" (pelos flags
+  da seção). Nenhuma promessa de agendamento, notificação ou proatividade.
+- Fontes: "Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas." Essa
+  integração não é criada na M1B.
+- Claude/cloud: não expor `@claude`, cota, cloud ou integrações na M1B (capability real escondida,
+  para a UX da M5); preservar os rodapés atuais quando Claude ou o modelo local forem usados.
+- Ajustes P3 do relatório aprovado, só texto: cabeçalho "🟢 Jarvis local ativo"; Histórico vazio
+  "Nenhuma execução ainda."; "Carregue"/"carregado" em vez de "Envie"/"enviado" para arquivos;
+  "Assumir" → "Pausar e assumir"; resposta sem texto deixa de dizer "Concluído.".
+
+**Preservar (a M1B não pode degradar):** "Gerando briefing…"; loader do chat; erros reais do
+Ollama; rodapé Claude/local; análise de candidatura; prévia A4; plano de estudos; DEV-ONLY; Grafo
+somente leitura; menu bar.
+
+**Invariantes da M1B:** pode alterar texto e rótulos, corrigir estados, ocultar ou desabilitar ação
+falsa, corrigir mensagens de sucesso e erro e acrescentar explicação curta. Não pode criar
+endpoint, mudar schema, criar integração ou capability, introduzir cloud, criar anexos ou
+redesenhar o Dashboard. Exceções: A e B acima; C rejeitada. A M1B altera o JS da página atual
+(permitido: só M1B e M1C mudam a página antes de ela virar `/legacy`).
+
+**Sequência:**
+- **M1B.1 — P1: candidatura + aprovações** (remoção do envio, rascunho, card, fila e Operações
+  somente leitura, strings do gate).
+- **M1B.2 — modos + respostas do chat** (Automático, Geral, Documentos, módulo inexistente, strings
+  geral e desconhecida).
+- **M1B.3 — briefing + Operações + status** (estados do briefing, "E-mails recentes",
+  especialistas com `conectado`, Memória com conversa ativa, contador oculto, Fontes, cabeçalho e
+  P3).
+- **M1B.4 — testes consolidados de truthfulness.**
+- **M1B.5 — rebuild + QA visual.**
+
+**Testes (suíte oficial, determinísticos e herméticos):** a página não contém "Enviar candidatura",
+"Envio bloqueado" nem "antes de qualquer envio"; nenhum rótulo proibido da Design Bible aparece
+como funcional; Automático traz a ajuda ligada ao seletor; Geral não é oferecido para nova escolha;
+o gate, sem pendência de Developer, avisa que nada é executado e não cita "n8n"; aprovado continua
+com `execucao: nao_conectada`; "sim" sem pendência não gera `resultado.aprovacao`, e a UI só mostra
+"Decisão registrada" quando esse campo existe; a sugestão de pedido não reconhecido não cita
+"organização"; a lacuna `especialista_indisponivel` tem mensagem própria; o briefing trata
+`error_code`, `partial` e `truncated` e não promete agendamento; Operações → Memória envia a
+conversa ativa e não exibe contador sem fonte; Aprovar/Recusar ausentes na fila e em Operações;
+`/agents` traz `conectado` coerente com o Core e a UI não conta módulos não conectados; rotas e
+versão do schema inalteradas.
+
+**Fora da M1B:** unificação de aprovação chat × Operações (M4); tela de Integrações e estados de
+`/diagnostics` (M4); `@claude` e cota (M5); ações sobre propostas de memória; Fontes nas respostas
+do chat; conversa livre; 📎 (M1C); Developer read-only acessível pelo chat (registrado como P3).
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 2.4, 3, 4, 10, 11 e
+12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 1, 5 e 6) e `ROADMAP_CANONICO.md`
+(estado, mapa, UX Bridge, sequência e backlog).
+
+**Alternativas rejeitadas:** renomear "Enviar candidatura" para outro CTA (não há ação verdadeira
+que ele faça); manter os botões de aprovação da fila ou de Operações (decidem a pendência errada
+ou só o banco); unificar as aprovações agora (exige contrato novo); implementar conversa livre ou
+Fontes nas respostas (capability nova); lista fixa de especialistas no front; proxy de propostas
+(exceção C); expor `@claude` na M1B.
+
+**Riscos:** P2 — até a M4, aprovar ou recusar só acontece pelo card da conversa de origem, e a fila
+não leva até ela; P2 — conversas antigas em Geral ficam sem conversa livre; P2 — os testes atuais
+que fixam "Enviar candidatura" e "E-mails relevantes" mudam; P3 — o Developer read-only segue
+acessível pelo chat.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

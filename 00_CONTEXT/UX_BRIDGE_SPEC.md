@@ -1,10 +1,11 @@
 # JARVIS — UX Bridge: especificação canônica (Dashboard v2 / Personal AI OS)
 
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
-Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1) e [DEC-068](DECISIONS.md) (M1A — Local
-Web + File Boundary Security) · **Estado:** G1 — design/documentação em andamento; implementação
-bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20`
-(DEC-066), `main @ f55d428` (DEC-067) e `main @ 97eff07` (DEC-068) · Fonte de prioridade:
+Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
+Web + File Boundary Security) e [DEC-069](DECISIONS.md) (M1B — verdade da interface atual) ·
+**Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2 PASS ·
+**Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428`
+(DEC-067), `main @ 97eff07` (DEC-068) e `main @ 7549b97` (DEC-069) · Fonte de prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
@@ -76,7 +77,15 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
   depois da aprovação o Core só registra a decisão e responde `execucao: nao_conectada`
   (`core/jarvis_core.py`, `_resposta_aprovada`). Nada é enviado, mas o rótulo promete envio — e o
   roadmap proíbe qualquer ação "Candidatar". Não é corrigido durante o G1 (mudar o Jarvis.app
-  contaminaria o gate).
+  contaminaria o gate). Decidido na DEC-069: o botão sai, sem CTA substituto.
+- **Achados da G1.4 — corrigir na M1B (DEC-069):** P1 — o gate pede aprovação para ações de risco
+  alto sem executor (a verdade só aparece depois, com jargão); o card e a fila marcam "✅ Aprovado."
+  sem conferir a resposta, e a fila manda "sim/não" para a conversa ativa, não para a dona da
+  aprovação; Operações → Aprovações só altera o banco e o diálogo diz que passa pelo Core. P2 —
+  "💬 Geral" sempre responde com um texto fixo da "Fase 2"; módulos inexistentes aparecem como
+  "Tente novamente"; Operações conta especialistas não conectados, mostra Memória sem a conversa e
+  "0 propostas" sem fonte; Fontes não alimentam o chat, sem aviso; o briefing esconde parcial e
+  truncado por seção e chama de "relevantes" e-mails escolhidos por recência.
 - **Perímetro web local — P1 de segurança, corrigir na M1A (DEC-066):** no Dashboard (`:3000`),
   nenhum GET valida `Host` — nem a página nem os proxies de `/conversations`, `/executions`,
   `/memory` e `/history`, o que torna plausível a leitura de dados pessoais por DNS rebinding;
@@ -119,14 +128,14 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 | Morning Briefing | `POST /briefing/run`; `/diagnostics.briefing` | manual e read-only; 409 se já em execução; conteúdo nunca persistido |
 | Agenda, Gmail, clima, notícias, pendências | **só como seções do briefing** | sem endpoint por fonte: sem gerar o briefing, não há dado; Gmail só remetente, assunto e data |
 | MKB "relevante hoje" | seção `unavailable/not_configured` | deferida: aparece como "Não configurado" |
-| Chat | `/process`, `/conversations` | "Automático" é roteamento de conversa, não proatividade |
+| Chat | `/process`, `/conversations` | "Automático" é roteamento de conversa, não proatividade; conversa livre ("Geral") não existe (DEC-069); módulo ausente não é falha temporária |
 | Estudos | modo Estudos, `/study/plans`, `@claude` | cloud só por opt-in `@claude` (DEC-051), sempre sinalizada |
 | Candidatura Assistida | `/upload`, `/process`, `/executions` | gera pacote para revisão humana; **não envia** |
 | Anexos da Conversa (a partir da M1C) | rotas de attachments por conversa e `attachment_ids` no `/process` (DEC-067) | local-only (`restricted`, nunca vai à cloud); Automático, Estudos e Documentos; PDF, DOCX, TXT, MD, CSV, XLSX; na v1, nenhuma gravação na MKB nem ingestão automática; sem preview/download; antes da M1C, a UI não mostra 📎 |
-| Memória | `/memory`, `/memory/proposals`, `/ingest/*`, `/graph/*` | propostas exigem aprovação; grafo read-only |
+| Memória | `/memory`, `/memory/proposals`, `/ingest/*`, `/graph/*` | propostas exigem aprovação; grafo read-only; Fontes alimentam o Grafo, não as respostas do chat; foco e plano só com a conversa ativa (DEC-069) |
 | Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7; reconexão só pela CLI (DEC-061) |
-| Sistema | `/status`, `/diagnostics`, `/tasks`, `/history`, `/approvals`, `/privacy`, `/skills`, `/agents` | parar/reiniciar só pelo menu bar |
-| Aprovações | `/approvals/{id}`; card do chat | decisão humana, uso único |
+| Sistema | `/status`, `/diagnostics`, `/tasks`, `/history`, `/approvals`, `/privacy`, `/skills`, `/agents` | parar/reiniciar só pelo menu bar; especialistas contados só com `conectado=true` em `/agents` (DEC-069) |
+| Aprovações | card do chat (decisão pelo Core); `/approvals` só leitura até a M4 | decisão humana, uso único; **decisão ≠ execução**: nesta versão nada externo é executado (DEC-069) |
 
 Limites que a UI não pode esconder:
 - `auth_required` só é conhecido depois de um briefing (`last_section_details`, em RAM; reinício
@@ -154,6 +163,10 @@ Limites que a UI não pode esconder:
 | Conteúdo de anexo → memória/MKB ou proposta | ação explícita e decisão própria (DEC-067); nunca consequência automática do upload | fora da v1; sem UI "Salvar na MKB" |
 | Conteúdo de anexo para cloud (`@claude` ou outro provider) | DEC própria (DEC-067) | fora; com anexo, a resposta diz que o arquivo permaneceu local |
 | Imagens, OCR, áudio e vídeo como anexo | fora da v1 (DEC-067) | fora |
+| Conversa livre (modo "Geral") | sem capability | oculta para novas escolhas; conversas antigas recebem texto honesto (DEC-069) |
+| Organização pessoal, Document Assistant (módulos do catálogo) | sem especialista conectado | rotulados "não conectado"; nunca contados nem tratados como falha temporária (DEC-069) |
+| Fontes usadas nas respostas do chat | sem integração | fora; a UI diz que Fontes alimentam só o Grafo (DEC-069) |
+| Envio de candidatura, execução de ação aprovada | sem executor | nunca prometidos; aprovação é só decisão (DEC-069) |
 
 ## 5. Navegação do Dashboard v2
 
@@ -274,8 +287,16 @@ separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da p
   determinístico. Pré-requisito obrigatório da M1C. Subfases: M1A.1 políticas puras + prova do
   parser XML → M1A.2 Runtime → M1A.3 Dashboard boundary → M1A.4 File boundary/uploads/parsers →
   M1A.5 QA real. Nenhuma mudança no JS da página atual.
-- **M1B — verdade da interface:** corrige o P1 "Enviar candidatura" (remover a ação ou trocar por
-  rótulo que não prometa envio); qualifica "Automático" como roteamento.
+- **M1B — verdade da interface (DEC-069; só depois da M1A PASS):** a UI nunca apresenta decisão
+  como execução, preparação como envio, módulo ausente como falha temporária, dado não consultado
+  como estado real nem capability futura como disponível. Remove "Enviar candidatura" e "Envio
+  bloqueado" sem CTA substituto; aprovações só como decisão ("Decisão registrada" só com
+  confirmação do Core; fila da sidebar e Operações → Aprovações somente leitura até a M4);
+  Automático, Geral (oculto) e Documentos com texto honesto; módulo inexistente com mensagem
+  própria; briefing com estados vindos do payload; especialistas por `conectado` em `/agents`
+  (exceção B); strings do Core ajustadas (exceção A). Subfases: M1B.1 P1 candidatura + aprovações →
+  M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1B.4 testes
+  consolidados → M1B.5 rebuild + QA visual.
 - **M1C — Chat Attachments v1 (DEC-067):** anexos locais na Conversa do Dashboard atual — 📎,
   chips, enviando/pronto/erro, remover e envio com `attachment_ids`; o Runtime é dono do registro
   e do arquivo. Única capability nova da UX Bridge; comportamento na seção 10.2. Depende da M1A.
@@ -392,11 +413,10 @@ comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 
 **Saída (PASS), tudo com evidência:**
 1. Verdade da interface: cada elemento interativo mapeado à matriz da seção 3; teste automático
    de que nenhum rótulo proibido (Design Bible, seção 6) aparece como funcional e de que todo
-   "Em breve" está desabilitado.
+   "Em breve" está desabilitado; testes de truthfulness da M1B (DEC-069) verdes.
 2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria
-   (a M1C tem a DEC-067); perímetro web e fronteira de arquivos conforme o contrato da M1A
-   (DEC-068);
-   Dashboard só proxy.
+   (a M1C tem a DEC-067; o campo `conectado` de `/agents`, a DEC-069); perímetro web e fronteira
+   de arquivos conforme o contrato da M1A (DEC-068); Dashboard só proxy.
 3. Paridade: todas as capacidades do inventário continuam acessíveis, inclusive os anexos da M1C;
    suíte oficial offline verde com os testes novos de UI.
 4. Estados: os cinco estados da seção 9 cobertos por testes; no QA real, ao menos offline (parar
@@ -468,3 +488,34 @@ candidato em uso; Jarvis só em loopback. Decisões:
   Python 3.9, openpyxl, `DocumentReader`, py2app e build reproduzível — senão, parar para decisão
   humana, sem fallback silencioso; limites de ZIP obrigatórios em qualquer caso.
 - Sequência M1A.1 → M1A.5, depois M1B → M1C → M2.
+
+**M1B — verdade da interface atual (G1.4, DEC-069, 2026-10-05):** implementação só depois de
+G2 PASS → M1A PASS. Decisões:
+- Regra: nunca decisão como execução, preparação como envio, módulo ausente como falha
+  temporária, dado não consultado como estado real nem capability futura como disponível;
+  decisão, execução, capability e estado sempre distintos.
+- Candidatura: "Enviar candidatura" e "Envio bloqueado — rascunho incompleto" removidos, sem CTA
+  substituto; "⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o envio é feito
+  por você fora do Jarvis."; "Ver rascunho da candidatura"; "✅ Sem problemas factuais
+  detectados"; "Editar texto temporariamente" com "Alterações não são salvas."
+- Aprovação = decisão, nunca execução, sempre conforme a resposta do Core: "✅ Decisão registrada."
+  + "Nada foi executado: o Jarvis não executa ações externas nesta versão."; "⛔ Recusa
+  registrada." + "Nada foi executado."; "Não havia aprovação pendente nesta conversa."; pendência
+  de ação externa: "Esta ação não é executada pelo Jarvis nesta versão. Aprovar apenas registra sua
+  decisão. Você aprova? (sim/não)" (a mutação do Developer fica fora); fila da sidebar e
+  Operações → Aprovações somente leitura ("Decida no card da conversa de origem."); unificação na
+  M4, sem backend novo na M1B.
+- Exceção A aprovada (strings de `_resposta_pendente`, `_resposta_aprovada`, `_resposta_geral`,
+  `_resposta_desconhecida` e "E-mails recentes"); exceção B aprovada (`conectado` em `/agents`);
+  exceção C rejeitada (contador de propostas oculto).
+- Modos: "✨ Automático (escolhe pela mensagem)" com ajuda; "💬 Geral" oculto para novas escolhas;
+  "📚 Documentos (leitura local)" com ajuda, sem simular 📎.
+- Módulo inexistente: "Ainda não sei fazer isso: este módulo não está disponível nesta versão.",
+  sem "tente novamente".
+- Operações → Memória com a conversa ativa; Fontes "alimentam o Grafo; o chat ainda não usa Fontes
+  diretamente nas respostas"; briefing com "não configurado", "autorização necessária", "parcial"
+  e "mais itens não exibidos" só com evidência do payload.
+- `@claude`, cota, cloud e integrações não aparecem na M1B (M5); rodapés Claude/local preservados.
+- Sequência M1B.1 → M1B.5; preservar "Gerando briefing…", loader, erros reais do Ollama, rodapés,
+  análise de candidatura, prévia A4, plano de estudos, DEV-ONLY, Grafo somente leitura e menu
+  bar.

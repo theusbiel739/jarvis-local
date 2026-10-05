@@ -40,9 +40,10 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
-  Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067) e
-  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068); implementação bloqueada
-  até o G2 PASS. Risco aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de
+  Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067),
+  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068) e escopo da M1B —
+  verdade da interface atual — fixado (DEC-069); implementação bloqueada até o G2 PASS (a M1B, até
+  a M1A PASS). Risco aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de
   exploração; nenhum código da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
 
 ## 3. Mapa das Sprints
@@ -52,7 +53,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-068) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-069) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -183,6 +184,21 @@ precedência offline > processando > erro > degradado > local ativo (DEC-065). E
   Achado por inspeção, não explorado (DEC-067, DEC-068).
 - **"Enviar candidatura" → M1B:** o botão "Enviar candidatura (requer aprovação)" do dashboard
   atual promete um envio que não existe (aprovado, o Core responde `execucao: nao_conectada`).
+  Removido na M1B, sem CTA substituto (DEC-069).
+- **Aprovação apresentada como execução → M1B (DEC-069):** o gate pede aprovação para ações sem
+  executor; o card e a fila marcam "✅ Aprovado." sem conferir a resposta, e a fila decide na
+  conversa ativa; Operações → Aprovações só altera o banco e diz passar pelo Core.
+
+**M1B (DEC-069):** a UI nunca apresenta decisão como execução, preparação como envio, módulo
+ausente como falha temporária, dado não consultado como estado real nem capability futura como
+disponível. Candidatura sem envio; aprovação como decisão ("Decisão registrada" só com confirmação
+do Core; fila e Operações → Aprovações somente leitura até a M4); Automático, Geral (oculto) e
+Documentos com texto honesto; módulo inexistente com mensagem própria; briefing com estados do
+payload e "E-mails recentes"; especialistas por `conectado` em `/agents` (exceção B); Memória com a
+conversa ativa; contador de propostas oculto (exceção C rejeitada); strings do Core ajustadas
+(exceção A); `@claude` e integrações fora (M5/M4). Subfases: M1B.1 P1 candidatura + aprovações →
+M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1B.4 testes consolidados
+→ M1B.5 rebuild + QA visual.
 
 **Arquitetura (DEC-066):** Dashboard v2 como assets estáticos em `core/dashboard_assets/`
 (estrutura plana, ES modules nativos), sem build frontend nem recurso externo; allowlist com MIME
@@ -203,13 +219,13 @@ boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real.
 
 Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS, em
 fases **M1A** (Local Web + File Boundary Security, primeira etapa de código), **M1B** (verdade da
-interface atual), **M1C** (Chat Attachments v1, funcional também no dashboard atual — DEC-067),
-**M2** (fundação do Dashboard v2: shell, tokens, rotas por hash, Orb básico, itens futuros
-honestos e link permanente para `/legacy`, sem portar as telas atuais) e **M3–M6** (migração
-funcional e acabamento; a M5 migra a UX de anexos para o v2), com o dashboard atual servido em
-`/legacy` como rollback até o G3 PASS. O G3 é gate humano com verdade da interface, paridade,
-estados, acessibilidade, privacidade, QA real e uso real (mínimo de 2 dias diferentes e pelo menos
-3 sessões reais); P0 ou P1 aberto impede PASS. Só tema escuro na G3.
+interface atual, só depois da M1A PASS — DEC-069), **M1C** (Chat Attachments v1, funcional
+também no dashboard atual — DEC-067), **M2** (fundação do Dashboard v2: shell, tokens, rotas por
+hash, Orb básico, itens futuros honestos e link permanente para `/legacy`, sem portar as telas
+atuais) e **M3–M6** (migração funcional e acabamento; a M5 migra a UX de anexos para o v2), com o
+dashboard atual servido em `/legacy` como rollback até o G3 PASS. O G3 é gate humano com verdade
+da interface, paridade, estados, acessibilidade, privacidade, QA real e uso real (mínimo de 2 dias
+diferentes e pelo menos 3 sessões reais); P0 ou P1 aberto impede PASS. Só tema escuro na G3.
 
 ### Sprint 3 — Voice Gateway · Planejada
 
@@ -350,15 +366,20 @@ desatualizado ("Estrutura prevista"); cenas da Sprint 9; OAuth O1–O4 da DEC-06
 da CLI por presença e não validade; teste explícito de independência agenda × Gmail;
 `invalid_client`/API desligada mapeados como `auth_required`; access token em memória após
 revogação); botão "Enviar candidatura (requer aprovação)" promete envio inexistente (P1, corrigir
-na M1B da UX Bridge — DEC-065/DEC-066); perímetro web local do Dashboard e do Runtime sem
-validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1, corrigir na M1A —
-DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário, ingestão sem
-confinamento de diretório, symlink/traversal, tipo sem assinatura, zip bomb e expansão de entidades
-em DOCX/XLSX, upload sem streaming nem tamanho real (P1, pré-requisito da M1C, corrigir na M1A —
-DEC-067/DEC-068); residuais da DEC-068 (P2): outros usuários do Mac alcançam as portas locais
-(exigiria autenticação local), `aprovado: true` declarado pelo cliente em `/memory` e `/ingest`,
-parsers sem isolamento de processo, caminho absoluto na resposta do `/upload` legado até a
-Candidatura migrar, `/developer/workspaces` ativo no app empacotado.
+na M1B da UX Bridge — DEC-065/DEC-066/DEC-069); aprovação apresentada como execução no card, na
+fila e em Operações (P1, corrigir na M1B — DEC-069); modo "Geral" com texto fixo da "Fase 2",
+módulos inexistentes como falha temporária, especialistas não conectados contados, Memória sem a
+conversa ativa, contador de propostas sem fonte, Fontes sem aviso de uso e briefing sem parcial e
+truncado (P2, corrigir na M1B — DEC-069); unificação de aprovação chat × Operações (M4 — DEC-069);
+Developer read-only acessível pelo chat (P3 — DEC-069); perímetro web local do Dashboard e do
+Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1,
+corrigir na M1A — DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário,
+ingestão sem confinamento de diretório, symlink/traversal, tipo sem assinatura, zip bomb e
+expansão de entidades em DOCX/XLSX, upload sem streaming nem tamanho real (P1, pré-requisito da
+M1C, corrigir na M1A — DEC-067/DEC-068); residuais da DEC-068 (P2): outros usuários do Mac
+alcançam as portas locais (exigiria autenticação local), `aprovado: true` declarado pelo cliente em
+`/memory` e `/ingest`, parsers sem isolamento de processo, caminho absoluto na resposta do
+`/upload` legado até a Candidatura migrar, `/developer/workspaces` ativo no app empacotado.
 
 **Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
 providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily

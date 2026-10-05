@@ -1,8 +1,9 @@
 # JARVIS — Design Bible (UX Bridge)
 
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
-DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa) e [DEC-068](DECISIONS.md) (perímetro web,
-cabeçalhos e arquivos) · **Estado:** G1 — inicial, só documentação · Especificação de telas e
+DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) (perímetro web,
+cabeçalhos e arquivos) e [DEC-069](DECISIONS.md) (verdade da interface atual) · **Estado:** G1 —
+inicial, só documentação · Especificação de telas e
 estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema escuro); os
 componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
@@ -19,6 +20,17 @@ Consequências diretas:
   inventados;
 - lacunas sempre visíveis: "Não configurado", "Autorização necessária", "Indisponível", parcial e
   truncado nunca são escondidos nem preenchidos.
+
+Corolários (DEC-069) — a UI nunca apresenta:
+- **decisão como execução** (aprovar registra uma decisão; não diz que algo externo ocorreu);
+- **preparação como envio** (gerar ou revisar não é enviar, publicar, aplicar ou responder);
+- **módulo ausente como falha temporária** (sem "tente novamente" quando repetir não resolve);
+- **dado não consultado como estado real** (vazio, zero ou "nenhum" só com consulta de verdade);
+- **capability futura como disponível**.
+
+Quatro conceitos ficam sempre distintos na tela: **decisão** (o que o usuário registrou),
+**execução** (o que o Jarvis fez), **capability** (o que o Runtime sabe fazer) e **estado** (o que
+foi consultado).
 
 ## 2. Princípios
 
@@ -114,7 +126,7 @@ peso 600.
 | StatusPill | só vocabulário da seção 6; sempre texto + cor |
 | SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado |
 | StateBlock | os cinco estados da spec (seção 9) |
-| ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir |
+| ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
 | ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 5") |
 | DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
 | Dialog | foco preso, Esc fecha, foco volta ao gatilho |
@@ -132,14 +144,33 @@ mesmas regras (DEC-067).
 - Estado de integração: **Configurado**, **Não configurado**, **Autorização necessária**,
   **Indisponível** (spec, seção 7).
 - Estado do Orb: **Local ativo**, **Processando**, **Degradado**, **Offline**, **Erro**.
-- "Automático" sempre qualificado como modo de roteamento da conversa.
+- "Automático" sempre qualificado como modo de roteamento da conversa: **"✨ Automático (escolhe
+  pela mensagem)"**, com a ajuda "Automático só decide como responder cada mensagem. O Jarvis não
+  age sozinho, não agenda nada e não usa a nuvem por conta própria." (DEC-069).
+- Modo Documentos: **"📚 Documentos (leitura local)"**, com a ajuda "Trabalha com documentos que já
+  estejam disponíveis nas pastas autorizadas do Jarvis. Anexos pela conversa ainda não estão
+  disponíveis." até a M1C.
 - Estado de anexo: **Enviando**, **Pronto**, **Erro**. Modo sem suporte a anexo na v1 (Pesquisa,
   Vagas & Carreira, Geral) recebe mensagem explícita, nunca troca silenciosa de modo.
+- Aprovação (DEC-069), sempre conforme a resposta do Core: **✅ Decisão registrada.** + **Nada foi
+  executado: o Jarvis não executa ações externas nesta versão.**; **⛔ Recusa registrada.** +
+  **Nada foi executado.**; **Não havia aprovação pendente nesta conversa.**; pendência de ação
+  externa: **Esta ação não é executada pelo Jarvis nesta versão. Aprovar apenas registra sua
+  decisão. Você aprova? (sim/não)** (mutação do Developer fora); listas só leitura dizem **Decida
+  no card da conversa de origem.**
+- Módulo ausente: **Ainda não sei fazer isso: este módulo não está disponível nesta versão.**
+  Erro temporário é outra mensagem; "tente novamente" só quando repetir pode resolver.
+- Rascunho de candidatura: **⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o
+  envio é feito por você fora do Jarvis.**
+- Fontes: **Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas.**
 
-**Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Candidatar", "Candidatura
-automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake word, "Sempre com você",
-"Sempre ativo", "Conectado"/"Autorizado" para integrações, "Agendar briefing"/"Briefing
-agendado", notificações proativas, "Projetos", qualquer percentual de progresso sem fonte;
+**Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Envio bloqueado",
+"Candidatar", "Candidatura automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake
+word, "Sempre com você", "Sempre ativo", "Conectado"/"Autorizado" para integrações, "Agendar
+briefing"/"Briefing agendado", notificações proativas, "Projetos", qualquer percentual de progresso
+sem fonte; "Aprovado"/"Concluído"/verde de "feito" para uma decisão sem execução; "antes de
+qualquer envio" ou texto equivalente que sugira envio pelo Jarvis; "E-mails relevantes" sem
+ranking de relevância (usar "E-mails recentes");
 para anexos na v1, "Salvar na MKB"/"Salvar na memória" (memória a partir de anexo só com ação
 explícita e decisão própria futura, nunca como consequência do upload), "Adicionar às Fontes",
 qualquer ação que envie o anexo à cloud e leitura de imagem/OCR.
