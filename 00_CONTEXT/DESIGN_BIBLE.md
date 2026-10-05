@@ -1,0 +1,166 @@
+# JARVIS — Design Bible (UX Bridge)
+
+**Decisão:** [DEC-065](DECISIONS.md) · **Estado:** G1 — inicial, só documentação ·
+Especificação de telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2
+na G3 (só tema escuro).
+
+## 1. Regra central
+
+> A UI nunca apresenta como disponível uma capability que o runtime não possui ou não tem
+> autoridade para executar.
+
+Consequências diretas:
+- toda ação visível aponta para uma linha da matriz capabilities × autoridade
+  ([UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md), seção 3);
+- o que é futuro aparece como "Em breve", sem ação, ou fica fora (spec, seção 4);
+- nenhum número sem fonte: sem progresso, percentuais, sequências de dias ou contadores
+  inventados;
+- lacunas sempre visíveis: "Não configurado", "Autorização necessária", "Indisponível", parcial e
+  truncado nunca são escondidos nem preenchidos.
+
+## 2. Princípios
+
+1. **Interface futurista, comportamento familiar:** a aparência pode ser nova; padrões de
+   navegação, formulários e confirmação continuam os convencionais.
+2. **Estado vem do runtime:** disponibilidade, contadores e estados derivam de contratos
+   existentes (`/health`, `/status`, `/diagnostics`, respostas das ações), nunca de flags fixas no
+   front.
+3. **Nenhuma ação fora da autoridade:** sem "Enviar"/"Candidatar"; sem "Conectar" OAuth (a UI
+   mostra o comando da CLI); sem parar/reiniciar pela web (aponta para o menu bar); sem toggle de
+   agendamento.
+4. **Local primeiro e visível:** uso de cloud (`@claude`) sempre sinalizado; o briefing mostra
+   "sem cloud" quando `cloud_used=false`.
+5. **Privacidade de relance:** modo discreto ligado por padrão (seção 7); nada pessoal em URL,
+   `localStorage` ou logs da UI.
+6. **Nenhum recurso externo:** sem webfont, CDN, imagem ou script remoto; a UI funciona offline e
+   não gera tráfego fora de `127.0.0.1`.
+7. **Texto honesto:** pt-BR direto; nenhuma promessa antropomórfica ("estou sempre ouvindo",
+   "cuido de tudo").
+8. **Toast é da página:** avisos efêmeros dentro da UI; nunca notificação do sistema operacional.
+
+## 3. Identidade visual
+
+Dark, glass discreto, azul/violeta elétrico, amarelo só como detalhe de marca (nunca como estado),
+identidade urbana/tecnológica original, sidebar recolhível, cards, Sistema separado, avatar
+pessoal e Orb. Só tema escuro na G3; tema claro fora do escopo. Avatar: monograma com as iniciais
+até haver decisão sobre imagem. Emojis não substituem ícones: todo ícone tem rótulo de texto ou
+nome acessível.
+
+## 4. Design tokens (`--jv-*`)
+
+### 4.1 Cores
+
+Contraste WCAG 2.x medido por script contra `bg`, `surface-1` e `surface-2`; a tabela traz o
+pior caso. Texto exige 4,5:1; componentes de interface e gráficos, 3:1.
+
+| Token | Valor | Uso | Contraste mínimo |
+|---|---|---|---|
+| `bg` | `#0A0D14` | fundo do app | — |
+| `surface-1` | `#121826` | painéis, sidebar | — |
+| `surface-2` | `#1A2133` | cartões, diálogos | — |
+| `glass` | `surface-2` a 72% de opacidade + blur 16 px | só sobre o fundo escuro do app; fallback sólido `surface-2` | contraste calculado sobre o fallback |
+| `text` | `#E8ECF5` | texto principal | 13,6:1 |
+| `text-muted` | `#A3ADC2` | texto secundário | 7,1:1 |
+| `text-faint` | `#8590A6` | só informação não essencial | 5,0:1 |
+| `border` | `#2A3350` | divisórias decorativas | — |
+| `border-control` | `#64719A` | borda de campos e controles | 3,3:1 |
+| `accent` | `#5B9BFF` | texto/ícone de ação | 5,8:1 |
+| `accent-strong` | `#2F6FEB` | fundo de botão primário (texto branco) | 4,6:1 (texto branco) |
+| `violet` | `#A78BFA` | texto/ícone de destaque | 5,9:1 |
+| `violet-strong` | `#7C4DFF` | fundo de destaque (texto branco) | 4,8:1 (texto branco) |
+| `brand-yellow` | `#FFD84D` | detalhe de marca (Orb, avatar); nunca estado | 11,6:1 |
+| `success` | `#3FB950` | ok | 6,3:1 |
+| `warning` | `#FFA657` | degradado, atenção | 8,3:1 |
+| `danger` | `#FF7B72` | erro | 6,4:1 |
+| `info` | `#58A6FF` | informação | 6,3:1 |
+| `focus` | `#79C0FF` | anel de foco (2 px, offset 2 px) | 8,3:1 |
+| `orb-offline` | `#6E7891` | Orb offline (só gráfico) | 3,6:1 |
+
+`warning` (laranja) e `brand-yellow` ficam separados de propósito: amarelo nunca indica estado.
+
+### 4.2 Tipografia
+
+Fonte do sistema (`-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+sans-serif`), sem webfont; mono do sistema (`ui-monospace, Menlo, monospace`) para IDs e códigos.
+Escala: 12 / 13 / 14 / 16 / 20 / 24 / 32 px; corpo 14–16 px com altura de linha 1,5; títulos com
+peso 600.
+
+### 4.3 Espaço, forma, movimento e camadas
+
+| Grupo | Valores |
+|---|---|
+| Espaçamento (base 4) | 4 · 8 · 12 · 16 · 24 · 32 · 48 px |
+| Raio | 6 · 10 · 16 px · pílula |
+| Duração | 120 ms (feedback) · 200 ms (transição) · 320 ms (painel) · pulso do Orb 1.600 ms |
+| Easing | `cubic-bezier(.2, .8, .2, 1)` |
+| Breakpoints | 480 · 768 · 1024 · 1280 px — sidebar vira só ícones abaixo de 1024 e gaveta abaixo de 768 |
+| Camadas | base · sticky · overlay · dialog · toast |
+
+## 5. Componentes base
+
+| Componente | Regra |
+|---|---|
+| AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main` |
+| Sidebar | itens reais da navegação; "Voz" e "Casa" como ComingSoonItem no rodapé |
+| TopBar | Orb com texto, contador de aprovações (de `/status`), avatar |
+| Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz |
+| StatusPill | só vocabulário da seção 6; sempre texto + cor |
+| SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado |
+| StateBlock | os cinco estados da spec (seção 9) |
+| ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir |
+| ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 5") |
+| DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
+| Dialog | foco preso, Esc fecha, foco volta ao gatilho |
+| Toast | efêmero, dentro da página, `role="status"` (ou `alert` para erro) |
+
+## 6. Texto e vocabulário
+
+- Idioma pt-BR; frases curtas; mensagens de estado fixas, vindas do contrato (nunca texto de
+  exceção, traceback ou caminho).
+- Estado de integração: **Configurado**, **Não configurado**, **Autorização necessária**,
+  **Indisponível** (spec, seção 7).
+- Estado do Orb: **Local ativo**, **Processando**, **Degradado**, **Offline**, **Erro**.
+- "Automático" sempre qualificado como modo de roteamento da conversa.
+
+**Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Candidatar", "Candidatura
+automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake word, "Sempre com você",
+"Sempre ativo", "Conectado"/"Autorizado" para integrações, "Agendar briefing"/"Briefing
+agendado", notificações proativas, "Projetos", qualquer percentual de progresso sem fonte.
+
+## 7. Privacidade na interface — modo discreto
+
+- **Ligado por padrão.** Oculta de relance remetente e assunto de e-mail e os detalhes de agenda
+  (título, local, descrição); o horário do compromisso continua visível. Clima e notícias não são
+  ocultados.
+- Revelar é ação explícita por cartão e temporária: não persiste e volta a ocultar ao recarregar.
+- A preferência ligado/desligado fica só no navegador (`localStorage`), como valor booleano, sem
+  nenhum conteúdo pessoal. Leitura e escrita protegidas: se o armazenamento falhar ou estiver
+  vazio, vale **ligado**.
+- Fora o modo discreto, `localStorage` guarda só preferências de tela (ex.: sidebar recolhida).
+  Nada de conteúdo do briefing, mensagens, prompts ou dados de integração em URL, armazenamento do
+  navegador ou logs da UI.
+
+## 8. Acessibilidade e reduced-motion
+
+Alvo: WCAG 2.2 AA.
+- Teclado completo, ordem lógica, skip link para o conteúdo principal.
+- Landmarks; `aria-current` na navegação; `aria-expanded` na sidebar e em seções recolhíveis.
+- Foco sempre visível com o token `focus`; diálogos com foco preso e Esc.
+- Alvos de clique ≥ 24 × 24 px.
+- Zoom de 200% e largura de 320 px sem rolagem horizontal da página.
+- Nada comunicado só por cor ou emoji; Orb e StatusPill sempre com texto.
+- `aria-live="polite"` para status; `role="alert"` só para erro.
+- Itens "Em breve" com `aria-disabled` e explicação textual.
+- **`prefers-reduced-motion: reduce`:** sem pulso do Orb, sem transições, sem blur animado; trocas
+  de estado instantâneas.
+- Glass com fallback sólido; o contraste nunca depende do que está atrás.
+
+## 9. Verificação na G3
+
+- Script de contraste sobre os tokens desta seção 4 (texto ≥ 4,5:1; controles e gráficos ≥ 3:1).
+- Testes estruturais do HTML: todo botão com nome acessível, landmarks presentes, media query de
+  reduced-motion, todo ComingSoonItem com `aria-disabled`, nenhum rótulo proibido funcional,
+  nenhum recurso externo.
+- Passeio só com teclado e com VoiceOver no Jarvis.app reconstruído; zoom 200% e 320 px.
+- Privacidade: inspeção de URL e `localStorage` sem conteúdo pessoal; modo discreto ligado numa
+  primeira abertura.

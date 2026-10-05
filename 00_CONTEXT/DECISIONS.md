@@ -2512,6 +2512,95 @@ threshold de latência nesta DEC.
 a cláusula do G2 observa. P2 — a Sprint 5 vem depois das Sprints 3 e 4; sem a fricção no G2, o
 briefing agendado fica distante.
 
+## JARVIS-DEC-065 — UX Bridge: especificação canônica e Design Bible
+
+**Status:** Aceita — decisão humana de 2026-10-05, após inspeção somente leitura; base
+`main @ b601e14`; somente documentação (G1). Implementação do Dashboard v2 bloqueada até o G2
+PASS. Nenhuma mudança em código, Dashboard, Runtime, APIs, Jarvis.app, banco ou build; nenhum
+protótipo. Product Utility Gate da Sprint 2 inalterado.
+
+**Contexto:** o roadmap (DEC-059) põe a UX Bridge entre a Sprint 2 e a Sprint 3 como trilha, não
+sprint, e permite durante o G1 só design e documentação. Não havia DEC de UX na série nova: a UI
+atual vem das sprints legadas 7.1–8, 9.x (dashboard) e 11 (painel Operações).
+
+**Decisão:** dois documentos canônicos —
+[`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (inventário, matriz, futuras, navegação, Home,
+Integrações, Orb, estados, migração, G3) e [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (princípios,
+identidade, tokens, componentes, vocabulário, privacidade, acessibilidade). Em resumo:
+- **Inventário da UI atual:** Dashboard principal (cabeçalho com `/health`; sidebar Conversas,
+  Histórico, Biblioteca, Aprovações; views Conversa com modos e "Gerar briefing", Candidatura e
+  Grafo), painel "Operações" (Home, Tasks, Timeline, Aprovações, Memória, Grafo, Fontes, Skills &
+  Agentes, Saúde, Privacidade) e menu bar (único controle de lifecycle). Problemas: filas de
+  Aprovações, Grafos e "Home" duplicados; briefing como botão do chat com card efêmero;
+  `/diagnostics` rico sem tela de Integrações; tokens só no painel Operações.
+- **Matriz capabilities × autoridade:** reais hoje — Morning Briefing (manual, read-only, não
+  persistido); agenda, Gmail metadata, clima, notícias e pendências só como seções do briefing;
+  MKB "Não configurado"; chat; Estudos (`@claude` só opt-in); Candidatura Assistida (gera, não
+  envia); Memória (propostas com aprovação, grafo read-only); Integrações só estado; Sistema
+  (lifecycle só pelo menu bar); Aprovações. Developer e `code_agent` ficam fora (DEV-ONLY).
+- **Violação atual — P1 conhecido:** o botão "Enviar candidatura (requer aprovação)" leva ao Core
+  um pedido de envio que, aprovado, só registra a decisão (`execucao: nao_conectada`); o rótulo
+  promete um envio inexistente e contraria a proibição de ação "Candidatar". Não é corrigido no
+  G1 (mudar o Jarvis.app contaminaria o gate); corrige-se na M1, logo após o G2 PASS.
+- **Navegação:** Meu dia, Conversa, Estudos, Carreira, Memória, Integrações, Sistema; "Voz" e
+  "Casa" como "Em breve"; rotas por hash; uma só tela de Aprovações e um só Grafo.
+- **Home:** "Precisa da sua ação" (só com algo real), "Meu dia" (briefing na ordem canônica, sem
+  ranking; antes de gerar, só o horário da última execução), "Continuar" (só dados reais) e rodapé
+  de confiança (local, sem cloud, origem por seção).
+- **Orb pré-voz:** local ativo, processando, degradado, offline, erro, derivados de sinais reais;
+  precedência offline > processando > erro > degradado > local ativo; uma nova ação mostra
+  `processando` mesmo após falha anterior; ao terminar, sucesso recalcula e falha vira `erro`;
+  nenhum estado de voz.
+- **Integrações:** vocabulário Configurado / Não configurado / Autorização necessária /
+  Indisponível; nunca "conectado" ou "autorizado"; `auth_required` só com evidência real da
+  última execução; nenhum probe de rede novo; reconexão mostrada como comando da CLI.
+- **Design Bible e tokens:** regra central; princípios (estado vem do runtime, nenhuma ação fora
+  da autoridade, local visível, nenhum recurso externo); só tema escuro; tokens `--jv-*` com
+  contraste WCAG medido (texto ≥ 4,5:1, controles ≥ 3:1); amarelo só como marca; rótulos proibidos
+  listados.
+- **Estados:** loading (sem progresso falso no briefing), empty, degraded (`not_configured` é
+  neutro), offline (aponta para o menu bar) e error (mensagem fixa do contrato).
+- **Acessibilidade:** WCAG 2.2 AA; teclado completo, foco visível, alvos ≥ 24 px, zoom 200% e
+  320 px, nada só por cor ou emoji; reduced-motion sem pulso, transição ou blur animado.
+- **Migração M1–M6** (após G2 PASS, cada fase um checkpoint com testes, rebuild e QA real, sem
+  API nova no Runtime): M1 verdade da interface (P1 "Enviar candidatura"; "Automático" como
+  roteamento); M2 tokens e shell; M3 Meu dia; M4 Integrações e Sistema; M5 Conversa, Estudos,
+  Carreira e Memória; M6 Orb, avatar, responsividade e acessibilidade. HTML inline × arquivos
+  estáticos é decisão de arquitetura no início da M2.
+- **`/legacy`:** o Dashboard atual continua servido em `/legacy` pelo próprio Dashboard como
+  rollback funcional até o G3 PASS.
+- **G3 (gate humano da UX Bridge):** entrada com G2 PASS e esta DEC; saída com verdade da
+  interface, nenhuma autoridade nova, paridade, estados, Orb, acessibilidade, privacidade, QA real
+  com rollback e uso real. P0 ou P1 aberto impede PASS.
+
+**Decisões humanas desta etapa (2026-10-05):**
+- Projetos fora da G3, nem como "Em breve" (o Project Catalog segue DEV-ONLY e não há capability
+  de produto aprovada).
+- Job Scout e Career Navigator só dentro de Carreira, como "Em breve", sem ação, indicando a
+  dependência da Sprint 5; sem vagas sintéticas, contadores, botões, card na Home ou candidatura
+  automática.
+- Modo discreto aprovado e ligado por padrão: oculta remetente/assunto de e-mail e detalhes
+  sensíveis de agenda; clima e notícias não; preferência só no navegador, sem conteúdo pessoal.
+- `/legacy` aprovado até o G3 PASS.
+- G3 só com tema escuro; tema claro fora do escopo.
+- Uso real na G3: mínimo de 2 dias diferentes e pelo menos 3 sessões reais, cobrindo Home + Morning
+  Briefing, Conversa e ao menos uma entre Estudos, Carreira, Memória ou Sistema. Não é outro
+  Product Utility Gate: valida UX, navegação, verdade da interface, estados, acessibilidade e
+  privacidade.
+- "Enviar candidatura" não é corrigido no G1; P1 para a M1.
+- Ajustes da proposta: precedência do Orb e vocabulário de Integrações acima.
+
+**Alternativas rejeitadas:** corrigir "Enviar candidatura" durante o G1 (rebuild no meio da
+janela do gate); probe de rede para mostrar "conectado" (cria tráfego só para a UI e afirma mais
+do que a evidência); mostrar Projetos ou Job Scout como funcionais; tema claro na G3; Dashboard v2
+sem rollback durante a migração.
+
+**Riscos:** P1 — "Enviar candidatura" segue visível até a M1 (mitigação: o Core já responde
+`execucao: nao_conectada` e nada é enviado). P2 — `auth_required` some da UI após reinício
+(estado da última execução fica em RAM); "Configurado" não garante token válido. P2 — a
+disponibilidade do modelo local não é observável pela UI web. P2 — os testes atuais do dashboard
+fixam IDs e textos e vão mudar a cada fase.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

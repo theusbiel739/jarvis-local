@@ -1,0 +1,290 @@
+# JARVIS — UX Bridge: especificação canônica (Dashboard v2 / Personal AI OS)
+
+**Decisão:** [DEC-065](DECISIONS.md) · **Estado:** G1 — design/documentação em andamento;
+implementação bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` · Fonte de
+prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
+acessibilidade: [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
+
+A UX Bridge é uma trilha entre a Sprint 2 e a Sprint 3, não uma sprint: não cria capability, dado
+novo nem autoridade; muda a superfície de uso, do dashboard técnico atual para uma central pessoal
+diária.
+
+**Regra central:** a UI nunca apresenta como disponível uma capability que o runtime não possui
+ou para a qual não tem autoridade. Toda ação visível aponta para uma linha da matriz da seção 3;
+o que não está nela aparece como "Em breve", sem ação, ou fica fora.
+
+## 1. Restrições desta fase
+
+Durante o G1 (Product Utility Gate da Sprint 2) só avançam design e documentação: nenhuma
+mudança em código, Dashboard, Runtime, APIs, Jarvis.app, banco operacional ou build; nenhum
+protótipo. A implementação começa só depois do G2 PASS, pela M1 (seção 10).
+
+## 2. Inventário da UI atual
+
+Três superfícies, todas locais (`127.0.0.1`).
+
+### 2.1 Dashboard principal (`:3000`)
+
+Página única com HTML/CSS/JS dentro de `core/dashboard.py` (sprints legadas 7.1–8, 9.x e 11). O
+servidor só faz proxy do Runtime (`:8765`); nenhuma regra de negócio vive nele.
+
+| Área | Conteúdo | Contrato usado |
+|---|---|---|
+| Cabeçalho | "Jarvis Local", Online/Offline, versão, persistência | `GET /health` |
+| Sidebar — Conversas | criar, abrir, renomear, excluir | `/conversations` (GET/POST/PATCH/DELETE) |
+| Sidebar — Histórico | execuções persistidas | `GET /executions` |
+| Sidebar — Biblioteca | currículos, vagas, candidaturas | `GET /uploads`, `GET /executions` |
+| Sidebar — Aprovações | fila pendentes/aprovadas/recusadas | `GET /executions` (`approval_status`) |
+| 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos, Geral); ☀️ Gerar briefing (card efêmero); card Aprovar/Recusar | `POST /process`, `POST /briefing/run` |
+| 📋 Candidatura | upload de CV/vaga, colar vaga, Analisar, Ver candidatura gerada, editar currículo, preview A4, "Enviar candidatura (requer aprovação)" | `POST /upload`, `POST /process` |
+| 🕸 Grafo | vizinhos por ID de entidade, só leitura | `GET /graph/*` |
+| Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha) | `POST /process` |
+
+### 2.2 Painel "🛰️ Operações" (overlay, sprint legada 11)
+
+Aberto por botão flutuante, com navegação própria:
+
+| Tela | Conteúdo | Contrato usado |
+|---|---|---|
+| Home | online/degradado, persistência, schema, aprovações pendentes, tarefas ativas, falhas recentes | `GET /status` |
+| Tasks | board do Supervisor; Pausar, Cancelar, Assumir, Retomar | `GET /tasks`, `POST /tasks/{id}/{ação}` |
+| Timeline | eventos operacionais com detalhe técnico | `GET /history` |
+| Aprovações | pendentes; Aprovar/Recusar com diálogo de confirmação | `GET /approvals`, `POST /approvals/{id}` |
+| Memória | perfil, foco da conversa, plano de estudo, propostas | `GET /memory` |
+| Grafo | exploração por nome de entidade | `GET /graph/*` |
+| Fontes | fontes ingeridas; importar arquivo | `/ingest/sources` |
+| Skills & Agentes | catálogo de especialistas; `code_agent` DEV-ONLY | `GET /agents`, `GET /skills` |
+| Saúde | runtime, persistência, tarefas por estado, eventos, nota do Ollama | `GET /diagnostics` (parte) |
+| Privacidade | só nomes de segredos | `GET /privacy` |
+
+### 2.3 Menu bar (Jarvis.app)
+
+Abrir Dashboard, Reiniciar Jarvis, Parar Jarvis, Status, Iniciar com o Mac, Sair. É o único
+controle oficial de lifecycle (DEC-062); notificações do sistema só para lifecycle.
+
+### 2.4 Problemas observados
+
+- **Violação da regra central — P1 conhecido, corrigir na M1:** o botão "Enviar candidatura
+  (requer aprovação)" da view Candidatura envia ao chat "envie minha candidatura para esta vaga";
+  depois da aprovação o Core só registra a decisão e responde `execucao: nao_conectada`
+  (`core/jarvis_core.py`, `_resposta_aprovada`). Nada é enviado, mas o rótulo promete envio — e o
+  roadmap proíbe qualquer ação "Candidatar". Não é corrigido durante o G1 (mudar o Jarvis.app
+  contaminaria o gate).
+- Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
+  dois Grafos, duas "Home".
+- O Morning Briefing é um botão na barra do chat; o card é efêmero e some ao trocar de conversa
+  ou recarregar.
+- O `/diagnostics` já expõe briefing (seções configuradas, motivos, última execução por seção),
+  `config_local`, Brain (local, Claude, orçamento), mas a UI não mostra; não existe tela de
+  Integrações.
+- Tokens só no painel Operações (`--s11-*`); o dashboard principal usa cores fixas. A regra de
+  `prefers-reduced-motion` existe (injetada com o painel, vale para a página toda); a
+  responsividade cobre só o overlay; emojis são usados como ícones.
+
+## 3. Matriz capabilities × autoridade (o que a UI pode representar como real)
+
+| Capability | Fonte de verdade | Limite de autoridade/observação |
+|---|---|---|
+| Morning Briefing | `POST /briefing/run`; `/diagnostics.briefing` | manual e read-only; 409 se já em execução; conteúdo nunca persistido |
+| Agenda, Gmail, clima, notícias, pendências | **só como seções do briefing** | sem endpoint por fonte: sem gerar o briefing, não há dado; Gmail só remetente, assunto e data |
+| MKB "relevante hoje" | seção `unavailable/not_configured` | deferida: aparece como "Não configurado" |
+| Chat | `/process`, `/conversations` | "Automático" é roteamento de conversa, não proatividade |
+| Estudos | modo Estudos, `/study/plans`, `@claude` | cloud só por opt-in `@claude` (DEC-051), sempre sinalizada |
+| Candidatura Assistida | `/upload`, `/process`, `/executions` | gera pacote para revisão humana; **não envia** |
+| Memória | `/memory`, `/memory/proposals`, `/ingest/*`, `/graph/*` | propostas exigem aprovação; grafo read-only |
+| Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7; reconexão só pela CLI (DEC-061) |
+| Sistema | `/status`, `/diagnostics`, `/tasks`, `/history`, `/approvals`, `/privacy`, `/skills`, `/agents` | parar/reiniciar só pelo menu bar |
+| Aprovações | `/approvals/{id}`; card do chat | decisão humana, uso único |
+
+Limites que a UI não pode esconder:
+- `auth_required` só é conhecido depois de um briefing (`last_section_details`, em RAM; reinício
+  zera); a validade do token não é exposta (backlog O1 da DEC-061).
+- O Runtime não verifica o Ollama (a nota do `/diagnostics` remete ao RuntimeManager): a UI web
+  não sabe se o modelo local está pronto.
+- Developer (`/developer/workspaces`, `code_agent`) é DEV-ONLY e fica fora da UI de produto.
+
+## 4. Capacidades futuras
+
+| Capability | Dependência | Tratamento na G3 |
+|---|---|---|
+| Voz (push-to-talk) | Sprint 3 | item "Voz" desabilitado, "Em breve" |
+| Jarvis Home / IoT | Sprint 9 | item "Casa" desabilitado, "Em breve" |
+| Job Scout, Career Navigator | Sprint 5 (5D, 5E) | só dentro de Carreira, "Em breve", sem ação, indicando a dependência da Sprint 5; sem vagas sintéticas, contadores, botões ou card na Home |
+| Projetos | sem capability de produto aprovada (Project Catalog é DEV-ONLY) | **fora** — nem "Em breve" |
+| Ouvindo, falando, transcrevendo, wake word, hands-free | Sprint 3 / bloqueado | fora: nenhum estado, ícone ou animação de voz |
+| Briefing agendado | Sprint 5B (DEC-064) | fora: nenhum toggle |
+| Notificações proativas, Daily Snapshot | 5B, 5A | fora |
+| Academic Intelligence, portal da faculdade, celular, mensagens | 5C, Sprint 4 | fora |
+| Always-On, "Sempre com você", iPhone | Sprint 8 | fora |
+| Síntese do briefing por modelo | gate futuro (Sprint 1) | fora |
+| Candidatura automática, "Candidatar", visão/câmera, progresso sem fonte | rejeitados | nunca |
+
+## 5. Navegação do Dashboard v2
+
+Shell: sidebar recolhível + barra superior (Orb com texto de estado, contador de aprovações,
+avatar). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …): nenhuma rota nova no
+servidor do Runtime.
+
+```
+Meu dia (Home)   ← tela inicial
+Conversa         chat, modos, histórico de conversas
+Estudos          modo Estudos, planos de estudo, estado do @claude
+Carreira         Candidatura Assistida, biblioteca (CVs, vagas, candidaturas)
+                 · Em breve (Sprint 5): Job Scout, Career Navigator — sem ação
+Memória          perfil, foco, plano, propostas, fontes/ingestão, grafo
+Integrações      agenda, Gmail, clima, notícias, pendências, MKB, Claude — só estado
+Sistema          saúde, aprovações, tasks, timeline, privacidade, skills & agentes
+───────
+Voz   (Em breve)
+Casa  (Em breve)
+```
+
+Consolidações: uma só tela de Aprovações (em Sistema), com contador global e bloco na Home — antes
+de remover a fila da sidebar, a G3 verifica se `/approvals` cobre as pendências do chat; um só
+Grafo (em Memória); a Home do painel Operações vira o bloco "Precisa da sua ação". Lifecycle não
+aparece como ação web: Sistema aponta para o menu bar.
+
+## 6. Home ("Meu dia")
+
+```
+┌ ● Jarvis local ativo · seg, 05/10 ───────────────── [2 aprovações]  [av] ┐
+│ 1 Precisa da sua ação   só com algo real: aprovações, falhas recentes,     │
+│                         integração com "Autorização necessária"            │
+│ 2 Meu dia   [Gerar briefing]   último: 14:40 · conteúdo não é salvo        │
+│   Agenda · E-mails · Clima · Notícias · Pendências · MKB (não configurado) │
+│ 3 Continuar   última conversa · plano de estudo ativo · candidatura recente│
+│ 4 Rodapé      local · sem cloud neste briefing · origem por seção           │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+- "Precisa da sua ação": `/status` (`aprovacoes_pendentes`, `falhas_recentes`) e
+  `last_section_details`; some quando não há nada.
+- "Meu dia": ordem canônica das seções (DEC-052), sem ranking por relevância (5B). Antes de gerar,
+  os cartões dizem "ainda não gerado nesta sessão" e mostram só o horário da última execução
+  (`/diagnostics.briefing.last_run_at`, metadado). Depois de gerar, cada cartão mostra rótulo,
+  estado, origem, horário, itens, `partial` e `truncated`.
+- "Continuar": só dados reais (`/conversations`, `/memory`, `/executions`); nenhum número sem
+  fonte. Job Scout e Career Navigator nunca aparecem na Home.
+- **Modo discreto — ligado por padrão:** oculta de relance remetente e assunto de e-mail e os
+  detalhes de agenda (título, local, descrição; o horário continua visível); revelar é ação
+  explícita e temporária, sem persistir. Clima e notícias não são ocultados. A preferência
+  (ligado/desligado) fica só no navegador, sem conteúdo pessoal (Design Bible, seção 7).
+
+## 7. Integrações: vocabulário e evidência
+
+Não se usa "conectado" nem "autorizado": a evidência disponível prova configuração, não validade
+de token. Vocabulário:
+
+| Estado | Evidência exigida | Fonte |
+|---|---|---|
+| **Configurado** | seção em `configured_sections` e nenhuma evidência negativa na última execução (ou nenhuma execução desde o início do Runtime) | `/diagnostics.briefing` |
+| **Não configurado** | seção em `not_configured_reasons` (ex.: `oauth_client_missing`, `no_structured_source`) | `/diagnostics.briefing` |
+| **Autorização necessária** | `error_code = auth_required` na última execução real | `last_section_details` |
+| **Indisponível** | `unavailable/source_unavailable` ou `error/*` (`timeout`, `source_error`, `invalid_output`) na última execução real; o código aparece como detalhe secundário | `last_section_details` |
+
+- Estados vindos da última execução trazem o horário dela ("no briefing das 14:40"); depois de um
+  reinício, voltam a "Configurado"/"Não configurado".
+- Nenhum probe de rede novo é criado só para alimentar a UI.
+- Reconexão: a tela mostra o comando da CLI (`python3 -m core.google_oauth --calendar conectar` /
+  `--gmail conectar`) e lembra de reiniciar pelo menu bar se persistir; nenhum botão "Conectar".
+- Claude (opt-in): "Configurado"/"Não configurado" a partir de `brain_claude.enabled` e
+  `config_blocked_reason`; cota (`daily_limit`, `used_today`, `remaining`) mostrada como veio.
+  Modelo local: padrão do Brain, sem estado de disponibilidade (não observável pela UI).
+
+## 8. Orb pré-voz
+
+O Orb é visualização de estado, nunca autoridade nem atalho para "falar com o Jarvis".
+
+| Estado | Sinal real |
+|---|---|
+| **offline** | `/health` falha ou o Dashboard não responde |
+| **processando** | há requisição desta janela em curso (`/process`, `/briefing/run`) ou `briefing.running = true` |
+| **erro** | a última ação terminou em falha (5xx, 403, briefing com falha) |
+| **degradado** | Runtime responde, mas persistência ≠ ok, há `falhas_recentes` ou seção configurada com `auth_required`/`error` na última execução (`mkb` `not_configured` não conta) |
+| **local ativo** | `/health` online e `/status.online = ok` |
+
+Precedência: **offline > processando > erro > degradado > local ativo**. Uma nova ação em
+andamento mostra `processando` mesmo que a anterior tenha falhado. Ao terminar: sucesso →
+recalcula o estado pelos sinais; falha → `erro`. Sempre com texto ao lado (nunca só cor),
+`role="status"`. Clique abre Sistema › Saúde. Proibidos: ouvindo, transcrevendo, pensando como voz,
+falando, wake word, onda sonora, anel de escuta. "Local ativo" não significa "modelo local
+pronto".
+
+## 9. Estados de tela
+
+| Estado | Gatilho | Comportamento |
+|---|---|---|
+| loading | requisição em curso | esqueleto do cartão; no briefing, indicador único "consultando fontes… (pode levar até ~30 s)" — sem barra de progresso falsa, porque a resposta chega de uma vez; 409 vira "Já existe um briefing em execução"; `aria-busy` |
+| empty | `empty` ou lista vazia | "Nenhum item" + próximo passo possível |
+| degraded | "Autorização necessária", "Indisponível", `partial`, `truncated` | aviso no próprio cartão; os demais seguem; `not_configured` é neutro ("Não configurado"), não degradação |
+| offline | `/health` falha | faixa fixa "Jarvis offline — inicie pelo menu bar"; ações que dependem do Runtime desabilitadas; conteúdo já exibido marcado como desatualizado; nova tentativa pelo polling existente |
+| error | `error/*` da seção ou falha HTTP | mensagem fixa do contrato (nunca texto de exceção); "Tentar de novo" só em ações idempotentes (briefing, leituras); `role="alert"` |
+
+## 10. Migração (M0–M6)
+
+Só depois do G2 PASS. Cada fase é um checkpoint próprio com testes, rebuild e QA real; o
+Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de API é decisão
+separada).
+
+- **M0 — agora (G1):** esta especificação e a Design Bible.
+- **M1 — verdade da interface (imediatamente após G2 PASS):** corrigir o P1 "Enviar candidatura"
+  (remover a ação ou trocar por rótulo que não prometa envio); qualificar "Automático" como
+  roteamento.
+- **M2 — fundação:** tokens `--jv-*` substituem `--s11-*` e cores fixas; shell (sidebar, barra
+  superior, Orb estático) hospedando as telas atuais sem mudar lógica; `/legacy` ativo.
+- **M3 — Meu dia:** Home e briefing redesenhados sobre o payload atual de `/briefing/run`; modo
+  discreto; "Precisa da sua ação".
+- **M4 — Integrações e Sistema:** Integrações só leitura sobre `/diagnostics` (seção 7); Sistema
+  consolida Saúde, Tasks, Timeline, Aprovações, Privacidade e Skills & Agentes.
+- **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados; deduplicação de
+  Aprovações e Grafo; "Em breve" de Carreira.
+- **M6 — acabamento:** Orb com estados derivados (seção 8), avatar (monograma), responsividade e
+  passe de acessibilidade; o overlay Operações sai quando houver paridade.
+
+**`/legacy` (decisão humana):** o Dashboard atual continua servido em `/legacy` pelo próprio
+Dashboard (não pelo Runtime) como rollback funcional durante a migração, até o G3 PASS. Demais
+rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
+
+**Decisão de arquitetura no início da M2:** manter o HTML dentro de `core/dashboard.py` ou
+separar arquivos estáticos (afeta o empacotamento py2app e a validação do bundle). Os testes
+atuais do dashboard fixam IDs e textos; cada fase os atualiza de forma deliberada.
+
+## 11. G3 — gate humano da UX Bridge
+
+**Entrada:** G2 PASS; esta especificação, a Design Bible e a DEC-065 aceitas.
+
+**Saída (PASS), tudo com evidência:**
+1. Verdade da interface: cada elemento interativo mapeado à matriz da seção 3; teste automático
+   de que nenhum rótulo proibido (Design Bible, seção 6) aparece como funcional e de que todo
+   "Em breve" está desabilitado.
+2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria;
+   mesmo anti-CSRF; Dashboard só proxy.
+3. Paridade: todas as capacidades do inventário continuam acessíveis; suíte oficial offline verde
+   com os testes novos de UI.
+4. Estados: os cinco estados da seção 9 cobertos por testes; no QA real, ao menos offline (parar
+   pelo menu bar) e degradado.
+5. Orb: derivação e precedência testadas com entradas determinísticas; nenhum estado de voz.
+6. Acessibilidade e reduced-motion conforme a Design Bible (seção 8).
+7. Privacidade: modo discreto ligado por padrão; nenhum conteúdo pessoal em URL, `localStorage`,
+   logs ou tráfego externo; briefing continua não persistido.
+8. QA real no Jarvis.app reconstruído e rollback testado (`/legacy` e bundle anterior).
+9. **Uso real:** mínimo de **2 dias diferentes** e **pelo menos 3 sessões reais**, cobrindo
+   (1) Home + Morning Briefing, (2) Conversa e (3) ao menos uma entre Estudos, Carreira, Memória
+   ou Sistema. Não é outro Product Utility Gate: valida UX, navegação, verdade da interface,
+   estados, acessibilidade e privacidade. Registro só com metadados (data, telas usadas,
+   achados P0–P2).
+
+**P0 ou P1 aberto impede PASS.** FAIL → corrigir antes da Sprint 3.
+
+## 12. Decisões humanas (2026-10-05)
+
+- Projetos: fora da G3, nem como "Em breve".
+- Job Scout / Career Navigator: só em Carreira, "Em breve", sem ação, com dependência da Sprint 5.
+- Modo discreto: aprovado, ligado por padrão; clima e notícias não ocultados.
+- `/legacy`: aprovado até o G3 PASS.
+- Tema: só escuro na G3; tema claro fora do escopo.
+- Uso real na G3: 2 dias diferentes, ≥ 3 sessões, cobertura acima; P0/P1 aberto impede PASS.
+- "Enviar candidatura": não corrigir no G1; P1 corrigido na M1, logo após o G2 PASS.
+- Orb: precedência offline > processando > erro > degradado > local ativo.
+- Integrações: vocabulário Configurado / Não configurado / Autorização necessária /
+  Indisponível; sem "conectado/autorizado" e sem probe novo.

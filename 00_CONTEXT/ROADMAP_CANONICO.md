@@ -39,6 +39,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   (DEC-064).
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
+- UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065); implementação
+  bloqueada até o G2 PASS.
 
 ## 3. Mapa das Sprints
 
@@ -47,7 +49,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -123,9 +125,14 @@ local (P1); refresh tokens de 7 dias com os projetos Google em "Testing".
 
 ### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
 
+**G1 — design/documentação em andamento. Implementação bloqueada até G2 PASS.** Especificação
+canônica em [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em
+[`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (DEC-065).
+
 Não é sprint de produto: não cria capability, dado novo nem autoridade; muda a superfície de uso.
-A Home deixa de ser principalmente chat e passa a ser central pessoal diária (Meu dia, Estudos,
-Carreira, Projetos, Memória, Integrações, Sistema). Direção visual: dark, glass discreto,
+A Home deixa de ser principalmente chat e passa a ser central pessoal diária (Meu dia, Conversa,
+Estudos, Carreira, Memória, Integrações, Sistema; Projetos fica fora da G3, nem como "Em breve" —
+DEC-065). Direção visual: dark, glass discreto,
 azul/violeta elétrico com detalhes amarelos, identidade urbana/tecnológica original, sidebar
 recolhível, cards, System/Diagnostics separado, avatar pessoal e Orb do Jarvis. Princípio:
 "interface futurista, comportamento familiar".
@@ -138,13 +145,25 @@ possui ou não tem autoridade para executar." Consequências: nenhum número sem
 percentuais); lacuna e indisponibilidade sempre visíveis; nada de "Sempre com você" antes do
 Always-On; "Automático" é o modo de **roteamento** de conversa que já existe, não proatividade;
 Voz e Jarvis Home aparecem desabilitados/"em breve"; Job Scout e Career Navigator não fingem
-funcionar; nenhuma ação "Candidatar" — candidatura continua humana.
+funcionar (só dentro de Carreira, "Em breve", sem ação, dependentes da Sprint 5); nenhuma ação
+"Candidatar" — candidatura continua humana. Modo discreto ligado por padrão (remetente/assunto de
+e-mail e detalhes de agenda ocultos de relance); integrações só com o vocabulário Configurado /
+Não configurado / Autorização necessária / Indisponível (DEC-065).
 
 **Orb (visualização de estado, nunca autoridade), pré-voz:** local ativo · processando ·
-degradado · offline · erro — derivados do health e das requisições reais do runtime. Estados de
-voz (ouvindo, transcrevendo, pensando, falando) só entram na Sprint 3.
+degradado · offline · erro — derivados do health e das requisições reais do runtime, com
+precedência offline > processando > erro > degradado > local ativo (DEC-065). Estados de voz
+(ouvindo, transcrevendo, pensando, falando) só entram na Sprint 3.
 
-Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS.
+**P1 conhecido para a M1:** o botão "Enviar candidatura (requer aprovação)" do dashboard atual
+promete um envio que não existe (aprovado, o Core responde `execucao: nao_conectada`). Não é
+corrigido durante o G1; a M1 o corrige logo após o G2 PASS.
+
+Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS, em
+fases M1–M6, com o dashboard atual servido em `/legacy` como rollback até o G3 PASS. O G3 é gate
+humano com verdade da interface, paridade, estados, acessibilidade, privacidade, QA real e uso
+real (mínimo de 2 dias diferentes e pelo menos 3 sessões reais); P0 ou P1 aberto impede PASS. Só
+tema escuro na G3.
 
 ### Sprint 3 — Voice Gateway · Planejada
 
@@ -238,7 +257,7 @@ main @ 64b9c53
 → G1 — Product Utility Gate da Sprint 2 (7 dias; em paralelo só design/documentação da UX Bridge)
        [em andamento: Dia 1/7 = 03/10/2026, por decisão humana, antes do G0.4 — exceção na DEC-061]
 → G2 — PASS / FAIL
-→ G3 — UX Bridge: implementação do Dashboard v2
+→ G3 — UX Bridge: implementação do Dashboard v2 (M1–M6; gate humano em UX_BRIDGE_SPEC.md)
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
@@ -284,7 +303,8 @@ intermitente `TestSemanticShadowRuntimePhaseB` (busca web real); `MODULES.md` co
 desatualizado ("Estrutura prevista"); cenas da Sprint 9; OAuth O1–O4 da DEC-061 (P2: `status`
 da CLI por presença e não validade; teste explícito de independência agenda × Gmail;
 `invalid_client`/API desligada mapeados como `auth_required`; access token em memória após
-revogação).
+revogação); botão "Enviar candidatura (requer aprovação)" promete envio inexistente (P1, corrigir
+na M1 da UX Bridge — DEC-065).
 
 **Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
 providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily
@@ -321,6 +341,8 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 - Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
 - Reavaliação da ordem do briefing agendado no fechamento do G2, se ter de lembrar de executar
   manualmente for uma das principais fricções (DEC-064).
+- Arquitetura do Dashboard v2 no início da M2: HTML dentro de `core/dashboard.py` ou arquivos
+  estáticos (afeta o empacotamento py2app) (DEC-065).
 
 ## 9. Glossário de numerações
 
