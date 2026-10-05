@@ -1,6 +1,7 @@
 # JARVIS — Design Bible (UX Bridge)
 
-**Decisão:** [DEC-065](DECISIONS.md) · **Estado:** G1 — inicial, só documentação ·
+**Decisões:** [DEC-065](DECISIONS.md) e [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
+DOM/XSS) · **Estado:** G1 — inicial, só documentação ·
 Especificação de telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2
 na G3 (só tema escuro).
 
@@ -33,7 +34,7 @@ Consequências diretas:
 5. **Privacidade de relance:** modo discreto ligado por padrão (seção 7); nada pessoal em URL,
    `localStorage` ou logs da UI.
 6. **Nenhum recurso externo:** sem webfont, CDN, imagem ou script remoto; a UI funciona offline e
-   não gera tráfego fora de `127.0.0.1`.
+   não gera tráfego fora de `127.0.0.1`. No Dashboard v2 a CSP garante isso (seção 10).
 7. **Texto honesto:** pt-BR direto; nenhuma promessa antropomórfica ("estou sempre ouvindo",
    "cuido de tudo").
 8. **Toast é da página:** avisos efêmeros dentro da UI; nunca notificação do sistema operacional.
@@ -164,3 +165,50 @@ Alvo: WCAG 2.2 AA.
 - Passeio só com teclado e com VoiceOver no Jarvis.app reconstruído; zoom 200% e 320 px.
 - Privacidade: inspeção de URL e `localStorage` sem conteúdo pessoal; modo discreto ligado numa
   primeira abertura.
+- Segurança da página (seção 10): cabeçalhos presentes nas duas páginas; nenhum `<script>` sem
+  `src`, handler inline (`on*=`) ou atributo `style=` nos assets do v2; nenhum `insertAdjacentHTML`,
+  `outerHTML`, `document.write`, `eval` ou `new Function`; cada uso restante de `innerHTML` listado
+  numa allowlist revisada de markup estática; console sem violação de CSP no QA real.
+- Lógica pura do `orb.js`: teste via JavaScriptCore/JXA só suplementar, macOS-only e pulado se
+  indisponível; nunca requisito da suíte oficial, do build, do G3 ou de CI futura.
+
+## 10. Segurança da página: CSP e DOM
+
+Arquitetura e servidor de assets: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md), seção 10.1 (DEC-066).
+O perímetro web local (validação de `Host`, `Origin`, métodos e `Content-Type`) é contrato da M1A,
+definido por investigação própria depois do G2 — não é decidido aqui.
+
+### 10.1 CSP
+
+- **Dashboard v2:** CSP estrita, incluindo `frame-ancestors 'none'`. Política inicial (ajuste só
+  com decisão registrada):
+
+  ```
+  default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self';
+  base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  ```
+
+- **`/legacy`, durante a coexistência:** `Content-Security-Policy: frame-ancestors 'none'` e
+  `X-Frame-Options: DENY`, sem `script-src` incompatível com os handlers inline legados.
+- **Nas duas:** `X-Content-Type-Options: nosniff` e `Cache-Control: no-store`.
+- **Consequências para o código do v2:** sem `<script>` inline, sem handler inline (`onclick=` e
+  afins) e sem atributo `style=` em markup; eventos por `addEventListener`; estilo por classe
+  (ajuste pontual via `element.style` em JS é permitido).
+
+### 10.2 Regra DOM/XSS
+
+- Dados dinâmicos vindos de Gmail, Calendar, chat, memória, uploads ou qualquer fonte externa
+  entram preferencialmente por `textContent`, `createElement` e atributos explicitamente seguros.
+- `innerHTML` **não recebe** conteúdo dinâmico externo ou pessoal, nem por concatenação manual com
+  escape. Se `innerHTML` permanecer, fica limitado a markup estática e confiável, escrita no
+  próprio código.
+- Atributos explicitamente seguros: `class`, `aria-*`, `data-*` e `role` com valores do próprio
+  código; `href` conforme as regras de links abaixo; nenhum `src` vindo de dado externo.
+- Meta: minimizar ou eliminar `innerHTML` dinâmico no Dashboard v2.
+
+**Links (`href`):**
+- **Links internos controlados pela aplicação:** rotas por hash (`#/...`) e caminhos same-origin
+  explicitamente permitidos (por exemplo, `/legacy`).
+- **URLs externas ou derivadas de dados:** somente `http:` ou `https:`, com validação por parser
+  (não por comparação de texto); `rel="noopener noreferrer"` quando abrirem nova aba.
+- **Proibidos:** `javascript:`, `data:`, `blob:` e qualquer esquema fora da allowlist.

@@ -1,8 +1,9 @@
 # JARVIS — UX Bridge: especificação canônica (Dashboard v2 / Personal AI OS)
 
-**Decisão:** [DEC-065](DECISIONS.md) · **Estado:** G1 — design/documentação em andamento;
-implementação bloqueada até G2 PASS · **Baseline inspecionado:** `main @ b601e14` · Fonte de
-prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
+**Decisões:** [DEC-065](DECISIONS.md) (especificação) e [DEC-066](DECISIONS.md) (arquitetura do
+Dashboard v2) · **Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2
+PASS · **Baseline inspecionado:** `main @ b601e14` (DEC-065) e `main @ 71e8f20` (DEC-066) · Fonte
+de prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e
 acessibilidade: [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
 A UX Bridge é uma trilha entre a Sprint 2 e a Sprint 3, não uma sprint: não cria capability, dado
@@ -17,7 +18,7 @@ o que não está nela aparece como "Em breve", sem ação, ou fica fora.
 
 Durante o G1 (Product Utility Gate da Sprint 2) só avançam design e documentação: nenhuma
 mudança em código, Dashboard, Runtime, APIs, Jarvis.app, banco operacional ou build; nenhum
-protótipo. A implementação começa só depois do G2 PASS, pela M1 (seção 10).
+protótipo. A implementação começa só depois do G2 PASS, pela M1A (seção 10).
 
 ## 2. Inventário da UI atual
 
@@ -64,12 +65,20 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 
 ### 2.4 Problemas observados
 
-- **Violação da regra central — P1 conhecido, corrigir na M1:** o botão "Enviar candidatura
+- **Violação da regra central — P1 conhecido, corrigir na M1B:** o botão "Enviar candidatura
   (requer aprovação)" da view Candidatura envia ao chat "envie minha candidatura para esta vaga";
   depois da aprovação o Core só registra a decisão e responde `execucao: nao_conectada`
   (`core/jarvis_core.py`, `_resposta_aprovada`). Nada é enviado, mas o rótulo promete envio — e o
   roadmap proíbe qualquer ação "Candidatar". Não é corrigido durante o G1 (mudar o Jarvis.app
   contaminaria o gate).
+- **Perímetro web local — P1 de segurança, corrigir na M1A (DEC-066):** no Dashboard (`:3000`),
+  nenhum GET valida `Host` — nem a página nem os proxies de `/conversations`, `/executions`,
+  `/memory` e `/history`, o que torna plausível a leitura de dados pessoais por DNS rebinding;
+  `POST /process`, `/upload` e `/conversations` não validam `Host`, `Origin` nem `Content-Type`
+  (só as rotas de mutação da sprint legada 11 validam), o que torna plausível CSRF por requisição
+  simples; o `/process` do Runtime (`:8765`) também não valida; nenhuma resposta impede framing
+  (clickjacking dos botões de aprovação). Achado por inspeção de código, não explorado. O contrato
+  exato da correção é investigação própria depois do G2.
 - Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
   dois Grafos, duas "Home".
 - O Morning Briefing é um botão na barra do chat; o card é efêmero e some ao trocar de conversa
@@ -224,14 +233,23 @@ pronto".
 
 Só depois do G2 PASS. Cada fase é um checkpoint próprio com testes, rebuild e QA real; o
 Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de API é decisão
-separada).
+separada). Arquitetura da página nova: [DEC-066](DECISIONS.md) (seção 10.1).
 
-- **M0 — agora (G1):** esta especificação e a Design Bible.
-- **M1 — verdade da interface (imediatamente após G2 PASS):** corrigir o P1 "Enviar candidatura"
-  (remover a ação ou trocar por rótulo que não prometa envio); qualificar "Automático" como
-  roteamento.
-- **M2 — fundação:** tokens `--jv-*` substituem `--s11-*` e cores fixas; shell (sidebar, barra
-  superior, Orb estático) hospedando as telas atuais sem mudar lógica; `/legacy` ativo.
+- **M0 — agora (G1):** esta especificação, a Design Bible e a DEC-066.
+- **M1A — Local Web Boundary Security (primeira etapa de código após o G2 PASS):** corrige o P1 de
+  segurança da seção 2.4 de forma coerente para o perímetro atual do Dashboard (`:3000`) e do
+  Runtime (`:8765`) — GETs, proxies e POSTs. Antes de implementar, investigação própria define o
+  contrato exato de `Host`, `Origin`, métodos, `Content-Type`, clientes internos legítimos,
+  framing e regressões de CLI/app; esse contrato não é decidido nesta especificação.
+- **M1B — verdade da interface:** corrige o P1 "Enviar candidatura" (remover a ação ou trocar por
+  rótulo que não prometa envio); qualifica "Automático" como roteamento. Na página atual, essas
+  são as únicas mudanças aprovadas antes de ela virar `/legacy`.
+- **M2 — fundação do Dashboard v2 (sem portar as telas atuais):** shell do Dashboard v2 em
+  `core/dashboard_assets/`, tokens `--jv-*`, sidebar e barra superior, rotas por hash, Orb básico
+  (a derivação completa da seção 8 fica na M6), itens futuros honestos ("Voz" e "Casa" como "Em
+  breve") e link permanente para `/legacy`. Áreas ainda não migradas dizem **"Ainda disponível no
+  Dashboard atual"** e apontam para `/legacy`. A página atual passa a ser servida em `/legacy` sem
+  ser reescrita além da M1B.
 - **M3 — Meu dia:** Home e briefing redesenhados sobre o payload atual de `/briefing/run`; modo
   discreto; "Precisa da sua ação".
 - **M4 — Integrações e Sistema:** Integrações só leitura sobre `/diagnostics` (seção 7); Sistema
@@ -241,13 +259,52 @@ separada).
 - **M6 — acabamento:** Orb com estados derivados (seção 8), avatar (monograma), responsividade e
   passe de acessibilidade; o overlay Operações sai quando houver paridade.
 
+A migração funcional das telas acontece nas M3–M5.
+
 **`/legacy` (decisão humana):** o Dashboard atual continua servido em `/legacy` pelo próprio
 Dashboard (não pelo Runtime) como rollback funcional durante a migração, até o G3 PASS. Demais
 rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 
-**Decisão de arquitetura no início da M2:** manter o HTML dentro de `core/dashboard.py` ou
-separar arquivos estáticos (afeta o empacotamento py2app e a validação do bundle). Os testes
-atuais do dashboard fixam IDs e textos; cada fase os atualiza de forma deliberada.
+### 10.1 Arquitetura do Dashboard v2 (DEC-066)
+
+- **Assets estáticos empacotados no `core`, sem build frontend:** nada de React, Vite, Node, npm,
+  bundler, CDN ou recurso externo; ES modules nativos. Estrutura inicialmente plana:
+
+  ```
+  core/dashboard_assets/
+      __init__.py      # pacote só de dados: garante a cópia pelo py2app (packages=["core"])
+      index.html
+      tokens.css       # tokens --jv-* da Design Bible (fonte única)
+      app.css
+      app.js           # bootstrap + rotas por hash
+      api.js           # chamadas às rotas do próprio Dashboard; sem regra de negócio
+      orb.js           # derivação pura do estado do Orb, sem DOM
+      view_*.js        # uma por área
+  ```
+
+- **Localização:** `Path(__file__)`, como os datasets de `core/semantic_evaluation.py` e
+  `core/hybrid_evaluation.py`; mesmo caminho relativo no repositório e no bundle.
+- **Servidor:** allowlist explícita (nome → MIME explícito: `text/html`, `text/css`,
+  `text/javascript`, com `charset=utf-8`), comparação exata do caminho, nenhum caminho de arquivo
+  montado a partir da URL, sem listagem de diretório; qualquer outro caminho → 404.
+- **Cabeçalhos:** v2 com CSP estrita, incluindo `frame-ancestors 'none'` (detalhe na Design Bible,
+  seção 10); `/legacy` com `Content-Security-Policy: frame-ancestors 'none'` e
+  `X-Frame-Options: DENY`, sem `script-src` incompatível com os handlers inline legados; as duas
+  com `X-Content-Type-Options: nosniff` e `Cache-Control: no-store`.
+- **Offline-first:** tudo local; a CSP impede recurso externo por engano.
+- **Rotas por hash:** o servidor só recebe `/`; `#/hoje`, `#/conversa` etc. ficam no navegador
+  (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela, nunca
+  conteúdo.
+- **Prova no `app/build.py ship`:** cada asset da allowlist presente e não vazio no bundle;
+  autoverificação com o Python empacotado; SHA-256 repositório × bundle; o smoke do app instalado
+  reaproveita as checagens.
+- **Testes:** allowlist × arquivos nos dois sentidos; MIME e bytes de cada asset; 404 para
+  traversal (`..`, `%2e%2e`), nome desconhecido e diretório; cabeçalhos; regras estáticas da
+  Design Bible (seções 9 e 10). Teste de lógica pura do `orb.js` via JavaScriptCore/JXA só como
+  suplementar, macOS-only e pulado se indisponível — nunca requisito da suíte oficial, do build,
+  do G3 ou de CI futura.
+- Os testes atuais que importam `INDEX_HTML` seguem valendo para `/legacy`; os que fazem `GET /`
+  passam a usar `/legacy` quando a M2 mudar a raiz.
 
 ## 11. G3 — gate humano da UX Bridge
 
@@ -258,7 +315,7 @@ atuais do dashboard fixam IDs e textos; cada fase os atualiza de forma deliberad
    de que nenhum rótulo proibido (Design Bible, seção 6) aparece como funcional e de que todo
    "Em breve" está desabilitado.
 2. Nenhuma autoridade nova: nenhum endpoint ou contrato do Runtime alterado sem decisão própria;
-   mesmo anti-CSRF; Dashboard só proxy.
+   perímetro web conforme o contrato da M1A; Dashboard só proxy.
 3. Paridade: todas as capacidades do inventário continuam acessíveis; suíte oficial offline verde
    com os testes novos de UI.
 4. Estados: os cinco estados da seção 9 cobertos por testes; no QA real, ao menos offline (parar
@@ -267,7 +324,8 @@ atuais do dashboard fixam IDs e textos; cada fase os atualiza de forma deliberad
 6. Acessibilidade e reduced-motion conforme a Design Bible (seção 8).
 7. Privacidade: modo discreto ligado por padrão; nenhum conteúdo pessoal em URL, `localStorage`,
    logs ou tráfego externo; briefing continua não persistido.
-8. QA real no Jarvis.app reconstruído e rollback testado (`/legacy` e bundle anterior).
+8. QA real no Jarvis.app reconstruído e rollback testado (`/legacy` e bundle anterior); assets
+   provados no bundle conforme a seção 10.1.
 9. **Uso real:** mínimo de **2 dias diferentes** e **pelo menos 3 sessões reais**, cobrindo
    (1) Home + Morning Briefing, (2) Conversa e (3) ao menos uma entre Estudos, Carreira, Memória
    ou Sistema. Não é outro Product Utility Gate: valida UX, navegação, verdade da interface,
@@ -284,7 +342,13 @@ atuais do dashboard fixam IDs e textos; cada fase os atualiza de forma deliberad
 - `/legacy`: aprovado até o G3 PASS.
 - Tema: só escuro na G3; tema claro fora do escopo.
 - Uso real na G3: 2 dias diferentes, ≥ 3 sessões, cobertura acima; P0/P1 aberto impede PASS.
-- "Enviar candidatura": não corrigir no G1; P1 corrigido na M1, logo após o G2 PASS.
+- "Enviar candidatura": não corrigir no G1; P1 corrigido na M1B, logo após o G2 PASS (era "M1"
+  antes da reorganização da DEC-066).
 - Orb: precedência offline > processando > erro > degradado > local ativo.
 - Integrações: vocabulário Configurado / Não configurado / Autorização necessária /
   Indisponível; sem "conectado/autorizado" e sem probe novo.
+
+**Arquitetura (G1.1, DEC-066, 2026-10-05):** opção B (assets estáticos no `core`); M2 entrega só a
+fundação, com "Ainda disponível no Dashboard atual" → `/legacy`; JXA só suplementar; P1 de
+segurança registrado e corrigido na M1A, primeira etapa de código após o G2 PASS; fases
+reorganizadas em M1A, M1B, M2 e M3–M6; regra DOM/XSS da Design Bible (seção 10.2).

@@ -2601,6 +2601,96 @@ sem rollback durante a migração.
 disponibilidade do modelo local não é observável pela UI web. P2 — os testes atuais do dashboard
 fixam IDs e textos e vão mudar a cada fase.
 
+## JARVIS-DEC-066 — Arquitetura do Dashboard v2: assets estáticos empacotados no core
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.1), após investigação somente leitura do
+repositório e do bundle instalado; base `main @ 71e8f20`; somente documentação. Nenhum código,
+asset, rebuild ou mudança no Jarvis.app; o P1 de segurança abaixo não é corrigido no G1. Fecha a
+decisão aberta da DEC-065 sobre a arquitetura da M2.
+
+**Diagnóstico:**
+- `core/dashboard.py` tem 2.210 linhas (≈ 120 KB); a página são duas strings Python (`INDEX_HTML`
+  e `SPRINT11_HTML`, injetada no import), ≈ 98 KB montados — ≈ 77 KB de JS, 15 KB de CSS e 6 KB
+  de marcação —, com 22 handlers inline, 25 atributos `style=` e 61 usos de `innerHTML`. O JS
+  dentro da string exige escape duplo e não tem destaque nem lint.
+- O servidor responde sem `Cache-Control`, CSP, `nosniff` ou proteção contra framing. Nenhum
+  recurso externo; todas as chamadas usam caminho absoluto.
+- 101 referências a `INDEX_HTML` em 18 classes de teste; 7 testes fazem `GET /`.
+- `app/setup_app.py` usa `packages=["core"]`: o py2app copia a árvore inteira, fora de zip, para
+  `Contents/Resources/lib/python3.9/core/`, inclusive arquivos que não são Python (os datasets
+  `.json`, idênticos ao repositório, e os `skill.json` dos subpacotes). Todas as subpastas de
+  `core/` são pacotes; não há evidência de cópia de subpasta sem `__init__.py`. O
+  `validar_bundle.py` não checa recursos.
+
+**Comparação:**
+- **A — página inline em Python:** empacotamento sem risco, mas manutenção ruim (JS/CSS em string,
+  escape duplo, arquivo único passando de 4 mil linhas com a página antiga), sem separação e CSP só
+  por hash calculado no import.
+- **B — assets estáticos no pacote `core`:** arquivos reais, diffs pequenos, testes de arquivo,
+  rota, cabeçalho e regras estáticas; mecanismo de cópia já comprovado; CSP estrita simples;
+  exige allowlist, MIME explícito e `no-store`.
+- **C — arquivos separados juntados no import numa página inline:** dispensa a rota de assets, mas
+  piora a depuração (um script único) e mantém a CSP por hash; ganho pequeno.
+
+**Decisão — opção B:**
+- Dashboard v2 em `core/dashboard_assets/` (`__init__.py`, `index.html`, `tokens.css`, `app.css`,
+  `app.js`, `api.js`, `orb.js`, `view_*.js`), estrutura inicialmente plana; o `__init__.py` faz da
+  pasta um pacote só de dados, garantindo a cópia pelo mecanismo comprovado.
+- Sem build frontend: nada de React, Vite, Node, npm, bundler, CDN ou recurso externo; ES modules
+  nativos.
+- Localização por `Path(__file__)`, como os datasets já existentes; mesmo caminho relativo no
+  repositório e no bundle; sem mudança funcional no `setup_app.py`.
+- Servidor com allowlist explícita, MIME explícito e comparação exata do caminho; nenhum caminho de
+  arquivo montado a partir da URL; sem listagem; o resto → 404.
+- Offline-first: tudo local, e a CSP impede recurso externo por engano.
+- `/legacy`: a página atual continua servida até o G3 PASS, sem ser reescrita além da M1B.
+- Rotas por hash: o servidor só recebe `/`; o hash carrega só o nome da tela.
+- Prova no `app/build.py ship`: presença e conteúdo não vazio de cada asset da allowlist no bundle,
+  autoverificação com o Python empacotado e SHA-256 repositório × bundle; o smoke do app instalado
+  reaproveita as checagens.
+- CSP: v2 com CSP estrita, incluindo `frame-ancestors 'none'`; `/legacy` com
+  `Content-Security-Policy: frame-ancestors 'none'` e `X-Frame-Options: DENY`, sem `script-src`
+  incompatível com os handlers inline legados; as duas com `X-Content-Type-Options: nosniff` e
+  `Cache-Control: no-store`.
+- Regra DOM/XSS: dados dinâmicos de Gmail, Calendar, chat, memória, uploads ou qualquer fonte
+  externa entram preferencialmente por `textContent`, `createElement` e atributos explicitamente
+  seguros; `innerHTML` não recebe conteúdo dinâmico externo ou pessoal, nem por concatenação
+  manual; se permanecer, só com markup estática e confiável; meta: minimizar ou eliminar
+  `innerHTML` dinâmico no v2.
+- JXA: teste de lógica pura do `orb.js` via JavaScriptCore/JXA só suplementar, macOS-only e pulado
+  se indisponível; nunca requisito da suíte oficial, do build, do G3 ou de CI futura.
+- Ajuste da M2: não porta as telas atuais; entrega shell do Dashboard v2, tokens, sidebar e barra
+  superior, rotas por hash, Orb básico, itens futuros honestos e link permanente para `/legacy`;
+  áreas ainda não migradas dizem "Ainda disponível no Dashboard atual" e apontam para `/legacy`; a
+  migração funcional ocorre nas M3–M5.
+
+**P1 de segurança e reorganização das fases:** a inspeção encontrou, no Dashboard (`:3000`), GETs
+sem validação de `Host` (inclusive os proxies de dados pessoais — DNS rebinding plausível), `POST
+/process`, `/upload` e `/conversations` sem validação de `Host`, `Origin` ou `Content-Type` (CSRF
+plausível) e nenhuma proteção contra framing; o `/process` do Runtime (`:8765`) também não valida.
+Achado por inspeção, não explorado; registrado como **P1**, não corrigido no G1. As fases passam a
+ser: **M1A — Local Web Boundary Security** (primeira etapa de código após o G2 PASS, tratando de
+forma coerente o perímetro do Dashboard e do Runtime — GETs, proxies e POSTs); **M1B — verdade da
+interface** (P1 "Enviar candidatura", "Automático" como roteamento; era a M1 da DEC-065); **M2 —
+fundação do Dashboard v2**; **M3–M6** conforme a spec. O contrato exato da M1A (`Host`, `Origin`,
+métodos, `Content-Type`, clientes internos legítimos, framing e regressões de CLI/app) será
+definido por investigação própria depois do G2 e não é decidido aqui.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (seções 2.4, 10, 10.1, 11 e 12),
+[`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (seções 2, 9 e 10) e `ROADMAP_CANONICO.md` (UX Bridge,
+sequência, backlog e decisões abertas).
+
+**Alternativas rejeitadas:** página inline (A) e página juntada no import (C), pelos motivos acima;
+`SimpleHTTPRequestHandler` (lista diretório, adivinha MIME, abre traversal); `resources` do py2app
+(caminho diferente entre repositório e bundle); hash no nome dos arquivos (exigiria build);
+qualquer framework ou cadeia de build frontend; corrigir o P1 durante o G1.
+
+**Riscos:** P1 — o perímetro web local segue aberto até a M1A. P2 — asset fora do bundle
+(mitigado por pacote com `__init__.py`, checagem no `ship` e fallback para `/legacy`); JS antigo
+em cache (mitigado por `no-store`); lógica JS sem executor de testes oficial (JS fino, funções
+puras, JXA suplementar, QA real); duas páginas convivendo até o G3 PASS; subpasta de assets no
+futuro exige `__init__.py` e a mesma checagem.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
