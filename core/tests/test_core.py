@@ -32631,3 +32631,983 @@ class TestRuntimeManagerProcessosReaisG03A(unittest.TestCase):
         r = c.acao_parar()
         self.assertEqual(r["status"], STOPPED)
         self.assertFalse(any(self._vivo(p) for p in depois.values()))
+
+
+# ===========================================================================
+# M1A.1 (DEC-068) — políticas PURAS da Local Web + File Boundary. Sem servidor, sem rede,
+# sem subprocesso: só chamadas às funções de core.web_boundary / core.file_boundary e
+# arquivos sintéticos em diretório temporário. Nada aqui liga as políticas aos servidores.
+# ===========================================================================
+def _m1a1_headers(bruto):
+    """HTTPMessage real (o mesmo tipo do `self.headers` do BaseHTTPRequestHandler)."""
+    import http.client
+    import io
+    return http.client.parse_headers(io.BytesIO(bruto.encode("latin-1") + b"\r\n"))
+
+
+# Limites PEQUENOS e explícitos, só para teste (os valores reais são decisão humana).
+def _m1a1_limites_zip(**mudar):
+    from core.file_boundary import LimitesZip
+    base = dict(max_bytes_arquivo=2 * 1024 * 1024, max_entradas=20,
+                max_bytes_entrada=1024 * 1024, max_bytes_total=2 * 1024 * 1024,
+                max_razao=100, min_bytes_razao=64 * 1024, max_comprimento_nome=64,
+                max_profundidade=4)
+    base.update(mudar)
+    return LimitesZip(**base)
+
+
+def _m1a1_zip(caminho, entradas, compressao=None, prefixo=b""):
+    """ZIP sintético: `entradas` = [(nome, bytes)]. Duplicatas são intencionais em alguns
+    casos (o aviso do zipfile é silenciado)."""
+    import io
+    import warnings
+    import zipfile
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED if compressao is None
+                             else compressao) as z:
+            for nome, dados in entradas:
+                z.writestr(nome, dados)
+    with open(caminho, "wb") as f:
+        f.write(prefixo + buf.getvalue())
+    return caminho
+
+
+def _m1a1_patch(caminho, nome, flags_or=0, metodo=None, tamanho=None, offset=None,
+                nome_local=None, so_central=False):
+    """Edita cabeçalhos de UMA entrada (diretório central e local header) para montar
+    ZIPs maliciosos que o zipfile não escreve: flag de criptografia, método, tamanho
+    declarado, offset (sobreposição) e nome divergente no local header."""
+    import struct
+    with open(caminho, "rb") as f:
+        b = bytearray(f.read())
+    alvo = nome.encode("utf-8")
+    i = b.find(b"PK\x01\x02")
+    while i != -1:
+        n = struct.unpack_from("<H", b, i + 28)[0]
+        if bytes(b[i + 46:i + 46 + n]) == alvo:
+            local = struct.unpack_from("<I", b, i + 42)[0]
+            campos = [(i, 8, 10, 24)] + ([] if so_central else [(local, 6, 8, 22)])
+            for base, p_flag, p_met, p_tam in campos:
+                fl = struct.unpack_from("<H", b, base + p_flag)[0]
+                struct.pack_into("<H", b, base + p_flag, fl | flags_or)
+                if metodo is not None:
+                    struct.pack_into("<H", b, base + p_met, metodo)
+                if tamanho is not None:
+                    struct.pack_into("<I", b, base + p_tam, tamanho)
+            if nome_local is not None:
+                assert len(nome_local) == len(alvo)
+                b[local + 30:local + 30 + n] = nome_local
+            if offset is not None:
+                struct.pack_into("<I", b, i + 42, offset)
+            with open(caminho, "wb") as f:
+                f.write(bytes(b))
+            return
+        i = b.find(b"PK\x01\x02", i + 4)
+    raise AssertionError(f"entrada {nome!r} não encontrada")
+
+
+_M1A1_DOC = (b'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.'
+             b'openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ok</w:t>'
+             b'</w:r></w:p></w:body></w:document>')
+_M1A1_DOCX = [("[Content_Types].xml", b"<Types/>"), ("_rels/.rels", b"<Relationships/>"),
+              ("word/", b""), ("word/document.xml", _M1A1_DOC)]
+
+
+class TestWebBoundaryHostOriginM1A1(unittest.TestCase):
+    """M1A.1 (DEC-068) — Host e Origin exatos, sem curinga/substring; Runtime recusa sinais
+    de navegador; cabeçalho repetido nunca é "o primeiro vence". Funções puras."""
+
+    def setUp(self):
+        from core import web_boundary as w
+        self.w = w
+
+    def test_host_permitidos(self):
+        for porta in (3000, 8765, 54321):
+            for h in ("localhost", f"localhost:{porta}", "127.0.0.1", f"127.0.0.1:{porta}",
+                      f" localhost:{porta}\t", f"LOCALHOST:{porta}", "LocalHost"):
+                d = self.w.validar_host(h, porta)
+                self.assertTrue(d.ok, (h, porta, d))
+                self.assertEqual((d.status, d.motivo), (200, ""))
+
+    def test_host_recusados(self):
+        p = 3000
+        casos = {
+            None: "host_ausente", "": "host_ausente", "  \t": "host_ausente",
+            "localhost.evil.example": "host_invalido", f"localhost.evil.example:{p}": "host_invalido",
+            "localhost.": "host_invalido", f"localhost.:{p}": "host_invalido",
+            "0.0.0.0": "host_invalido", f"0.0.0.0:{p}": "host_invalido",
+            "evil.example": "host_invalido", f"evil.example:{p}": "host_invalido",
+            "127.0.0.2": "host_invalido", "127.1": "host_invalido", "2130706433": "host_invalido",
+            "0x7f.0.0.1": "host_invalido", "127.0.0.1.": "host_invalido",
+            "[::1]": "host_invalido", f"[::1]:{p}": "host_invalido", "::1": "host_invalido",
+            "sub.localhost": "host_invalido", "*.localhost": "host_invalido",
+            "user@localhost": "host_invalido", f"localhost:{p}@evil": "host_invalido",
+            "localhost/x": "host_invalido", "localhost\\x": "host_invalido",
+            "%6cocalhost": "host_invalido", "l\u043ecalhost": "host_invalido",
+            "localhost\x00": "host_invalido", "local host": "host_invalido",
+            "localhost:": "host_invalido", "localhost:abc": "host_invalido",
+            f"localhost:+{p}": "host_invalido", f"localhost:{p}:{p}": "host_invalido",
+            f"localhost: {p}": "host_invalido", f"localhost:{p}, evil.example": "host_invalido",
+            "localhost:9999": "host_porta_invalida", "127.0.0.1:8765": "host_porta_invalida",
+            f"localhost:0{p}": "host_porta_invalida", "localhost:80": "host_porta_invalida",
+        }
+        for h, motivo in casos.items():
+            d = self.w.validar_host(h, p)
+            self.assertFalse(d.ok, h)
+            self.assertFalse(bool(d), h)
+            self.assertEqual((d.status, d.motivo), (403, motivo), repr(h))
+
+    def test_comparacao_so_em_ascii(self):
+        # `.lower()` de KELVIN SIGN (U+212A) é o "k" ASCII: sem a checagem de ASCII, um nome
+        # na allowlist com "k" seria alcançável por um Host não-ASCII.
+        self.assertEqual("\u212a".lower(), "k")
+        with mock.patch.object(self.w, "HOSTS_PERMITIDOS", ("127.0.0.1", "localhost", "k8s")):
+            self.assertTrue(self.w.validar_host("k8s", 3000).ok)
+            self.assertEqual(self.w.validar_host("\u212a8s", 3000).motivo, "host_invalido")
+
+    def test_porta_real_invalida_e_erro_de_programacao(self):
+        for porta in (0, -1, 65536, "3000", 3000.0, True, None):
+            with self.assertRaises(ValueError, msg=repr(porta)):
+                self.w.validar_host("localhost", porta)
+            with self.assertRaises(ValueError, msg=repr(porta)):
+                self.w.validar_origin_dashboard(None, porta)
+
+    def test_cabecalho_unico_httpmessage_e_mapping(self):
+        h = _m1a1_headers("Host: 127.0.0.1:3000\r\nHost: evil.example\r\nOrigin: http://x\r\n")
+        self.assertEqual(self.w.cabecalho_unico(h, "Host"), (False, ""))
+        self.assertEqual(self.w.cabecalho_unico(h, "origin"), (True, "http://x"))
+        self.assertEqual(self.w.cabecalho_unico(h, "Content-Type"), (True, None))
+        self.assertEqual(self.w.cabecalho_unico({"host": "a"}, "Host"), (True, "a"))
+        self.assertEqual(self.w.cabecalho_unico({"Host": "a", "HOST": "b"}, "host"),
+                         (False, ""))
+        # repetido nunca vira "ausente": mesmo ignorando a flag, cada política recusa ""
+        h2 = _m1a1_headers("Origin: http://127.0.0.1:3000\r\nOrigin: http://evil.example\r\n")
+        _flag, origin = self.w.cabecalho_unico(h2, "Origin")
+        self.assertFalse(self.w.validar_origin_dashboard(origin, 3000).ok)
+        self.assertFalse(self.w.validar_origem_runtime(origin, None).ok)
+        self.assertFalse(self.w.validar_host("", 3000).ok)
+        self.assertFalse(self.w.validar_content_type_json("").ok)
+        self.assertFalse(self.w.validar_content_length("", 10).ok)
+        self.assertFalse(self.w.validar_transfer_encoding("").ok)
+        with self.assertRaises(TypeError):
+            self.w.cabecalho_unico([("Host", "a")], "Host")
+
+    def test_origin_dashboard(self):
+        p = 3000
+        for o in (None, f"http://127.0.0.1:{p}", f"http://localhost:{p}", f" http://localhost:{p} "):
+            self.assertTrue(self.w.validar_origin_dashboard(o, p).ok, o)
+        casos = {
+            "null": "origin_nulo", "": "origin_invalido", "  ": "origin_invalido",
+            "http://evil.example": "origin_externo",
+            "http://localhost.evil.example": "origin_externo",
+            "http://127.0.0.1.evil.example": "origin_externo",
+            f"http://localhost.evil.example:{p}": "origin_externo",
+            "http://evil.example/?x=://localhost": "origin_externo",
+            "https://evil.example#://127.0.0.1": "origin_externo",
+            "http://127.0.0.1:8765": "origin_externo",          # outra porta local
+            "http://localhost:5173": "origin_externo",
+            f"https://localhost:{p}": "origin_externo",
+            f"http://[::1]:{p}": "origin_externo", f"http://0.0.0.0:{p}": "origin_externo",
+            f"http://localhost:{p}/": "origin_externo", f"http://LOCALHOST:{p}": "origin_externo",
+            f"http://localhost:0{p}": "origin_externo", "http://localhost": "origin_externo",
+            f"http://user@localhost:{p}": "origin_externo", f"file://localhost:{p}": "origin_externo",
+            f"http://localhost:{p}, http://evil.example": "origin_externo",
+        }
+        for o, motivo in casos.items():
+            d = self.w.validar_origin_dashboard(o, p)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, 403, motivo), repr(o))
+
+    def test_origin_porta_80_omitida(self):
+        self.assertTrue(self.w.validar_origin_dashboard("http://localhost", 80).ok)
+        self.assertTrue(self.w.validar_origin_dashboard("http://127.0.0.1:80", 80).ok)
+        self.assertFalse(self.w.validar_origin_dashboard("http://localhost", 3000).ok)
+
+    def test_runtime_sem_sinais_de_navegador(self):
+        self.assertTrue(self.w.validar_origem_runtime(None, None).ok)
+        for sfs in ("none", "NONE", " none "):           # navegação digitada pelo usuário
+            self.assertTrue(self.w.validar_origem_runtime(None, sfs).ok, sfs)
+        for origin, sfs in (("http://evil.example", None), ("null", None), ("", None),
+                            ("http://127.0.0.1:3000", None), ("http://127.0.0.1:8765", None),
+                            (None, "cross-site"), (None, "same-site"), (None, "same-origin"),
+                            (None, ""), ("http://localhost:8765", "none")):
+            d = self.w.validar_origem_runtime(origin, sfs)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, 403, "origem_navegador"),
+                             (origin, sfs))
+
+
+class TestWebBoundaryContratoM1A1(unittest.TestCase):
+    """M1A.1 (DEC-068) — Content-Type estrito, allowlist EXATA de método por rota, legado
+    `/upload`, e a avaliação completa reproduzindo os chamadores legítimos (as 21 chamadas da
+    página, o proxy, RuntimeManager, n8n e o curl do README) e ataques. Funções puras."""
+
+    PD, PR = 3000, 8765
+
+    def setUp(self):
+        from core import web_boundary as w
+        self.w = w
+
+    # -- Content-Type / Content-Length / Transfer-Encoding ---------------------------------
+    def test_content_type_json_estrito(self):
+        for ct in ("application/json", "application/json; charset=utf-8",
+                   "Application/JSON;charset=UTF-8", 'application/json; charset="utf-8"',
+                   "application/json ; charset=utf8", " application/json\t"):
+            self.assertTrue(self.w.validar_content_type_json(ct).ok, ct)
+        for ct, motivo in ((None, "content_type_ausente"), ("", "content_type_ausente"),
+                           (" ", "content_type_ausente")):
+            d = self.w.validar_content_type_json(ct)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, 415, motivo), repr(ct))
+        for ct in ("text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded",
+                   "multipart/form-data; boundary=x", "application/jsonp",
+                   "application/json-evil", "application/json-patch+json",
+                   "application/merge-patch+json", "application/ld+json", "text/json",
+                   "application/json; charset=latin1", "application/json; charset=utf-16",
+                   "application/json; foo=bar", "application/json;",
+                   "application/json; charset=utf-8; charset=utf-8",
+                   "application/json; charset=", "application/json,text/plain",
+                   "application /json", "*/*", "application/*"):
+            d = self.w.validar_content_type_json(ct)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, 415, "content_type_invalido"), ct)
+
+    def test_content_length_estrito(self):
+        self.assertTrue(self.w.validar_content_length("0", 10).ok)
+        self.assertTrue(self.w.validar_content_length(" 10 ", 10).ok)
+        for cl, esperado in ((None, 411), ("", 411), ("11", 413), ("-1", 400), ("+1", 400),
+                             ("1_000", 400), ("0x10", 400), ("1.0", 400), ("1e3", 400),
+                             ("\u0661\u0662", 400), ("9" * 21, 400), ("1 2", 400)):
+            d = self.w.validar_content_length(cl, 10)
+            self.assertEqual((d.ok, d.status), (False, esperado), repr(cl))
+        with self.assertRaises(ValueError):
+            self.w.validar_content_length("1", -1)
+
+    def test_transfer_encoding_e_multipart(self):
+        self.assertTrue(self.w.validar_transfer_encoding(None).ok)
+        for te in ("chunked", "identity", "gzip, chunked", ""):
+            self.assertEqual(self.w.validar_transfer_encoding(te).status, 400, te)
+        self.assertTrue(self.w.content_type_e_multipart("Multipart/Form-Data; boundary=a"))
+        self.assertTrue(self.w.content_type_e_multipart("multipart/mixed"))
+        self.assertFalse(self.w.content_type_e_multipart("application/json"))
+        self.assertFalse(self.w.content_type_e_multipart(None))
+
+    # -- contrato de rotas --------------------------------------------------------------
+    def test_tabelas_fechadas_por_contrato(self):
+        w = self.w
+        for sup, tabela in ((w.SUPERFICIE_RUNTIME, w.ROTAS_RUNTIME),
+                            (w.SUPERFICIE_DASHBOARD, w.ROTAS_DASHBOARD)):
+            padroes = [r.padrao for r in tabela]
+            self.assertEqual(len(padroes), len(set(padroes)), sup)
+            for r in tabela:
+                self.assertLessEqual(set(r.metodos), {"GET", "POST", "PATCH", "DELETE"}, r.padrao)
+                for m, corpo in r.metodos.items():
+                    if m in ("GET", "DELETE"):
+                        self.assertEqual(corpo, w.CORPO_NENHUM, (sup, r.padrao, m))
+                    elif r.padrao == "/upload":
+                        self.assertEqual(corpo, w.CORPO_UPLOAD_LEGADO)
+                    else:
+                        self.assertEqual(corpo, w.CORPO_JSON, (sup, r.padrao, m))
+            # DELETE segue exatamente o contrato existente: só a conversa.
+            self.assertEqual([r.padrao for r in tabela if "DELETE" in r.metodos],
+                             [r"/conversations/[^/]+"], sup)
+            with self.assertRaises(TypeError):
+                tabela[0].metodos["PUT"] = w.CORPO_NENHUM          # imutável
+        self.assertEqual([r.padrao for r in w.ROTAS_RUNTIME if r.padrao == "/upload"], [])
+
+    def test_proxies_do_dashboard_existem_iguais_no_runtime(self):
+        locais = {"/", r"/index\.html", "/health", "/uploads", "/upload"}
+        runtime = {r.padrao: dict(r.metodos) for r in self.w.ROTAS_RUNTIME}
+        for r in self.w.ROTAS_DASHBOARD:
+            if r.padrao in locais:
+                continue
+            self.assertIn(r.padrao, runtime, r.padrao)
+            self.assertEqual(dict(r.metodos), runtime[r.padrao], r.padrao)
+
+    def test_roteamento_exato_nunca_prefixo(self):
+        w = self.w
+        for sup in (w.SUPERFICIE_RUNTIME, w.SUPERFICIE_DASHBOARD):
+            for metodo, alvo in (
+                    ("GET", "/executionsX"), ("GET", "/healthz"), ("GET", "/health/"),
+                    ("GET", "/graph/qualquer"), ("GET", "/graph/neighbors/extra"),
+                    ("GET", "/ingest/outro"), ("GET", "/conversations/"),
+                    ("GET", "/conversations/a/b"), ("GET", "//conversations"),
+                    ("PATCH", "/conversations/a/"), ("DELETE", "/conversations/a/b"),
+                    ("DELETE", "/conversations"), ("POST", "/tasks/t1/pause/extra"),
+                    ("POST", "/tasks/t1/explodir"), ("POST", "/approvals/x/decision/"),
+                    ("POST", "/approvals//decision"), ("POST", "/memory/proposals/x/accept/y"),
+                    ("GET", "/conversations/.."), ("GET", "/conversations/."),
+                    ("GET", "/conversations/%2e%2e"), ("GET", "/conversations/%2E%2e"),
+                    ("GET", "/conversations/.%2e"), ("GET", "/conversations/%252e%252e"),
+                    ("GET", "/conversations/a%2Fb"), ("GET", "/conversations/a%5cb"),
+                    ("GET", "/conversations/a%00"), ("GET", "/conversations/a\\b"),
+                    ("GET", "/conversations/a b"), ("GET", "/conversations/\u00e9"),
+                    ("GET", "http://127.0.0.1/health"), ("GET", "*"), ("GET", ""),
+                    ("OPTIONS", "/process"), ("HEAD", "/health"), ("PUT", "/conversations/a"),
+                    ("TRACE", "/"), ("get", "/health"), ("GET", "/briefing/run"),
+                    ("POST", "/briefing/agendar"), ("GET", "/process")):
+                d, corpo = w.validar_rota_metodo(sup, metodo, alvo)
+                self.assertEqual((d.ok, d.status, d.motivo, corpo),
+                                 (False, 404, "nao_encontrado", ""), (sup, metodo, alvo))
+        # Teste atual (TestSprint6VizGrafo) fixa 404 para POST /graph/neighbors no Dashboard.
+        d, _c = w.validar_rota_metodo(w.SUPERFICIE_DASHBOARD, "POST", "/graph/neighbors")
+        self.assertEqual(d.status, 404)
+        # IDs gravados a partir do cliente continuam alcançáveis (encodeURIComponent).
+        for alvo in ("/conversations/conv-0123456789ab", "/conversations/conv%20antiga",
+                     "/conversations/a.b", "/conversations/%C3%A9", "/executions/req-1?x=..%2f"):
+            d, corpo = w.validar_rota_metodo(w.SUPERFICIE_RUNTIME, "GET", alvo)
+            self.assertTrue(d.ok, alvo)
+            self.assertEqual(corpo, w.CORPO_NENHUM)
+        with self.assertRaises(ValueError):
+            w.localizar_rota("outro", "/health")
+
+    def _req(self, sup, metodo, alvo, **h):
+        porta = self.PD if sup == self.w.SUPERFICIE_DASHBOARD else self.PR
+        headers = {"Host": f"127.0.0.1:{porta}"}
+        headers.update({k.replace("_", "-"): v for k, v in h.items() if v is not None})
+        return self.w.avaliar_requisicao(sup, metodo, alvo, headers, porta)
+
+    def _nav(self, metodo, alvo, ct=None, **extra):
+        """Requisição do navegador à página atual (same-origin)."""
+        h = dict(Sec_Fetch_Site="same-origin", Sec_Fetch_Mode="cors",
+                 Referer=f"http://127.0.0.1:{self.PD}/")
+        if metodo != "GET":
+            h["Origin"] = f"http://127.0.0.1:{self.PD}"
+        if ct:
+            h["Content_Type"] = ct
+        h.update(extra)
+        return self._req(self.w.SUPERFICIE_DASHBOARD, metodo, alvo, **h)
+
+    def test_as_21_chamadas_da_pagina_cumprem_o_contrato(self):
+        J = "application/json"
+        cid, rid, eid, tid = "conv-0123456789ab", "req-0123456789ab", "ent-0123456789ab", "task-0123456789ab"
+        chamadas = [
+            ("PATCH", f"/conversations/{cid}", J), ("POST", "/process", J),
+            ("GET", f"/conversations/{cid}", None), ("POST", "/briefing/run", J),
+            ("GET", "/executions", None), ("GET", "/conversations", None),
+            ("DELETE", f"/conversations/{cid}", None), ("POST", "/conversations", J),
+            ("GET", f"/study/plans?conversation_id={cid}", None),
+            ("GET", f"/executions/{rid}", None), ("GET", "/uploads", None),
+            ("GET", "/health", None), ("GET", f"/graph/entities/{eid}", None),
+            ("GET", f"/graph/neighbors?entity={eid}&direction=both", None),
+            ("POST", "/ingest/sources", J), ("POST", f"/approvals/{rid}/decision", J),
+        ]
+        chamadas += [("GET", p, None) for p in ("/status", "/tasks", "/history", "/approvals",
+                                                "/memory", "/ingest/sources", "/skills",
+                                                "/agents", "/diagnostics", "/privacy")]
+        chamadas += [("POST", f"/tasks/{tid}/{a}", J)
+                     for a in ("pause", "cancel", "takeover", "resume")]
+        for metodo, alvo, ct in chamadas:
+            d = self._nav(metodo, alvo, ct)
+            self.assertTrue(d.ok, (metodo, alvo, d))
+        # navegação para a página (Sec-Fetch-Site none, sem Origin), por 127.0.0.1 e localhost
+        for host in (f"127.0.0.1:{self.PD}", f"localhost:{self.PD}"):
+            d = self.w.avaliar_requisicao(self.w.SUPERFICIE_DASHBOARD, "GET", "/",
+                                          {"Host": host, "Sec-Fetch-Site": "none"}, self.PD)
+            self.assertTrue(d.ok, host)
+
+    def test_upload_legado_contrato(self):
+        base = dict(X_Filename="Curr%C3%ADculo.pdf", X_Slot="curriculo", Content_Length="2048")
+        for ct in ("application/pdf", "text/plain", "text/markdown", "application/octet-stream",
+                   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                   None):
+            self.assertTrue(self._nav("POST", "/upload", ct, **base).ok, ct)
+        casos = (
+            (dict(base, X_Filename=None), 400, "x_filename_ausente"),
+            (dict(base, X_Filename=" "), 400, "x_filename_ausente"),
+            (dict(base, Content_Length=None), 411, "content_length_ausente"),
+            (dict(base, Content_Length="abc"), 400, "content_length_invalido"),
+            (dict(base, Content_Length=str(15 * 1024 * 1024 + 1)), 413, "corpo_muito_grande"),
+            (dict(base, Transfer_Encoding="chunked"), 400, "transfer_encoding_recusado"),
+            (dict(base, Content_Type="multipart/form-data; boundary=x"), 415, "content_type_invalido"),
+            (dict(base, Content_Type="application/x-www-form-urlencoded"), 415, "content_type_invalido"),
+        )
+        for extra, status, motivo in casos:
+            d = self._nav("POST", "/upload", None, **extra)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, status, motivo), extra)
+        self.assertTrue(self._nav("POST", "/upload", None,
+                                  **dict(base, Content_Length=str(15 * 1024 * 1024))).ok)
+        # upload direto de outra origem → 403 antes de olhar o corpo
+        d = self._req(self.w.SUPERFICIE_DASHBOARD, "POST", "/upload",
+                      Origin="http://evil.example", **base)
+        self.assertEqual((d.status, d.motivo), (403, "origin_externo"))
+        # repetidos: nunca "o primeiro vence"
+        for bruto in ("X-Filename: a.pdf\r\nX-Filename: b.pdf\r\nContent-Length: 1\r\n",
+                      "X-Filename: a.pdf\r\nContent-Length: 1\r\nContent-Length: 999999999\r\n",
+                      "X-Filename: a.pdf\r\nContent-Length: 1\r\nTransfer-Encoding: x\r\nTransfer-Encoding: y\r\n",
+                      "X-Filename: a.pdf\r\nContent-Length: 1\r\nContent-Type: text/plain\r\n"
+                      "Content-Type: multipart/form-data\r\n"):
+            h = _m1a1_headers(f"Host: 127.0.0.1:{self.PD}\r\n" + bruto)
+            d = self.w.avaliar_requisicao(self.w.SUPERFICIE_DASHBOARD, "POST", "/upload", h, self.PD)
+            self.assertFalse(d.ok, bruto)
+
+    def test_chamadores_legitimos_do_runtime(self):
+        J = "application/json"
+        R = self.w.SUPERFICIE_RUNTIME
+        # proxy do Dashboard: urllib, Host do --runtime, sem Origin, CT fixo nas mutações
+        for metodo, alvo in (("GET", "/health"), ("GET", "/executions"),
+                             ("GET", "/conversations/conv-0123456789ab"),
+                             ("GET", "/graph/neighbors?entity=x&direction=both"),
+                             ("DELETE", "/conversations/conv-0123456789ab")):
+            self.assertTrue(self._req(R, metodo, alvo, User_Agent="Python-urllib/3.9").ok, alvo)
+        for metodo, alvo in (("POST", "/process"), ("POST", "/conversations"),
+                             ("PATCH", "/conversations/conv-0123456789ab"),
+                             ("POST", "/approvals/req-0123456789ab/decision"),
+                             ("POST", "/tasks/task-0123456789ab/pause"),
+                             ("POST", "/ingest/sources"), ("POST", "/ingest/sources/src-1/cancel"),
+                             ("POST", "/briefing/run"), ("POST", "/memory/proposals"),
+                             ("POST", "/memory/proposals/mem-1/accept"),
+                             ("POST", "/developer/workspaces")):
+            self.assertTrue(self._req(R, metodo, alvo, Content_Type=J).ok, alvo)
+        # n8n (Node) e curl do README; RuntimeManager só faz GET /health nos dois serviços
+        for ct in ("application/json", "application/json;charset=utf-8",
+                   "application/json; charset=UTF-8"):
+            self.assertTrue(self._req(R, "POST", "/process", Content_Type=ct,
+                                      User_Agent="axios/1.7").ok, ct)
+        self.assertTrue(self._req(R, "GET", "/health", Accept="*/*", User_Agent="curl/8").ok)
+        self.assertTrue(self.w.avaliar_requisicao(self.w.SUPERFICIE_DASHBOARD, "GET", "/health",
+                                                  {"Host": f"127.0.0.1:{self.PD}"}, self.PD).ok)
+        # porta real lida do socket (porta 0 nos testes herméticos → porta efêmera)
+        self.assertTrue(self.w.avaliar_requisicao(R, "GET", "/health",
+                                                  {"Host": "127.0.0.1:49152"}, 49152).ok)
+
+    def test_ataques_recusados_na_ordem_certa(self):
+        D, R = self.w.SUPERFICIE_DASHBOARD, self.w.SUPERFICIE_RUNTIME
+        J = "application/json"
+        casos = [
+            # DNS rebinding: leitura de página, uploads e histórico por Host do atacante
+            (D, "GET", "/", {"Host": "evil.example:3000"}, 403, "host_invalido"),
+            (D, "GET", "/uploads", {"Host": "rebind.evil.example"}, 403, "host_invalido"),
+            (D, "GET", "/conversations", {"Host": None}, 403, "host_ausente"),
+            (D, "GET", "/conversations", {"Host": ""}, 403, "host_ausente"),
+            (R, "GET", "/status", {"Host": "[::1]:8765"}, 403, "host_invalido"),
+            (R, "GET", "/health", {"Host": "127.0.0.1:3000"}, 403, "host_porta_invalida"),
+            # CSRF clássico: requisição simples (text/plain) de outra origem
+            (D, "POST", "/process", {"Origin": "http://evil.example", "Content-Type": "text/plain"},
+             403, "origin_externo"),
+            (D, "POST", "/process", {"Origin": "http://localhost.evil.example", "Content-Type": J},
+             403, "origin_externo"),
+            (D, "DELETE", "/conversations/conv-1", {"Origin": "null"}, 403, "origin_nulo"),
+            (D, "PATCH", "/conversations/conv-1", {"Origin": "http://127.0.0.1:8765",
+                                                  "Content-Type": J}, 403, "origin_externo"),
+            (D, "GET", "/uploads", {"Origin": "http://evil.example"}, 403, "origin_externo"),
+            # Blob sem tipo / formulário / multipart na página própria → 415
+            (D, "POST", "/process", {"Origin": "http://127.0.0.1:3000"}, 415, "content_type_ausente"),
+            (D, "POST", "/conversations", {"Origin": "http://127.0.0.1:3000",
+                                           "Content-Type": "text/plain"}, 415, "content_type_invalido"),
+            (D, "POST", "/approvals/req-1/decision",
+             {"Content-Type": "application/x-www-form-urlencoded"}, 415, "content_type_invalido"),
+            (D, "PATCH", "/conversations/conv-1", {"Content-Type": "multipart/form-data; boundary=a"},
+             415, "content_type_invalido"),
+            # navegador falando direto com o Runtime (deputado confuso fechado)
+            (R, "POST", "/memory/proposals/mem-1/accept", {"Origin": "http://evil.example",
+                                                           "Content-Type": J}, 403, "origem_navegador"),
+            (R, "POST", "/ingest/sources/src-1/delete", {"Origin": "http://127.0.0.1:3000",
+                                                         "Content-Type": J}, 403, "origem_navegador"),
+            (R, "GET", "/conversations", {"Sec-Fetch-Site": "cross-site"}, 403, "origem_navegador"),
+            (R, "POST", "/process", {"Sec-Fetch-Site": "same-site", "Content-Type": J},
+             403, "origem_navegador"),
+            (R, "POST", "/process", {"Content-Type": "text/plain"}, 415, "content_type_invalido"),
+            (R, "POST", "/developer/workspaces", {}, 415, "content_type_ausente"),
+            # Referer nunca é autoridade: não salva Origin ruim
+            (R, "POST", "/process", {"Origin": "http://evil.example", "Content-Type": J,
+                                     "Referer": "http://127.0.0.1:3000/"}, 403, "origem_navegador"),
+            (D, "POST", "/process", {"Origin": "http://evil.example", "Content-Type": J,
+                                     "Referer": "http://127.0.0.1:3000/"}, 403, "origin_externo"),
+            # ordem: Host antes de Origin; Origin antes de rota; rota antes de Content-Type
+            (D, "POST", "/inexistente", {"Host": "evil.example", "Origin": "http://evil.example"},
+             403, "host_invalido"),
+            (D, "POST", "/inexistente", {"Origin": "http://evil.example"}, 403, "origin_externo"),
+            (D, "POST", "/inexistente", {"Content-Type": "text/plain"}, 404, "nao_encontrado"),
+            (R, "OPTIONS", "/process", {}, 404, "nao_encontrado"),
+        ]
+        for sup, metodo, alvo, extra, status, motivo in casos:
+            porta = self.PD if sup == D else self.PR
+            headers = {"Host": f"127.0.0.1:{porta}"}
+            headers.update(extra)
+            headers = {k: v for k, v in headers.items() if v is not None}   # None = ausente
+            d = self.w.avaliar_requisicao(sup, metodo, alvo, headers, porta)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, status, motivo),
+                             (sup, metodo, alvo, extra))
+        # Referer ausente/estranho não recusa quem não tem Origin (não é fonte de autoridade)
+        self.assertTrue(self.w.avaliar_requisicao(
+            D, "GET", "/health", {"Host": "127.0.0.1:3000", "Referer": "http://evil.example/"},
+            self.PD).ok)
+
+    def test_cabecalhos_repetidos_recusados(self):
+        D, R = self.w.SUPERFICIE_DASHBOARD, self.w.SUPERFICIE_RUNTIME
+        casos = (
+            (D, "Host: 127.0.0.1:3000\r\nHost: evil.example\r\n", "GET", "/", 403,
+             "host_invalido"),
+            (D, "Host: evil.example\r\nHost: 127.0.0.1:3000\r\n", "GET", "/", 403,
+             "host_invalido"),
+            (D, "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\n"
+                "Origin: http://evil.example\r\nContent-Type: application/json\r\n",
+             "POST", "/process", 403, "origin_invalido"),
+            (D, "Host: 127.0.0.1:3000\r\nContent-Type: application/json\r\n"
+                "Content-Type: text/plain\r\n", "POST", "/process", 415, "content_type_invalido"),
+            (R, "Host: 127.0.0.1:8765\r\nSec-Fetch-Site: none\r\nSec-Fetch-Site: cross-site\r\n",
+             "GET", "/status", 403, "origem_navegador"),
+            (R, "Host: 127.0.0.1:8765\r\nOrigin: http://a\r\nOrigin: http://b\r\n",
+             "GET", "/status", 403, "origem_navegador"),
+        )
+        for sup, bruto, metodo, alvo, status, motivo in casos:
+            porta = self.PD if sup == D else self.PR
+            d = self.w.avaliar_requisicao(sup, metodo, alvo, _m1a1_headers(bruto), porta)
+            self.assertEqual((d.ok, d.status, d.motivo), (False, status, motivo), bruto)
+        ok = _m1a1_headers("Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\n"
+                           "Content-Type: application/json\r\n")
+        self.assertTrue(self.w.avaliar_requisicao(D, "POST", "/process", ok, self.PD).ok)
+        with self.assertRaises(ValueError):
+            self.w.avaliar_requisicao("outro", "GET", "/", ok, self.PD)
+
+    def test_sem_cors_e_modulos_puros_py39(self):
+        import ast
+        import inspect
+        from core import file_boundary, web_boundary
+        for r in self.w.ROTAS_RUNTIME + self.w.ROTAS_DASHBOARD:
+            self.assertNotIn("OPTIONS", r.metodos)
+        stdlib = {"__future__", "os", "re", "stat", "struct", "zipfile", "zlib", "dataclasses",
+                  "typing", "urllib.parse", "collections.abc", "types"}
+        for mod in (web_boundary, file_boundary):
+            fonte = inspect.getsource(mod)
+            self.assertNotIn("Access-Control", fonte.replace("`Access-Control-*`", ""))
+            arvore = ast.parse(fonte, feature_version=(3, 9))
+            for no in ast.walk(arvore):
+                if isinstance(no, ast.Import):
+                    nomes = {a.name for a in no.names}
+                elif isinstance(no, ast.ImportFrom):
+                    if no.level:                          # relativo: só a política irmã
+                        self.assertEqual(no.module, "file_boundary", mod.__name__)
+                        continue
+                    nomes = {no.module}
+                else:
+                    continue
+                self.assertLessEqual(nomes, stdlib, (mod.__name__, nomes))
+
+
+class TestFileBoundaryCaminhosM1A1(unittest.TestCase):
+    """M1A.1 (DEC-068) — realpath + commonpath dentro de raiz autorizada; `..` (inclusive
+    codificado), absoluto vindo da API, NUL/controle e symlink que escapa → recusados. Nome
+    de arquivo (modos estrito e legado) e extensão fechada. Diretórios temporários."""
+
+    def setUp(self):
+        import shutil
+        from core import file_boundary as f
+        self.f = f
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="m1a1-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.raiz = os.path.join(self.base, "raiz")
+        self.fora = os.path.join(self.base, "fora")
+        os.makedirs(os.path.join(self.raiz, "sub"))
+        os.makedirs(self.fora)
+        for p in (os.path.join(self.raiz, "a.pdf"), os.path.join(self.raiz, "sub", "b.md"),
+                  os.path.join(self.fora, "segredo.txt")):
+            with open(p, "w") as fh:
+                fh.write("x")
+
+    def _symlink(self, alvo, link):
+        try:
+            os.symlink(alvo, link)
+        except (OSError, NotImplementedError):
+            self.fail("symlink indisponível neste host — a prova de symlink é obrigatória")
+
+    def test_normalizar_raiz(self):
+        self.assertEqual(self.f.normalizar_raiz(self.raiz), self.raiz)
+        for ruim in ("", "rel/ativo", "./raiz", None, 3, self.raiz + "\x00", "/", "//",
+                     "/private/.."):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                self.f.normalizar_raiz(ruim)
+        with self.assertRaises(ValueError):
+            self.f.resolver_relativo("/", "etc/passwd")         # raiz `/` = sem fronteira
+        link = os.path.join(self.base, "raiz-link")
+        self._symlink(self.raiz, link)
+        self.assertEqual(self.f.normalizar_raiz(link), self.raiz)
+
+    def test_resolver_relativo_permitidos(self):
+        for rel, esperado in (("a.pdf", "a.pdf"), ("sub/b.md", "sub/b.md"),
+                              ("novo.docx", "novo.docx"), ("sub/novo/c.txt", "sub/novo/c.txt"),
+                              ("a.b.pdf", "a.b.pdf"), ("%41.pdf", "%41.pdf")):
+            d = self.f.resolver_relativo(self.raiz, rel)
+            self.assertTrue(d.ok, (rel, d))
+            self.assertEqual(d.valor, os.path.join(self.raiz, esperado))
+        # raiz dada por um symlink: o resultado é sempre o caminho REAL
+        link = os.path.join(self.base, "raiz-link")
+        self._symlink(self.raiz, link)
+        self.assertEqual(self.f.resolver_relativo(link, "a.pdf").valor,
+                         os.path.join(self.raiz, "a.pdf"))
+
+    def test_resolver_relativo_recusados(self):
+        casos = {
+            "": "caminho_vazio", None: "caminho_vazio",
+            "../fora/segredo.txt": "caminho_traversal", "..": "caminho_traversal",
+            "sub/../../fora/segredo.txt": "caminho_traversal", "sub/..": "caminho_traversal",
+            "%2e%2e/fora/segredo.txt": "caminho_traversal",
+            "%2E%2E%2Ffora%2Fsegredo.txt": "caminho_traversal",
+            "%252e%252e/fora": "caminho_traversal", ".%2e/fora": "caminho_traversal",
+            "a%00.pdf": "caminho_traversal",
+            "/etc/passwd": "caminho_absoluto", self.fora + "/segredo.txt": "caminho_absoluto",
+            "//etc/passwd": "caminho_absoluto", "C:x": "caminho_absoluto",
+            "a\\..\\..\\x": "caminho_invalido", "sub\\b.md": "caminho_invalido",
+            "a\x00.pdf": "caminho_invalido", "a\n.pdf": "caminho_invalido",
+            "a\x7f.pdf": "caminho_invalido",
+            "./a.pdf": "caminho_invalido", "sub//b.md": "caminho_invalido",
+            "sub/": "caminho_invalido", "sub/./b.md": "caminho_invalido",
+        }
+        for rel, motivo in casos.items():
+            d = self.f.resolver_relativo(self.raiz, rel)
+            self.assertEqual((d.ok, d.motivo, d.valor), (False, motivo, None), repr(rel))
+            self.assertFalse(bool(d))
+
+    def test_symlink_que_escapa_e_recusado(self):
+        self._symlink(os.path.join(self.fora, "segredo.txt"), os.path.join(self.raiz, "atalho.txt"))
+        self._symlink(self.fora, os.path.join(self.raiz, "pasta"))
+        self._symlink(self.raiz, os.path.join(self.raiz, "eu"))                 # a própria raiz
+        self._symlink(os.path.join(self.raiz, "sub", "b.md"), os.path.join(self.raiz, "interno.md"))
+        self._symlink("../fora/segredo.txt", os.path.join(self.raiz, "relativo.txt"))
+        for rel in ("atalho.txt", "pasta/segredo.txt", "pasta/novo.txt", "eu", "relativo.txt"):
+            d = self.f.resolver_relativo(self.raiz, rel)
+            self.assertEqual((d.ok, d.motivo), (False, "fora_da_raiz"), rel)
+        d = self.f.resolver_relativo(self.raiz, "interno.md")                    # fica dentro
+        self.assertEqual((d.ok, d.valor), (True, os.path.join(self.raiz, "sub", "b.md")))
+        self.assertTrue(self.f.resolver_relativo(self.raiz, "eu/a.pdf").ok)     # volta p/ dentro
+
+    def test_caminho_digitado_em_raizes(self):
+        outra = os.path.join(self.base, "outra")
+        os.makedirs(outra)
+        raizes = [self.raiz, outra]
+        self.assertEqual(self.f.caminho_em_raizes(os.path.join(self.raiz, "a.pdf"), raizes).valor,
+                         os.path.join(self.raiz, "a.pdf"))
+        self.assertTrue(self.f.caminho_em_raizes(os.path.join(outra, "x.md"), raizes).ok)
+        self.assertTrue(self.f.caminho_em_raizes(os.path.join(self.raiz, "sub", "..", "a.pdf"),
+                                                 raizes).ok)           # normalizado, continua dentro
+        irma = self.raiz + "2"                                          # prefixo textual, outra pasta
+        os.makedirs(irma)
+        self._symlink(os.path.join(self.fora, "segredo.txt"), os.path.join(self.raiz, "atalho.txt"))
+        casos = (
+            (os.path.join(self.fora, "segredo.txt"), "fora_da_raiz"),
+            (os.path.join(self.raiz, "..", "fora", "segredo.txt"), "fora_da_raiz"),
+            (os.path.join(irma, "x.pdf"), "fora_da_raiz"),
+            (os.path.join(self.raiz, "atalho.txt"), "fora_da_raiz"),
+            (self.raiz, "fora_da_raiz"), ("/etc/passwd", "fora_da_raiz"),
+            ("a.pdf", "caminho_nao_absoluto"), ("~/a.pdf", "caminho_nao_absoluto"),
+            ("", "caminho_vazio"), (None, "caminho_vazio"),
+            (os.path.join(self.raiz, "a\x00.pdf"), "caminho_invalido"),
+        )
+        for caminho, motivo in casos:
+            d = self.f.caminho_em_raizes(caminho, raizes)
+            self.assertEqual((d.ok, d.motivo), (False, motivo), repr(caminho))
+        self.assertEqual(self.f.caminho_em_raizes(os.path.join(self.raiz, "a.pdf"), []).motivo,
+                         "sem_raiz_autorizada")
+        with self.assertRaises(ValueError):
+            self.f.caminho_em_raizes("/x", ["relativa"])
+
+    def test_extensao_fechada(self):
+        exts = self.f.EXTENSOES_UPLOAD_LEGADO
+        for nome in ("a.pdf", "a.PDF", "a.b.docx", "x.md", "x.txt"):
+            self.assertTrue(self.f.extensao_permitida(nome, exts), nome)
+        for nome in ("a.pdf.exe", "a", "pdf", "a.pdf.", "a.xlsx", "a.html", None, ".pdf"):
+            self.assertFalse(self.f.extensao_permitida(nome, exts), nome)
+        for ruim in ([], ["pdf"], [".PDF"], [""], ["./x"], [".p df"], [None]):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                self.f.extensao_permitida("a.pdf", ruim)
+
+    def test_nome_estrito(self):
+        exts = self.f.EXTENSOES_UPLOAD_LEGADO
+        for nome, esperado in (("cv.pdf", "cv.pdf"), (" cv.pdf ", "cv.pdf"),
+                               ("Currículo João.pdf", "Curr_culo_Jo_o.pdf"), ("x.PDF", "x.PDF"),
+                               ("..cv.pdf", "cv.pdf"), ("%2e%2e%2fx.pdf", "2e_2e_2fx.pdf")):
+            d = self.f.sanitizar_nome_arquivo(nome, exts)
+            self.assertEqual((d.ok, d.valor), (True, esperado), nome)
+        casos = {
+            "": "nome_vazio", "   ": "nome_vazio", None: "nome_invalido", 3: "nome_invalido",
+            "...": "nome_vazio", "___": "nome_vazio", "%": "nome_vazio",
+            "../../etc/passwd.txt": "nome_com_separador", "a/b.pdf": "nome_com_separador",
+            "a\\b.pdf": "nome_com_separador", "/abs.pdf": "nome_com_separador",
+            "a\x00.pdf": "nome_invalido", "\na.pdf": "nome_invalido", "a.pdf\x1f": "nome_invalido",
+            ".pdf": "extensao_nao_permitida", "x.exe": "extensao_nao_permitida",
+            "x.pdf.exe": "extensao_nao_permitida", "x": "extensao_nao_permitida",
+            "x" * 200 + ".pdf": "extensao_nao_permitida",       # corte em 120 perde a extensão
+        }
+        for nome, motivo in casos.items():
+            d = self.f.sanitizar_nome_arquivo(nome, exts)
+            self.assertEqual((d.ok, d.motivo), (False, motivo), repr(nome))
+        self.assertEqual(len(self.f.sanitizar_nome_arquivo("x" * 116 + ".pdf", exts).valor), 120)
+        with self.assertRaises(ValueError):
+            self.f.sanitizar_nome_arquivo("a.pdf", exts, max_len=0)
+
+    def test_nome_legado_paridade_exata_com_upload_atual(self):
+        from core import dashboard
+        exts = self.f.EXTENSOES_UPLOAD_LEGADO
+        self.assertEqual(exts, frozenset(dashboard._EXT_OK))
+        self.assertEqual(self.f.MAX_UPLOAD_BYTES_LEGADO, dashboard.MAX_UPLOAD_BYTES)
+        entradas = ["cv.pdf", "../../etc/passwd.txt", "..%2F..%2Fetc%2Fpasswd",
+                    "%2e%2e%2f%2e%2e%2fx.pdf", "a/b\\c.docx", "", "...", "%", ".pdf", "%00.pdf",
+                    "Currículo João.pdf", "Curr%C3%ADculo%20Jo%C3%A3o.pdf", "x.PDF",
+                    "x.pdf.exe", "x" * 200 + ".pdf", "x" * 116 + ".pdf", " nota.md ",
+                    "a%2Fb.txt", "a%5Cb.txt", "\x00", "dir/", "C:\\Users\\x\\cv.docx",
+                    "%252e%252e%252fx.md", "café.txt", "a..pdf", "-a-.md", "_a_.txt"]
+        for nome in entradas:
+            legado = dashboard._sanitizar_nome(nome)
+            legado_aceito = os.path.splitext(legado)[1].lower() in dashboard._EXT_OK
+            d = self.f.sanitizar_nome_legado(nome, exts)
+            self.assertEqual(d.ok, legado_aceito, repr(nome))
+            if d.ok:
+                self.assertEqual(d.valor, legado, repr(nome))
+        self.assertEqual(self.f.sanitizar_nome_legado("../../etc/passwd.txt", exts).valor,
+                         "passwd.txt")                    # TestSprint8Dashboard fixa isto
+        self.assertEqual(self.f.sanitizar_nome_legado(None, exts).motivo, "nome_vazio")
+
+    def test_limites_de_upload(self):
+        lim = self.f.LimitesUpload(self.f.MAX_UPLOAD_BYTES_LEGADO)
+        self.assertTrue(self.f.tamanho_upload_permitido(1, lim).ok)
+        self.assertTrue(self.f.tamanho_upload_permitido(15 * 1024 * 1024, lim).ok)
+        for tam, motivo in ((0, "arquivo_vazio"), (15 * 1024 * 1024 + 1, "arquivo_muito_grande"),
+                            (-1, "tamanho_invalido"), (True, "tamanho_invalido"),
+                            ("10", "tamanho_invalido"), (1.0, "tamanho_invalido")):
+            d = self.f.tamanho_upload_permitido(tam, lim)
+            self.assertEqual((d.ok, d.motivo), (False, motivo), repr(tam))
+        for ruim in (0, -1, True, 1.5, float("inf"), None, "10"):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                self.f.LimitesUpload(ruim)
+
+
+class TestZipSafetyM1A1(unittest.TestCase):
+    """M1A.1 (DEC-068) — DOCX/XLSX passam por validação de ZIP ANTES de qualquer parser:
+    entradas, criptografia, compressão, nomes suspeitos/duplicados, sobreposição, tamanho
+    descomprimido CONTADO (nunca o declarado) e razão. ZIPs sintéticos em tempdir."""
+
+    def setUp(self):
+        import shutil
+        from core import file_boundary as f
+        self.f = f
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="m1a1-zip-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.lim = _m1a1_limites_zip()
+
+    def _p(self, nome):
+        return os.path.join(self.d, nome)
+
+    def _recusa(self, caminho, motivo, lim=None):
+        d = self.f.validar_zip(caminho, lim or self.lim)
+        self.assertEqual((d.ok, d.motivo, d.valor), (False, motivo, None), caminho)
+        self.assertFalse(bool(d))
+
+    def test_limites_sem_padrao_e_finitos(self):
+        L = self.f.LimitesZip
+        with self.assertRaises(TypeError):
+            L()                                                   # nenhum valor escondido
+        for campo in ("max_bytes_arquivo", "max_entradas", "max_bytes_entrada", "max_bytes_total",
+                      "max_razao", "min_bytes_razao", "max_comprimento_nome", "max_profundidade"):
+            for ruim in (0, -1, True, 1.5, float("inf"), None, "10"):
+                with self.assertRaises(ValueError, msg=(campo, ruim)):
+                    _m1a1_limites_zip(**{campo: ruim})
+        with self.assertRaises(ValueError):
+            _m1a1_limites_zip(max_bytes_entrada=10, max_bytes_total=9)
+        with self.assertRaises(ValueError):
+            self.f.validar_zip(self._p("x.zip"), {"max_entradas": 1})
+
+    def test_docx_valido_e_fixtures_atuais(self):
+        d = self.f.validar_zip(_m1a1_zip(self._p("ok.docx"), _M1A1_DOCX), self.lim)
+        self.assertTrue(d.ok, d)
+        self.assertEqual(d.valor.entradas, tuple(n for n, _b in _M1A1_DOCX))
+        self.assertEqual(d.valor.bytes_descomprimidos, sum(len(b) for _n, b in _M1A1_DOCX))
+        # fixture antiga dos testes (só word/document.xml) e ZIP só armazenado
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("um.docx"),
+                                                     [("word/document.xml", _M1A1_DOC)]), self.lim).ok)
+        import zipfile
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("st.docx"), _M1A1_DOCX,
+                                                     zipfile.ZIP_STORED), self.lim).ok)
+        # diretórios explícitos e nomes com `.` no meio do segmento continuam válidos
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("dir.docx"), [
+            ("word/", b""), ("word/_rels/document.xml.rels", b"<R/>"), ("a.b.xml", b"<a/>")]),
+            self.lim).ok)
+        # entrada pequena muito comprimível abaixo do limiar da razão
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("zeros.docx"),
+                                                     [("a.xml", b"\0" * 60000)]), self.lim).ok)
+
+    def test_zip_com_data_descriptor_nao_seekavel(self):
+        import io
+        import zipfile
+
+        class _NaoSeekavel(io.RawIOBase):
+            def __init__(self, fh):
+                self.fh = fh
+
+            def writable(self):
+                return True
+
+            def write(self, b):
+                return self.fh.write(b)
+
+            def tell(self):
+                raise OSError("não seekável")
+
+        with open(self._p("dd.docx"), "wb") as fh:
+            with zipfile.ZipFile(_NaoSeekavel(fh), "w", zipfile.ZIP_DEFLATED) as z:
+                for nome, dados in _M1A1_DOCX:
+                    z.writestr(nome, dados)
+        with zipfile.ZipFile(self._p("dd.docx")) as z:
+            self.assertTrue(all(i.flag_bits & 0x08 for i in z.infolist()))
+        self.assertTrue(self.f.validar_zip(self._p("dd.docx"), self.lim).ok)
+
+    def test_arquivo_ilegivel_invalido_vazio_e_grande(self):
+        self._recusa(self._p("nao_existe.docx"), "zip_ilegivel")
+        with open(self._p("texto.docx"), "wb") as fh:
+            fh.write(b"isto nao e um zip")
+        self._recusa(self._p("texto.docx"), "zip_invalido")
+        open(self._p("vazio.docx"), "wb").close()
+        self._recusa(self._p("vazio.docx"), "zip_invalido")
+        _m1a1_zip(self._p("sem.docx"), [])
+        self._recusa(self._p("sem.docx"), "zip_vazio")
+        caminho = _m1a1_zip(self._p("ok.docx"), _M1A1_DOCX)
+        self._recusa(caminho, "zip_muito_grande",
+                     _m1a1_limites_zip(max_bytes_arquivo=os.path.getsize(caminho) - 1))
+        self.assertTrue(self.f.validar_zip(caminho, _m1a1_limites_zip(
+            max_bytes_arquivo=os.path.getsize(caminho))).ok)      # no limite exato: aceito
+        self._recusa(self._p("."), "zip_ilegivel")              # diretório: não é arquivo regular
+        os.mkfifo(self._p("fifo.docx"))                          # FIFO: recusado sem bloquear
+        self._recusa(self._p("fifo.docx"), "zip_ilegivel")
+        # dados antes do ZIP (polyglot / autoextraível): o zipfile aceitaria, a política não
+        self._recusa(_m1a1_zip(self._p("pre.docx"), _M1A1_DOCX, prefixo=b"%PDF-1.7\n" * 10),
+                     "zip_prefixo_suspeito")
+
+    def test_quantidade_de_entradas(self):
+        entradas = [(f"p/{i}.xml", b"<a/>") for i in range(21)]
+        self._recusa(_m1a1_zip(self._p("muitas.docx"), entradas), "zip_entradas_demais")
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("vinte.docx"), entradas[:20]),
+                                           self.lim).ok)
+
+    def test_nomes_suspeitos_longos_profundos_e_duplicados(self):
+        for nome in ("/abs.xml", "../x.xml", "word/../../x.xml", "a\\b.xml", "C:/x.xml",
+                     "c:x.xml", "..", "a//b.xml", "./x.xml", "word/./x.xml", "word/..",
+                     "a\x01b.xml", "a\nb.xml", "a\x7fb.xml", "//x.xml"):
+            self._recusa(_m1a1_zip(self._p("n.docx"), [(nome, b"x")]), "zip_nome_suspeito")
+        # NUL: o zipfile corta o nome no NUL; `orig_filename` preserva o original
+        caminho = _m1a1_zip(self._p("nul.docx"), [("a#b.xml", b"x")])
+        with open(caminho, "rb") as fh:
+            dados = fh.read().replace(b"a#b.xml", b"a\x00b.xml")
+        with open(caminho, "wb") as fh:
+            fh.write(dados)
+        self._recusa(caminho, "zip_nome_suspeito")
+        self._recusa(_m1a1_zip(self._p("longo.docx"), [("x" * 65, b"x")]), "zip_nome_longo")
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("l64.docx"), [("x" * 64, b"x")]),
+                                           self.lim).ok)
+        self._recusa(_m1a1_zip(self._p("fundo.docx"), [("a/b/c/d/e.xml", b"x")]),
+                     "zip_nome_profundo")
+        self.assertTrue(self.f.validar_zip(_m1a1_zip(self._p("f4.docx"), [("a/b/c/d.xml", b"x"),
+                                                                          ("a/b/c/", b"")]),
+                                           self.lim).ok)
+        self._recusa(_m1a1_zip(self._p("dup.docx"), [("word/document.xml", b"a"),
+                                                      ("word/document.xml", b"b")]),
+                     "zip_nome_duplicado")
+        self._recusa(_m1a1_zip(self._p("dupc.docx"), [("word/document.xml", b"a"),
+                                                       ("Word/Document.XML", b"b")]),
+                     "zip_nome_duplicado")
+
+    def test_criptografia_e_compressao_nao_permitida(self):
+        for flag, motivo in ((0x1, "zip_criptografado"), (0x40, "zip_criptografado"),
+                             (0x20, "zip_flag_nao_suportada")):
+            caminho = _m1a1_zip(self._p(f"flag{flag}.docx"), _M1A1_DOCX)
+            _m1a1_patch(caminho, "word/document.xml", flags_or=flag)
+            self._recusa(caminho, motivo)
+        for metodo in (12, 14, 99, 1):                 # bzip2, lzma, AES, shrink
+            caminho = _m1a1_zip(self._p(f"m{metodo}.docx"), _M1A1_DOCX)
+            _m1a1_patch(caminho, "word/document.xml", metodo=metodo)
+            self._recusa(caminho, "zip_compressao_nao_suportada")
+
+    def test_zip_bomb_por_entrada_total_e_razao(self):
+        mib = 1024 * 1024
+        # uma entrada que expande além do teto por entrada (declarado também excede)
+        self._recusa(_m1a1_zip(self._p("b1.docx"), [("a.xml", b"\0" * (mib + 1))]),
+                     "zip_entrada_grande_demais")
+        # várias entradas, cada uma abaixo do teto, somando acima do total
+        entradas = [(f"p{i}.xml", bytes([i]) * (mib - 10)) for i in range(3)]
+        self._recusa(_m1a1_zip(self._p("b2.docx"), entradas), "zip_descompactado_grande_demais",
+                     _m1a1_limites_zip(max_razao=100000))
+        # razão: 512 KiB de zeros comprimem ~500x
+        self._recusa(_m1a1_zip(self._p("b3.docx"), [("a.xml", b"\0" * (512 * 1024))]),
+                     "zip_razao_suspeita")
+        self.assertTrue(self.f.validar_zip(self._p("b3.docx"),
+                                           _m1a1_limites_zip(max_razao=2000)).ok)
+
+    def test_tamanho_declarado_nunca_e_confiavel(self):
+        mib = 1024 * 1024
+        # declara 100 bytes, expande 2 MiB: o zipfile para no declarado e o CRC não fecha
+        caminho = _m1a1_zip(self._p("mente.docx"), [("a.xml", b"\0" * (2 * mib))])
+        _m1a1_patch(caminho, "a.xml", tamanho=100)
+        self._recusa(caminho, "zip_invalido",
+                     _m1a1_limites_zip(max_bytes_entrada=4 * mib, max_bytes_total=4 * mib,
+                                       max_razao=100000))
+        # declara pouco só no diretório central (local header honesto)
+        caminho = _m1a1_zip(self._p("mente2.docx"), [("a.xml", b"\0" * (2 * mib))])
+        _m1a1_patch(caminho, "a.xml", tamanho=100, so_central=True)
+        self.assertFalse(self.f.validar_zip(caminho, self.lim).ok)
+        # declara muito: recusado antes de descomprimir
+        caminho = _m1a1_zip(self._p("exagera.docx"), [("a.xml", b"x")])
+        _m1a1_patch(caminho, "a.xml", tamanho=0xFFFFFFF0)
+        self._recusa(caminho, "zip_entrada_grande_demais")
+        # declara MAIS do que tem (abaixo do teto): o CRC fecha e o zipfile aceitaria calado
+        for so_central in (False, True):
+            caminho = _m1a1_zip(self._p(f"maior{so_central}.docx"), [("a.xml", b"<a/>" * 25)])
+            _m1a1_patch(caminho, "a.xml", tamanho=200, so_central=so_central)
+            self._recusa(caminho, "zip_invalido")
+
+    def test_offset_absurdo_nao_escapa_como_excecao(self):
+        # offset ZIP64 de até 2**64-1 no diretório central: recusa estrutural (local header
+        # tem de vir antes do diretório central), sem depender do erro que o seek levantaria
+        import zipfile
+        caminho = _m1a1_zip(self._p("off.docx"), [("a.xml", b"<a/>"), ("b.xml", b"<b/>")])
+        original = zipfile.ZipFile.infolist
+
+        def infolist(zf):
+            infos = original(zf)
+            infos[1].header_offset = 2 ** 64 - 1
+            return infos
+
+        with mock.patch.object(zipfile.ZipFile, "infolist", infolist):
+            self._recusa(caminho, "zip_invalido")
+
+    def test_teto_real_na_leitura_mesmo_se_o_leitor_ignorar_o_declarado(self):
+        # O zipfile corta a saída no tamanho declarado; o teto da política não depende disso:
+        # um leitor que entregue mais bytes que o declarado é parado pela contagem real.
+        import io
+        import zipfile
+        caminho = _m1a1_zip(self._p("leitor.docx"), [("a.xml", b"<a/>")])
+        lim = _m1a1_limites_zip(max_razao=10 ** 9)
+        with mock.patch.object(zipfile.ZipFile, "open",
+                               lambda _self, *_a, **_k: io.BytesIO(b"\0" * (1024 * 1024 + 1))):
+            self._recusa(caminho, "zip_entrada_grande_demais", lim)
+
+    def test_entradas_sobrepostas_corrompidas_e_nome_divergente(self):
+        import struct
+        caminho = _m1a1_zip(self._p("sobre.docx"), [("a.xml", b"<a/>" * 50), ("b.xml", b"<b/>" * 50)])
+        _m1a1_patch(caminho, "b.xml", offset=0)        # b aponta para os dados de a
+        self._recusa(caminho, "zip_entradas_sobrepostas")
+        # sobreposição só visível lendo o local header real (extra local maior que o central)
+        caminho = _m1a1_zip(self._p("extra.docx"), [("a.xml", b"<a/>" * 50), ("b.xml", b"<b/>")])
+        with open(caminho, "r+b") as fh:
+            fh.seek(28)                                # extra length do 1º local header
+            fh.write(struct.pack("<H", 4000))
+        self._recusa(caminho, "zip_entradas_sobrepostas")
+        # assinatura do local header adulterada
+        caminho = _m1a1_zip(self._p("assin.docx"), [("a.xml", b"<a/>"), ("b.xml", b"<b/>")])
+        with open(caminho, "rb") as fh:
+            dados = bytearray(fh.read())
+        segundo = dados.find(b"PK\x03\x04", 4)
+        self.assertGreater(segundo, 0)
+        dados[segundo:segundo + 4] = b"PK\x09\x09"
+        with open(caminho, "wb") as fh:
+            fh.write(bytes(dados))
+        self._recusa(caminho, "zip_invalido")
+        caminho = _m1a1_zip(self._p("crc.docx"), [("a.xml", b"conteudo " * 100)],
+                            compressao=__import__("zipfile").ZIP_STORED)
+        with open(caminho, "rb") as fh:
+            dados = bytearray(fh.read())
+        pos = dados.find(b"conteudo")
+        self.assertGreater(pos, 0)                     # o byte adulterado é dado real
+        dados[pos] ^= 0xFF
+        with open(caminho, "wb") as fh:
+            fh.write(bytes(dados))
+        self._recusa(caminho, "zip_invalido")
+        caminho = _m1a1_zip(self._p("div.docx"), [("a.xml", b"x")])
+        _m1a1_patch(caminho, "a.xml", nome_local=b"b.xml")
+        self._recusa(caminho, "zip_invalido")
