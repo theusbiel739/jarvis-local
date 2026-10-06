@@ -3634,6 +3634,60 @@ geração de candidatura segue no Dashboard atual com caminho absoluto até um c
 teto de 100 conversas sem paginação; P2 — a exclusão mantém execuções e planos; P3 — histórico de
 execuções só no Dashboard atual.
 
+## JARVIS-DEC-073 — Encerramento antecipado do Product Utility Gate da Sprint 2
+
+**Status:** Aceita · **Data:** 06/10/2026 — decisão formal do Product Owner; base `main @ 8bdf831`;
+somente documentação, sem código e sem rebuild. **Ajusta a DEC-063** apenas na condição temporal e
+quantitativa (sete dias de uso real e pelo menos cinco execuções úteis), e **somente para este
+fechamento**; o protocolo de registro da DEC-063 continua valendo.
+
+**Contexto:** o Product Utility Gate da Sprint 2 começou em 03/10/2026 (Dia 1/7, exceção da
+DEC-061), com janela prevista até 09/10/2026. Até 06/10/2026 houve uso real espontâneo em
+múltiplos dias (03, 05 e 06/10), registrado em
+[`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md).
+
+**Decisão:**
+- **G2 = PASS**, por decisão do Product Owner em 06/10/2026.
+- A janela de sete dias terminou antecipadamente no **Dia 4/7**. Os sete dias **não** são
+  registrados como cumpridos; os dias 5/7 a 7/7 não foram observados.
+- O critério de pelo menos cinco execuções úteis **não foi atingido pelo placar**.
+- Foram observadas **6 execuções reais** (eventos #347 a #352), todas manuais, em três dias.
+- **3** têm avaliação humana positiva (#348, #349 e #350); #347 foi classificada pelo usuário como
+  teste técnico/exploratório e não conta.
+- **#351 e #352 permanecem "não avaliadas"** e não contam como úteis; utilidade nunca é inferida
+  dos metadados.
+- O Product Owner aceitou a **evidência acumulada como justificativa equivalente** para o
+  encerramento — a alternativa que o próprio critério previa ("pelo menos cinco execuções úteis,
+  ou justificativa equivalente").
+- Ficam preservadas como evidências já registradas (seção 9 do registro do gate): utilidade
+  percebida; redução de etapas e carga mental; nenhuma correção substancial recorrente; latência
+  de 5,1 a 8,0 s, sem `timeout`, aceita com "Gerando briefing…" visível; custo e privacidade dentro
+  do contrato (scopes read-only, conteúdo não persistido); ausência de cloud e de chamadas a modelo
+  (`cloud_used=false`, `model_calls=0` nas 6 execuções); comportamento `partial` só por `mkb`
+  `not_configured`, aceito.
+- O **drill de reversibilidade** (revogação e isolamento de fonte) é checklist operacional
+  posterior ao PASS: não reabre o G2 e não altera o resultado.
+
+**Consequências:** a Sprint 2 (Morning Briefing manual e read-only) fecha com G2 PASS. A UX Bridge
+fica liberada para implementação, na ordem M1A → M1B → M1C → M2 → M3 → M4 → M5; a próxima etapa é
+a M1A (DEC-068). As reavaliações previstas para o fechamento do G2 (ordem Sprint 3 ↔ Sprint 4 e
+ordem do briefing agendado) continuam como decisões humanas abertas, com a evidência anotada no
+roadmap.
+
+**Atualizados:** [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md) (estado,
+registro dos dias 3 e 4, reversibilidade, placar e seção 9), `ROADMAP_CANONICO.md` (estado, mapa,
+Sprint 2, sequência e decisões abertas), [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e
+[`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (só estado e cabeçalho).
+
+**Alternativas rejeitadas:** aguardar o fim da janela de sete dias; registrar os sete dias como
+cumpridos; contar #351 e #352 como úteis por inferência; condicionar o PASS ao drill de
+reversibilidade.
+
+**Riscos:** P2 — amostra menor que a prevista (3 execuções úteis avaliadas, dias 5 a 7 não
+observados); P2 — os refresh tokens dos projetos Google em "Testing" vencem por volta de
+10/10/2026, fora da janela observada (reconexão manual pela DEC-061); P3 — o drill de
+reversibilidade segue pendente como checklist operacional.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

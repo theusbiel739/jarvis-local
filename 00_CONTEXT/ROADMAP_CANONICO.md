@@ -35,19 +35,20 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - Morning Briefing funcional e manual (DEC-052 a DEC-058): pendências locais, clima
   (Open-Meteo), notícias (Agência Brasil), agenda (Google Calendar read-only) e e-mails (Gmail só
   metadados), cada integração Google com projeto, cliente, scope e Keychain próprios. Product
-  Utility Gate em andamento desde 03/10/2026 (Dia 3/7, progresso 3/5). Modo agendado deferido
-  para a Sprint 5B (DEC-064).
+  Utility Gate iniciado em 03/10/2026 e encerrado antecipadamente: **G2 = PASS em 06/10/2026**
+  (DEC-073), por decisão do Product Owner baseada no uso real acumulado (6 execuções reais em
+  três dias, 3 úteis avaliadas); a janela de sete dias não foi cumprida. O drill de revogação e
+  isolamento de fonte segue como checklist operacional final. Modo agendado deferido para a
+  Sprint 5B (DEC-064).
 - App local (Jarvis.app, menu bar, LaunchAgent, build/instalação com rollback, health e
   diagnóstico) já existe, herdado das sprints legadas.
-- UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
-  Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067),
-  contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068), escopo da M1B —
-  verdade da interface atual — fixado (DEC-069), contrato da M3 — Meu Dia — fixado (DEC-070),
-  contrato da M4 — Integrações e Sistema — fixado (DEC-071) e contrato da M5 — Conversa,
-  Estudos, Carreira e Memória — fixado (DEC-072); implementação bloqueada até o G2 PASS, na ordem
-  M1A → M1B → M1C → M2 → M3 → M4 → M5. Risco aceito durante o gate: P1 de segurança reais, sem
-  P0 nem evidência de exploração; nenhum código da M1A, rebuild ou mudança no candidato em uso;
-  Jarvis só em loopback.
+- UX Bridge: design e documentação do G1 concluídos — especificação canônica e Design Bible
+  (DEC-065), arquitetura do Dashboard v2 (DEC-066), Chat Attachments v1 como M1C (DEC-067), M1A —
+  Local Web + File Boundary Security (DEC-068), M1B — verdade da interface atual (DEC-069), M3 —
+  Meu Dia (DEC-070), M4 — Integrações e Sistema (DEC-071) e M5 — Conversa, Estudos, Carreira e
+  Memória (DEC-072). Com o G2 PASS (06/10/2026), a implementação segue a ordem M1A → M1B → M1C →
+  M2 → M3 → M4 → M5, começando pela M1A (DEC-068). Os P1 de segurança da DEC-068 seguem abertos
+  até a M1A; o Jarvis continua só em loopback.
 
 ## 3. Mapa das Sprints
 
@@ -55,8 +56,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 |---|---|---|
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
-| 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-072) |
+| 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS, a partir da M1A |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -85,10 +86,10 @@ feature flag, cota e diagnóstico, Study como primeiro caller produtivo por opt-
 (OpenAI/API paga), seleção automática de modelo, novos callers e síntese de texto do briefing
 são gates futuros, cada um com decisão própria.
 
-### Sprint 2 — Morning Briefing · Ativa / Product Utility Gate em andamento
+### Sprint 2 — Morning Briefing · Concluída — G2 PASS (06/10/2026)
 
-**Morning Briefing manual read-only. Modo agendado deferido por DEC-064. Product Utility Gate em
-andamento.**
+**Morning Briefing manual read-only. Modo agendado deferido por DEC-064. G2 = PASS em 06/10/2026,
+por decisão do Product Owner; janela de sete dias encerrada antecipadamente.**
 
 Entregue: contrato e engine read-only; Runtime manual e botão no dashboard; pendências locais;
 clima Open-Meteo; notícias Agência Brasil; Google Calendar read-only
@@ -106,17 +107,30 @@ agendado" na Sprint 2; o v2.1 o omitiu sem decisão, e a DEC-064 formaliza o def
 scheduler na Sprint 2, e o modo agendado não bloqueia o fechamento. Execução com o app fechado
 continua fora (Always-On, Sprint 8).
 
-**Product Utility Gate em andamento (decisão humana):** 03/10/2026 = Dia 1/7. Os dois Morning
+**Product Utility Gate (decisão humana):** 03/10/2026 = Dia 1/7. Os dois Morning
 Briefings manuais desse dia (13:44 e 14:40) são execuções reais do Dia 1; o protocolo do G0.4
 (DEC-063) registra os metadados técnicos e a avaliação subjetiva do usuário em
 [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md). Avaliação do usuário: a de
 13:44 foi teste técnico/exploratório e não conta; a de 14:40 conta como útil. O Dia 2 (04/10) não
-teve execução; as duas do Dia 3 (05/10, 07:27 e 08:17) contam como úteis. Placar: **Dia 3/7 — 4
-execuções reais — 3 execuções úteis — progresso 3/5**. Exceção à DEC-061: o Dia 1 começou antes
+teve execução; as duas da manhã do Dia 3 (05/10, 07:27 e 08:17) contam como úteis. Depois houve
+mais duas execuções reais (05/10 19:28 e 06/10 06:54), observadas pelos metadados, sem avaliação
+humana individual — não contam como úteis. Exceção à DEC-061: o Dia 1 começou antes
 da reconexão OAuth; Calendar e Gmail foram reconectados manualmente em 03/10 (≈ 16:28), antes da
 execução seguinte, e isso está registrado como fricção. Rollback do Jarvis.app validado somente
-leitura (backup `.bak` íntegro); o drill de revogação e isolamento de fonte fica para depois da
-última execução útil, antes do G2.
+leitura (backup `.bak` íntegro).
+
+**Fechamento — G2 = PASS (06/10/2026, decisão do Product Owner — DEC-073):** o requisito de sete
+dias **não foi cumprido** — foi encerrado antecipadamente, no Dia 4/7, por decisão humana depois de
+uso real espontâneo em múltiplos dias, e substituído por essa decisão explícita baseada na evidência
+acumulada. Placar final: **6 execuções reais em três dias — 3 úteis avaliadas**; o critério de cinco
+úteis é coberto pela justificativa equivalente (a decisão do Product Owner), não pelo placar.
+Evidência preservada em [`PRODUCT_UTILITY_GATE_SPRINT2.md`](PRODUCT_UTILITY_GATE_SPRINT2.md) (seção
+9): utilidade percebida e redução de passos/carga mental nas 3 avaliadas; nenhuma correção
+substancial recorrente; latência de 5,1 a 8,0 s, sem `timeout`, aceita com "Gerando briefing…"
+visível; `cloud_used=false` e `model_calls=0` em todas, scopes read-only e conteúdo não persistido;
+`partial` só por `mkb` `not_configured`, aceito; fricções registradas: reconexão manual de 03/10
+(exceção da DEC-061) e aparência da interface (UX Bridge). O drill de revogação e isolamento de
+fonte segue como checklist operacional final do fechamento, sem reabrir o gate.
 
 **Critério de conclusão (Product Utility Gate):**
 - sete dias de uso real;
@@ -129,14 +143,14 @@ leitura (backup `.bak` íntegro); o drill de revogação e isolamento de fonte f
   seção, falhas/`timeout`, `cloud_used`, `model_calls` e fricções dos sete dias);
 - reversibilidade.
 
-Riscos conhecidos que o gate deve observar: seção do Gmail em ≈ 3,2 s dos 5 s por fonte (P1,
-rede lenta → `timeout`); endereço de e-mail dentro do nome de exibição do `From`, só no card
-local (P1); refresh tokens de 7 dias com os projetos Google em "Testing".
+Riscos conhecidos observados no gate: seção do Gmail entre ≈ 2,8 e 3,7 s dos 5 s por fonte (P1,
+rede lenta → `timeout`; nenhum `timeout` no gate); endereço de e-mail dentro do nome de exibição
+do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Google em "Testing".
 
 ### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
 
-**G1 — design/documentação em andamento. Implementação bloqueada até G2 PASS.** Especificação
-canônica em [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em
+**G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada, próxima etapa
+M1A.** Especificação canônica em [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em
 [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067.
 
@@ -359,14 +373,14 @@ definido na Sprint 8.
 main @ 64b9c53
 → G0 — Preparação operacional (gates separados, antes do relógio dos sete dias)
 → G1 — Product Utility Gate da Sprint 2 (7 dias; em paralelo só design/documentação da UX Bridge)
-       [em andamento: Dia 1/7 = 03/10/2026, por decisão humana, antes do G0.4 — exceção na DEC-061]
-→ G2 — PASS / FAIL
+       [Dia 1/7 = 03/10/2026; encerrado antecipadamente em 06/10/2026 por decisão do Product Owner]
+→ G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
 **G0 — Preparação operacional** (cada item é um gate separado): G0.1 ✅ · G0.2 ✅ · G0.3 ✅ ·
-G0.4 ✅ · Product Utility Gate: Dia 3/7 em andamento.
+G0.4 ✅ · Product Utility Gate: encerrado com G2 PASS em 06/10/2026.
 1. configuração persistente para o Runtime/Jarvis.app receber as integrações sem depender de
    `export` do shell — **G0.1 concluído** (DEC-060): `config.json` privado e não secreto em
    `~/Library/Application Support/Jarvis/`; clientes OAuth em `oauth/`; banco do Terminal v10
@@ -392,7 +406,8 @@ G0.4 ✅ · Product Utility Gate: Dia 3/7 em andamento.
    execução útil = benefício concreto relatado pelo usuário no dia e sem correção substancial
    que invalide o resultado, nunca inferida; critérios canônicos do gate sem thresholds novos.
 
-**Se G1 falhar:** corrigir a Sprint 2 antes de implementar o Dashboard v2. No fechamento do G2,
+**Se G1 falhar** (não ocorreu: G2 PASS em 06/10/2026)**:** corrigir a Sprint 2 antes de implementar
+o Dashboard v2. No fechamento do G2,
 se a principal fricção observada for reconexão/expiração de integrações, reavaliar a ordem entre
 Sprint 3 e Sprint 4. Se uma das principais fricções for ter de lembrar de executar manualmente o
 briefing, reavaliar a ordem do briefing agendado antes de avançar — reavaliação, não autorização
@@ -468,9 +483,12 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 
 - Próxima capability da Sprint 6.
 - Momento da Fase A (Hardware Discovery) da Sprint 8 — bloqueada nesta versão.
-- Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir.
+- Reavaliação da ordem Sprint 3 ↔ Sprint 4 no fechamento do G2, se a evidência pedir. Evidência
+  registrada no fechamento (06/10/2026): a única reconexão foi a manual prevista de 03/10 (exceção
+  da DEC-061), sem `auth_required` no gate; decisão humana pendente.
 - Reavaliação da ordem do briefing agendado no fechamento do G2, se ter de lembrar de executar
-  manualmente for uma das principais fricções (DEC-064).
+  manualmente for uma das principais fricções (DEC-064). Evidência registrada no fechamento: nenhuma
+  fricção desse tipo; a principal foi visual. Decisão humana pendente.
 - Parser XML da M1A: `defusedxml` só se a M1A.1 provar Python 3.9, openpyxl, `DocumentReader`,
   py2app e build reproduzível; se a prova falhar, decisão humana (sem fallback silencioso). O
   contrato da M1A foi decidido na DEC-068; a arquitetura do Dashboard v2, na DEC-066; Chat

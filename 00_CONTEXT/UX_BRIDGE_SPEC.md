@@ -4,8 +4,9 @@
 Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
 Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
 [DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) e
-[DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) · **Estado:** G1 —
-design/documentação em andamento; implementação bloqueada até G2 PASS · **Baseline inspecionado:**
+[DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
+06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge liberada para implementação; próxima etapa: M1A ·
+**Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
 `main @ 2c4782a` (DEC-071) e `main @ 5fb12b1` (DEC-072) · Fonte de prioridade:
@@ -20,15 +21,15 @@ diária. Única exceção, decidida à parte: Chat Attachments v1 (M1C, DEC-067)
 ou para a qual não tem autoridade. Toda ação visível aponta para uma linha da matriz da seção 3;
 o que não está nela aparece como "Em breve", sem ação, ou fica fora.
 
-## 1. Restrições desta fase
+## 1. Estado da fase
 
-Durante o G1 (Product Utility Gate da Sprint 2) só avançam design e documentação: nenhuma
-mudança em código, Dashboard, Runtime, APIs, Jarvis.app, banco operacional ou build; nenhum
-protótipo. A implementação começa só depois do G2 PASS, pela M1A (seção 10).
+O G1 (Product Utility Gate da Sprint 2) terminou com **G2 PASS em 06/10/2026** (DEC-073). A fase
+só de design e documentação acabou: a UX Bridge está liberada para implementação, na ordem da
+seção 10, começando pela **M1A**. Cada fase é um checkpoint próprio com testes, rebuild e QA real.
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
-de exploração. Até o G2 PASS: nenhum código da M1A, nenhum rebuild, nenhuma mudança no candidato em
-uso; o Jarvis fica só em loopback.
+de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
+valeu até o G2 PASS; os P1 seguem abertos até a M1A, e o Jarvis continua só em loopback.
 
 ## 2. Inventário da UI atual
 
@@ -327,9 +328,9 @@ pronto".
 
 ## 10. Migração (M0–M6)
 
-Só depois do G2 PASS. Cada fase é um checkpoint próprio com testes, rebuild e QA real; o
-Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de API é decisão
-separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da página nova:
+A partir do G2 PASS (06/10/2026, DEC-073). Cada fase é um checkpoint próprio com testes, rebuild
+e QA real; o Dashboard continua só proxy, sem API nova no Runtime (qualquer necessidade de API é
+decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da página nova:
 [DEC-066](DECISIONS.md) (seção 10.1).
 
 - **M0 — agora (G1):** esta especificação, a Design Bible e as DEC-066, DEC-067 e DEC-068.

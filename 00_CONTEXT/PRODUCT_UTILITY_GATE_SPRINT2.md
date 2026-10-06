@@ -1,7 +1,9 @@
 # JARVIS — Product Utility Gate da Sprint 2 (Morning Briefing)
 
-**Protocolo:** G0.4 ([DEC-063](DECISIONS.md)) · **Janela:** Dia 1/7 = 03/10/2026 → Dia 7/7 =
-09/10/2026 · **Estado:** Dia 3/7 em andamento — 3 execuções úteis, progresso 3/5 · Fonte de
+**Protocolo:** G0.4 ([DEC-063](DECISIONS.md)) · **Janela prevista:** Dia 1/7 = 03/10/2026 → Dia
+7/7 = 09/10/2026 · **Estado:** **G2 = PASS em 06/10/2026** ([DEC-073](DECISIONS.md)), por decisão
+formal do Product Owner;
+janela de sete dias encerrada antecipadamente no Dia 4/7 (não cumprida) — seção 9 · Fonte de
 prioridade: [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (Sprint 2).
 
 Este arquivo registra **somente metadados do gate**. Ele nunca contém assunto ou remetente de
@@ -13,7 +15,8 @@ errado e deve ser removido antes de qualquer commit.
 
 - Runtime oficial = Jarvis.app (lifecycle só pelo menu bar); banco oficial =
   `~/Library/Application Support/Jarvis/jarvis_operational.db`; não iniciar runtime pelo
-  repositório durante os 7 dias (DEC-060, DEC-062).
+  repositório durante os 7 dias (DEC-060, DEC-062). Valeu até o fechamento antecipado do gate
+  (06/10/2026).
 - OAuth em "Testing", scopes inalterados; reconexão só manual e registrada como fricção;
   `auth_required` separado de erro técnico (DEC-061).
 - Exceção do Dia 1 (DEC-061): o gate começou antes da reconexão; Calendar e Gmail deveriam ser
@@ -137,6 +140,9 @@ com orçamento padrão 0 (roadmap; DEC-047), com o briefing sem modelo (`cloud_u
 `model_calls=0`). O G2 avalia com os dados reais já registrados: duração total, duração por
 seção, falhas e `timeout`, `cloud_used`, `model_calls` e as fricções dos sete dias.
 
+**Fechamento:** G2 = PASS em 06/10/2026, por decisão do Product Owner; o requisito de sete dias
+foi substituído por essa decisão explícita, baseada na evidência acumulada de uso real (seção 9).
+
 PASS/FAIL é decisão humana no G2. Se G1 falhar, a Sprint 2 é corrigida antes do Dashboard v2; se
 a principal fricção for reconexão/expiração, reavaliar a ordem Sprint 3 ↔ Sprint 4 (roadmap).
 Se uma das principais fricções for ter de lembrar de executar manualmente o briefing (registrada
@@ -235,10 +241,11 @@ Sem execução.
 
 ### Dia 3/7 — 05/10/2026
 
-Duas execuções manuais pelo botão do dashboard. Dados técnicos preenchidos pelos eventos;
-avaliação humana registrada pelo usuário em 05/10/2026, associada às duas execuções. Duas
-execuções no mesmo dia contam como execuções úteis separadas; a janela continua sendo de sete
-dias.
+Duas execuções manuais pelo botão do dashboard pela manhã (D3-1 e D3-2). Dados técnicos
+preenchidos pelos eventos; avaliação humana registrada pelo usuário em 05/10/2026, associada a
+essas duas execuções. Duas execuções no mesmo dia contam como execuções úteis separadas; a janela
+continua sendo de sete dias. Uma terceira execução real à noite (D3-3) foi observada depois pelos
+metadados, sem avaliação humana individual.
 
 Observações do usuário (sem conteúdo): clima, notícias e e-mails foram úteis; as notícias estavam
 atualizadas; a execução posterior refletiu clima e e-mails mais recentes; nenhuma informação
@@ -313,9 +320,84 @@ privacidade/custo:
 conta como útil:  sim
 ```
 
-### Dias 4/7 a 7/7 — 06/10/2026 a 09/10/2026
+```
+Execução D3-3 — evento #351
+data/hora:            05/10/2026 19:28:41 (−03:00) → 19:28:48
+duração:              6668 ms
+execução:             manual
+status das seções:    agenda empty · emails_relevantes ok · clima ok · noticias ok ·
+                      tarefas_pendencias ok · mkb unavailable
+partial:              sim (só mkb not_configured — estrutural, MKB deferida)
+falhas/error_codes:   nenhuma falha de fonte (mkb: not_configured)
+latência por seção:   agenda 1222 · emails_relevantes 3723 · clima 1487 · noticias 230 ·
+                      tarefas_pendencias 5 ms
 
-Sem registro.
+avaliação humana:
+  não registrada individualmente (execução real observada pelos metadados em 06/10/2026; integra
+  o uso real espontâneo considerado pelo Product Owner no fechamento — seção 9)
+  útil?                                         não avaliada
+  correção substancial necessária?              não avaliada
+  reduziu tempo/passos/carga mental?            não avaliada
+  usaria novamente amanhã?                      não avaliada
+
+fricções:
+  auth_required:  não
+  reconexão:      não
+  timeout:        não
+  erro:           não
+  outra:          não registrada
+
+privacidade/custo:
+  mutação externa inesperada?                   não observada (scopes read-only)
+  dado enviado fora do necessário?              não observado (só as 5 origens configuradas)
+  custo/comportamento cloud inesperado?         não (cloud_used=false, model_calls=0)
+
+conta como útil:  não contabilizada (sem avaliação humana individual)
+```
+
+### Dia 4/7 — 06/10/2026
+
+Uma execução manual real, observada pelos metadados em 06/10/2026, sem avaliação humana
+individual. No mesmo dia, o Product Owner fechou o gate (seção 9).
+
+```
+Execução D4-1 — evento #352
+data/hora:            06/10/2026 06:54:14 (−03:00) → 06:54:19
+duração:              5645 ms
+execução:             manual
+status das seções:    agenda empty · emails_relevantes ok · clima ok · noticias ok ·
+                      tarefas_pendencias ok · mkb unavailable
+partial:              sim (só mkb not_configured — estrutural, MKB deferida)
+falhas/error_codes:   nenhuma falha de fonte (mkb: not_configured)
+latência por seção:   agenda 855 · emails_relevantes 3484 · clima 1035 · noticias 266 ·
+                      tarefas_pendencias 4 ms
+
+avaliação humana:
+  não registrada individualmente (execução real observada pelos metadados; integra o uso real
+  espontâneo considerado pelo Product Owner no fechamento — seção 9)
+  útil?                                         não avaliada
+  correção substancial necessária?              não avaliada
+  reduziu tempo/passos/carga mental?            não avaliada
+  usaria novamente amanhã?                      não avaliada
+
+fricções:
+  auth_required:  não
+  reconexão:      não
+  timeout:        não
+  erro:           não
+  outra:          não registrada
+
+privacidade/custo:
+  mutação externa inesperada?                   não observada (scopes read-only)
+  dado enviado fora do necessário?              não observado (só as 5 origens configuradas)
+  custo/comportamento cloud inesperado?         não (cloud_used=false, model_calls=0)
+
+conta como útil:  não contabilizada (sem avaliação humana individual)
+```
+
+### Dias 5/7 a 7/7 — 07/10/2026 a 09/10/2026
+
+Não observados: a janela foi encerrada antecipadamente pelo fechamento do G2 em 06/10/2026.
 
 ## 7. Evidências de reversibilidade (pré-G2)
 
@@ -333,10 +415,10 @@ Sem registro.
 - **Parar/reiniciar:** QA real PASS do G0.3B (DEC-062).
 - **Cloud desligada / fallback local:** o briefing não usa modelo (`model_calls=0` em todas as
   execuções); orçamento cloud com limites 0 e Claude desligado (`flag_off`).
-- **Pendente — drill de revogação e isolamento de fonte** (depois da última execução útil do
-  gate, antes do G2; execução de teste, não contabilizada): `--gmail desconectar` → "Reiniciar
-  Jarvis" → briefing com e-mails em `auth_required` → demais fontes continuam funcionando →
-  `--gmail conectar` → "Reiniciar Jarvis".
+- **Checklist operacional final do fechamento — drill de revogação e isolamento de fonte**
+  (execução de teste, não contabilizada; não reabre o Product Utility Gate nem altera o PASS):
+  `--gmail desconectar` → "Reiniciar Jarvis" → briefing com e-mails em `auth_required` → demais
+  fontes continuam funcionando → `--gmail conectar` → "Reiniciar Jarvis". Pendente.
 
 ## 8. Placar
 
@@ -346,5 +428,53 @@ Sem registro.
 | 1 — 03/10 | 14:40 | #348 | sim (mkb) | nenhuma | sim | sim |
 | 3 — 05/10 | 07:27 | #349 | sim (mkb) | nenhuma | sim | sim |
 | 3 — 05/10 | 08:17 | #350 | sim (mkb) | nenhuma | sim | sim |
+| 3 — 05/10 | 19:28 | #351 | sim (mkb) | nenhuma | não avaliada | não |
+| 4 — 06/10 | 06:54 | #352 | sim (mkb) | nenhuma | não avaliada | não |
 
-**Dia 3/7 — 4 execuções reais — 3 execuções úteis — progresso 3/5**
+**Fechamento em 06/10/2026 (Dia 4/7) — 6 execuções reais em 3 dias — 3 execuções úteis avaliadas
+— G2 = PASS por decisão do Product Owner (requisito de sete dias encerrado antecipadamente)**
+
+## 9. Fechamento do G2 — 06/10/2026
+
+**G2 = PASS**, por decisão formal do Product Owner em 06/10/2026 (Dia 4/7) — registrada na
+[DEC-073](DECISIONS.md), que ajusta a condição temporal e quantitativa da DEC-063 só para este
+fechamento.
+
+O requisito de sete dias de uso real (03/10 a 09/10/2026) **não foi cumprido**: foi encerrado
+antecipadamente por decisão humana, depois de uso real espontâneo em múltiplos dias (03, 05 e
+06/10). A decisão explícita do Product Owner, baseada na evidência acumulada abaixo, substitui o
+requisito temporal. Os dias 5/7 a 7/7 não foram observados.
+
+Evidência considerada (só metadados e avaliações já registradas; nenhum conteúdo):
+- **Execuções reais observadas:** 6 (eventos #347 a #352), todas manuais, em três dias.
+- **Avaliações humanas existentes:** 4 execuções avaliadas pelo usuário — 1 teste
+  técnico/exploratório (não conta) e 3 úteis (#348, #349, #350). #351 e #352 não têm avaliação
+  individual e não entram no placar de úteis.
+- **Placar do protocolo:** 3 execuções úteis avaliadas. O registro não atinge "pelo menos 5
+  execuções úteis em 7 dias"; o PASS se apoia na justificativa equivalente prevista no roadmap, na
+  forma da decisão do Product Owner — não no placar.
+- **Utilidade percebida:** "útil? = sim" nas 3 avaliadas, com a justificativa da D1-2 e as
+  observações do Dia 3 (clima, notícias e e-mails úteis; notícias atualizadas; intenção de
+  continuar usando).
+- **Redução de passos/carga mental:** "sim" nas 3 avaliadas (informações reunidas num único
+  briefing).
+- **Correções substanciais:** nenhuma nas execuções avaliadas; nenhuma correção recorrente
+  relatada.
+- **Latência:** 5,1 a 8,0 s por execução; e-mails entre 2,8 e 3,7 s, abaixo do prazo de 5 s por
+  fonte; nenhum `timeout`. Aceita pelo usuário: ≈ 5–8 s não incomodaram com "Gerando briefing…"
+  visível (evidência de 05/10).
+- **Custo, privacidade e cloud:** `cloud_used=false` e `model_calls=0` nas 6 execuções; scopes
+  read-only; conteúdo do briefing nunca persistido (só metadados); Claude desligado e orçamento
+  cloud com limites 0. Dentro do contrato.
+- **partial/degraded:** as 6 execuções ficaram `partial` só por `mkb` `not_configured`
+  (estrutural, MKB "relevante hoje" deferida); nenhuma falha de fonte, nenhum `auth_required`.
+  Comportamento aceito.
+- **Fricções registradas:** reconexão manual de Calendar e Gmail em 03/10 (exceção prevista da
+  DEC-061); fricção visual da interface atual (evidência para a UX Bridge, não falha de
+  utilidade). Nenhuma fricção registrada de ter de lembrar de executar o briefing.
+- **Reversibilidade (pré-G2, seção 7):** rollback do bundle validado somente leitura; reconexão
+  real; parar/reiniciar (G0.3B); cloud desligada e fallback local.
+
+**Checklist operacional final do fechamento:** o drill de revogação e isolamento de fonte (seção
+7) continua pendente como verificação operacional. Não reabre o Product Utility Gate e não altera
+o PASS.
