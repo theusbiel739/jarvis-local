@@ -3468,6 +3468,172 @@ executa ação hoje); P2 — presença de token e saúde do Ollama não são obs
 P3 — a CLI ainda diz "conectado" no próprio terminal; P3 — login do Claude só é verificado na
 chamada.
 
+## JARVIS-DEC-072 — M5: Conversa, Estudos, Carreira e Memória
+
+**Status:** Aceita — decisão humana de 2026-10-05 (G1.7), após investigação somente leitura
+(leitura de código e chamadas puras ao classificador; nenhum Claude, Ollama ou web chamado);
+base `main @ 5fb12b1`; somente documentação. Implementação na ordem canônica: G2 PASS → M1A → M1B
+→ M1C → M2 → M3 → M4 → M5. **Ajusta:** a DEC-066 (o hash pode carregar `conversation_id`); a
+DEC-070 (Meu Dia passa a mostrar plano ativo de outra conversa); a DEC-071 (Sistema › Aprovações
+ganha "Abrir conversa" na M5); e a decisão da DEC-065 sobre Job Scout e Career Navigator (não
+aparecem na M5). Corrige a UX_BRIDGE_SPEC, que afirmava existir "renomear" conversa.
+
+**Diagnóstico (provado pelo código):**
+- A M5 sai com os endpoints existentes; a única dependência nova é o contrato de aprovações da M4.
+- Não existe renomear: o `PATCH /conversations/{id}` só altera o modo, e o título é a primeira
+  mensagem. A lista tem teto fixo de 100 conversas, sem paginação.
+- "Documentos" e "Estudos" usam o mesmo especialista (`documents → study`, mesmas capacidades).
+- A busca de vagas diz "Encontrei N vaga(s)…" mas a lista (`resultado.vagas`, com links) nunca é
+  exibida; a Pesquisa também esconde `resultado.referencias` (título, URL, domínio, trecho).
+- `@claude` só é tratado pelo especialista de Estudos; fora dele, o marcador é ignorado em
+  silêncio.
+- A geração de candidatura depende de `/upload` com caminho absoluto no texto (DEC-068, P2).
+- Propostas de memória não têm produtor no produto; aceitar só muda o status; "esquecer" é soft;
+  a aprovação é `aprovado: true` declarado pelo cliente. Projetos e preferências não têm quem os
+  preencha.
+- `MKBAccess("02_MKB")` resolve o caminho relativo ao diretório de trabalho e não encontra a MKB no
+  Jarvis.app atual; a disponibilidade não é exposta em `/diagnostics`.
+
+**Navegação exata:** `#/conversa/<conversation_id>`. O id é opaco, usa formato fechado e limite,
+é codificado, nunca vira caminho e nunca concede autoridade; o backend continua sendo a fonte de
+existência e autorização. Reload e voltar/avançar preservam a conversa. Id inexistente ou
+excluído: "Esta conversa não existe mais." — nunca se cria outra conversa com o id recebido.
+Ajusta a regra da DEC-066 que limitava o hash ao nome da tela.
+
+**Lista de conversas (v1):** nova conversa; as 100 mais recentes; selecionada; título; modo;
+excluir. Sem renomear, busca, favoritas, tags, pastas ou paginação. Texto: "Mostrando as 100
+conversas mais recentes."
+
+**Modos:** para novas escolhas, Automático, Pesquisa, Estudos e Vagas & Carreira. Documentos é
+consolidado em Estudos (mesmo especialista); conversas antigas em `documents` continuam abrindo,
+com "Documentos agora faz parte de Estudos.", sem alterar o modo persistido. Geral continua oculto
+para novas escolhas. Automático continua só roteamento.
+
+**Conversa:** lista · conversa por id · cabeçalho com o modo · mensagens · detalhes do turno ·
+composer (texto, 📎, Enviar, estado; sem microfone). Os detalhes vêm de
+`/executions/{request_id}`, sob demanda, e podem mostrar fontes, vagas, plano e candidatura.
+
+**Pesquisa e vagas:** a M5 passa a renderizar capabilities reais hoje escondidas.
+`resultado.referencias` → "Fontes (N)", fechadas por padrão, com título, domínio e link.
+`resultado.vagas` → os itens reais e seus links. Links só http/https validados, `rel="noopener
+noreferrer"`, texto por `textContent` (DEC-066). Não entra na M1B; só na M5.
+
+**Anexos:** a M5 só migra a UX criada na M1C (📎, chips, estados, reload) para a Conversa v2,
+preservando integralmente a DEC-067: local-only, da conversa, anexo ≠ memória, sem cloud
+automática, sem caminho absoluto. Imagem, OCR, áudio e vídeo continuam fora.
+
+**Aprovações:** com o contrato da M4, só `decidable=true` + `conversation_id` válido habilitam
+"Abrir conversa" em Sistema, `🔔 N` na TopBar e aprovação pendente em Meu Dia; todos levam a
+`#/conversa/<conversation_id>`. A decisão continua só no ApprovalCard da conversa, que a Conversa
+v2 exibe ao abrir uma conversa com pendência decidível. Obsoleta, órfã ou expirada não entra no
+contador nem em Meu Dia.
+
+**Estudos:** porta de entrada, não segundo chat. Mostra planos, progresso, próxima etapa, última
+atualização e "Nova conversa de estudo"; cada plano abre a conversa exata. Nenhum botão de
+concluir etapa: o progresso continua por comando no chat. A partir da M5, Meu Dia pode mostrar
+plano ativo de outra conversa.
+
+**Claude — controle one-shot só em Estudos:** "Tentar usar Claude nesta pergunta". Equivale ao
+opt-in atual `@claude`; vale só para a próxima mensagem; volta a OFF depois do envio; nunca ativa
+Claude automaticamente. Ajuda: "Claude é opcional e nunca é usado automaticamente. Se a pergunta
+não atender aos critérios de privacidade ou disponibilidade, o Jarvis responderá localmente."
+Desabilitado com Claude Desligado, Não configurado, cota esgotada, anexo presente ou modo diferente
+de Estudos. Se o usuário digitar `@claude` fora de Estudos, a UI avisa: "Claude só pode ser
+solicitado no modo Estudos. Esta mensagem seguirá o modo atual sem Claude." O Core não ganha cloud
+automática; qualquer mudança na semântica do opt-in exige DEC própria.
+
+**Carreira:**
+
+```
+Carreira
+├── Conversar sobre carreira
+├── Candidaturas recentes
+└── Candidatura assistida
+```
+
+Job Scout e Career Navigator não aparecem na M5. Sem contador, score, meta ou recomendação
+automática. A busca de vagas acontece pela conversa de carreira.
+
+**Candidatura (opção B):** leitura e reabertura no v2 (análise, rascunho, prévia A4, validação
+factual), a partir de `/executions/{rid}`; a geração continua no Dashboard atual ("Criar
+candidatura no Dashboard atual"). O contrato atual baseado em caminho absoluto não é migrado para
+o v2; um contrato seguro por referência/id exige decisão própria. Nunca mostrar envio.
+
+**Memória (enxuta):**
+
+```
+Memória
+├── O que o Jarvis registrou automaticamente
+│   ├── último tema
+│   └── última pesquisa
+└── Conhecimento
+    └── Fontes e Grafo → Dashboard atual
+```
+
+- Não mostrar Projetos, Preferências nem Memórias propostas na M5 (sem produtor de propostas;
+  aceitar não influencia respostas nem a MKB; ações com autoridade sensível e sem fluxo completo).
+- Não expor aceitar, rejeitar, esquecer ou corrigir; uma UI de escrita de memória exige DEC
+  própria. Nunca apresentar "esquecer" como exclusão total (hoje é soft). Sem proxy GET ou POST de
+  propostas.
+- MKB: não aparece como capability nem como estado. Só a explicação conceitual em Conhecimento: "A
+  base MKB é uma fonte de conhecimento separada e ainda não está integrada a esta interface." A
+  resolução do caminho no Jarvis.app fica como P2 no backlog; "MKB relevante hoje" continua
+  deferido.
+- Fontes e Grafo permanecem no Dashboard atual ("Fontes e Grafo no Dashboard atual"); ingestão não
+  é portada; nenhum atalho anexo → Fonte.
+
+**Modo discreto:** continua restrito à Home. Conversa, Estudos, Carreira e Memória são abertas
+deliberadamente; qualquer expansão exige decisão explícita.
+
+**Exclusão de conversa:** "Excluir esta conversa? As mensagens e os anexos dela são removidos.
+Planos de estudo criados nela e o histórico técnico de execuções continuam." Aprovações ligadas à
+conversa seguem o lifecycle da DEC-071. Nenhuma frase sugere a remoção de todos os rastros.
+
+**Histórico de execuções:** sem tela própria na M5; acessível por Sistema › Avançado → Dashboard
+atual.
+
+**`/legacy` depois da M5:** Fontes, Grafo, Tasks, Timeline, Skills detalhadas, Histórico e geração
+de candidatura. DEV-only não precisa ser migrado. O G3 não exige remover o `/legacy`.
+
+**Backend:** nenhum além do já implementado na M1C e na M4. Navegação exata → browser; Conversa,
+Estudos e Carreira → endpoints atuais; anexos → M1C; aprovações → M4; Claude → semântica atual;
+Memória → leitura atual (`/memory`). Sem proxy de propostas de memória; sem contrato novo de
+candidatura.
+
+**Sequência:**
+- **M5.1** — Conversa + navegação exata.
+- **M5.2** — anexos migrados.
+- **M5.3** — aprovações + TopBar + Meu Dia.
+- **M5.4** — Estudos + planos + Claude.
+- **M5.5** — Carreira + candidatura somente leitura.
+- **M5.6** — Memória enxuta + links ao legado.
+- **M5.7** — integração + testes + rebuild + QA.
+
+**Testes (herméticos; política da DEC-066):** abrir o `conversation_id` exato; id inexistente ou
+excluído sem criar conversa; id validado e codificado; reload e voltar/avançar; aprovação abre a
+origem certa e o card aparece; contador só com decidíveis; Meu Dia só com resolvíveis; anexos na
+conversa certa; anexo nunca vai ao Claude; Automático só roteamento; Geral e Documentos fora das
+novas escolhas, conversas antigas abrindo; Estudos abre o plano certo e o de outra conversa navega
+certo; sem botão de concluir etapa; controle do Claude desligado nos cinco casos, one-shot e sem
+efeito fora de Estudos; aviso de `@claude` digitado fora de Estudos; Carreira sem envio e sem Job
+Scout/Navigator; fontes e vagas com links seguros; Memória sem MKB funcional, propostas ou ações;
+texto da exclusão igual aos efeitos; modo discreto só na Home; `/legacy` rotulado "Dashboard atual".
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 2.1, 4, 5, 6, 10,
+10.1 e 12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 5 e 6) e
+`ROADMAP_CANONICO.md` (estado, mapa, UX Bridge e backlog).
+
+**Alternativas rejeitadas:** seleção só em memória ou em `sessionStorage`; renomear, busca ou
+paginação sem backend; manter Documentos como modo separado; ensinar só a sintaxe `@claude` ou não
+expor Claude; migrar a geração de candidatura com caminho absoluto; contrato novo de candidatura
+na M5; propostas de memória somente leitura ou com ações; MKB como estado; portar Fontes, Grafo ou
+ingestão; modo discreto global; corrigir vagas e fontes já na M1B; tela própria de histórico.
+
+**Riscos:** P2 — MKB inacessível no Jarvis.app (caminho relativo), sem estado observável; P2 —
+geração de candidatura segue no Dashboard atual com caminho absoluto até um contrato próprio; P2 —
+teto de 100 conversas sem paginação; P2 — a exclusão mantém execuções e planos; P3 — histórico de
+execuções só no Dashboard atual.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

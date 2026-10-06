@@ -42,11 +42,12 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 - UX Bridge em G1: especificação canônica e Design Bible aceitas (DEC-065), arquitetura do
   Dashboard v2 definida (DEC-066), Chat Attachments v1 local-only aprovado como M1C (DEC-067),
   contrato da M1A — Local Web + File Boundary Security — fixado (DEC-068), escopo da M1B —
-  verdade da interface atual — fixado (DEC-069), contrato da M3 — Meu Dia — fixado (DEC-070) e
-  contrato da M4 — Integrações e Sistema — fixado (DEC-071); implementação bloqueada até o G2
-  PASS, na ordem M1A → M1B → M1C → M2 → M3 → M4. Risco
-  aceito durante o gate: P1 de segurança reais, sem P0 nem evidência de exploração; nenhum código
-  da M1A, rebuild ou mudança no candidato em uso; Jarvis só em loopback.
+  verdade da interface atual — fixado (DEC-069), contrato da M3 — Meu Dia — fixado (DEC-070),
+  contrato da M4 — Integrações e Sistema — fixado (DEC-071) e contrato da M5 — Conversa,
+  Estudos, Carreira e Memória — fixado (DEC-072); implementação bloqueada até o G2 PASS, na ordem
+  M1A → M1B → M1C → M2 → M3 → M4 → M5. Risco aceito durante o gate: P1 de segurança reais, sem
+  P0 nem evidência de exploração; nenhum código da M1A, rebuild ou mudança no candidato em uso;
+  Jarvis só em loopback.
 
 ## 3. Mapa das Sprints
 
@@ -55,7 +56,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Ativa / Product Utility Gate em andamento (Dia 1/7 = 03/10/2026)** |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-071) |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · G1 design/documentação em andamento (DEC-065 a DEC-072) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -161,7 +162,7 @@ possui ou não tem autoridade para executar." Consequências: nenhum número sem
 percentuais); lacuna e indisponibilidade sempre visíveis; nada de "Sempre com você" antes do
 Always-On; "Automático" é o modo de **roteamento** de conversa que já existe, não proatividade;
 Voz e Jarvis Home aparecem desabilitados/"em breve"; Job Scout e Career Navigator não fingem
-funcionar (só dentro de Carreira, "Em breve", sem ação, dependentes da Sprint 5); nenhuma ação
+funcionar (fora da Carreira na M5 — DEC-072, que ajusta o "Em breve" da DEC-065); nenhuma ação
 "Candidatar" — candidatura continua humana. Modo discreto ligado por padrão (remetente/assunto de
 e-mail e detalhes de agenda ocultos de relance); integrações só com o vocabulário Configurado /
 Não configurado / Autorização necessária / Indisponível (DEC-065).
@@ -226,6 +227,20 @@ e fora do produto), Capacidades (`conectado`), Privacidade comprovável e Avanç
 migration. Contador e aprovações na Home só na M5. Subfases: M4.1 estado + Integrações → M4.2
 Sistema + Saúde + Orb + Capacidades + Privacidade → M4.3 aprovações → M4.4 reservada → M4.5 testes
 + rebuild + QA.
+
+**M5 — Conversa, Estudos, Carreira e Memória (DEC-072):** navegação exata por
+`#/conversa/<conversation_id>` (ajusta a DEC-066); lista das 100 conversas mais recentes, sem
+renomear, busca ou paginação; modos Automático, Pesquisa, Estudos e Vagas & Carreira (Documentos
+consolidado em Estudos; Geral oculto); fontes e vagas reais renderizadas; anexos da M1C migrados;
+aprovações decidíveis abrem a conversa exata, com `🔔 N` e Meu Dia (ajusta DEC-070/DEC-071);
+Estudos como porta de entrada, com controle one-shot "Tentar usar Claude nesta pergunta" só em
+Estudos; Carreira com candidaturas só leitura e geração no Dashboard atual, sem Job Scout ou
+Career Navigator; Memória enxuta (registros automáticos; Fontes e Grafo no Dashboard atual; sem
+propostas, ações de memória ou MKB como estado); modo discreto só na Home; nenhum backend novo
+além da M1C e da M4. Ficam no Dashboard atual: Fontes, Grafo, Tasks, Timeline, Skills detalhadas,
+Histórico e geração de candidatura. Subfases: M5.1 Conversa + navegação → M5.2 anexos → M5.3
+aprovações + TopBar + Meu Dia → M5.4 Estudos + Claude → M5.5 Carreira → M5.6 Memória → M5.7
+integração + testes + rebuild + QA.
 
 **Arquitetura (DEC-066):** Dashboard v2 como assets estáticos em `core/dashboard_assets/`
 (estrutura plana, ES modules nativos), sem build frontend nem recurso externo; allowlist com MIME
@@ -403,7 +418,11 @@ aprovações e contador na Home (contrato e lifecycle na M4, exibição na M5 �
 DEC-071); avisos técnicos com janela de tempo (M4 — DEC-070); plano de estudo de outra conversa em
 Continuar (M5 — DEC-070); aprovações sem conversa (CLI/n8n) — política futura específica; OAuth
 e desconexão iniciados pelo menu bar (opção C) — só com DEC própria; Tasks, Timeline e Skills no
-v2 — sem obrigação antes do G3 (DEC-071);
+v2 — sem obrigação antes do G3 (DEC-071); MKB inacessível no Jarvis.app porque `MKBAccess("02_MKB")`
+resolve o caminho pelo diretório de trabalho, e disponibilidade não exposta em `/diagnostics` (P2 —
+DEC-072); contrato seguro de geração de candidatura por referência/id, sem caminho absoluto (DEC
+própria — DEC-072); UI de escrita de memória (aceitar, rejeitar, esquecer, corrigir) — só com DEC
+própria (DEC-072); expansão do modo discreto além da Home — decisão explícita (DEC-072);
 Developer read-only acessível pelo chat (P3 — DEC-069); perímetro web local do Dashboard e do
 Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1,
 corrigir na M1A — DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário,

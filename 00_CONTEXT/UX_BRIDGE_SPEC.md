@@ -3,11 +3,12 @@
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
 Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
 Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
-[DEC-070](DECISIONS.md) (M3 — Meu Dia) e [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) ·
-**Estado:** G1 — design/documentação em andamento; implementação bloqueada até G2 PASS ·
-**Baseline inspecionado:** `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428`
-(DEC-067), `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070) e
-`main @ 2c4782a` (DEC-071) · Fonte de prioridade:
+[DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) e
+[DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) · **Estado:** G1 —
+design/documentação em andamento; implementação bloqueada até G2 PASS · **Baseline inspecionado:**
+`main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
+`main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
+`main @ 2c4782a` (DEC-071) e `main @ 5fb12b1` (DEC-072) · Fonte de prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
@@ -41,7 +42,7 @@ servidor só faz proxy do Runtime (`:8765`); nenhuma regra de negócio vive nele
 | Área | Conteúdo | Contrato usado |
 |---|---|---|
 | Cabeçalho | "Jarvis Local", Online/Offline, versão, persistência | `GET /health` |
-| Sidebar — Conversas | criar, abrir, renomear, excluir | `/conversations` (GET/POST/PATCH/DELETE) |
+| Sidebar — Conversas | criar, abrir, excluir; não há renomear (o `PATCH` só altera o modo e o título é a primeira mensagem — corrigido na DEC-072) | `/conversations` (GET/POST/PATCH/DELETE) |
 | Sidebar — Histórico | execuções persistidas | `GET /executions` |
 | Sidebar — Biblioteca | currículos, vagas, candidaturas | `GET /uploads`, `GET /executions` |
 | Sidebar — Aprovações | fila pendentes/aprovadas/recusadas | `GET /executions` (`approval_status`) |
@@ -152,7 +153,7 @@ Limites que a UI não pode esconder:
 |---|---|---|
 | Voz (push-to-talk) | Sprint 3 | item "Voz" desabilitado, "Em breve" |
 | Jarvis Home / IoT | Sprint 9 | item "Casa" desabilitado, "Em breve" |
-| Job Scout, Career Navigator | Sprint 5 (5D, 5E) | só dentro de Carreira, "Em breve", sem ação, indicando a dependência da Sprint 5; sem vagas sintéticas, contadores, botões ou card na Home |
+| Job Scout, Career Navigator | Sprint 5 (5D, 5E) | **fora** na M5, nem "Em breve" (DEC-072, ajusta a DEC-065); sem vagas sintéticas, contadores, botões ou card na Home |
 | Projetos | sem capability de produto aprovada (Project Catalog é DEV-ONLY) | **fora** — nem "Em breve" |
 | Ouvindo, falando, transcrevendo, wake word, hands-free | Sprint 3 / bloqueado | fora: nenhum estado, ícone ou animação de voz |
 | Briefing agendado | Sprint 5B (DEC-064) | fora: nenhum toggle |
@@ -175,16 +176,18 @@ Limites que a UI não pode esconder:
 Shell: sidebar recolhível + barra superior (Orb com texto de estado, contador de aprovações,
 avatar). O contador de aprovações só entra na M5, contando só aprovações `decidable=true` com
 `conversation_id` válido e navegação exata; até lá, a barra superior não o exibe (DEC-070,
-DEC-071). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …):
-nenhuma rota nova no servidor do Runtime.
+DEC-071). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …), mais
+`#/conversa/<conversation_id>` a partir da M5 (DEC-072): nenhuma rota nova no servidor do Runtime.
 
 ```
 Meu dia (Home)   ← tela inicial
-Conversa         chat, modos, histórico de conversas
-Estudos          modo Estudos, planos de estudo, estado do @claude
-Carreira         Candidatura Assistida, biblioteca (CVs, vagas, candidaturas)
-                 · Em breve (Sprint 5): Job Scout, Career Navigator — sem ação
-Memória          perfil, foco, plano, propostas, fontes/ingestão, grafo
+Conversa         lista (100 mais recentes) · conversa por id · cabeçalho + modo · mensagens
+                 com detalhes (fontes, vagas) · composer com 📎
+Estudos          planos de estudo (porta de entrada para a conversa) · Claude one-shot
+Carreira         conversar sobre carreira · candidaturas recentes (leitura) · candidatura
+                 assistida (geração no Dashboard atual)
+Memória          o que o Jarvis registrou automaticamente · Conhecimento (Fontes e Grafo
+                 no Dashboard atual)
 Integrações      contas pessoais (Agenda, Gmail) · fontes (Clima, Notícias) · IA opcional (Claude)
                  — só estado
 Sistema          saúde · aprovações (só leitura) · capacidades · privacidade ·
@@ -240,8 +243,10 @@ Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
 - **Continuar:** só a última conversa, com o CTA "Continuar no Dashboard atual" (`/legacy`, que
   abre exatamente a mais recente) até a M5. Plano de estudo ativo aparece no mesmo card só quando
   `plan.conversation_id == ultima_conversa.id` ("Plano de estudo · etapa n de m"); de outra
-  conversa, não aparece até a M5. Nunca candidatura, task ou execução. Sem conversa: "Nada para
-  continuar ainda." Job Scout e Career Navigator nunca aparecem na Home.
+  conversa, não aparece até a M5. A partir da M5 (DEC-072), com navegação exata, Continuar abre
+  `#/conversa/<id>` e pode mostrar plano ativo de outra conversa. Nunca candidatura, task ou
+  execução. Sem conversa: "Nada para continuar ainda." Job Scout e Career Navigator nunca aparecem
+  na Home.
 - **Contadores:** só itens realmente exibidos, "etapa n de m" e conjuntos completos de semântica
   objetiva; nunca "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas urgentes"
   ou aprovações.
@@ -375,9 +380,17 @@ separada; a única decidida até aqui é a da M1C, na DEC-067). Arquitetura da p
   "Execuções internas do Jarvis", Timeline e Skills por links ao Dashboard atual). Subfases: M4.1
   modelo de estado + Integrações → M4.2 Sistema + Saúde + Orb + Capacidades + Privacidade → M4.3
   aprovações (contrato, lifecycle, lista só leitura) → M4.4 reservada → M4.5 testes + rebuild + QA.
-- **M5 — Conversa, Estudos, Carreira, Memória:** chat/input redesenhados, migrando a UX de anexos
-  da M1C para o Dashboard v2 (não é criada pela primeira vez); deduplicação de Aprovações e Grafo;
-  "Em breve" de Carreira.
+- **M5 — Conversa, Estudos, Carreira, Memória (DEC-072):** Conversa v2 com
+  `#/conversa/<conversation_id>`, lista das 100 mais recentes (sem renomear, busca ou paginação),
+  modos Automático/Pesquisa/Estudos/Vagas & Carreira (Documentos consolidado em Estudos; Geral
+  oculto), detalhes do turno (fontes e vagas passam a aparecer) e UX de anexos migrada da M1C (não
+  criada de novo); aprovações decidíveis abrem a conversa exata, com `🔔 N` e Meu Dia; Estudos como
+  porta de entrada, com controle one-shot "Tentar usar Claude nesta pergunta"; Carreira com
+  candidaturas só leitura e geração no Dashboard atual (Job Scout e Career Navigator fora);
+  Memória enxuta (registros automáticos + Fontes e Grafo no Dashboard atual; sem propostas, ações
+  ou MKB como estado); sem backend novo. Subfases: M5.1 Conversa + navegação → M5.2 anexos → M5.3
+  aprovações + TopBar + Meu Dia → M5.4 Estudos + Claude → M5.5 Carreira → M5.6 Memória → M5.7
+  integração + testes + rebuild + QA.
 - **M6 — acabamento:** Orb com estados derivados (seção 8), avatar (monograma), responsividade e
   passe de acessibilidade; o overlay Operações sai quando houver paridade.
 
@@ -417,7 +430,10 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 - **Offline-first:** tudo local; a CSP impede recurso externo por engano.
 - **Rotas por hash:** o servidor só recebe `/`; `#/hoje`, `#/conversa` etc. ficam no navegador
   (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela, nunca
-  conteúdo.
+  conteúdo — com uma exceção a partir da M5 (DEC-072): `#/conversa/<conversation_id>`, com id
+  opaco, formato fechado e limite, sempre codificado, nunca usado como caminho nem como autoridade
+  (o backend decide se a conversa existe; id inexistente → "Esta conversa não existe mais.", sem
+  criar conversa).
 - **Prova no `app/build.py ship`:** cada asset da allowlist presente e não vazio no bundle;
   autoverificação com o Python empacotado; SHA-256 repositório × bundle; o smoke do app instalado
   reaproveita as checagens.
@@ -503,7 +519,8 @@ comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 
 ## 12. Decisões humanas (2026-10-05)
 
 - Projetos: fora da G3, nem como "Em breve".
-- Job Scout / Career Navigator: só em Carreira, "Em breve", sem ação, com dependência da Sprint 5.
+- Job Scout / Career Navigator: só em Carreira, "Em breve", sem ação, com dependência da Sprint 5
+  (ajustado pela DEC-072: não aparecem na M5).
 - Modo discreto: aprovado, ligado por padrão; clima e notícias não ocultados.
 - `/legacy`: aprovado até o G3 PASS.
 - Tema: só escuro na G3; tema claro fora do escopo.
@@ -629,3 +646,32 @@ M1A → M1B → M1C → M2 → M3. Ajusta a DEC-070 (aprovações e contador pas
   navegação exata).
 - Polling: `/health` no shell; `/diagnostics` ao abrir Integrações/Sistema, após o briefing e ao
   recuperar o foco; sem poll de aprovações, agents, skills ou privacy.
+
+**M5 — Conversa, Estudos, Carreira e Memória (G1.7, DEC-072, 2026-10-05):** implementação depois
+de G2 PASS → M1A → M1B → M1C → M2 → M3 → M4. Ajusta a DEC-066 (hash com `conversation_id`), a
+DEC-070 (plano de outra conversa em Meu Dia), a DEC-071 ("Abrir conversa" em Sistema ›
+Aprovações) e a decisão sobre Job Scout/Career Navigator (fora na M5). Decisões:
+- Navegação: `#/conversa/<conversation_id>` (id opaco, formato fechado e limite, codificado, nunca
+  caminho nem autoridade); reload e voltar/avançar preservam; id inexistente → "Esta conversa não
+  existe mais.", sem criar conversa.
+- Lista: nova, 100 mais recentes ("Mostrando as 100 conversas mais recentes."), selecionada,
+  título, modo, excluir; sem renomear (não existe), busca, favoritas, tags, pastas ou paginação.
+- Modos novos: Automático, Pesquisa, Estudos, Vagas & Carreira; Documentos consolidado em Estudos
+  ("Documentos agora faz parte de Estudos." nas conversas antigas, sem mudar o modo persistido);
+  Geral oculto.
+- Conversa: detalhes do turno sob demanda; "Fontes (N)" e vagas reais com links seguros (só na
+  M5, não na M1B); anexos da M1C migrados sem mudar a DEC-067.
+- Aprovações: só `decidable=true` + `conversation_id` válido → "Abrir conversa", `🔔 N` e Meu Dia,
+  todos para `#/conversa/<id>`; decisão só no ApprovalCard da conversa.
+- Estudos: porta de entrada (planos, progresso, próxima etapa, atualização, "Nova conversa de
+  estudo"); sem botão de concluir etapa; Meu Dia pode mostrar plano de outra conversa.
+- Claude: controle one-shot "Tentar usar Claude nesta pergunta", só em Estudos, equivalente ao
+  `@claude`, volta a OFF depois do envio; desabilitado com Claude Desligado, Não configurado, cota
+  esgotada, anexo ou outro modo; `@claude` digitado fora de Estudos recebe aviso explícito.
+- Carreira: conversar sobre carreira · candidaturas recentes · candidatura assistida (leitura no
+  v2; "Criar candidatura no Dashboard atual"); sem Job Scout/Navigator, contador, score ou meta.
+- Memória: só o que o Jarvis registrou automaticamente (último tema, última pesquisa) e
+  Conhecimento (Fontes e Grafo no Dashboard atual; MKB só como explicação). Sem Projetos,
+  Preferências, propostas ou ações de memória; sem proxy de propostas.
+- Modo discreto só na Home; exclusão de conversa com o texto fiel aos efeitos; histórico de
+  execuções e geração de candidatura no Dashboard atual; nenhum backend novo além da M1C e da M4.

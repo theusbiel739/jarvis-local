@@ -3,8 +3,9 @@
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
 DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) (perímetro web,
 cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual),
-[DEC-070](DECISIONS.md) (Meu Dia) e [DEC-071](DECISIONS.md) (Integrações e Sistema) ·
-**Estado:** G1 — inicial, só documentação · Especificação de
+[DEC-070](DECISIONS.md) (Meu Dia), [DEC-071](DECISIONS.md) (Integrações e Sistema) e
+[DEC-072](DECISIONS.md) (Conversa, Estudos, Carreira e Memória) · **Estado:** G1 — inicial, só
+documentação · Especificação de
 telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
 escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
@@ -125,7 +126,11 @@ peso 600.
 | TopBar | Orb com texto, avatar; contador de aprovações só a partir da M5, contando só `decidable=true` com `conversation_id` válido e navegação exata (DEC-070, DEC-071) |
 | Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz; a partir da M4, clicável → Sistema › Saúde, com a mesma função de estado da Saúde; estado histórico nunca o altera (DEC-071) |
 | IntegrationCard | nome de produto, estado no vocabulário da seção 6 e um qualificador com horário ("Último uso OK no briefing das HH:MM" ou "Último estado conhecido no briefing das HH:MM"); escopo em texto fiel; ajuda "Como reconectar/desconectar (método atual)" só como texto, nunca como ação; nunca token, segredo, caminho, e-mail ou lat/lon (DEC-071) |
-| ApprovalRow (Sistema) | só leitura: pendente e decidível · pendente obsoleta/órfã · aprovada · recusada · expirada; sem Aprovar, Recusar ou Abrir conversa na M4 (DEC-071) |
+| ApprovalRow (Sistema) | só leitura: pendente e decidível · pendente obsoleta/órfã · aprovada · recusada · expirada; sem Aprovar, Recusar ou Abrir conversa na M4 (DEC-071); a partir da M5, "Abrir conversa" só para `decidable=true` com `conversation_id` válido, levando a `#/conversa/<id>` — a decisão continua só no ApprovalCard (DEC-072) |
+| ConversationList | nova conversa; as 100 mais recentes com título e modo; selecionada; excluir com o texto fiel aos efeitos; rodapé "Mostrando as 100 conversas mais recentes."; sem renomear, busca, favoritas, tags, pastas ou paginação (DEC-072) |
+| ConversationHeader | título e seletor de modo da conversa (Automático, Pesquisa, Estudos, Vagas & Carreira); conversas antigas em Documentos ou Geral mostram o modo persistido com a explicação, sem permitir escolhê-lo de novo (DEC-072) |
+| TurnDetails | detalhes do turno sob demanda (`/executions/{request_id}`): "Fontes (N)" fechado por padrão (título, domínio, link) e vagas reais com links; links só http/https validados, `rel="noopener noreferrer"`, texto por `textContent` (DEC-072) |
+| ClaudeOneShot (Estudos) | "Tentar usar Claude nesta pergunta"; só no modo Estudos; vale para a próxima mensagem e volta a OFF depois do envio; desabilitado (com o motivo) quando Claude está Desligado, Não configurado, com cota esgotada ou há anexo; ajuda fixa sobre opt-in e resposta local (DEC-072) |
 | StatusPill | só vocabulário da seção 6; sempre texto + cor |
 | SectionCard | cartão de seção do briefing: rótulo, estado, origem, horário, itens, parcial/truncado; antes de gerar, só horário e estado da última execução, sem itens (DEC-070) |
 | StateBlock | os cinco estados da spec (seção 9) |
@@ -133,7 +138,7 @@ peso 600.
 | ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)" (a partir da M4, leva a Integrações); nunca aprovação até a M5, nunca erro técnico (DEC-070, DEC-071) |
 | ContinueCard (Meu Dia) | só a última conversa, com CTA "Continuar no Dashboard atual"; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
 | ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
-| ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 5") |
+| ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 3"); Job Scout e Career Navigator não usam este componente na M5 — ficam fora (DEC-072) |
 | DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
 | Dialog | foco preso, Esc fecha, foco volta ao gatilho |
 | Toast | efêmero, dentro da página, `role="status"` (ou `alert` para erro) |
@@ -156,6 +161,17 @@ mesmas regras (DEC-067).
   verificado pela interface**; tasks como **Execuções internas do Jarvis** (nunca "Minhas
   tarefas"); capacidades como "<produto> — disponível" ou **Não conectado**; histórico como
   **Última falha técnica registrada: <tipo redigido> · <horário>**, só em Avançado.
+- Conversa, Estudos, Carreira e Memória (DEC-072): **Esta conversa não existe mais.**;
+  **Mostrando as 100 conversas mais recentes.**; **Documentos agora faz parte de Estudos.**;
+  **Tentar usar Claude nesta pergunta** com a ajuda **Claude é opcional e nunca é usado
+  automaticamente. Se a pergunta não atender aos critérios de privacidade ou disponibilidade, o
+  Jarvis responderá localmente.**; `@claude` fora de Estudos: **Claude só pode ser solicitado no
+  modo Estudos. Esta mensagem seguirá o modo atual sem Claude.**; **Criar candidatura no
+  Dashboard atual**; **Fontes e Grafo no Dashboard atual**; **A base MKB é uma fonte de
+  conhecimento separada e ainda não está integrada a esta interface.**; exclusão: **Excluir esta
+  conversa? As mensagens e os anexos dela são removidos. Planos de estudo criados nela e o
+  histórico técnico de execuções continuam.** Nunca "Renomear", "Apagado para sempre",
+  "Esquecido em todos os lugares" ou "Enviar candidatura".
 - Estado do Orb: **Local ativo**, **Processando**, **Degradado**, **Offline**, **Erro**.
 - "Automático" sempre qualificado como modo de roteamento da conversa: **"✨ Automático (escolhe
   pela mensagem)"**, com a ajuda "Automático só decide como responder cada mensagem. O Jarvis não
