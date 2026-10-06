@@ -3688,6 +3688,85 @@ observados); P2 — os refresh tokens dos projetos Google em "Testing" vencem po
 10/10/2026, fora da janela observada (reconexão manual pela DEC-061); P3 — o drill de
 reversibilidade segue pendente como checklist operacional.
 
+## JARVIS-DEC-074 — Parâmetros de implementação da M1A
+
+**Status:** Aceita · **Data:** 06/10/2026 — decisão humana na revisão da M1A.1; base
+`main @ 20edd87`; somente documentação, sem código, sem requirements e sem rebuild.
+**Complementa a DEC-068**, que fixou os invariantes da M1A e deixou para a M1A.1 os números de
+ZIP, a forma de instalar o `defusedxml` e as interpretações de borda; nenhum invariante da
+DEC-068 muda.
+
+**Contexto:** **M1A.1 = PASS** na revisão humana, commit **`20edd87`**: políticas puras
+`core/web_boundary.py` e `core/file_boundary.py`, ainda sem ligação aos servidores, e prova do
+`defusedxml` (Python 3.9.6, openpyxl, `DocumentReader`, py2app, build reproduzível). Esta decisão
+só registra o que foi decidido naquela revisão, sem investigação nova.
+
+**Decisão — convenções de implementação confirmadas:** os módulos de política da M1A são
+`core/web_boundary.py` e `core/file_boundary.py`; esses nomes deixam de estar "a confirmar"
+(DEC-068).
+
+**Decisão — limites de ZIP** (aplicados na M1A.4; MiB = 2^20 bytes; os valores entram
+explicitamente, por formato, em `LimitesZip`, que continua sem valores padrão):
+- **DOCX:** arquivo de 15 MiB; 1000 entradas; 32 MiB descompactados por entrada; 64 MiB
+  descompactados no total; razão de compressão de até 500x, avaliada depois de 1 MiB
+  descompactado na entrada; nome interno de até 255 caracteres; profundidade de até 10.
+- **XLSX:** arquivo de 15 MiB; 1000 entradas; 128 MiB descompactados por entrada; 256 MiB
+  descompactados no total; razão de compressão de até 500x, avaliada depois de 1 MiB
+  descompactado na entrada; nome interno de até 255 caracteres; profundidade de até 10.
+- Correspondência em `LimitesZip`: `max_bytes_arquivo`, `max_entradas`, `max_bytes_entrada`,
+  `max_bytes_total`, `max_razao` + `min_bytes_razao`, `max_comprimento_nome` e
+  `max_profundidade`.
+
+**Decisão — `defusedxml`:**
+- versão **0.7.1** (wheel `defusedxml-0.7.1-py2.py3-none-any.whl`, SHA-256
+  `a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61`, conferido na M1A.1);
+- arquivo próprio **`requirements-security.txt`**, com o hash SHA-256 completo do wheel,
+  instalado em chamada separada do pip com **`--require-hashes`**;
+- o `requirements.txt` principal **não** migra para hash-lock;
+- integração real (requirements, empacotamento e uso pelos leitores) **somente na M1A.4**.
+
+**Decisão — interpretações aprovadas da DEC-068 / M1A.1:**
+- `Host` comparado só em ASCII, com normalização para minúsculas: `LOCALHOST` é válido; `Host`
+  com Unicode é recusado;
+- cabeçalhos duplicados falham fechado (nunca "o primeiro vence");
+- o Runtime rejeita qualquer `Origin`, inclusive a do próprio Dashboard;
+- método fora do contrato da rota mantém **404**, por compatibilidade;
+- charset de JSON aceito somente `utf-8`/`utf8`;
+- o comportamento de basename no nome de arquivo existe **somente no legado** (`/upload` atual);
+- o ZIP usa as verificações adicionais aprovadas: nada antes do ZIP (primeiro local header no
+  byte 0); nome interno vazio, absoluto, com unidade, `\`, NUL, caractere de controle ou
+  segmento vazio, `.` ou `..`; nomes duplicados, exatos ou por caixa; flags de criptografia
+  (`0x1`, `0x40`) e `0x20`; compressão só stored/deflate; entradas sobrepostas ou local header
+  além do diretório central; tamanho declarado diferente do lido;
+- raiz `/` é proibida.
+
+**Decisão — compatibilidade do `/upload` legado** (compatibilidade do legado, não regra para a
+M1C):
+- preserva os `File.type` já aceitos pelo Dashboard atual;
+- rejeita `multipart/form-data`;
+- rejeita `application/x-www-form-urlencoded`;
+- não exige `application/octet-stream` se isso quebrar o fluxo legado.
+
+**Motivo:** a DEC-068 exigia limites finitos e a prova do parser, mas não fixava números nem a
+forma de instalação. Registrar o que a revisão humana decidiu evita limites escondidos e impede
+que a M1A.2–M1A.4 reabram essas escolhas. O modo de hash do pip vale para todas as dependências
+de uma mesma instalação; por isso o `defusedxml` fica em arquivo e chamada próprios.
+
+**Consequências:** a M1A.2 parte do commit que registrar esta decisão. Os limites de ZIP e o
+`requirements-security.txt` só entram no código na M1A.4; até lá nada muda em requirements,
+build ou produto. O que não estiver nesta decisão nem na DEC-068 continua exigindo proposta e
+decisão humana.
+
+**Atualizados:** somente este registro.
+
+**Alternativas rejeitadas:** hash-lock do `requirements.txt` principal; valores padrão em
+`LimitesZip`; 405 para método errado; razão de 100x (proposta da M1A.1, com referência no padrão
+do Apache POI); XLSX com 256 MiB por entrada e 512 MiB no total (proposta da M1A.1).
+
+**Nota de baseline (P3, não é decisão arquitetural):** os 2 failures + 1 error de Morning
+Briefing dependentes de data são pré-existentes, foram reproduzidos no HEAD limpo e não bloqueiam
+a M1A.1.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
