@@ -34167,3 +34167,762 @@ class TestRuntimeBindM1A2(unittest.TestCase):
         self.assertIn("bind recusado: '0.0.0.0'", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertFalse(os.path.exists(db))
+
+
+# ===========================================================================
+# M1A.3 (DEC-068/DEC-074) — Local Web Boundary no servidor HTTP REAL do Dashboard (perna do
+# navegador) + proxy Dashboard → Runtime + bind. Hermético: portas 0, banco/uploads em
+# diretórios temporários, sem rede externa; o briefing do Runtime é trocado por um falso.
+# ===========================================================================
+def _m1a3_runtime_falso():
+    """Runtime FALSO: só grava o que o proxy do Dashboard manda (método, caminho, cabeçalhos,
+    corpo) e responde 200 JSON — prova exatamente o que atravessa o proxy."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    recebidas = []
+
+    class _H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            return
+
+        def _tratar(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            corpo = self.rfile.read(n) if n > 0 else b""
+            recebidas.append((self.command, self.path,
+                              [(k.lower(), v) for k, v in self.headers.items()], corpo))
+            dados = b'{"ok": true, "status": "ok", "service": "falso"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(dados)))
+            self.end_headers()
+            self.wfile.write(dados)
+
+        do_GET = do_POST = do_PATCH = do_DELETE = _tratar
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, recebidas
+
+
+class _M1A3BriefingFalso:
+    """Briefing FALSO só no `run()` (nenhuma fonte real é consultada); o resto — por exemplo
+    o `diagnostics()` que o `/diagnostics` do Runtime lê — continua sendo o original."""
+
+    def __init__(self, original):
+        self._original = original
+
+    def run(self):
+        return "ok", {"overall": "ok", "sections": [], "fonte": "teste-m1a3"}
+
+    def __getattr__(self, nome):
+        return getattr(self._original, nome)
+
+
+class TestDashboardBoundaryM1A3(unittest.TestCase):
+    """M1A.3 — a borda de `core/web_boundary.py` roda antes de TODAS as rotas do Dashboard
+    (página, leituras, proxies, briefing e `/upload`): Host exato com a porta real, `Origin`
+    ausente ou própria exata, método por rota (404 fora do contrato) e JSON estrito. O proxy
+    monta cada requisição ao Runtime no servidor, sem repassar sinais do navegador."""
+
+    def setUp(self):
+        import shutil
+        import threading
+        from core.dashboard import criar_servidor as criar_dashboard
+        from core.orchestrator import nova_task, _para_row
+        from core.runtime import criar_servidor as criar_runtime
+        self.pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1a3-"))
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        self.rt = criar_runtime("127.0.0.1", 0, db_path=os.path.join(self.pasta, "m1a3.db"))
+        self.rt.jarvis_briefing = _M1A3BriefingFalso(self.rt.jarvis_briefing)
+        threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, self.rt)
+        self.rp = self.rt.server_address[1]
+        self.uploads = os.path.join(self.pasta, "uploads")
+        self.dash = criar_dashboard("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rp}",
+                                    uploads_dir=self.uploads)
+        threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, self.dash)
+        self.dp = self.dash.server_address[1]
+        self.store = self.rt.jarvis_store
+        self.cid = self.store.criar_conversa("conv-m1a3000000aa", titulo="t",
+                                             origem="teste")["conversation_id"]
+        self.store.task_upsert(_para_row(dict(nova_task("job_hunter"), state="RUNNING")))
+        self.tid = self.store.tasks_list()[0]["task_id"]
+        self.store.salvar_aprovacao("ap-m1a3", request_id="req-m1a3",
+                                    solicitacao={"modulo": "job_hunter", "intencao": "vaga",
+                                                 "nivel_risco": "alto"}, motivos=["risco"])
+
+    # -- utilidades ------------------------------------------------------------------------
+    def _req(self, metodo, caminho, headers=(), corpo=None, sem_host=False, porta=None):
+        porta = porta or self.dp
+        return TestRuntimeBoundaryM1A2._req(self, metodo, caminho, headers, corpo,
+                                            sem_host, porta)
+
+    def _pagina(self, metodo="POST", **extra):
+        """Cabeçalhos de um fetch da página atual (same-origin)."""
+        h = {"Host": f"127.0.0.1:{self.dp}", "Sec-Fetch-Site": "same-origin",
+             "Sec-Fetch-Mode": "cors"}
+        if metodo not in ("GET", "HEAD"):
+            h["Origin"] = f"http://127.0.0.1:{self.dp}"
+        if metodo in ("POST", "PATCH"):
+            h["Content-Type"] = "application/json"
+        h.update({k.replace("_", "-"): v for k, v in extra.items()})
+        return {k: v for k, v in h.items() if v is not None}
+
+    def _recusa(self, esperado, metodo, caminho, **kw):
+        status, corpo, cab = self._req(metodo, caminho, **kw)
+        self.assertEqual((status, corpo), esperado, (metodo, caminho, kw))
+        return cab
+
+    def _estado(self):
+        """Fotografia do que uma recusa não pode mudar: Runtime e uploads em disco."""
+        arquivos = sorted(os.path.relpath(os.path.join(b, n), self.uploads)
+                          for b, _d, ns in os.walk(self.uploads) for n in ns)
+        return (sorted((c["conversation_id"], c["mode"]) for c in self.store.listar_conversas()),
+                sorted((a["solicitacao_id"], a["status"]) for a in self.store.listar_aprovacoes(200)),
+                sorted((t["task_id"], t["state"]) for t in self.store.tasks_list()),
+                len(self.rt.jarvis_ingestion.catalogo()), arquivos)
+
+    def _rotas_concretas(self):
+        """[(método, caminho concreto, tipo de corpo)] para TODA rota do Dashboard."""
+        import re
+        from core.web_boundary import ROTAS_DASHBOARD
+        ids = {r"/conversations/[^/]+": self.cid, r"/tasks/[^/]+/": self.tid,
+               r"/approvals/[^/]+/": "ap-m1a3"}
+        saida = []
+        for rota in ROTAS_DASHBOARD:
+            caminho = rota.padrao
+            for prefixo, ident in ids.items():
+                if caminho.startswith(prefixo):
+                    caminho = caminho.replace("[^/]+", ident, 1)
+            caminho = re.sub(r"\(\?:([a-z]+)\|[^)]*\)", r"\1",
+                             caminho.replace("[^/]+", "m1a3-x")).replace("\\.", ".")
+            self.assertTrue(rota.casa(caminho), caminho)
+            saida.extend((m, caminho, corpo) for m, corpo in rota.metodos.items())
+        return saida
+
+    def _dashboard_com_runtime_falso(self):
+        import threading
+        from core.dashboard import criar_servidor as criar_dashboard
+        falso, recebidas = _m1a3_runtime_falso()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, falso)
+        dash = criar_dashboard("127.0.0.1", 0,
+                               runtime_url=f"http://127.0.0.1:{falso.server_address[1]}",
+                               uploads_dir=os.path.join(self.pasta, "uploads-falso"))
+        threading.Thread(target=dash.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, dash)
+        return dash.server_address[1], falso.server_address[1], recebidas
+
+    # -- Host -----------------------------------------------------------------------------
+    def test_host_legitimo(self):
+        p = self.dp
+        for host in (f"127.0.0.1:{p}", f"localhost:{p}", "127.0.0.1", "localhost",
+                     f"LOCALHOST:{p}"):
+            for caminho in ("/", "/health", "/status", "/conversations", "/uploads"):
+                self.assertEqual(self._req("GET", caminho, {"Host": host})[0], 200, (host, caminho))
+
+    def test_host_spoof_rebinding(self):
+        p = self.dp
+        for host, motivo in (("evil.example", "host_invalido"), (f"evil.example:{p}", "host_invalido"),
+                             (f"localhost.evil.example:{p}", "host_invalido"),
+                             (f"localhost.:{p}", "host_invalido"), (f"0.0.0.0:{p}", "host_invalido"),
+                             (f"[::1]:{p}", "host_invalido"), (f"127.0.0.2:{p}", "host_invalido"),
+                             (f"127.0.0.1:{self.rp}", "host_porta_invalida"),
+                             (f"localhost:0{p}", "host_porta_invalida")):
+            for caminho in ("/", "/index.html", "/conversations", "/uploads", "/diagnostics",
+                            "/memory", "/health"):
+                self._recusa((403, {"status": "erro", "erro": motivo}), "GET", caminho,
+                             headers={"Host": host})
+
+    def test_host_ausente_e_duplicado(self):
+        self._recusa((403, {"status": "erro", "erro": "host_ausente"}), "GET", "/", sem_host=True)
+        self._recusa((403, {"status": "erro", "erro": "host_ausente"}), "GET", "/conversations",
+                     headers={"Host": ""})
+        p = self.dp
+        for pares in ([("Host", f"127.0.0.1:{p}"), ("Host", "evil.example")],
+                      [("Host", "evil.example"), ("Host", f"127.0.0.1:{p}")]):
+            self._recusa((403, {"status": "erro", "erro": "host_invalido"}), "GET", "/",
+                         headers=pares)
+
+    # -- Origin ----------------------------------------------------------------------------
+    def test_origin_proprio_e_permitido(self):
+        p = self.dp
+        for origin in (f"http://127.0.0.1:{p}", f"http://localhost:{p}"):
+            status, corpo, _h = self._req("POST", "/conversations",
+                                          self._pagina(Origin=origin), '{"origem": "dashboard"}')
+            self.assertEqual(status, 201, origin)
+            nova = corpo["conversation_id"]
+            self.assertEqual(self._req("PATCH", f"/conversations/{nova}", self._pagina(
+                "PATCH", Origin=origin), '{"mode": "study"}')[0], 200, origin)
+            self.assertEqual(self._req("DELETE", f"/conversations/{nova}", self._pagina(
+                "DELETE", Origin=origin))[0], 200, origin)
+
+    def test_origin_externo_null_e_outra_porta_local(self):
+        antes = self._estado()
+        casos = (("http://evil.example", "origin_externo"),
+                 ("http://localhost.evil.example", "origin_externo"),
+                 (f"http://127.0.0.1:{self.dp}.evil.example", "origin_externo"),
+                 ("null", "origin_nulo"), ("", "origin_invalido"),
+                 (f"http://127.0.0.1:{self.rp}", "origin_externo"),      # o próprio Runtime
+                 ("http://localhost:5173", "origin_externo"),
+                 (f"https://127.0.0.1:{self.dp}", "origin_externo"))
+        for origin, motivo in casos:
+            erro = {"status": "erro", "erro": motivo}
+            self._recusa((403, erro), "POST", "/process", headers=self._pagina(Origin=origin),
+                         corpo='{"texto": "oi"}')
+            self._recusa((403, erro), "PATCH", f"/conversations/{self.cid}",
+                         headers=self._pagina("PATCH", Origin=origin), corpo='{"mode": "study"}')
+            self._recusa((403, erro), "DELETE", f"/conversations/{self.cid}",
+                         headers=self._pagina("DELETE", Origin=origin))
+            self._recusa((403, erro), "GET", "/conversations", headers={"Origin": origin})
+            self._recusa((403, {"ok": False, "erro": motivo}), "POST", "/upload",
+                         headers=self._pagina(Origin=origin, Content_Type="text/plain",
+                                              X_Filename="a.txt"), corpo="x")
+        self.assertEqual(self._estado(), antes)
+
+    def test_referer_nao_concede_autoridade(self):
+        self._recusa((403, {"status": "erro", "erro": "origin_externo"}), "POST", "/conversations",
+                     headers=self._pagina(Origin="http://evil.example",
+                                          Referer=f"http://127.0.0.1:{self.dp}/"), corpo="{}")
+        self.assertEqual(self._req("GET", "/health", {"Referer": "http://evil.example/"})[0], 200)
+
+    # -- todas as rotas ---------------------------------------------------------------------
+    def test_get_pessoal_protegido_em_todas_as_rotas(self):
+        gets = [c for m, c, _corpo in self._rotas_concretas() if m == "GET"]
+        for caminho in ("/", "/index.html", "/uploads", "/conversations", "/executions",
+                        "/memory", "/history", "/approvals", "/diagnostics", "/status",
+                        "/study/plans", "/ingest/sources", "/graph/neighbors"):
+            self.assertIn(caminho, gets)
+        for caminho in gets:
+            self._recusa((403, {"status": "erro", "erro": "host_invalido"}), "GET", caminho,
+                         headers={"Host": f"evil.example:{self.dp}"})
+            self._recusa((403, {"status": "erro", "erro": "origin_externo"}), "GET", caminho,
+                         headers={"Origin": "http://evil.example"})
+            status, corpo, _h = self._req("GET", caminho, self._pagina("GET"))
+            self.assertNotIn(status, (403, 415), caminho)
+            if isinstance(corpo, dict):
+                self.assertNotIn(corpo.get("erro"), _M1A2_MOTIVOS_DA_BORDA, caminho)
+
+    def test_post_patch_delete_protegidos_em_todas_as_rotas(self):
+        from core.web_boundary import CORPO_JSON, CORPO_UPLOAD_LEGADO
+        mutacoes = [(m, c, corpo) for m, c, corpo in self._rotas_concretas() if m != "GET"]
+        self.assertIn(("POST", "/upload", CORPO_UPLOAD_LEGADO), mutacoes)
+        self.assertIn(("POST", "/briefing/run", CORPO_JSON), mutacoes)
+        antes = self._estado()
+        for metodo, caminho, tipo in mutacoes:
+            h = self._pagina(metodo)
+            corpo = None if metodo == "DELETE" else '{"aprovado": true, "action": "approve"}'
+            if tipo == CORPO_UPLOAD_LEGADO:
+                h.update({"Content-Type": "text/plain", "X-Filename": "a.txt"})
+            formato = (lambda m: {"ok": False, "erro": m}) if caminho == "/upload" else \
+                (lambda m: {"status": "erro", "erro": m})
+            self._recusa((403, formato("origin_externo")), metodo, caminho,
+                         headers=dict(h, Origin="http://evil.example"), corpo=corpo)
+            self._recusa((403, formato("host_invalido")), metodo, caminho,
+                         headers=dict(h, Host="evil.example"), corpo=corpo)
+            if tipo == CORPO_JSON:
+                self._recusa((415, formato("content_type_invalido")), metodo, caminho,
+                             headers=dict(h, **{"Content-Type": "text/plain"}), corpo=corpo)
+        self.assertEqual(self._estado(), antes)
+
+    def test_content_type_invalido(self):
+        antes = self._estado()
+        for ct, motivo in ((None, "content_type_ausente"), ("text/plain", "content_type_invalido"),
+                           ("application/x-www-form-urlencoded", "content_type_invalido"),
+                           ("multipart/form-data; boundary=a", "content_type_invalido"),
+                           ("application/json; charset=latin1", "content_type_invalido"),
+                           ("application/jsonp", "content_type_invalido")):
+            h = self._pagina(Content_Type=ct)
+            for metodo, caminho, corpo in (("POST", "/process", '{"texto": "oi"}'),
+                                           ("POST", "/conversations", "{}"),
+                                           ("POST", "/approvals/ap-m1a3/decision",
+                                            '{"action": "approve"}'),
+                                           ("POST", f"/tasks/{self.tid}/pause", "{}"),
+                                           ("POST", "/briefing/run", "{}"),
+                                           ("PATCH", f"/conversations/{self.cid}",
+                                            '{"mode": "study"}')):
+                self._recusa((415, {"status": "erro", "erro": motivo}), metodo, caminho,
+                             headers=dict(h) if metodo == "POST" else dict(
+                                 h, **({"Content-Type": ct} if ct else {})), corpo=corpo)
+        self.assertEqual(self._estado(), antes)
+        for ct in ("application/json", "application/json; charset=UTF-8"):
+            self.assertEqual(self._req("POST", "/conversations", self._pagina(Content_Type=ct),
+                                       "{}")[0], 201, ct)
+
+    def test_metodo_errado_mantem_404(self):
+        for metodo, caminho in (("POST", "/graph/neighbors"), ("GET", "/upload"),
+                                ("GET", "/process"), ("POST", "/"), ("DELETE", "/uploads"),
+                                ("PATCH", "/conversations"), ("GET", "/briefing/run"),
+                                ("POST", "/memory/proposals"), ("POST", "/developer/workspaces"),
+                                ("GET", "/legacy"), ("GET", "/graph/qualquer"),
+                                ("GET", f"/conversations/{self.cid}/x"),
+                                ("DELETE", f"/conversations/{self.cid}/")):
+            h = self._pagina(metodo)
+            corpo = "{}" if metodo in ("POST", "PATCH") else None
+            self._recusa((404, {"erro": "nao_encontrado"}), metodo, caminho, headers=h, corpo=corpo)
+        for metodo in ("OPTIONS", "PUT", "HEAD"):
+            status, _c, cab = self._req(metodo, "/process")
+            self.assertEqual(status, 501, metodo)
+            self.assertFalse([k for k in cab if k.startswith("access-control-")], metodo)
+
+    # -- /upload legado --------------------------------------------------------------------
+    def _upload(self, nome, dados=b"conteudo", ct="text/plain", slot="fonte", **extra):
+        from urllib.parse import quote
+        h = self._pagina(Content_Type=ct, X_Filename=quote(nome, safe=""), X_Slot=slot, **extra)
+        return self._req("POST", "/upload", h, dados)
+
+    def test_upload_permitido_com_file_type_da_pagina(self):
+        for nome, ct, slot in (("cv.pdf", "application/pdf", "curriculo"),
+                               ("vaga.docx", "application/vnd.openxmlformats-officedocument."
+                                             "wordprocessingml.document", "vaga"),
+                               ("nota.txt", "text/plain", "fonte"),
+                               ("leia.md", "text/markdown", "fonte"),
+                               ("sem-tipo.md", None, "fonte"),
+                               ("binario.pdf", "application/octet-stream", "curriculo"),
+                               ("Currículo João.pdf", "application/pdf", "curriculo")):
+            status, corpo, _h = self._upload(nome, ct=ct, slot=slot)
+            self.assertEqual((status, corpo["ok"], corpo["slot"]), (200, True, slot), nome)
+            self.assertTrue(os.path.isfile(os.path.join(self.uploads, slot, corpo["nome"])))
+        # nome legado: basename (DEC-074 — compatibilidade só do legado)
+        status, corpo, _h = self._upload("../../etc/passwd.txt")
+        self.assertEqual((status, corpo["nome"]), (200, "passwd.txt"))
+        self.assertEqual(self._upload("vazio.txt", dados=b"")[1],
+                         {"ok": False, "erro": "arquivo_vazio"})                # contrato de sempre
+
+    def test_upload_multipart_urlencoded_e_cabecalhos_obrigatorios(self):
+        antes = self._estado()
+        for ct in ("multipart/form-data; boundary=x", "application/x-www-form-urlencoded",
+                   "Multipart/Mixed"):
+            self.assertEqual(self._upload("a.txt", ct=ct)[:2],
+                             (415, {"ok": False, "erro": "content_type_invalido"}), ct)
+        h = self._pagina(Content_Type="text/plain")
+        self.assertEqual(self._req("POST", "/upload", h, b"abc")[:2],
+                         (400, {"ok": False, "erro": "x_filename_ausente"}))
+        self.assertEqual(self._estado(), antes)
+
+    def test_upload_sem_content_length_chunked_e_acima_do_limite(self):
+        p = self.dp
+        base = (f"POST /upload HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n"
+                f"Origin: http://127.0.0.1:{p}\r\nX-Filename: a.txt\r\nX-Slot: fonte\r\n"
+                f"Content-Type: text/plain\r\n")
+        antes = self._estado()
+        # (requisição, status, erro, o servidor fecha por ter corpo anunciado e não lido?)
+        casos = ((base + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                  b"400", b'"transfer_encoding_recusado"', True),
+                 # sem Content-Length não há corpo anunciado: keep-alive segue (o cliente fecha)
+                 (base + "Connection: close\r\n\r\n", b"411", b'"content_length_ausente"', False),
+                 (base + f"Content-Length: {15 * 1024 * 1024 + 1}\r\n\r\n", b"413",
+                  b'"arquivo_muito_grande"', True),     # código que a página já mostrava
+                 (base + "Content-Length: 3\r\nContent-Length: 4\r\n\r\nabcd", b"400",
+                  b'"content_length_invalido"', True))
+        for dados, codigo, erro, fecha in casos:
+            codigos, sobra, bruto = _m1a3_bruto(p, dados.encode())
+            self.assertEqual((codigos, sobra), ([codigo], b""), bruto[:300])
+            self.assertIn(erro, bruto)
+            self.assertEqual(b"Connection: close" in bruto, fecha, bruto[:300])
+        self.assertEqual(self._estado(), antes)
+        # exatamente 15 MiB continua aceito pela borda (o handler grava como antes)
+        self.assertEqual(self._upload("grande.txt", dados=b"x" * (15 * 1024 * 1024))[0], 200)
+
+    # -- proxy Dashboard → Runtime -----------------------------------------------------------
+    def test_proxy_legitimo_dashboard_runtime(self):
+        for caminho in ("/status", "/conversations", f"/conversations/{self.cid}", "/approvals",
+                        "/diagnostics", "/executions", "/history", "/memory", "/tasks",
+                        f"/study/plans?conversation_id={self.cid}", "/ingest/sources",
+                        "/agents", "/skills", "/privacy"):
+            self.assertEqual(self._req("GET", caminho, self._pagina("GET"))[0], 200, caminho)
+        status, corpo, _h = self._req("GET", "/health", self._pagina("GET"))
+        self.assertEqual((status, corpo["online"]), (200, True))
+        status, corpo, _h = self._req("POST", "/conversations", self._pagina(),
+                                      '{"origem": "dashboard"}')
+        self.assertEqual(status, 201)
+        nova = corpo["conversation_id"]
+        self.assertEqual(self._req("PATCH", f"/conversations/{nova}", self._pagina("PATCH"),
+                                   '{"mode": "study"}')[0], 200)
+        status, corpo, _h = self._req("POST", "/process", self._pagina(), '{"texto": ""}')
+        self.assertEqual((status, corpo["resposta"]["erro"]), (400, "texto_ausente"))
+        status, corpo, _h = self._req("POST", "/briefing/run", self._pagina(), "{}")
+        self.assertEqual((status, corpo["briefing"]["fonte"]), (200, "teste-m1a3"))
+        self.assertEqual(self._req("POST", f"/tasks/{self.tid}/pause", self._pagina(), "{}")[0], 200)
+        self.assertEqual(self._req("POST", "/approvals/ap-m1a3/decision", self._pagina(),
+                                   '{"action": "reject"}')[0], 200)
+        status, corpo, _h = self._req("POST", "/ingest/sources", self._pagina(), '{"path": ""}')
+        self.assertEqual((status, corpo["erro"]), (400, "path_obrigatorio"))     # chegou ao Runtime
+        self.assertEqual(self._req("DELETE", f"/conversations/{nova}",
+                                   self._pagina("DELETE"))[0], 200)
+        # proxy montado a partir de `localhost` também é aceito pela borda do Runtime
+        import threading
+        from core.dashboard import criar_servidor as criar_dashboard
+        dash2 = criar_dashboard("localhost", 0, runtime_url=f"http://localhost:{self.rp}",
+                                uploads_dir=self.uploads)
+        threading.Thread(target=dash2.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, dash2)
+        d2 = dash2.server_address[1]
+        self.assertEqual(self._req("GET", "/status", {"Host": f"localhost:{d2}"}, porta=d2)[0], 200)
+
+    def test_navegador_externo_nao_atravessa_o_proxy(self):
+        dp, fp, recebidas = self._dashboard_com_runtime_falso()
+        pagina = {"Host": f"127.0.0.1:{dp}", "Origin": f"http://127.0.0.1:{dp}",
+                  "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin",
+                  "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+                  "Referer": f"http://127.0.0.1:{dp}/", "Cookie": "sessao=segredo",
+                  "Authorization": "Bearer segredo", "X-Forwarded-For": "1.2.3.4"}
+        ataques = (("GET", "/conversations"), ("GET", "/uploads"), ("POST", "/process"),
+                   ("POST", "/conversations"), ("POST", "/approvals/ap-1/decision"),
+                   ("POST", "/ingest/sources/src-1/delete"), ("PATCH", "/conversations/c-1"),
+                   ("DELETE", "/conversations/c-1"), ("POST", "/briefing/run"))
+        for metodo, caminho in ataques:
+            corpo = '{"aprovado": true, "texto": "x"}' if metodo in ("POST", "PATCH") else None
+            for extra in ({"Origin": "http://evil.example"}, {"Origin": "null"},
+                          {"Host": f"evil.example:{dp}"},
+                          {"Origin": f"http://127.0.0.1:{fp}"}):     # porta do próprio Runtime
+                status, _c, _h = self._req(metodo, caminho, dict(pagina, **extra), corpo, porta=dp)
+                self.assertEqual(status, 403, (metodo, caminho, extra))
+        self.assertEqual(recebidas, [])                     # nada chegou ao Runtime
+        # o que um fetch legítimo vira no servidor: só o necessário ao contrato
+        legitimas = (("GET", "/status", None), ("POST", "/process", b'{"texto": "oi"}'),
+                     ("POST", "/approvals/ap-1/decision", b'{"action": "approve"}'),
+                     ("PATCH", "/conversations/c-1", b'{"mode": "study"}'),
+                     ("DELETE", "/conversations/c-1", None))
+        for metodo, caminho, corpo in legitimas:
+            h = dict(pagina)
+            if metodo == "GET":
+                h.pop("Origin")
+            if corpo is None:
+                h.pop("Content-Type")
+            self.assertEqual(self._req(metodo, caminho, h, corpo, porta=dp)[0], 200, caminho)
+        self.assertEqual([(m, c) for m, c, _h, _b in recebidas],
+                         [(m, c) for m, c, _b in legitimas])
+        permitidos = {"host", "user-agent", "accept-encoding", "connection", "content-type",
+                      "content-length"}
+        for (metodo, caminho, cab, corpo), (_m, _c, esperado) in zip(recebidas, legitimas):
+            nomes = {k for k, _v in cab}
+            self.assertLessEqual(nomes, permitidos, (metodo, caminho, nomes))
+            self.assertEqual(dict(cab)["host"], f"127.0.0.1:{fp}")
+            if esperado is not None:
+                self.assertEqual((dict(cab)["content-type"], corpo),
+                                 ("application/json", esperado), caminho)
+
+    # -- cabeçalhos e keep-alive -----------------------------------------------------------
+    def test_cabecalhos_de_seguranca_e_csp_compativel(self):
+        respostas = [self._req("GET", "/", self._pagina("GET")),
+                     self._req("GET", "/status", self._pagina("GET")),
+                     self._req("POST", "/conversations", self._pagina(), "{}"),
+                     self._req("GET", "/", {"Host": "evil.example"}),
+                     self._req("GET", "/inexistente"),
+                     self._req("POST", "/conversations", self._pagina(Content_Type="text/plain"), "{}"),
+                     self._req("OPTIONS", "/process"), self._req("PUT", "/upload")]
+        self.assertEqual([r[0] for r in respostas], [200, 200, 201, 403, 404, 415, 501, 501])
+        for status, _c, cab in respostas:
+            self.assertEqual((cab.get("x-content-type-options"), cab.get("cache-control"),
+                              cab.get("x-frame-options"), cab.get("referrer-policy"),
+                              cab.get("content-security-policy")),
+                             ("nosniff", "no-store", "DENY", "no-referrer", "frame-ancestors 'none'"),
+                             status)
+            self.assertFalse([k for k in cab if k.startswith("access-control-")], status)
+        html = respostas[0][1]
+        self.assertIn("<script>", html)                     # a página usa script inline...
+        self.assertNotIn("script-src", respostas[0][2]["content-security-policy"])  # ...e segue rodando
+
+    def test_corpo_nao_lido_nunca_vira_a_proxima_requisicao(self):
+        p = self.dp
+        contrabando = (f"GET /uploads HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n"
+                       f"Connection: close\r\n\r\n").encode()
+        n = len(contrabando)
+        casos = (f"POST /conversations HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://evil.example\r\n"
+                 f"Content-Type: application/json\r\nContent-Length: {n}\r\n\r\n",
+                 f"POST /conversations HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\n"
+                 f"Content-Length: {n}\r\n\r\n",
+                 f"POST /inexistente HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Length: {n}\r\n\r\n",
+                 f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Length: {n}\r\n\r\n",
+                 f"POST /upload HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: multipart/form-data\r\n"
+                 f"X-Filename: a.txt\r\nContent-Length: {n}\r\n\r\n")
+        for cabecalho in casos:
+            codigos, sobra, bruto = _m1a3_bruto(p, cabecalho.encode() + contrabando)
+            self.assertEqual((len(codigos), sobra), (1, b""), bruto[:400])
+            self.assertIn(b"Connection: close", bruto)
+        chunk = b"%x\r\n%s\r\n0\r\n\r\n" % (n, contrabando)
+        codigos, sobra, bruto = _m1a3_bruto(p, (
+            f"POST /process HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: application/json\r\n"
+            f"Transfer-Encoding: chunked\r\n\r\n").encode() + chunk)
+        self.assertEqual((len(codigos), sobra), (1, b""), bruto[:400])
+        codigos, sobra, _b = _m1a3_bruto(p, (
+            f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n"
+            f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n").encode())
+        self.assertEqual((codigos, sobra), ([b"200", b"200"], b""))
+
+    # -- clientes reais -----------------------------------------------------------------------
+    def test_runtime_manager_e_navegacao_da_pagina(self):
+        from core.runtime_manager import _http_get_padrao
+        status, corpo = _http_get_padrao(f"http://127.0.0.1:{self.dp}/health")
+        self.assertEqual((status, corpo["online"]), (200, True))
+        for host in (f"127.0.0.1:{self.dp}", f"localhost:{self.dp}"):     # webbrowser.open()
+            status, html, _h = self._req("GET", "/", {"Host": host, "Sec-Fetch-Site": "none",
+                                                      "Sec-Fetch-Mode": "navigate"})
+            self.assertEqual(status, 200, host)
+            self.assertIn("opsGet", html)
+
+    def test_checagem_por_substring_saiu(self):
+        import inspect
+        from core import dashboard
+        self.assertFalse(hasattr(dashboard._Handler, "_origem_confiavel"))
+        fonte = inspect.getsource(dashboard._Handler)
+        self.assertNotIn('"://localhost"', fonte)
+        self.assertNotIn('startswith("application/json")', fonte)
+        for metodo in ("do_GET", "do_POST", "do_PATCH", "do_DELETE"):
+            self.assertIn(f'self._borda_ok("{metodo[3:]}")',
+                          inspect.getsource(getattr(dashboard._Handler, metodo)), metodo)
+
+
+def _m1a3_bruto(porta, dados):
+    """Bytes crus num socket até o servidor fechar: (status, sobra, bruto)."""
+    import socket
+    s = socket.create_connection(("127.0.0.1", porta), timeout=10)
+    try:
+        s.sendall(dados)
+        partes = []
+        while True:
+            bloco = s.recv(65536)
+            if not bloco:
+                break
+            partes.append(bloco)
+    finally:
+        s.close()
+    bruto = b"".join(partes)
+    codigos, sobra = TestRuntimeBoundaryM1A2._respostas(bruto)
+    return codigos, sobra, bruto
+
+
+class TestDashboardBindM1A3(unittest.TestCase):
+    """M1A.3 (DEC-068, Bind) — o Dashboard só escuta em 127.0.0.1 ou localhost. Qualquer outro
+    bind é recusado ANTES de abrir o socket e de criar a pasta de uploads, com erro explícito e
+    sem fallback; a CLI (`python3 -m core.dashboard`) sai com código 2 sem iniciar."""
+
+    def setUp(self):
+        import shutil
+        self.pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1a3-bind-"))
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+
+    def test_bind_permitido_localhost_real_cai_no_loopback(self):
+        from core import dashboard
+        for host in ("127.0.0.1", "localhost"):
+            self.assertEqual(dashboard.validar_bind(host), host)
+            srv = dashboard.criar_servidor(host, 0, uploads_dir=os.path.join(self.pasta, host))
+            try:
+                self.assertEqual(srv.server_address[0], "127.0.0.1", host)
+                self.assertGreater(srv.server_address[1], 0, host)
+            finally:
+                srv.server_close()
+
+    def test_bind_recusado_antes_do_socket_e_da_pasta(self):
+        from core import dashboard
+        pasta = os.path.join(self.pasta, "nunca")
+        for host in TestRuntimeBindM1A2.RECUSADOS:
+            with mock.patch.object(dashboard, "ThreadingHTTPServer") as servidor:
+                with self.assertRaises(ValueError) as ctx:
+                    dashboard.criar_servidor(host, 0, uploads_dir=pasta)
+            self.assertIn("bind recusado", str(ctx.exception), repr(host))
+            servidor.assert_not_called()
+            self.assertFalse(os.path.exists(pasta), repr(host))
+            with self.assertRaises(ValueError, msg=repr(host)):
+                dashboard.validar_bind(host)
+
+    def test_localhost_fora_do_loopback_e_recusado(self):
+        from core import dashboard
+
+        class _Falso:
+            ultimo = None
+
+            def __init__(self, endereco, handler):
+                self.server_address = ("10.0.0.5", 4321)
+                self.fechado = False
+                _Falso.ultimo = self
+
+            def server_close(self):
+                self.fechado = True
+
+        pasta = os.path.join(self.pasta, "nunca")
+        with mock.patch.object(dashboard, "ThreadingHTTPServer", _Falso):
+            with self.assertRaises(ValueError) as ctx:
+                dashboard.criar_servidor("localhost", 0, uploads_dir=pasta)
+        self.assertIn("fora do loopback", str(ctx.exception))
+        self.assertTrue(_Falso.ultimo.fechado)
+        self.assertFalse(os.path.exists(pasta))
+
+    def test_cli_recusa_e_aceita(self):
+        import contextlib
+        import io
+        from core import dashboard
+        for argv in (["dashboard", "--host", "0.0.0.0"], ["dashboard", "--host", "::"],
+                     ["dashboard", "--host", "::1"], ["dashboard", "--host", "localhost."],
+                     ["dashboard", "--host", "127.0.0.2"], ["dashboard", "--host", ""],
+                     ["dashboard", "--host", "evil.example"], ["dashboard", "--host"]):
+            erro = io.StringIO()
+            with mock.patch.object(dashboard, "servir") as servir, contextlib.redirect_stderr(erro):
+                self.assertEqual(dashboard.main(argv), 2, argv)
+            servir.assert_not_called()
+            self.assertIn("bind recusado", erro.getvalue(), argv)
+            self.assertIn("não iniciou", erro.getvalue(), argv)
+        for argv, host in ((["dashboard"], "127.0.0.1"),
+                           (["dashboard", "--host", "localhost", "--port", "0"], "localhost")):
+            with mock.patch.object(dashboard, "servir", return_value=0) as servir:
+                self.assertEqual(dashboard.main(argv), 0, argv)
+            self.assertEqual(servir.call_args[0][0], host, argv)
+
+    def test_entrypoint_real_python_m_core_dashboard(self):
+        import subprocess
+        import sys
+        raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        pasta = os.path.join(self.pasta, "nunca")
+        r = subprocess.run([sys.executable, "-m", "core.dashboard", "--host", "0.0.0.0",
+                            "--port", "0", "--uploads", pasta], cwd=raiz,
+                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                                    JARVIS_CONFIG_FILE="off"),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("bind recusado: '0.0.0.0'", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse(os.path.exists(pasta))
+
+
+class TestDashboardRuntimeUrlM1A3(unittest.TestCase):
+    """M1A.3 (DEC-068) — o destino do proxy Dashboard → Runtime é estritamente local:
+    `http://127.0.0.1:<porta>` ou `http://localhost:<porta>`. Os formatos reais (padrão do
+    Dashboard, RuntimeManager, `--runtime` do README, testes, barra final) seguem aceitos;
+    qualquer outro é recusado antes do socket, com erro explícito e sem fallback."""
+
+    VALIDOS = {
+        "http://127.0.0.1:8765": "http://127.0.0.1:8765",          # padrão / README
+        "http://localhost:8765": "http://localhost:8765",
+        "http://127.0.0.1:1": "http://127.0.0.1:1",                # Runtime "morto" dos testes
+        "http://127.0.0.1:65535": "http://127.0.0.1:65535",
+        "http://127.0.0.1:8765/": "http://127.0.0.1:8765",         # barra final: como o rstrip
+        "http://localhost:18765//": "http://localhost:18765",
+    }
+    EXTERNOS = ("http://evil.example:8765", "http://192.168.0.10:8765", "http://8.8.8.8:8765",
+                "http://0.0.0.0:8765", "http://127.0.0.2:8765", "http://127.1:8765",
+                "http://2130706433:8765", "http://[::1]:8765", "http://[::]:8765",
+                "http://localhost.:8765", "http://localhost.evil.example:8765",
+                "http://127.0.0.1.evil.example:8765", "http://user:senha@127.0.0.1:8765",
+                "http://evil.example@127.0.0.1:8765", "http://127.0.0.1:8765@evil.example",
+                "http://LOCALHOST:8765")
+    ESQUEMAS = ("https://127.0.0.1:8765", "ftp://127.0.0.1:8765", "file:///tmp/runtime",
+                "HTTP://127.0.0.1:8765", "//127.0.0.1:8765", "127.0.0.1:8765", "ws://localhost:8765")
+    MALFORMADAS = ("", " ", "http://", "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:0",
+                   "http://127.0.0.1:65536", "http://127.0.0.1:99999", "http://127.0.0.1:08765",
+                   "http://127.0.0.1:87a5", "http://127.0.0.1:-1", "http://127.0.0.1:8765/api",
+                   "http://127.0.0.1:8765?x=1", "http://127.0.0.1:8765#f", " http://127.0.0.1:8765",
+                   "http://127.0.0.1:8765 ", "http://127.0.0.1:8765\n", "http://127.0.0.1 :8765",
+                   None, 8765)
+
+    def setUp(self):
+        import shutil
+        self.pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1a3-rturl-"))
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+
+    def test_default_localhost_e_127_validos(self):
+        from core import dashboard
+        self.assertEqual(dashboard.validar_runtime_url(dashboard.RUNTIME_PADRAO),
+                         "http://127.0.0.1:8765")
+        for url, canonico in self.VALIDOS.items():
+            self.assertEqual(dashboard.validar_runtime_url(url), canonico, url)
+        srv = dashboard.criar_servidor("127.0.0.1", 0, uploads_dir=os.path.join(self.pasta, "a"))
+        try:
+            self.assertEqual(srv.jarvis_runtime, "http://127.0.0.1:8765")    # padrão do Dashboard
+        finally:
+            srv.server_close()
+        for url, canonico in self.VALIDOS.items():
+            srv = dashboard.criar_servidor("127.0.0.1", 0, runtime_url=url,
+                                           uploads_dir=os.path.join(self.pasta, "b"))
+            try:
+                self.assertEqual(srv.jarvis_runtime, canonico, url)
+            finally:
+                srv.server_close()
+
+    def test_formato_do_runtime_manager_continua_aceito(self):
+        from core import dashboard
+        from core.runtime_manager import RuntimeManager, url_runtime
+        for porta in ("8765", "9000", "18765"):
+            with mock.patch.dict(os.environ, {"JARVIS_RUNTIME_PORT": porta}):
+                os.environ.pop("JARVIS_RUNTIME_URL", None)
+                self.assertEqual(dashboard.validar_runtime_url(url_runtime()),
+                                 f"http://127.0.0.1:{porta}")
+                cmd = RuntimeManager(dir_estado=self.pasta)._comando("dashboard")
+                self.assertEqual(cmd[-2:], ["--runtime", f"http://127.0.0.1:{porta}"])
+                with mock.patch.object(dashboard, "servir", return_value=0) as servir:
+                    self.assertEqual(dashboard.main(["dashboard"] + cmd[3:]), 0, cmd)
+                self.assertEqual(servir.call_args[0][2], f"http://127.0.0.1:{porta}")
+
+    def test_destino_externo_esquema_errado_e_malformado_recusados(self):
+        from core import dashboard
+        for url in self.EXTERNOS + self.ESQUEMAS + self.MALFORMADAS:
+            with self.assertRaises(ValueError, msg=repr(url)) as ctx:
+                dashboard.validar_runtime_url(url)
+            self.assertIn("destino do Runtime recusado", str(ctx.exception), repr(url))
+
+    def test_recusa_antes_do_socket_e_da_pasta_sem_fallback(self):
+        from core import dashboard
+        pasta = os.path.join(self.pasta, "nunca")
+        for url in ("http://evil.example:8765", "https://127.0.0.1:8765", "", "http://0.0.0.0:8765",
+                    "http://user@127.0.0.1:8765", "http://127.0.0.1:8765/api"):
+            with mock.patch.object(dashboard, "ThreadingHTTPServer") as servidor:
+                with self.assertRaises(ValueError, msg=repr(url)):
+                    dashboard.criar_servidor("127.0.0.1", 0, runtime_url=url, uploads_dir=pasta)
+            servidor.assert_not_called()
+            self.assertFalse(os.path.exists(pasta), repr(url))
+
+    def test_cli_e_ambiente_recusados_com_erro_explicito(self):
+        import contextlib
+        import io
+        from core import dashboard
+        casos = ((["dashboard", "--runtime", "http://evil.example:8765"], {}),
+                 (["dashboard", "--runtime", "https://127.0.0.1:8765"], {}),
+                 (["dashboard", "--runtime", "http://127.0.0.2:8765"], {}),
+                 (["dashboard", "--runtime"], {}),                                  # sem valor
+                 (["dashboard"], {"JARVIS_RUNTIME_URL": "http://192.168.0.10:8765"}),
+                 (["dashboard"], {"JARVIS_RUNTIME_URL": "http://[::1]:8765"}),
+                 (["dashboard"], {"JARVIS_RUNTIME_URL": ""}),                       # vazio ≠ padrão
+                 (["dashboard", "--runtime", "lixo"], {"JARVIS_RUNTIME_URL": "http://127.0.0.1:8765"}))
+        for argv, env in casos:
+            erro = io.StringIO()
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(dashboard, "servir") as servir, contextlib.redirect_stderr(erro):
+                if "JARVIS_RUNTIME_URL" not in env:
+                    os.environ.pop("JARVIS_RUNTIME_URL", None)
+                self.assertEqual(dashboard.main(argv), 2, (argv, env))
+            servir.assert_not_called()
+            self.assertIn("destino do Runtime recusado", erro.getvalue(), (argv, env))
+            self.assertIn("não iniciou", erro.getvalue(), (argv, env))
+
+    def test_cli_e_ambiente_validos_chegam_ao_servidor(self):
+        from core import dashboard
+        casos = ((["dashboard"], {}, dashboard.RUNTIME_PADRAO),
+                 (["dashboard", "--runtime", "http://localhost:9000/"], {}, "http://localhost:9000/"),
+                 (["dashboard"], {"JARVIS_RUNTIME_URL": "http://127.0.0.1:18765"},
+                  "http://127.0.0.1:18765"),
+                 (["dashboard", "--runtime", "http://127.0.0.1:9100"],
+                  {"JARVIS_RUNTIME_URL": "http://localhost:9000"}, "http://127.0.0.1:9100"))
+        for argv, env, esperado in casos:
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(dashboard, "servir", return_value=0) as servir:
+                if "JARVIS_RUNTIME_URL" not in env:
+                    os.environ.pop("JARVIS_RUNTIME_URL", None)
+                self.assertEqual(dashboard.main(argv), 0, (argv, env))
+            self.assertEqual(servir.call_args[0][2], esperado, (argv, env))
+
+    def test_entrypoint_real_python_m_core_dashboard(self):
+        import subprocess
+        import sys
+        raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        pasta = os.path.join(self.pasta, "nunca")
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", JARVIS_CONFIG_FILE="off")
+        env.pop("JARVIS_RUNTIME_URL", None)
+        r = subprocess.run([sys.executable, "-m", "core.dashboard", "--port", "0", "--uploads",
+                            pasta, "--runtime", "http://evil.example:8765"], cwd=raiz, env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("destino do Runtime recusado: 'http://evil.example:8765'", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse(os.path.exists(pasta))

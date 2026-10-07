@@ -17,6 +17,10 @@ permanece EXCLUSIVAMENTE no Runtime/Core. O dashboard não fala com o JarvisCore
 diretamente e não parseia documentos (quem lê é o DocumentReader, dentro do
 pipeline, ao processar `POST /process`). bind apenas em 127.0.0.1.
 
+M1A.3 (DEC-068/DEC-074): a borda local de `core/web_boundary.py` roda antes de TODAS as
+rotas (página, leituras, proxies e `/upload`); o proxy monta cada requisição ao Runtime no
+servidor, sem repassar Origin/Sec-Fetch-*/Referer do navegador.
+
 Sprint 8 — o upload grava o arquivo em disco e o pipeline o lê pelo CAMINHO
 (o binário NUNCA trafega no /process nem é gravado no SQLite). Runtime e Dashboard
 compartilham o sistema de arquivos local (ambos rodam na máquina do usuário).
@@ -38,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
 from .runtime import RUNTIME_VERSION
+from .web_boundary import HOSTS_PERMITIDOS, SUPERFICIE_DASHBOARD, avaliar_requisicao
 
 HOST_PADRAO = "127.0.0.1"          # nunca 0.0.0.0
 PORT_PADRAO = 3000
@@ -1836,8 +1841,22 @@ document.addEventListener('keydown', e=>{  // teclado: Esc fecha modal/overlay
 INDEX_HTML = INDEX_HTML.replace("</body>", SPRINT11_HTML + "\n</body>")
 
 
-def _runtime_url(base: str) -> str:
-    return base.rstrip("/")
+# Destino do proxy Dashboard → Runtime (M1A.3, DEC-068): só o Runtime local, porta explícita.
+_DESTINO_RUNTIME = re.compile(
+    r"http://(?P<host>127\.0\.0\.1|localhost):(?P<porta>[1-9][0-9]{0,4})/*")
+
+
+def validar_runtime_url(url) -> str:
+    """M1A.3 (DEC-068): o proxy Dashboard → Runtime só fala com `http://127.0.0.1:<porta>` ou
+    `http://localhost:<porta>` (porta explícita 1–65535; barra final tolerada, como antes).
+    Host/IP externo, `0.0.0.0`, outro loopback, IPv6, credenciais na URL, outro esquema,
+    caminho/query ou URL malformada → erro explícito, nunca fallback para o padrão.
+    Devolve a forma canônica, sem barra final."""
+    m = _DESTINO_RUNTIME.fullmatch(url) if isinstance(url, str) else None
+    if m is None or int(m.group("porta")) > 65535:
+        raise ValueError(f"destino do Runtime recusado: {url!r} — o proxy só aceita "
+                         f"http://127.0.0.1:<porta> ou http://localhost:<porta> (DEC-068)")
+    return f"http://{m.group('host')}:{m.group('porta')}"
 
 
 def _sanitizar_nome(nome: str) -> str:
@@ -1858,8 +1877,60 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 30
 
+    # M1A.3 (DEC-068, Cabeçalhos): toda resposta final (≥ 200), inclusive as do `send_error`
+    # da stdlib, sai com nosniff/no-store, sem framing e sem Referer. A CSP da página atual é
+    # SÓ `frame-ancestors 'none'`: ela usa <script>/<style> e handlers inline, e a CSP
+    # estrita é da Dashboard v2 (M2). Nenhum `Access-Control-*` (sem CORS).
+    _CABECALHOS_SEGURANCA = (("X-Content-Type-Options", "nosniff"),
+                             ("Cache-Control", "no-store"),
+                             ("X-Frame-Options", "DENY"),
+                             ("Referrer-Policy", "no-referrer"),
+                             ("Content-Security-Policy", "frame-ancestors 'none'"))
+
     def log_message(self, *args):
         return
+
+    def send_response_only(self, code, message=None):
+        self._codigo_resposta = code
+        super().send_response_only(code, message)
+
+    def end_headers(self):
+        if getattr(self, "_codigo_resposta", 0) >= 200:     # nunca no `100 Continue`
+            for nome, valor in self._CABECALHOS_SEGURANCA:
+                self.send_header(nome, valor)
+        super().end_headers()
+
+    def _corpo_declarado(self) -> bool:
+        """A requisição anunciou corpo: Content-Length diferente de 0, repetido, ou
+        Transfer-Encoding (que este servidor não decodifica). Sem cabeçalhos parseados, não
+        há corpo anunciado — `_responder` nunca pode levantar."""
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return False
+        tamanhos = headers.get_all("Content-Length") or []
+        if headers.get("Transfer-Encoding") is not None or len(tamanhos) > 1:
+            return True
+        return bool(tamanhos) and tamanhos[0].strip() not in ("", "0")
+
+    def _borda_ok(self, metodo: str) -> bool:
+        """M1A.3 (DEC-068/DEC-074): a borda local roda ANTES de qualquer rota, página e
+        leituras inclusive — Host exato com a porta real do socket, `Origin` ausente ou a
+        própria origem exata, método na allowlist exata da rota (fora dela: 404, como antes),
+        `application/json` estrito em POST/PATCH e o contrato HTTP do `/upload` legado. A
+        recusa não lê o corpo e mantém o formato de erro de cada rota."""
+        decisao = avaliar_requisicao(SUPERFICIE_DASHBOARD, metodo, self.path, self.headers,
+                                     self.server.server_address[1])
+        if decisao:
+            return True
+        if decisao.status == 404:
+            self._responder(404, {"erro": "nao_encontrado"})
+        elif self.path.split("?", 1)[0] == "/upload":
+            # formato que a página lê no upload; arquivo grande mantém o código de sempre
+            erro = "arquivo_muito_grande" if decisao.status == 413 else decisao.motivo
+            self._responder(decisao.status, {"ok": False, "erro": erro})
+        else:
+            self._responder(decisao.status, {"status": "erro", "erro": decisao.motivo})
+        return False
 
     def _responder(self, code, corpo, tipo="application/json; charset=utf-8"):
         if isinstance(corpo, (dict, list)):
@@ -1869,6 +1940,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", tipo)
             self.send_header("Content-Length", str(len(dados)))
+            if self._corpo_declarado():
+                # M1A.3 (mesma regra da M1A.2): requisição com corpo nunca reaproveita a
+                # conexão — bytes não lidos (recusa da borda, 413, GET/DELETE com corpo,
+                # chunked) não podem virar a próxima requisição do keep-alive.
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(dados)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -1877,6 +1953,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- GET: página + health + histórico/biblioteca/fila (proxy) --------
     def do_GET(self):   # noqa: N802
+        if not self._borda_ok("GET"):
+            return
         caminho = self.path.split("?", 1)[0]
         if caminho in ("/", "/index.html"):
             self._responder(200, INDEX_HTML, "text/html; charset=utf-8")
@@ -1911,17 +1989,9 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._responder(404, {"erro": "nao_encontrado"})
 
-    def _origem_confiavel(self) -> bool:
-        """Anti-CSRF local (Sprint 11): Host esperado + Origin local quando presente. Fail-closed."""
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if host not in ("", "127.0.0.1", "localhost", "::1"):
-            return False
-        origin = self.headers.get("Origin")
-        if origin and not any(h in origin.lower()
-                              for h in ("://127.0.0.1", "://localhost", "://[::1]")):
-            return False
-        return True
-
+    # Proxy → Runtime: cada requisição é montada no servidor (urllib) só com Host do Runtime,
+    # Content-Type e corpo; Origin, Sec-Fetch-*, Referer e cookies do navegador NUNCA seguem.
+    # O anti-CSRF antigo por substring (`_origem_confiavel`) saiu: a borda é `_borda_ok`.
     def _proxy_get(self, caminho: str):
         try:
             with urllib.request.urlopen(self.server.jarvis_runtime + caminho,
@@ -1975,6 +2045,8 @@ class _Handler(BaseHTTPRequestHandler):
     # -- POST: /process (proxy) e /upload (grava em disco) ---------------
     def do_POST(self):  # noqa: N802
         try:
+            if not self._borda_ok("POST"):
+                return
             caminho = self.path.split("?", 1)[0]
             if caminho == "/upload":
                 self._upload()
@@ -1993,14 +2065,7 @@ class _Handler(BaseHTTPRequestHandler):
                     or caminho == "/briefing/run"):
                 # Sprint 11 — mutações: PROXY para o Runtime, que delega a Approval Gate/
                 # Supervisor/pipeline de ingestão (a UI NUNCA decide autorização/transição/parse).
-                # Anti-CSRF NA BORDA (o navegador toca o dashboard): Host local + Origin local.
-                if not self._origem_confiavel():
-                    self._responder(403, {"status": "erro", "erro": "origem_invalida"})
-                    return
-                ct = (self.headers.get("Content-Type") or "").lower()
-                if ct and not ct.startswith("application/json"):
-                    self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
-                    return
+                # Host/Origin/Content-Type já passaram pela borda (`_borda_ok`, M1A.3).
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                 except (TypeError, ValueError):
@@ -2028,14 +2093,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(500, {"status": "erro", "erro": "erro_dashboard"})
 
     def do_PATCH(self):  # noqa: N802
-        """Conversation mode: PROXY PATCH ao Runtime (anti-CSRF local; runtime valida)."""
+        """Conversation mode: PROXY PATCH ao Runtime (borda local antes; runtime valida)."""
         try:
+            if not self._borda_ok("PATCH"):
+                return
             caminho = self.path.split("?", 1)[0]
             if not caminho.startswith("/conversations/"):
                 self._responder(404, {"erro": "nao_encontrado"})
-                return
-            if not self._origem_confiavel():
-                self._responder(403, {"status": "erro", "erro": "origem_invalida"})
                 return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -2056,14 +2120,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(500, {"status": "erro", "erro": "erro_dashboard"})
 
     def do_DELETE(self):  # noqa: N802
-        """Exclusão de conversa: PROXY DELETE ao Runtime (anti-CSRF local na borda)."""
+        """Exclusão de conversa: PROXY DELETE ao Runtime (borda local antes)."""
         try:
+            if not self._borda_ok("DELETE"):
+                return
             caminho = self.path.split("?", 1)[0]
             if not caminho.startswith("/conversations/"):
                 self._responder(404, {"erro": "nao_encontrado"})
-                return
-            if not self._origem_confiavel():
-                self._responder(403, {"status": "erro", "erro": "origem_invalida"})
                 return
             req = urllib.request.Request(
                 self.server.jarvis_runtime + caminho, method="DELETE")
@@ -2154,12 +2217,31 @@ def _uploads_padrao(uploads_dir: str = None) -> str:
     return os.path.abspath(base)
 
 
+def validar_bind(host) -> str:
+    """M1A.3 (DEC-068, Bind): o Dashboard só escuta em `127.0.0.1` ou `localhost`, comparados
+    exatamente — nada de `0.0.0.0`, `""` (todas as interfaces), IPv6, ponto final, outro IP de
+    loopback ou nome/IP externo. Qualquer outro valor é recusado ANTES de abrir o socket, com
+    erro explícito; nunca há fallback silencioso para o padrão."""
+    if not isinstance(host, str) or host not in HOSTS_PERMITIDOS:
+        raise ValueError(f"bind recusado: {host!r} — o Dashboard só escuta em 127.0.0.1 ou "
+                         f"localhost (DEC-068)")
+    return host
+
+
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    runtime_url: str = RUNTIME_PADRAO,
                    uploads_dir: str = None) -> ThreadingHTTPServer:
-    """Cria o servidor do dashboard (não inicia o loop). bind apenas local."""
+    """Cria o servidor do dashboard (não inicia o loop). bind apenas local: `validar_bind`
+    recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.3, DEC-068)."""
+    validar_bind(host)
+    destino = validar_runtime_url(runtime_url)      # também antes do socket: sem fallback
     servidor = ThreadingHTTPServer((host, port), _Handler)
-    servidor.jarvis_runtime = _runtime_url(runtime_url)
+    if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
+        endereco = servidor.server_address[0]
+        servidor.server_close()
+        raise ValueError(f"bind recusado: {host!r} resolveu para {endereco!r}, fora do "
+                         f"loopback 127.0.0.1 (DEC-068)")
+    servidor.jarvis_runtime = destino
     servidor.jarvis_uploads = _uploads_padrao(uploads_dir)
     try:
         os.makedirs(servidor.jarvis_uploads, exist_ok=True)
@@ -2197,12 +2279,27 @@ def main(argv: list) -> int:
             except ValueError:
                 print("porta inválida", file=sys.stderr)
                 return 2
-        elif a == "--host" and i + 1 < len(args):
-            host = args[i + 1]
-        elif a == "--runtime" and i + 1 < len(args):
-            runtime_url = args[i + 1]
+        elif a == "--host":
+            if i + 1 >= len(args):
+                print("bind recusado: --host sem valor (use 127.0.0.1 ou localhost). "
+                      "O Dashboard não iniciou.", file=sys.stderr)
+                return 2
+            host = args[i + 1]   # M1A.3 (DEC-068): só 127.0.0.1 ou localhost, ver validar_bind
+        elif a == "--runtime":
+            if i + 1 >= len(args):
+                print("destino do Runtime recusado: --runtime sem valor (use "
+                      "http://127.0.0.1:<porta> ou http://localhost:<porta>). "
+                      "O Dashboard não iniciou.", file=sys.stderr)
+                return 2
+            runtime_url = args[i + 1]   # M1A.3 (DEC-068): só Runtime local (validar_runtime_url)
         elif a == "--uploads" and i + 1 < len(args):
             uploads_dir = args[i + 1]
+    try:
+        validar_bind(host)
+        validar_runtime_url(runtime_url)
+    except ValueError as erro:
+        print(f"{erro}. O Dashboard não iniciou.", file=sys.stderr)
+        return 2
     return servir(host, port, runtime_url, uploads_dir)
 
 

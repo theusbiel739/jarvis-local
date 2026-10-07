@@ -135,6 +135,13 @@ INTEGRACAO_LOCAL = frozenset({
     "TestRuntimeBoundaryM1A2",
     # M1A.2 (DEC-068, Bind) — bind real em 127.0.0.1:0 + subprocesso `-m core.runtime` recusado.
     "TestRuntimeBindM1A2",
+    # M1A.3 (DEC-068/DEC-074) — borda do Dashboard: Runtime + Dashboard reais em 127.0.0.1:0,
+    # Runtime FALSO que grava o que o proxy manda, sockets crus de keep-alive; sem rede.
+    "TestDashboardBoundaryM1A3",
+    # M1A.3 (DEC-068, Bind) — bind real em 127.0.0.1:0 + subprocesso `-m core.dashboard`.
+    "TestDashboardBindM1A3",
+    # M1A.3 (DEC-068) — destino do proxy Dashboard → Runtime: bind real + subprocesso recusado.
+    "TestDashboardRuntimeUrlM1A3",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
