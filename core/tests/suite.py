@@ -130,6 +130,11 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDeveloperTerminalHardeningReadOnly",
     # Terminal: resultado/negação visíveis na mensagem (git status/head/find reais).
     "TestDeveloperTerminalMensagemVisivel",
+    # M1A.2 (DEC-068/DEC-074) — borda do Runtime no servidor HTTP real em 127.0.0.1:0 (+ proxy
+    # do Dashboard e sockets crus de keep-alive), banco temporário, sem rede externa.
+    "TestRuntimeBoundaryM1A2",
+    # M1A.2 (DEC-068, Bind) — bind real em 127.0.0.1:0 + subprocesso `-m core.runtime` recusado.
+    "TestRuntimeBindM1A2",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

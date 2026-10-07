@@ -9,7 +9,9 @@ factual do Core permanecem intactos (o runtime é apenas transporte).
 
 Segurança: bind apenas em 127.0.0.1, corpo limitado, JSON inválido rejeitado,
 timeout de socket, nunca expõe traceback. Sem autenticação, sem HTTPS, sem rede
-pública (fora do escopo desta sprint).
+pública (fora do escopo desta sprint). M1A.2 (DEC-068/DEC-074): a borda local de
+`core/web_boundary.py` roda antes de TODAS as rotas, leituras inclusive — Host exato
+com a porta real, nenhum sinal de navegador, método por rota e JSON estrito.
 
 Uso:
     python3 -m core.runtime                    # 127.0.0.1:8765
@@ -33,6 +35,7 @@ from .contract import novo_id, Solicitacao
 from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .persistence import PersistenceStore, PersistenceError
+from .web_boundary import HOSTS_PERMITIDOS, SUPERFICIE_RUNTIME, avaliar_requisicao
 
 RUNTIME_VERSION = "6.1"
 SERVICE_NAME = "jarvis-local"
@@ -542,8 +545,48 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = _SOCKET_TIMEOUT
 
+    # M1A.2 (DEC-068, Cabeçalhos): toda resposta final (≥ 200), inclusive as do `send_error` da
+    # stdlib (501, 400, 414, 431), sai com nosniff e no-store. Nenhum `Access-Control-*` (sem
+    # CORS). CSP e X-Frame-Options são das páginas HTML do Dashboard (M1A.3).
+    _CABECALHOS_SEGURANCA = (("X-Content-Type-Options", "nosniff"),
+                             ("Cache-Control", "no-store"))
+
     def log_message(self, *args):   # silencia o log padrão (stderr)
         return
+
+    def send_response_only(self, code, message=None):
+        self._codigo_resposta = code
+        super().send_response_only(code, message)
+
+    def end_headers(self):
+        if getattr(self, "_codigo_resposta", 0) >= 200:     # nunca no `100 Continue`
+            for nome, valor in self._CABECALHOS_SEGURANCA:
+                self.send_header(nome, valor)
+        super().end_headers()
+
+    def _corpo_declarado(self) -> bool:
+        """A requisição anunciou corpo: Content-Length diferente de 0, repetido, ou
+        Transfer-Encoding (que este servidor não decodifica). Sem cabeçalhos parseados, não
+        há corpo anunciado — `_responder` nunca pode levantar."""
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return False
+        tamanhos = headers.get_all("Content-Length") or []
+        if headers.get("Transfer-Encoding") is not None or len(tamanhos) > 1:
+            return True
+        return bool(tamanhos) and tamanhos[0].strip() not in ("", "0")
+
+    def _borda_ok(self, metodo: str) -> bool:
+        """M1A.2 (DEC-068/DEC-074): a borda local roda ANTES de qualquer rota, leituras
+        inclusive — Host exato com a porta real do socket, nenhum sinal de navegador (`Origin`
+        ou `Sec-Fetch-Site` ≠ `none`), método na allowlist exata da rota (fora dela: 404, como
+        antes) e `application/json` estrito em POST/PATCH. A recusa não lê o corpo."""
+        decisao = avaliar_requisicao(SUPERFICIE_RUNTIME, metodo, self.path, self.headers,
+                                     self.server.server_address[1])
+        if decisao:
+            return True
+        self._responder(decisao.status, {"status": "erro", "erro": decisao.motivo})
+        return False
 
     def _responder(self, code: int, obj: dict) -> None:
         corpo = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -551,6 +594,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(corpo)))
+            if self._corpo_declarado():
+                # M1A.2: requisição com corpo nunca reaproveita a conexão — bytes que a rota
+                # não leu (recusa da borda, 413, GET/DELETE com corpo, chunked) não podem virar
+                # a próxima requisição do keep-alive.
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(corpo)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -562,6 +610,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):   # noqa: N802
         try:
+            if not self._borda_ok("GET"):
+                return
             caminho = self.path.split("?", 1)[0]
             store = getattr(self.server, "jarvis_store", None)
             if caminho == "/health":
@@ -689,6 +739,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         try:
+            if not self._borda_ok("POST"):
+                return
             caminho = self.path.split("?", 1)[0]
             if caminho == "/conversations":
                 self._criar_conversa()
@@ -734,6 +786,8 @@ class _Handler(BaseHTTPRequestHandler):
         """Atualização de conversa: define o CONVERSATION MODE. Só `/conversations/{id}`.
         Valida o modo (400 se inválido) e a existência (404). Sem alteração silenciosa."""
         try:
+            if not self._borda_ok("PATCH"):
+                return
             caminho = self.path.split("?", 1)[0]
             store = getattr(self.server, "jarvis_store", None)
             if caminho.startswith("/conversations/") and store is not None:
@@ -763,6 +817,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):  # noqa: N802
         """Exclusão de conversa (gestão do histórico de chat). Só `/conversations/{id}`."""
         try:
+            if not self._borda_ok("DELETE"):
+                return
             caminho = self.path.split("?", 1)[0]
             store = getattr(self.server, "jarvis_store", None)
             if caminho.startswith("/conversations/") and store is not None:
@@ -784,17 +840,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- Sprint 11 (UX/Dashboard): projeções READ-ONLY e mutações via gate/Supervisor -----
     # A UI é PROJEÇÃO de contratos existentes; toda escrita passa por Approval Gate/Supervisor.
-    def _host_local(self) -> bool:
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        return host in ("", "127.0.0.1", "localhost", "::1")
-
-    def _origem_local(self) -> bool:
-        origin = self.headers.get("Origin")
-        if not origin:
-            return True                                   # sem Origin (não-navegador) é permitido
-        low = origin.lower()
-        return any(h in low for h in ("://127.0.0.1", "://localhost", "://[::1]"))
-
+    # Host/Origin/Content-Type são da borda (`_borda_ok`, M1A.2): as antigas checagens por
+    # substring (`_host_local`/`_origem_local`) saíram, como manda a DEC-068.
     def _redigir(self, obj):
         """Redação recursiva de PII/segredos (reusa audit.redigir) nas respostas de UI."""
         from .audit import redigir
@@ -960,9 +1007,6 @@ class _Handler(BaseHTTPRequestHandler):
         if caminho not in ("/status", "/tasks", "/approvals", "/agents", "/skills",
                            "/diagnostics", "/privacy"):
             return False
-        if not self._host_local():
-            self._responder(403, {"status": "erro", "erro": "host_invalido"})
-            return True
         if caminho == "/status":
             self._responder(200, self._status_payload(store))
         elif caminho == "/tasks":
@@ -989,14 +1033,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _sprint11_post(self, caminho: str) -> None:
         import re as _re
-        # Anti-CSRF local proporcional: Host local + Origin local (se presente) + JSON.
-        if not (self._host_local() and self._origem_local()):
-            self._responder(403, {"status": "erro", "erro": "origem_invalida"})
-            return
-        ct = (self.headers.get("Content-Type") or "").lower()
-        if ct and not ct.startswith("application/json"):
-            self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
-            return
         store = getattr(self.server, "jarvis_store", None)
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1284,16 +1320,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _briefing_run(self):
         """POST /briefing/run (Sprint 2.1, DEC-053) — Morning Briefing manual, read-only e sem
-        parâmetros. Anti-CSRF local como as ações da UI. Não passa pelo Core, router, Approval
-        Gate, Developer ou Brain e não usa o `jarvis_lock` (não toca o Core): o próprio briefing
-        permite uma execução por vez e recusa a segunda com 409 `already_running`."""
-        if not (self._host_local() and self._origem_local()):
-            self._responder(403, {"status": "erro", "erro": "origem_invalida"})
-            return
-        ct = (self.headers.get("Content-Type") or "").lower()
-        if ct and not ct.startswith("application/json"):
-            self._responder(415, {"status": "erro", "erro": "content_type_invalido"})
-            return
+        parâmetros. Borda local da M1A.2 antes da rota, como as ações da UI. Não passa pelo Core,
+        router, Approval Gate, Developer ou Brain e não usa o `jarvis_lock` (não toca o Core): o
+        próprio briefing permite uma execução por vez e recusa a segunda com 409
+        `already_running`."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
@@ -1337,12 +1367,24 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
 
 
+def validar_bind(host) -> str:
+    """M1A.2 (DEC-068, Bind): o Runtime só escuta em `127.0.0.1` ou `localhost`, comparados
+    exatamente — nada de `0.0.0.0`, `""` (todas as interfaces), IPv6, ponto final, outro IP de
+    loopback ou nome/IP externo. Qualquer outro valor é recusado ANTES de abrir o socket, com
+    erro explícito; nunca há fallback silencioso para o padrão."""
+    if not isinstance(host, str) or host not in HOSTS_PERMITIDOS:
+        raise ValueError(f"bind recusado: {host!r} — o Runtime só escuta em 127.0.0.1 ou "
+                         f"localhost (DEC-068)")
+    return host
+
+
 def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
                    db_path: str = None, memory=None, ingestion=None,
                    graph=None, briefing_env=None,
                    config_local: dict = None) -> ThreadingHTTPServer:
-    """Cria o servidor HTTP local (não inicia o loop). bind apenas local.
+    """Cria o servidor HTTP local (não inicia o loop). bind apenas local: `validar_bind`
+    recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.2, DEC-068).
 
     Inicializa a persistência (cria arquivo/tabelas) e restaura a aprovação
     pendente mais recente, se houver, para o Approval Gate do Core.
@@ -1350,7 +1392,13 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     G0.1A (DEC-060): `briefing_env` é o ambiente efetivo das fontes do briefing (ambiente +
     `config.json`), montado só por `servir`; sem ele, as fontes leem `os.environ` como antes.
     `config_local` é o diagnóstico da configuração local (só estado e nomes)."""
+    validar_bind(host)
     servidor = ThreadingHTTPServer((host, port), _Handler)
+    if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
+        endereco = servidor.server_address[0]
+        servidor.server_close()
+        raise ValueError(f"bind recusado: {host!r} resolveu para {endereco!r}, fora do "
+                         f"loopback 127.0.0.1 (DEC-068)")
     servidor.jarvis_core = core or JarvisCore()
     # Contextual Intelligence v1 / Fase B: Ollama LOCAL, fila bounded e worker daemon.
     # Nenhuma chamada ocorre na construção; cada resultado permanece apenas em RAM.
@@ -1490,10 +1538,19 @@ def main(argv: list) -> int:
             except ValueError:
                 print("porta inválida", file=sys.stderr)
                 return 2
-        elif a == "--host" and i + 1 < len(args):
-            host = args[i + 1]   # permite override consciente (ex.: rede confiável)
+        elif a == "--host":
+            if i + 1 >= len(args):
+                print("bind recusado: --host sem valor (use 127.0.0.1 ou localhost). "
+                      "O Runtime não iniciou.", file=sys.stderr)
+                return 2
+            host = args[i + 1]   # M1A.2 (DEC-068): só 127.0.0.1 ou localhost, ver validar_bind
         elif a == "--db" and i + 1 < len(args):
             db_path = args[i + 1]   # sobrescreve JARVIS_DB_PATH / caminho padrão
+    try:
+        validar_bind(host)
+    except ValueError as erro:
+        print(f"{erro}. O Runtime não iniciou.", file=sys.stderr)
+        return 2
     return servir(host, port, db_path)
 
 
