@@ -8,19 +8,29 @@ arquivo → sha256 → parser → locator(página/parágrafo/linha/sheet+row/tim
 Princípios: local-first; falha isolada por formato (um arquivo malformado NUNCA derruba o
 serviço); dedup por conteúdo (hash); exclusão = tombstone da fonte + hard delete dos
 derivados; OCR/transcrição OPCIONAIS (enabled/disabled/unavailable); policy/AuditTrail da
-Sprint 3. Reusa PDFReader/DocumentReader existentes. Sem vector DB, sem KG, sem agentes."""
+Sprint 3. Reusa PDFReader/DocumentReader existentes. Sem vector DB, sem KG, sem agentes.
+
+M1A.4 (DEC-068/DEC-074): ingestão CONFINADA — só caminhos dentro das raízes autorizadas
+(`realpath` + `commonpath`; sem raiz configurada, nada é ingerido). O arquivo é lido uma vez
+(sem seguir symlink, só arquivo regular, teto de 15 MiB) e hash + parser usam essa cópia.
+DOCX/XLSX passam pela validação de ZIP da DEC-074 antes do parser e o XML só é lido pelo
+defusedxml (openpyxl com `DEFUSEDXML` ativo) — sem fallback para parser inseguro."""
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import policy
+from . import policy, xml_seguro
 from .audit import AuditTrail, PERMITIDO, NEGADO, APROVADO
+from .document_reader import (LACUNA_PARSER_INSEGURO, MAX_DOCUMENTO_BYTES, DocxRecusado,
+                              ler_docx_bytes)
+from .file_boundary import (LIMITES_XLSX, caminho_em_raizes, ler_arquivo_regular,
+                            validar_zip_bytes)
 from .pdf_reader import PDFReader
-from .document_reader import DocumentReader
 
 # -- estados da fonte (status persistido) -----------------------------------
 PENDING = "pending"
@@ -108,10 +118,20 @@ def _blocos_texto(texto: str):
 
 
 # -- adapters (nunca levantam exceção; devolvem Extracao) --------------------
-def _extrair_texto_puro(path, media):
+def _bytes_de(path, dados):
+    """Bytes do arquivo: os já lidos e confinados por `ingerir` ou, numa chamada direta,
+    uma leitura segura (sem symlink, só arquivo regular, com teto)."""
+    if dados is not None:
+        return dados
+    lido = ler_arquivo_regular(os.path.realpath(path), MAX_DOCUMENTO_BYTES)
+    if not lido:
+        raise OSError(lido.motivo)
+    return lido.valor
+
+
+def _extrair_texto_puro(path, media, dados=None):
     try:
-        with open(path, encoding="utf-8", errors="ignore") as _f:
-            texto = _f.read()
+        texto = _bytes_de(path, dados).decode("utf-8", errors="ignore")
     except OSError as e:
         return Extracao("erro", parser=media, parser_version="stdlib/1", erro=type(e).__name__)
     blocos = _blocos_texto(texto)
@@ -122,8 +142,11 @@ def _extrair_texto_puro(path, media):
     return Extracao("ok", chunks, parser=media, parser_version="stdlib/1")
 
 
-def _extrair_pdf(path, reader=None):
-    r = (reader or PDFReader()).ler(path)
+def _extrair_pdf(path, reader=None, dados=None):
+    try:
+        r = (reader or PDFReader()).ler(path, dados=_bytes_de(path, dados))
+    except OSError as e:
+        return Extracao("erro", parser="pdf", parser_version="pypdf", erro=type(e).__name__)
     if r.status != "sucesso":
         # pdf_sem_texto → provável escaneado (candidato a OCR); demais → erro/quarentena
         if "pdf_sem_texto" in r.lacunas:
@@ -140,23 +163,28 @@ def _extrair_pdf(path, reader=None):
     return Extracao("ok", chunks, parser="pdf", parser_version="pypdf")
 
 
-def _extrair_docx(path):
+def _extrair_docx(path, dados=None):
+    versao = f"defusedxml/{xml_seguro.VERSAO_DEFUSEDXML}"
     try:
-        texto = DocumentReader._ler_docx(Path(path))   # reusa o parser stdlib existente
+        texto = ler_docx_bytes(_bytes_de(path, dados))   # o mesmo parser do DocumentReader
+    except DocxRecusado as e:      # ZIP fora da DEC-074, entidade XML ou parser seguro ausente
+        status = "indisponivel" if e.lacuna == LACUNA_PARSER_INSEGURO else "erro"
+        return Extracao(status, parser="docx", parser_version=versao, erro=e.lacuna)
     except Exception as e:   # noqa: BLE001 — zip/xml malformado
-        return Extracao("erro", parser="docx", parser_version="stdlib/1", erro=type(e).__name__)
+        return Extracao("erro", parser="docx", parser_version=versao, erro=type(e).__name__)
     paras = [p for p in (texto or "").split("\n") if p.strip()]
     if not paras:
-        return Extracao("vazio", parser="docx", parser_version="stdlib/1")
+        return Extracao("vazio", parser="docx", parser_version=versao)
     chunks = [Chunk(i, {"paragraph": i}, p[:_MAX_TEXTO_CHUNK]) for i, p in enumerate(paras, 1)]
-    return Extracao("ok", chunks, parser="docx", parser_version="stdlib/1")
+    return Extracao("ok", chunks, parser="docx", parser_version=versao)
 
 
-def _extrair_csv(path):
+def _extrair_csv(path, dados=None):
     import csv
     try:
         chunks = []
-        with open(path, encoding="utf-8", errors="ignore", newline="") as f:
+        texto = _bytes_de(path, dados).decode("utf-8", errors="ignore")
+        with io.StringIO(texto, newline="") as f:
             for i, linha in enumerate(csv.reader(f), 1):
                 texto = " | ".join(c.strip() for c in linha if c.strip())
                 if texto:
@@ -168,16 +196,37 @@ def _extrair_csv(path):
     return Extracao("ok", chunks, parser="csv", parser_version="stdlib/1")
 
 
-def _extrair_xlsx(path):
+def _motivo_xlsx(e) -> str:
+    """Código do erro do XLSX. Recusa do defusedxml (entidade/DTD), que o openpyxl EMBRULHA num
+    ValueError genérico, vira `xml_com_entidade_recusado` — o mesmo código do DOCX."""
+    atual, vistos = e, 0
+    while atual is not None and vistos < 10:
+        if xml_seguro.ERROS_XML_RECUSADO and isinstance(atual, xml_seguro.ERROS_XML_RECUSADO):
+            return "xml_com_entidade_recusado"
+        atual, vistos = atual.__cause__ or atual.__context__, vistos + 1
+    return type(e).__name__
+
+
+def _extrair_xlsx(path, dados=None):
     try:
-        import openpyxl
+        dados = _bytes_de(path, dados)
+    except OSError as e:
+        return Extracao("erro", parser="xlsx", parser_version="openpyxl", erro=type(e).__name__)
+    decisao = validar_zip_bytes(dados, LIMITES_XLSX)      # DEC-074, antes de qualquer XML
+    if not decisao:
+        return Extracao("erro", parser="xlsx", parser_version="openpyxl", erro=decisao.motivo)
+    try:
+        openpyxl = xml_seguro.openpyxl_seguro()           # DEFUSEDXML ativo e LXML desligado
     except ImportError:
         return Extracao("indisponivel", parser="xlsx", parser_version="openpyxl",
                         erro="openpyxl_indisponivel")
+    except xml_seguro.ParserXmlInseguro:
+        return Extracao("indisponivel", parser="xlsx", parser_version="openpyxl",
+                        erro=LACUNA_PARSER_INSEGURO)
     try:
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except Exception as e:   # noqa: BLE001 — xlsx corrompido
-        return Extracao("erro", parser="xlsx", parser_version="openpyxl", erro=type(e).__name__)
+        wb = openpyxl.load_workbook(io.BytesIO(dados), read_only=True, data_only=True)
+    except Exception as e:   # noqa: BLE001 — xlsx corrompido ou XML recusado
+        return Extracao("erro", parser="xlsx", parser_version="openpyxl", erro=_motivo_xlsx(e))
     chunks, ordem = [], 0
     try:
         for aba in wb.worksheets:
@@ -187,6 +236,8 @@ def _extrair_xlsx(path):
                     ordem += 1
                     chunks.append(Chunk(ordem, {"sheet": aba.title, "row": r},
                                         " | ".join(vals)[:_MAX_TEXTO_CHUNK]))
+    except Exception as e:   # noqa: BLE001 — read_only lê a planilha aqui (XML recusado/inválido)
+        return Extracao("erro", parser="xlsx", parser_version="openpyxl", erro=_motivo_xlsx(e))
     finally:
         wb.close()
     if not chunks:
@@ -229,8 +280,9 @@ class IngestionEngine:
 
     def __init__(self, store, uploads_dir=None, auditoria: AuditTrail = None,
                  actor: str = "usuario_local", dirs_autorizados=None,
-                 ocr=None, transcricao=None) -> None:
+                 ocr=None, transcricao=None, max_bytes: int = MAX_DOCUMENTO_BYTES) -> None:
         self.store = store
+        self.max_bytes = max_bytes
         self.uploads_dir = os.path.realpath(uploads_dir) if uploads_dir else None
         self.auditoria = auditoria if auditoria is not None else AuditTrail()
         self.actor = actor
@@ -252,13 +304,17 @@ class IngestionEngine:
         except Exception:   # noqa: BLE001
             return False
 
-    # -- ACL / segurança de path -----------------------------------------
-    def _autorizado(self, path: str) -> bool:
-        real = os.path.realpath(path)     # resolve symlinks → anti-traversal
+    # -- ACL / segurança de path (M1A.4) ----------------------------------
+    def _confinar(self, path):
+        """`caminho_em_raizes` (realpath + commonpath; symlink que escapa, `..`, relativo e
+        pasta irmã por prefixo recusados). Sem raiz configurada → recusa (fail-closed: não há
+        mais modo permissivo). Raiz inválida (`/`) → recusa."""
         if not self.dirs_autorizados:
-            return True                    # sem allowlist configurada: permissivo (dev/local)
-        return any(real == raiz or real.startswith(raiz + os.sep)
-                   for raiz in self.dirs_autorizados)
+            return None
+        try:
+            return caminho_em_raizes(path, self.dirs_autorizados)
+        except ValueError:
+            return None
 
     def ocr_estado(self) -> str:
         return OCR_ENABLED if callable(self.ocr) else (
@@ -268,32 +324,36 @@ class IngestionEngine:
     def ingerir(self, path: str, correlation_id: str = None) -> dict:
         cid = correlation_id or "ing-" + uuid.uuid4().hex[:12]
         self._auditar(cid, "ingestion_requested", PERMITIDO, "sucesso", RISCO_INGESTAO)
-        if not os.path.isfile(path):
-            self._auditar(cid, "ingestion_failed", NEGADO, "erro", RISCO_INGESTAO)
-            raise IngestaoErro(f"arquivo inexistente: {path}")
-        if not self._autorizado(path):
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        dentro = self._confinar(path) if isinstance(path, str) else None
+        if not dentro:
             self._auditar(cid, "ingestion_failed", NEGADO, "erro", RISCO_INGESTAO)
             raise IngestaoErro("arquivo fora dos diretórios autorizados (ACL)")
+        real = dentro.valor
+        lido = ler_arquivo_regular(real, self.max_bytes)   # uma leitura: hash e parser usam ela
+        if not lido:
+            self._auditar(cid, "ingestion_failed", NEGADO, "erro", RISCO_INGESTAO)
+            if lido.motivo in ("arquivo_inexistente", "nao_e_arquivo_regular"):
+                raise IngestaoErro(f"arquivo inexistente: {path}")
+            raise IngestaoErro(f"arquivo recusado ({lido.motivo})")
+        dados = lido.valor
 
-        h = sha256_arquivo(path)
+        h = hashlib.sha256(dados).hexdigest()
         existente = self.store.fonte_por_hash(h)
         if existente:                      # dedup por conteúdo: reingestão idêntica = no-op
             self._auditar(cid, "ingestion_deduplicated", PERMITIDO, "sucesso", RISCO_INGESTAO)
             return existente
 
-        media = media_type_de(path)
+        media = media_type_de(real)
         sid = "src-" + uuid.uuid4().hex[:12]
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = None
-        self.store.fonte_inserir(id=sid, hash=h, display_name=os.path.basename(path),
-                                 path=os.path.realpath(path), media_type=media, size=size,
+        self.store.fonte_inserir(id=sid, hash=h, display_name=os.path.basename(real),
+                                 path=real, media_type=media, size=len(dados),
                                  status=PROCESSING, correlation_id=cid, ocr=self.ocr_estado())
         self._auditar(cid, "ingestion_started", PERMITIDO, "sucesso", RISCO_INGESTAO)
 
         try:
-            ext = self._extrair(path, media)
+            ext = self._extrair(real, media, dados)
         except Exception as e:   # noqa: BLE001 — QUALQUER erro de parser é isolado (quarentena)
             self.store.fonte_atualizar(sid, status=QUARANTINED, error=type(e).__name__)
             self._auditar(cid, "ingestion_failed", NEGADO, "erro", RISCO_INGESTAO)
@@ -307,17 +367,17 @@ class IngestionEngine:
 
         return self._finalizar(sid, cid, ext, media)
 
-    def _extrair(self, path, media) -> Extracao:
+    def _extrair(self, path, media, dados=None) -> Extracao:
         if media in ("txt", "md"):
-            return _extrair_texto_puro(path, media)
+            return _extrair_texto_puro(path, media, dados)
         if media == "pdf":
-            return _extrair_pdf(path)
+            return _extrair_pdf(path, dados=dados)
         if media == "docx":
-            return _extrair_docx(path)
+            return _extrair_docx(path, dados)
         if media == "csv":
-            return _extrair_csv(path)
+            return _extrair_csv(path, dados)
         if media == "xlsx":
-            return _extrair_xlsx(path)
+            return _extrair_xlsx(path, dados)
         if media == "image":
             return _extrair_midia(path, media, self.ocr, OCR_DISABLED)
         if media == "audio":

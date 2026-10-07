@@ -29,7 +29,11 @@ MODULOS_SMOKE = ["sqlite3", "core.contract", "core.jarvis_core", "core.specialis
                  "app.launcher", "app.menubar", "rumps",
                  # Sprint 5 — leitores de documento empacotados: se não estiverem no bundle,
                  # o import_chain do validate REPROVA (PDF/XLSX precisam funcionar no app).
-                 "pypdf", "openpyxl"]
+                 "pypdf", "openpyxl",
+                 # M1A.4 — parser XML seguro: `core.exigir_xml_seguro` falha no import se o
+                 # defusedxml não for o 0.7.1 ou se o openpyxl do bundle não estiver nele
+                 # (DEFUSEDXML True, LXML False) — bundle inseguro é REPROVADO, não instalado.
+                 "defusedxml", "defusedxml.ElementTree", "core.exigir_xml_seguro"]
 
 # Load path que o py2app grava no helper e que resolve para FORA do bundle (Sprint 1).
 LOAD_PATH_PYTHON3_QUEBRADO = "@executable_path/../../../../Python3"

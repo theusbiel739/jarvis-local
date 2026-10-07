@@ -36,6 +36,10 @@ def _preparar_ambiente() -> dict:
         os.makedirs(base, exist_ok=True)
         # O Runtime (subprocesso `python -m core.runtime`) herda estas env:
         os.environ.setdefault("JARVIS_DB_PATH", os.path.join(base, "jarvis_operational.db"))
+        # M1A.4 (DEC-068): a raiz de uploads também fica explícita e absoluta (a mesma que o
+        # cwd abaixo daria) — o RuntimeManager a repassa aos serviços sem depender do cwd.
+        if not (os.environ.get("JARVIS_UPLOADS_DIR") or os.environ.get("JARVIS_UPLOAD_DIR")):
+            os.environ["JARVIS_UPLOADS_DIR"] = os.path.join(base, "data", "uploads")
         preparar_pythonpath()   # PYTHONPATH = sys.path atual → o subprocesso acha `core` (9.6.6)
         try:
             os.chdir(base)

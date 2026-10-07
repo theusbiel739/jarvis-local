@@ -18,6 +18,8 @@ import re
 from .contract import Solicitacao, Resposta
 from .application_pipeline import ApplicationPipeline, PipelineErro, Limites
 from .candidate_facts import extrair_facts_markdown
+from .document_reader import lacunas_de_falha, mensagem_de_falha
+from .extrator_caminhos import caminhos_no_texto, remover_caminhos
 from .specialists import _contexto_mkb, _historico_recente
 
 _MAX_CV = 8000
@@ -41,8 +43,16 @@ def _secoes_perdidas(texto_full: str, texto_trunc: str) -> list:
     return perdidas
 
 
+class _VagaRecusada(Exception):
+    """M1A.4: documento da vaga recusado (fora das pastas autorizadas, leitor seguro ausente,
+    arquivo inválido) — `preparar` explica a recusa em vez de cair calado no texto livre."""
+
+    def __init__(self, lacunas) -> None:
+        super().__init__(lacunas)
+        self.lacunas = list(lacunas)
+
+
 class AssistedApplication:
-    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
     _URL_RE = re.compile(r'(https?://\S+)', re.IGNORECASE)
     _CMD_STOP = {"prepare", "preparar", "candidatura", "assistida", "meu", "minha",
                  "curriculo", "curriculum", "para", "vaga", "base", "monte", "gere",
@@ -64,7 +74,9 @@ class AssistedApplication:
                               "Forneça o currículo-base (PDF, DOCX, TXT ou MD).")
         rc = self.doc_reader.ler(inputs["curriculo"])
         if rc.status != "sucesso":
-            return self._erro(sol, ["documento_invalido"], "Não consegui ler o currículo-base.")
+            return self._erro(sol, lacunas_de_falha(rc.lacunas, "documento_invalido"),
+                              mensagem_de_falha(rc.lacunas, "o currículo-base")
+                              or "Não consegui ler o currículo-base.")
         cv_full, *_ = rc.texto_paginado(_SEM_LIMITE)
         curriculo_texto, *_ = rc.texto_paginado(_MAX_CV)
         cv_truncado = len(curriculo_texto) < len(cv_full)
@@ -79,7 +91,11 @@ class AssistedApplication:
                     f"removeu seção(ões) factual(is) essencial(is): {', '.join(perdidas)}. "
                     "Reduza o currículo ou mova as seções essenciais para o início.")
 
-        vaga_full, vaga_fonte, usou_pesquisa = self._resolver_vaga(sol, texto_usuario, inputs)
+        try:
+            vaga_full, vaga_fonte, usou_pesquisa = self._resolver_vaga(sol, texto_usuario, inputs)
+        except _VagaRecusada as e:
+            return self._erro(sol, lacunas_de_falha(e.lacunas, "documento_invalido"),
+                              mensagem_de_falha(e.lacunas, "a descrição da vaga"))
         if not vaga_full:
             return self._erro(sol, ["vaga_ausente"],
                               "Forneça a descrição da vaga (texto, link ou documento).")
@@ -142,14 +158,15 @@ class AssistedApplication:
     # -- entradas ---------------------------------------------------------
     def _inputs(self, texto: str) -> dict:
         curriculo, vaga_doc, soltos = None, None, []
-        for m in self._DOC_RE.finditer(texto or ""):
-            janela = (texto[max(0, m.start() - 30):m.start()]).lower()
+        # M1A.4: caminho sob a raiz autorizada pode ter espaço/acento (`extrator_caminhos`).
+        for inicio, _fim, caminho in caminhos_no_texto(texto):
+            janela = (texto[max(0, inicio - 30):inicio]).lower()
             if any(k in janela for k in ("curriculo", "currículo", "cv", "curriculum")):
-                curriculo = m.group(1)
+                curriculo = caminho
             elif any(k in janela for k in ("vaga", "descricao", "descrição", "job")):
-                vaga_doc = m.group(1)
+                vaga_doc = caminho
             else:
-                soltos.append(m.group(1))
+                soltos.append(caminho)
         if curriculo is None and soltos:
             curriculo = soltos.pop(0)
         if vaga_doc is None and soltos:
@@ -170,6 +187,8 @@ class AssistedApplication:
                 # Texto completo; o truncamento (e seu aviso) é aplicado em `preparar`.
                 t, *_ = rv.texto_paginado(_SEM_LIMITE)
                 return t, f"{rv.tipo}:{os.path.basename(inputs['vaga_doc'])}", False
+            if mensagem_de_falha(rv.lacunas) is not None:
+                raise _VagaRecusada(rv.lacunas)
         livre = self._texto_livre(texto)
         significativas = [w for w in re.findall(r"\w+", livre.lower())
                           if len(w) >= 4 and w not in self._CMD_STOP]
@@ -191,7 +210,7 @@ class AssistedApplication:
 
     def _texto_livre(self, texto: str) -> str:
         t = self._URL_RE.sub(" ", texto or "")
-        t = self._DOC_RE.sub(" ", t)
+        t = remover_caminhos(t)          # o caminho inteiro sai, mesmo com espaço
         t = " ".join(t.split()).strip()
         m = self._VAGA_INTRO_RE.search(t)
         if m and m.end() < len(t):

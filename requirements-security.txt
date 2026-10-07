@@ -1,0 +1,6 @@
+# Dependências de SEGURANÇA do Jarvis (M1A.4, DEC-068/DEC-074) — instaladas SEPARADAMENTE e
+# com verificação de hash (o requirements.txt principal NÃO é hash-lock):
+#     python -m pip install --require-hashes -r requirements-security.txt
+# defusedxml: parser XML seguro para DOCX/XLSX (sem fallback para xml.etree). Wheel puro
+# py2.py3-none-any, 25.604 bytes, SHA-256 conferido contra o PyPI na M1A.1.
+defusedxml==0.7.1 --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61

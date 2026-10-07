@@ -16,7 +16,8 @@ Um único ponto de entrada para o que hoje é manual. Uso (no macOS, da raiz do 
 
 O ambiente de build (py2app/PyObjC/rumps, Python 3.9) é recriável via
 `scripts/bootstrap-build39.sh` (cria a `.venv-build39` e instala
-`requirements-app-build-py39.txt`). No `all`, o `preflight` roda ANTES do `clean` — um
+`requirements-app-build-py39.txt`, o `requirements.txt` e, à parte e com `--require-hashes`,
+o `requirements-security.txt`). No `all`, o `preflight` roda ANTES do `clean` — um
 ambiente incompleto é reprovado SEM apagar o bundle anterior.
 
 `test`, `clean` e `validate` rodam em qualquer lugar; `preflight`/`build`/`relink`/`install`
@@ -127,6 +128,16 @@ MODULOS_PREFLIGHT = ["py2app", "rumps", "objc", "AppKit", "Foundation", "PyObjCT
 # (`No module named 'openpyxl'` — gap real da Sprint 5). O preflight reprova ANTES do
 # clean/build. Versões vêm de requirements.txt (fonte única); aqui só checamos importabilidade.
 MODULOS_RUNTIME_BUNDLE = ["pypdf", "openpyxl", "et_xmlfile"]
+# M1A.4 (DEC-068/DEC-074) — parser XML SEGURO de DOCX/XLSX. O `defusedxml` vem de
+# requirements-security.txt (instalado À PARTE, com --require-hashes, pelo bootstrap) e é
+# empacotado (setup_app PACKAGES). Preflight e build reprovam se, no Python de build, ele não
+# importar ou não for a versão fixada, ou se o openpyxl não estiver nele (DEFUSEDXML True) ou
+# estiver no lxml (LXML True): o bundle não pode sair com DOCX/XLSX em parser inseguro.
+VERSAO_DEFUSEDXML = "0.7.1"
+_CODIGO_ESTADO_XML = ("import json, sys\n"
+                      "sys.path.insert(0, sys.argv[1])\n"
+                      "from core import xml_seguro\n"
+                      "print(json.dumps(xml_seguro.estado()))\n")
 
 
 def _versao_dist(nome: str):
@@ -138,11 +149,53 @@ def _versao_dist(nome: str):
         return None
 
 
-def verificar_ambiente_build(py_info=None, importar=None, versao=None, pip_check=None) -> dict:
+def _estado_xml_seguro() -> dict:
+    """`core.xml_seguro.estado()` num processo NOVO do Python de build (o que roda o py2app):
+    {defusedxml, openpyxl, openpyxl_defusedxml, openpyxl_lxml}; {"erro": …} se não rodar."""
+    import json
+    rc, out, err = _run_capturado([sys.executable, "-c", _CODIGO_ESTADO_XML, _RAIZ])
+    if rc != 0:
+        return {"erro": (err or out or f"rc={rc}").strip()[-300:]}
+    try:
+        return json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"erro": f"saída inesperada: {out[-300:]!r}"}
+
+
+def verificar_xml_seguro(estado=None) -> tuple:
+    """(problemas, estado) do parser XML seguro no Python de build (M1A.4). `estado` é
+    injetável (teste); sem ele, `_estado_xml_seguro()`."""
+    e = (estado or _estado_xml_seguro)()
+    if e.get("erro"):
+        return [f"não foi possível verificar o parser XML seguro: {e['erro']}"], e
+    remedio = (".venv-build39/bin/python -m pip install --require-hashes -r "
+               "requirements-security.txt (ou bash scripts/bootstrap-build39.sh)")
+    problemas = []
+    if e.get("defusedxml") is None:
+        problemas.append(f"defusedxml não importa no Python de build — {remedio}")
+    elif e["defusedxml"] != VERSAO_DEFUSEDXML:
+        problemas.append(f"defusedxml {e['defusedxml']} ≠ esperado {VERSAO_DEFUSEDXML} — "
+                         f"{remedio}")
+    if e.get("openpyxl") is None:
+        problemas.append("openpyxl não importa no Python de build — o XLSX do bundle exige o "
+                         "openpyxl no defusedxml (pip install -r requirements.txt)")
+        return problemas, e
+    if e.get("openpyxl_defusedxml") is not True:
+        problemas.append(f"openpyxl fora do parser seguro (DEFUSEDXML="
+                         f"{e.get('openpyxl_defusedxml')!r}; confira o defusedxml e a env "
+                         "OPENPYXL_DEFUSEDXML)")
+    if e.get("openpyxl_lxml") is not False:
+        problemas.append(f"openpyxl com LXML={e.get('openpyxl_lxml')!r}: o contrato exige o "
+                         "defusedxml, sem lxml (remova o lxml do venv de build)")
+    return problemas, e
+
+
+def verificar_ambiente_build(py_info=None, importar=None, versao=None, pip_check=None,
+                             xml_estado=None) -> dict:
     """PREFLIGHT do ambiente de build. Só INSPECIONA (não apaga/instala nada). Injeções
-    (`importar`/`versao`/`pip_check`/`py_info`) para teste determinístico e cross-platform.
-    Devolve {ok, problemas, info}. Exige: Python 3.9; py2app/rumps/PyObjC importáveis; versões
-    fixadas conferem; `pip check` limpo."""
+    (`importar`/`versao`/`pip_check`/`py_info`/`xml_estado`) para teste determinístico e
+    cross-platform. Devolve {ok, problemas, info}. Exige: Python 3.9; py2app/rumps/PyObjC
+    importáveis; versões fixadas conferem; parser XML seguro íntegro; `pip check` limpo."""
     import importlib
     py_info = tuple(py_info or sys.version_info[:3])
     importar = importar or importlib.import_module
@@ -183,6 +236,10 @@ def verificar_ambiente_build(py_info=None, importar=None, versao=None, pip_check
             ".app): " + ", ".join(faltando_rt) +
             ". Rode: .venv-build39/bin/python -m pip install -r requirements.txt "
             "(ou bash scripts/bootstrap-build39.sh)")
+
+    problemas_xml, info["xml_seguro"] = verificar_xml_seguro(xml_estado)
+    info["xml_seguro_ok"] = not problemas_xml
+    problemas.extend(problemas_xml)
 
     for dist, esperado in DEPS_BUILD.items():
         v = versao(dist)
@@ -322,6 +379,13 @@ def rodar_testes() -> int:
 
 
 def rodar_build() -> int:
+    # M1A.4: nunca empacota DOCX/XLSX em parser inseguro — também quando o `build` roda avulso.
+    problemas, _ = verificar_xml_seguro()
+    if problemas:
+        for p in problemas:
+            print(f"  ✗ {p}")
+        print("[build] parser XML seguro inválido — build recusado (nada foi empacotado)")
+        return 1
     rc = _rodar(comando_build())
     if rc:
         return rc
@@ -348,6 +412,7 @@ def rodar_preflight() -> int:
     print(f"[preflight] python {info.get('python')} | {info.get('executable')}")
     for d in DEPS_BUILD:
         print(f"[preflight] {d}: {info.get(d)}")
+    print(f"[preflight] parser XML seguro: {info.get('xml_seguro')}")
     print(f"[preflight] pip check: {info.get('pip_check')}")
     if res["ok"]:
         print("[preflight] OK — ambiente de build íntegro (py2app/PyObjC/rumps, Python 3.9).")

@@ -35,6 +35,7 @@ from .contract import novo_id, Solicitacao
 from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .persistence import PersistenceStore, PersistenceError
+from .raizes_locais import raiz_uploads, raizes_documentos
 from .web_boundary import HOSTS_PERMITIDOS, SUPERFICIE_RUNTIME, avaliar_requisicao
 
 RUNTIME_VERSION = "6.1"
@@ -1393,6 +1394,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     `config.json`), montado só por `servir`; sem ele, as fontes leem `os.environ` como antes.
     `config_local` é o diagnóstico da configuração local (só estado e nomes)."""
     validar_bind(host)
+    raizes_documentos()          # M1A.4: raiz de uploads inválida (`/`…) → erro antes do socket
     servidor = ThreadingHTTPServer((host, port), _Handler)
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -1460,9 +1462,10 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     else:
         from .audit import AuditTrail as _AT
         from .ingestion import IngestionEngine
-        _up = os.environ.get("JARVIS_UPLOADS_DIR")
+        # M1A.4: ingestão confinada à MESMA raiz de uploads do Dashboard (o RuntimeManager
+        # passa o caminho absoluto em JARVIS_UPLOADS_DIR); nunca mais sem allowlist.
         servidor.jarvis_ingestion = IngestionEngine(
-            servidor.jarvis_store, uploads_dir=_up, auditoria=_AT())
+            servidor.jarvis_store, uploads_dir=raiz_uploads(), auditoria=_AT())
     # Sprint 6.3 — Knowledge Graph READ-ONLY: consulta/vizinhança/explicação de caminho.
     # `graph` injetável nos testes. Nenhuma mutação exposta (sem upsert/approve/supersede) →
     # não há Approval Gate/Audit aqui. GraphStore reusa a mesma persistência (schema v7).
@@ -1550,6 +1553,12 @@ def main(argv: list) -> int:
         validar_bind(host)
     except ValueError as erro:
         print(f"{erro}. O Runtime não iniciou.", file=sys.stderr)
+        return 2
+    try:
+        raizes_documentos()      # M1A.4: raiz de uploads inválida → não sobe (sem traceback)
+    except ValueError as erro:
+        print(f"raiz de uploads recusada ({raiz_uploads()!r}): {erro}. O Runtime não iniciou.",
+              file=sys.stderr)
         return 2
     return servir(host, port, db_path)
 

@@ -76,7 +76,9 @@ INCLUDES = list(dict.fromkeys(
 # mecanismo comprovado): `pypdf` (PDF; precisa funcionar no app instalado, não só no build) e
 # `openpyxl` + `et_xmlfile` (XLSX, read-only). Puros-Python, compatíveis com 3.9. `pypdf` usa
 # `cryptography` só para PDFs AES (opcional): sem ela, cai em fallback — não empacotamos crypto.
-PACKAGES = ["core", "app", "sqlite3", "rumps", "pypdf", "openpyxl", "et_xmlfile"]
+# M1A.4 (DEC-068/DEC-074) — `defusedxml` 0.7.1 (requirements-security.txt): o parser XML seguro
+# de DOCX/XLSX. Sem ele no bundle não há fallback: o `validate` reprova (core.exigir_xml_seguro).
+PACKAGES = ["core", "app", "sqlite3", "rumps", "pypdf", "openpyxl", "et_xmlfile", "defusedxml"]
 
 PLIST = {
     "CFBundleName": "Jarvis",

@@ -31,9 +31,12 @@ Somente biblioteca padrão. Não instala nada, não toca rede, não altera produ
 """
 from __future__ import annotations
 
+import atexit
 import inspect
 import os
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 
@@ -142,6 +145,15 @@ INTEGRACAO_LOCAL = frozenset({
     "TestDashboardBindM1A3",
     # M1A.3 (DEC-068) — destino do proxy Dashboard → Runtime: bind real + subprocesso recusado.
     "TestDashboardRuntimeUrlM1A3",
+    # M1A.4 (DEC-068/DEC-074) — raiz compartilhada com Runtime/Dashboard reais em 127.0.0.1:0,
+    # `/upload` + Candidatura + ingestão ponta a ponta, e o estado do parser XML seguro lido
+    # num subprocesso do Python de build (+ escuta local provando que DTD externo não é buscado).
+    "TestRaizesServidoresM1A4",
+    "TestUploadDashboardM1A4",
+    "TestParserSeguroProcessoM1A4",
+    # M1A.4 (P1) — o contrato do `/upload` + upload → Estudos/Candidatura com Runtime e Dashboard
+    # reais na raiz do layout do app (`…/Application Support/…`, com espaço).
+    "TestCaminhosComEspacoE2EM1A4",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
@@ -189,6 +201,13 @@ def _forcar_offline(bucket: str) -> None:
             os.environ.pop(nome, None)
         # G0.1A (DEC-060): a suíte nunca lê o `config.json` real do usuário.
         os.environ["JARVIS_CONFIG_FILE"] = "off"
+        # M1A.4 (DEC-068): a suíte nunca usa a pasta de uploads real do usuário — Runtime e
+        # Dashboard sem raiz explícita caem numa raiz temporária (o Dashboard a aperta para 0700
+        # e limpa `.part` no start), como o RuntimeManager faria com a raiz de verdade.
+        uploads = tempfile.mkdtemp(prefix="jarvis-suite-uploads-")
+        atexit.register(shutil.rmtree, uploads, True)
+        os.environ["JARVIS_UPLOADS_DIR"] = uploads
+        os.environ.pop("JARVIS_UPLOAD_DIR", None)
         # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
         # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
         for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):

@@ -40,6 +40,8 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+from .raizes_locais import ENV_UPLOADS, raiz_uploads
+
 # --- estados da interface ---------------------------------------------------
 OFFLINE = "offline"          # 🔴
 INICIALIZANDO = "inicializando"  # 🟡
@@ -551,6 +553,9 @@ class RuntimeManager:
             cmd = self._comando(nome)
             env = dict(os.environ)
             env["JARVIS_RUNTIME_URL"] = url_runtime()
+            # M1A.4 (DEC-068): a MESMA raiz de uploads, ABSOLUTA, para Runtime e Dashboard —
+            # os serviços não dependem do próprio cwd para a File Boundary.
+            env[ENV_UPLOADS] = raiz_uploads(env)
             try:
                 popen = self.spawn(cmd, env)
             except OSError as e:

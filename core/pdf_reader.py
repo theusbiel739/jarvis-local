@@ -10,6 +10,7 @@ retorna erro estruturado. Fora de escopo: OCR, PDFs escaneados, edição.
 """
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,9 +54,11 @@ class ResultadoPDF:
 
 
 class PDFReader:
-    def ler(self, caminho: str) -> ResultadoPDF:
+    def ler(self, caminho: str, dados: bytes = None) -> ResultadoPDF:
+        """`dados` (M1A.4): bytes já lidos dentro da raiz autorizada por quem chama
+        (DocumentReader/ingestão) — o PDF é aberto deles, sem reabrir o caminho."""
         p = Path(caminho)
-        if not p.exists() or not p.is_file():
+        if dados is None and (not p.exists() or not p.is_file()):
             return ResultadoPDF("erro", str(caminho), [], ["pdf_inexistente"])
         if p.suffix.lower() != ".pdf":
             return ResultadoPDF("erro", str(caminho), [], ["nao_e_pdf"])
@@ -69,7 +72,7 @@ class PDFReader:
                 return ResultadoPDF("erro", str(caminho), [], ["leitor_pdf_indisponivel"])
 
         try:
-            leitor = _lib.PdfReader(str(p))
+            leitor = _lib.PdfReader(io.BytesIO(dados) if dados is not None else str(p))
             paginas = [Pagina(i, (pg.extract_text() or "").strip())
                        for i, pg in enumerate(leitor.pages, 1)]
         except Exception as e:  # PDF corrompido/criptografado/malformado

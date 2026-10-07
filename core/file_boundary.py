@@ -23,6 +23,7 @@ padrão; compatível com Python 3.9 (bundle py2app).
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import stat
@@ -287,6 +288,19 @@ class ResumoZip:
     bytes_descomprimidos: int
 
 
+# Limites EXATOS da DEC-074 (M1A.4), passados explicitamente a `validar_zip*`; `LimitesZip`
+# continua sem valores padrão. Razão avaliada depois de 1 MiB descompactado na entrada.
+_MIB = 1024 * 1024
+LIMITES_DOCX = LimitesZip(max_bytes_arquivo=15 * _MIB, max_entradas=1000,
+                          max_bytes_entrada=32 * _MIB, max_bytes_total=64 * _MIB,
+                          max_razao=500, min_bytes_razao=1 * _MIB,
+                          max_comprimento_nome=255, max_profundidade=10)
+LIMITES_XLSX = LimitesZip(max_bytes_arquivo=15 * _MIB, max_entradas=1000,
+                          max_bytes_entrada=128 * _MIB, max_bytes_total=256 * _MIB,
+                          max_razao=500, min_bytes_razao=1 * _MIB,
+                          max_comprimento_nome=255, max_profundidade=10)
+
+
 def _nome_zip_suspeito(info: zipfile.ZipInfo) -> bool:
     """Nome interno vazio, absoluto, com unidade, `\\`, NUL (o zipfile corta o nome no NUL;
     `orig_filename` guarda o original), caractere de controle ou segmento vazio, `.` ou `..`
@@ -340,6 +354,65 @@ def _abrir_regular(caminho):
         pass
     os.close(fd)
     return None
+
+
+def ler_arquivo_regular(caminho_real: str, max_bytes: int) -> DecisaoArquivo:
+    """Lê um arquivo já CONFINADO (`caminho_real` saiu de `caminho_em_raizes` ou
+    `resolver_relativo`) de uma vez só, resistente a troca: `O_NOFOLLOW` (o último componente
+    não pode ter virado symlink), `fstat` de arquivo regular (FIFO/diretório/dispositivo
+    recusados sem bloquear), teto de tamanho e, depois da leitura, a mesma identidade
+    (`st_dev`/`st_ino`) que o caminho tem agora. `valor` = bytes lidos; validação e parser
+    trabalham sobre ESTA cópia em memória, sem reabrir o caminho (sem TOCTOU entre eles)."""
+    _inteiro_positivo("max_bytes", max_bytes)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(caminho_real, flags)
+    except FileNotFoundError:
+        return _recusa("arquivo_inexistente")
+    except (OSError, TypeError, ValueError):
+        return _recusa("arquivo_ilegivel")          # inclui ELOOP: virou symlink
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return _recusa("nao_e_arquivo_regular")
+        if info.st_size > max_bytes:
+            return _recusa("arquivo_muito_grande")
+        partes, lidos = [], 0
+        while True:
+            bloco = os.read(fd, 1024 * 1024)
+            if not bloco:
+                break
+            lidos += len(bloco)
+            if lidos > max_bytes:                      # cresceu depois do fstat
+                return _recusa("arquivo_muito_grande")
+            partes.append(bloco)
+        try:
+            agora = os.stat(caminho_real, follow_symlinks=False)
+        except OSError:
+            return _recusa("arquivo_trocado")
+        if (agora.st_dev, agora.st_ino) != (info.st_dev, info.st_ino):
+            return _recusa("arquivo_trocado")
+        return _ok(b"".join(partes))
+    except OSError:
+        return _recusa("arquivo_ilegivel")
+    finally:
+        os.close(fd)
+
+
+def validar_zip_bytes(dados: bytes, limites: LimitesZip) -> DecisaoArquivo:
+    """Mesmas checagens de `validar_zip`, sobre bytes já lidos por `ler_arquivo_regular`
+    (a cópia em memória que o parser vai usar). `valor` = ResumoZip."""
+    if not isinstance(limites, LimitesZip):
+        raise ValueError("limites precisa ser LimitesZip")
+    if not isinstance(dados, (bytes, bytearray)):
+        return _recusa("zip_ilegivel")
+    if len(dados) > limites.max_bytes_arquivo:
+        return _recusa("zip_muito_grande")
+    try:
+        return _validar_zip_aberto(io.BytesIO(bytes(dados)), limites)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError,
+            NotImplementedError, RuntimeError, ValueError, struct.error, OSError):
+        return _recusa("zip_invalido")
 
 
 def validar_zip(caminho, limites: LimitesZip) -> DecisaoArquivo:

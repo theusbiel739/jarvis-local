@@ -18,6 +18,16 @@ sempre que possível.
   (`leitor_pdf_indisponivel`) e os testes de PDF são **pulados** (skipped),
   não falham. DOCX, TXT e MD não precisam de `pypdf`.
 
+- **defusedxml 0.7.1** — dependência de **segurança** (`requirements-security.txt`
+  na raiz), instalada à parte e com hash conferido. É o único parser XML de
+  DOCX/XLSX (M1A.4, DEC-068/DEC-074): sem ela, DOCX e XLSX falham fechado
+  (`leitor_xml_seguro_indisponivel`) — não há fallback para `xml.etree` — e os
+  testes positivos de DOCX/XLSX são **pulados** com o motivo.
+
+  ```bash
+  pip install --require-hashes -r requirements-security.txt
+  ```
+
 - **Ollama** local — necessário para os recursos que usam IA (explicação,
   resumo, questionário, análise de carreira, candidatura assistida).
   Baixe um modelo, por exemplo:

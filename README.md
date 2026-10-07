@@ -47,6 +47,7 @@ A descrição completa está em [00_CONTEXT/ARCHITECTURE.md](00_CONTEXT/ARCHITEC
 
 - Python 3.10 ou superior;
 - `pypdf` para leitura de PDFs e execução integral dos testes;
+- `defusedxml` ([`requirements-security.txt`](requirements-security.txt), instalado à parte e com hash conferido) — o parser XML seguro de DOCX/XLSX; sem ele, DOCX e XLSX são recusados (não há fallback);
 - Ollama opcional para tarefas que utilizam um modelo local.
 
 Nenhum serviço pago é obrigatório.
@@ -59,6 +60,7 @@ Clone o repositório, entre na pasta e crie um ambiente virtual:
 python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install pypdf
+python3 -m pip install --require-hashes -r requirements-security.txt
 ```
 
 Inicie a interface interativa:

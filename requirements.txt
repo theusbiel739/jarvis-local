@@ -4,7 +4,8 @@
 # Leitura de documentos:
 #   - pypdf     → PDF (precisa funcionar no app instalado; empacotado via setup_app)
 #   - openpyxl  → XLSX/planilhas (read-only) — Sprint 5; puxa `et_xmlfile` (dependência)
-# DOCX/TXT/MD/CSV usam apenas a biblioteca padrão do Python.
+# TXT/MD/CSV usam apenas a biblioteca padrão do Python. O XML de DOCX/XLSX só é lido pelo
+# defusedxml de requirements-security.txt (instalado À PARTE, com --require-hashes).
 #
 # FONTE ÚNICA das deps de runtime (o bootstrap-build39 instala ESTE arquivo no
 # .venv-build39; o preflight de `app/build.py` reprova ANTES do clean/build se algum destes

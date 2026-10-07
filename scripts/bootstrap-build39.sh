@@ -3,7 +3,8 @@
 #
 # Cria/atualiza um venv Python 3.9 DEDICADO ao build (.venv-build39) com py2app + PyObjC +
 # rumps FIXADOS, sem depender do Python global da máquina. Reproduzível em qualquer Mac
-# compatível. NÃO toca na .venv-app (Python 3.12).
+# compatível. NÃO toca na .venv-app (Python 3.12). As dependências de SEGURANÇA
+# (requirements-security.txt: defusedxml) entram numa chamada À PARTE, com --require-hashes.
 #
 # Uso (na raiz do repo, num Mac):
 #     bash scripts/bootstrap-build39.sh
@@ -63,6 +64,11 @@ echo "==> pip atualizado"
 
 echo "==> instalando build (fixado) + runtime do projeto"
 "$VENV/bin/python" -m pip install -r requirements-app-build-py39.txt -r requirements.txt
+
+# M1A.4 (DEC-074): o modo --require-hashes do pip é tudo-ou-nada e o requirements.txt não é
+# hash-lock — por isso a chamada SEPARADA. Hash divergente → o pip falha e o script para.
+echo "==> instalando dependências de segurança (hash conferido)"
+"$VENV/bin/python" -m pip install --require-hashes -r requirements-security.txt
 
 echo "==> preflight do ambiente de build"
 "$VENV/bin/python" app/build.py preflight

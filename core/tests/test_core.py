@@ -36,6 +36,25 @@ except ImportError:
         _HAS_PDF = True
     except ImportError:
         _HAS_PDF = False
+# M1A.4 (DEC-068/DEC-074): o XML de DOCX/XLSX só é lido pelo defusedxml (requirements-security
+# .txt). Sem ele o produto FALHA FECHADO — isso é testado em TODO ambiente (ausência simulada);
+# só os testes que provam a leitura POSITIVA de DOCX/XLSX são pulados, com este motivo.
+try:
+    import defusedxml as _defusedxml_m1a4  # noqa: F401
+    _HAS_DEFUSEDXML = True
+except ImportError:
+    _HAS_DEFUSEDXML = False
+_SEM_DEFUSEDXML = ("defusedxml ausente: DOCX/XLSX falham fechado neste ambiente (instale com "
+                   "pip install --require-hashes -r requirements-security.txt)")
+
+
+def _raiz_autorizada(teste, pasta):
+    """M1A.4 (DEC-068): documentos só são lidos DENTRO da raiz de uploads, absoluta, que o
+    RuntimeManager passa em JARVIS_UPLOADS_DIR. Teste que lê arquivos da própria pasta a
+    declara raiz — o mesmo contrato do produto (não um atalho); restaurado no cleanup."""
+    p = mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": os.path.abspath(os.fspath(pasta))})
+    p.start()
+    teste.addCleanup(p.stop)
 from core.memory import MKBContextProvider, MemoryStub
 
 
@@ -1518,6 +1537,7 @@ class TestPDFReader(unittest.TestCase):
 class TestStudyPDF(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        _raiz_autorizada(self, self._tmp.name)  # M1A.4: documento dentro da raiz
         self.pdf = str(Path(self._tmp.name) / "doc.pdf")
         _escrever_pdf_fixture(self.pdf)
 
@@ -1606,10 +1626,12 @@ class TestDocumentReader(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        _raiz_autorizada(self, self.base)  # M1A.4: documento dentro da raiz
 
     def tearDown(self):
         self._tmp.cleanup()
 
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)   # M1A.4: DOCX só via defusedxml
     def test_le_docx_por_paragrafos(self):
         from core.document_reader import DocumentReader
         p = str(self.base / "a.docx")
@@ -1663,6 +1685,7 @@ class TestMultiDocStudy(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        _raiz_autorizada(self, self.base)  # M1A.4: documento dentro da raiz
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -1670,6 +1693,7 @@ class TestMultiDocStudy(unittest.TestCase):
     def _sol(self, contexto=None):
         return Solicitacao("apoio a estudos", contexto or {}, "study", [], "baixo", False)
 
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)   # M1A.4: DOCX só via defusedxml
     def test_resumo_de_docx(self):
         p = str(self.base / "doc.docx")
         _make_docx(p, ["Python trata de programacao.", "Recursao chama a si mesma."])
@@ -1724,6 +1748,7 @@ class TestMultiDocStudy(unittest.TestCase):
         self.assertEqual(r.resultado["documento"]["tipo"], "txt")
         self.assertEqual(fake.chamadas, 0)
 
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)   # M1A.4: DOCX só via defusedxml
     def test_core_registra_documento_lido_e_erro(self):
         core = JarvisCore(especialistas={"study": StudySpecialist(_FakeOllama("ok"))})
         ok = str(self.base / "doc.docx")
@@ -1895,6 +1920,7 @@ class TestCareerSpecialist(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        _raiz_autorizada(self, self.base)  # M1A.4: documento dentro da raiz
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -1912,6 +1938,7 @@ class TestCareerSpecialist(unittest.TestCase):
         self.assertEqual(r.resultado["acao"], "carreira")
         self.assertIn("desenvolvedor python", fake.ultimo_prompt)
 
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)   # M1A.4: DOCX só via defusedxml
     def test_analisa_curriculo_em_documento(self):
         from core.specialists import CareerSpecialist
         cv = str(self.base / "cv.docx")
@@ -2447,6 +2474,7 @@ class TestAssistedApplication(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        _raiz_autorizada(self, self.base)  # M1A.4: documento dentro da raiz
         self.cv = str(self.base / "cv.md")
         _write(self.cv, _CV_MD)
 
@@ -2544,6 +2572,7 @@ class TestAssistedApplication(unittest.TestCase):
 class TestCoreCandidatura(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        _raiz_autorizada(self, self._tmp.name)  # M1A.4: documento dentro da raiz
         self.cv = str(Path(self._tmp.name) / "cv.md")
         _write(self.cv, _CV_MD)
 
@@ -3000,6 +3029,7 @@ class TestSprint531Integracao(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        _raiz_autorizada(self, self.base)  # M1A.4: documento dentro da raiz
         self.cv = str(self.base / "cv_est.md")
         _write(self.cv, _CV_ESTUDANTE)
 
@@ -3532,6 +3562,7 @@ class TestSprint533Truncamento(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.d = Path(self._tmp.name)
+        _raiz_autorizada(self, self.d)  # M1A.4: documento dentro da raiz
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -4401,6 +4432,7 @@ class TestSprint8Dashboard(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         db = _os62.path.join(self._tmp.name, "s8.db")
         self._uploads = _os62.path.join(self._tmp.name, "uploads")
+        _raiz_autorizada(self, self._uploads)   # M1A.4: a mesma raiz para Runtime e Dashboard
         self.rt = rt_srv("127.0.0.1", 0, db_path=db)
         _threading.Thread(target=self.rt.serve_forever, daemon=True).start()
         self.dash = db_srv("127.0.0.1", 0,
@@ -4558,8 +4590,11 @@ class TestSprint8Dashboard(unittest.TestCase):
                          dcv["caminho"] + " e considere a descricao da vaga que esta em " +
                          dvaga["caminho"])
         lac = set((env.get("resposta") or {}).get("lacunas") or [])
+        # M1A.4: recusa da fronteira/do parser seguro também é "não lido" (antes passaria calada)
+        from core.document_reader import LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO
         self.assertFalse({"vaga_ausente", "curriculo_ausente",
-                          "documento_invalido", "documento_inexistente"} & lac,
+                          "documento_invalido", "documento_inexistente",
+                          LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO} & lac,
                          "documentos não foram lidos corretamente: %s" % lac)
 
 
@@ -8825,6 +8860,9 @@ class TestSprint1Preflight(unittest.TestCase):
             importar=lambda m: None,                      # todos os módulos importam
             versao=lambda d: DEPS_BUILD[d],               # versões exatas esperadas
             pip_check=lambda: (0, "", ""),                # pip check limpo
+            # M1A.4: parser XML seguro íntegro (defusedxml 0.7.1, openpyxl nele, sem lxml)
+            xml_estado=lambda: {"defusedxml": "0.7.1", "openpyxl": "3.1.5",
+                                "openpyxl_defusedxml": True, "openpyxl_lxml": False},
         )
         base.update(kw)
         return verificar_ambiente_build(**base)
@@ -10104,6 +10142,7 @@ class TestSprint5Formatos(unittest.TestCase):
             rc = eng.ingerir(_w5(up, "t.csv", "n,ling\nmat,python\n"))
             self.assertEqual(eng.fonte(rc["id"])["chunks"], 2)
 
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)   # M1A.4: DOCX só via defusedxml
     def test_docx(self):
         from core.ingestion import READY
         with tempfile.TemporaryDirectory() as d:
@@ -10426,8 +10465,8 @@ class TestSprint5FilaProgresso(unittest.TestCase):
             _st, up, eng = _eng5(d)
             _orig = eng._extrair
 
-            def _cancela_durante(path, media):
-                ext = _orig(path, media)
+            def _cancela_durante(path, media, dados=None):   # M1A.4: bytes lidos uma vez
+                ext = _orig(path, media, dados)
                 for f in _st.fontes_listar(status="processing"):
                     eng._cancelados.add(f["id"])           # cancel chega no meio do PROCESSING
                 return ext
@@ -16947,7 +16986,8 @@ class TestSprint11Dashboard(unittest.TestCase):
         # FIX Fontes: o dashboard precisa proxiar /ingest/sources (era 404 -> "erro").
         import tempfile as _tf, os as _os, threading as _th, http.client, json as _j
         import core.dashboard as D
-        dash = D.criar_servidor("127.0.0.1", 0, runtime_url="http://%s:%d" % (self.host, self.port))
+        dash = D.criar_servidor("127.0.0.1", 0, runtime_url="http://%s:%d" % (self.host, self.port),
+                                uploads_dir=_tf.mkdtemp())   # M1A.4: nunca a pasta real
         _th.Thread(target=dash.serve_forever, daemon=True).start()
         try:
             dh, dp = dash.server_address
@@ -17000,7 +17040,10 @@ class TestSprint11QAFixes(unittest.TestCase):
         cvs = sorted(_glob.glob("data/uploads/curriculo/*.pdf"))
         if not cvs:
             self.skipTest("nenhum CV .pdf em data/uploads/curriculo (fixture ausente)")
-        return cvs[0]
+        # M1A.4 (DEC-068): só se lê DENTRO da raiz de uploads (aqui a do Terminal,
+        # <repo>/data/uploads) e por caminho absoluto — nada depende do cwd.
+        _raiz_autorizada(self, os.path.join("data", "uploads"))
+        return os.path.abspath(cvs[0])
 
     def _cv_real(self):
         from core.document_reader import DocumentReader
@@ -17076,6 +17119,7 @@ class TestSprint11QAFixes(unittest.TestCase):
         import core.dashboard as D
         db = _os.path.join(_tf.mkdtemp(), "ing.db")
         upl = _tf.mkdtemp()
+        _raiz_autorizada(self, upl)    # M1A.4: ingestão confinada à raiz de uploads compartilhada
         rt = criar_servidor("127.0.0.1", 0, db_path=db)
         _th.Thread(target=rt.serve_forever, daemon=True).start()
         rh, rp = rt.server_address
@@ -17131,7 +17175,8 @@ class TestSprint11QAFixes2(unittest.TestCase):
         cvs = sorted(glob.glob("data/uploads/curriculo/*.pdf"))
         if not cvs:
             self.skipTest("sem CV")
-        cv = "\n".join(s.texto for s in DocumentReader().ler(cvs[0]).segmentos)
+        _raiz_autorizada(self, os.path.join("data", "uploads"))   # M1A.4: raiz do Terminal
+        cv = "\n".join(s.texto for s in DocumentReader().ler(os.path.abspath(cvs[0])).segmentos)
         return extrair_facts(cv, ollama=None)
 
     # C1) placeholders [...] → gate rejeita (rascunho incompleto)
@@ -33165,7 +33210,7 @@ class TestWebBoundaryContratoM1A1(unittest.TestCase):
         from core import file_boundary, web_boundary
         for r in self.w.ROTAS_RUNTIME + self.w.ROTAS_DASHBOARD:
             self.assertNotIn("OPTIONS", r.metodos)
-        stdlib = {"__future__", "os", "re", "stat", "struct", "zipfile", "zlib", "dataclasses",
+        stdlib = {"__future__", "io", "os", "re", "stat", "struct", "zipfile", "zlib", "dataclasses",
                   "typing", "urllib.parse", "collections.abc", "types"}
         for mod in (web_boundary, file_boundary):
             fonte = inspect.getsource(mod)
@@ -34482,7 +34527,8 @@ class TestDashboardBoundaryM1A3(unittest.TestCase):
                                ("sem-tipo.md", None, "fonte"),
                                ("binario.pdf", "application/octet-stream", "curriculo"),
                                ("Currículo João.pdf", "application/pdf", "curriculo")):
-            status, corpo, _h = self._upload(nome, ct=ct, slot=slot)
+            status, corpo, _h = self._upload(nome, dados=_m1a4_conteudo_valido(nome), ct=ct,
+                                             slot=slot)   # M1A.4: assinatura confere
             self.assertEqual((status, corpo["ok"], corpo["slot"]), (200, True, slot), nome)
             self.assertTrue(os.path.isfile(os.path.join(self.uploads, slot, corpo["nome"])))
         # nome legado: basename (DEC-074 — compatibilidade só do legado)
@@ -34926,3 +34972,1457 @@ class TestDashboardRuntimeUrlM1A3(unittest.TestCase):
         self.assertIn("destino do Runtime recusado: 'http://evil.example:8765'", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertFalse(os.path.exists(pasta))
+
+
+# ===========================================================================
+# M1A.4 (DEC-068/DEC-074) — File Boundary + ZIP/XML. Uma raiz de uploads ABSOLUTA, passada pelo
+# RuntimeManager; leitores e ingestão confinados (realpath + commonpath, sem seguir symlink, só
+# arquivo regular, uma leitura só); `/upload` legado com stream, tamanho real, `.part`, troca
+# atômica e assinatura; limites de ZIP da DEC-074 e XML só pelo defusedxml. Hermético: pastas
+# temporárias, porta 0, sem rede. A AUSÊNCIA do defusedxml é simulada (todo ambiente prova a
+# falha fechada); a leitura POSITIVA de DOCX/XLSX exige o defusedxml real (senão: skip com motivo).
+# ===========================================================================
+_M1A4_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_M1A4_PDF = b"%PDF-1.4\n% M1A.4 sintetico\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+
+
+def _m1a4_pasta(teste, prefixo="m1a4-"):
+    import shutil
+    pasta = os.path.realpath(tempfile.mkdtemp(prefix=prefixo))
+    teste.addCleanup(shutil.rmtree, pasta, True)
+    return pasta
+
+
+def _m1a4_gravar(caminho, dados, modo=None):
+    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+    with open(caminho, "wb") as f:
+        f.write(dados if isinstance(dados, bytes) else dados.encode("utf-8"))
+    if modo is not None:
+        os.chmod(caminho, modo)
+    return caminho
+
+
+def _m1a4_documento_xml(texto=b"conteudo docx", doctype=b""):
+    return (b'<?xml version="1.0" encoding="UTF-8"?>' + doctype + b'<w:document xmlns:w="' +
+            _M1A4_W.encode() + b'"><w:body><w:p><w:r><w:t>' + texto +
+            b"</w:t></w:r></w:p></w:body></w:document>")
+
+
+def _m1a4_docx(documento=None, extras=()):
+    """DOCX em BYTES: as entradas OOXML de `_M1A1_DOCX` com o `word/document.xml` dado (ou o
+    padrão) mais `extras` [(nome, bytes)] — para bombas e XML malicioso."""
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for nome, dados in _M1A1_DOCX:
+            z.writestr(nome, (documento or _m1a4_documento_xml())
+                       if nome == "word/document.xml" else dados)
+        for nome, dados in extras:
+            z.writestr(nome, dados)
+    return buf.getvalue()
+
+
+def _m1a4_conteudo_valido(nome):
+    """Conteúdo cuja assinatura confere com a extensão (o `/upload` da M1A.4 confere)."""
+    ext = os.path.splitext(nome)[1].lower()
+    if ext == ".pdf":
+        return _M1A4_PDF
+    if ext == ".docx":
+        return _m1a4_docx()
+    return "conteúdo de texto sintético".encode("utf-8")
+
+
+def _m1a4_risadas(niveis=9):
+    """"Billion laughs": entidades aninhadas (10^niveis × "lol") num `w:document`."""
+    ents = [b'<!ENTITY a0 "lol">']
+    for i in range(1, niveis + 1):
+        ents.append(b"<!ENTITY a" + str(i).encode() + b' "' +
+                    (b"&a" + str(i - 1).encode() + b";") * 10 + b'">')
+    return _m1a4_documento_xml(b"&a" + str(niveis).encode() + b";",
+                               b"<!DOCTYPE w:document [" + b"".join(ents) + b"]>")
+
+
+def _m1a4_xxe(alvo):
+    """Entidade EXTERNA (XXE) apontando para um arquivo local."""
+    return _m1a4_documento_xml(
+        b"&xxe;", b'<!DOCTYPE w:document [<!ENTITY xxe SYSTEM "file://' + alvo.encode() + b'">]>')
+
+
+def _m1a4_xxe_parametro(alvo):
+    """Entidade de PARÂMETRO externa, expandida dentro do próprio DTD."""
+    return _m1a4_documento_xml(
+        b"x", b'<!DOCTYPE w:document [<!ENTITY % p SYSTEM "file://' + alvo.encode() + b'"> %p;]>')
+
+
+def _m1a4_bomba_razao():
+    """DOCX válido + 2 MiB de zeros numa entrada: razão > 500x depois de 1 MiB (DEC-074)."""
+    return _m1a4_docx(extras=[("word/media/zeros.bin", b"\0" * (2 * 1024 * 1024))])
+
+
+def _m1a4_injetar_entidade(dados, entrada):
+    """Reescreve `entrada` de um ZIP (XLSX) com um DTD que declara entidade."""
+    import io
+    import zipfile
+    origem = zipfile.ZipFile(io.BytesIO(dados))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for info in origem.infolist():
+            conteudo = origem.read(info.filename)
+            if info.filename == entrada:
+                dtd = b'<!DOCTYPE x [<!ENTITY m1a4 "entidade">]>'
+                fim = conteudo.index(b"?>") + 2 if conteudo.startswith(b"<?xml") else 0
+                conteudo = conteudo[:fim] + dtd + conteudo[fim:]
+            z.writestr(info.filename, conteudo)
+    return buf.getvalue()
+
+
+def _m1a4_trava_xml_stdlib(teste):
+    """Trava os parsers XML da stdlib durante o teste: um fallback inseguro do produto falha NA
+    HORA em vez de expandir entidades no expat 2.2.8 do Python 3.9. O defusedxml não é afetado
+    (guarda a própria cópia do parser no import); o openpyxl é importado ANTES da trava."""
+    import contextlib
+    import xml.dom.minidom
+    import xml.etree.ElementTree as ET
+    import xml.sax
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        pass
+    chamadas = []
+
+    def _trava(nome):
+        def _f(*_a, **_k):
+            chamadas.append(nome)
+            raise AssertionError(f"parser XML da stdlib chamado: {nome}")
+        return _f
+    pilha = contextlib.ExitStack()
+    for mod, nomes in ((ET, ("fromstring", "XML", "iterparse", "parse", "XMLParser",
+                             "XMLPullParser")),
+                       (xml.dom.minidom, ("parse", "parseString")),
+                       (xml.sax, ("parse", "parseString", "make_parser"))):
+        for nome in nomes:
+            pilha.enter_context(mock.patch.object(mod, nome, _trava(f"{mod.__name__}.{nome}")))
+    teste.addCleanup(pilha.close)
+    return chamadas
+
+
+class TestRaizesLocaisM1A4(unittest.TestCase):
+    """M1A.4 — UMA raiz de uploads, absoluta, para Runtime, Dashboard e RuntimeManager
+    (`core.raizes_locais`): JARVIS_UPLOADS_DIR > JARVIS_UPLOAD_DIR (legado) > <cwd>/data/uploads.
+    O RuntimeManager passa o caminho ABSOLUTO aos dois serviços; o Jarvis.app o fixa como fixa o
+    banco; raiz inválida (`/`) é erro antes do socket e no `main`, sem traceback."""
+
+    def test_precedencia_e_sempre_absoluta(self):
+        from core.raizes_locais import raiz_uploads, raizes_documentos
+        cwd = os.getcwd()
+        self.assertEqual(raiz_uploads({}), os.path.join(cwd, "data", "uploads"))
+        self.assertEqual(raiz_uploads({"JARVIS_UPLOAD_DIR": "/x/legado"}), "/x/legado")
+        self.assertEqual(raiz_uploads({"JARVIS_UPLOAD_DIR": "/x/legado",
+                                       "JARVIS_UPLOADS_DIR": "/x/plural"}), "/x/plural")
+        self.assertEqual(raiz_uploads({"JARVIS_UPLOADS_DIR": "rel/up"}),
+                         os.path.join(cwd, "rel", "up"))                       # nunca relativa
+        self.assertEqual(raizes_documentos({"JARVIS_UPLOADS_DIR": "/x/plural"}), ["/x/plural"])
+        for ruim in ("/", "//", "/tmp/..", "/x\x00y"):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                raizes_documentos({"JARVIS_UPLOADS_DIR": ruim})
+
+    def test_runtime_manager_passa_a_mesma_raiz_absoluta_aos_dois_servicos(self):
+        cwd = os.getcwd()
+        casos = (({}, os.path.join(cwd, "data", "uploads")),       # calculada NO manager
+                 ({"JARVIS_UPLOADS_DIR": "/x/plural"}, "/x/plural"),
+                 ({"JARVIS_UPLOAD_DIR": "/x/legado"}, "/x/legado"),     # legado respeitado
+                 ({"JARVIS_UPLOADS_DIR": "rel/up"}, os.path.join(cwd, "rel", "up")))
+        for extra, esperado in casos:
+            envs = []
+            with mock.patch.dict(os.environ, {"JARVIS_AUTO_OPEN_BROWSER": "0"}):
+                for k in ("JARVIS_UPLOADS_DIR", "JARVIS_UPLOAD_DIR", "JARVIS_N8N_URL",
+                          "JARVIS_RUNTIME_PORT", "JARVIS_DASHBOARD_PORT"):
+                    os.environ.pop(k, None)
+                os.environ.update(extra)
+                m, _est = _rm_harness()
+                spawn = m.spawn
+                m.spawn = lambda cmd, env, _s=spawn: (envs.append(dict(env)), _s(cmd, env))[1]
+                m.iniciar(timeout=5)
+                m.encerrar()
+                self.assertEqual(os.environ.get("JARVIS_UPLOADS_DIR"),
+                                 extra.get("JARVIS_UPLOADS_DIR"))      # o próprio ambiente intacto
+            self.assertEqual([e["JARVIS_UPLOADS_DIR"] for e in envs], [esperado, esperado], extra)
+
+    def test_app_empacotado_fixa_a_raiz_como_o_banco(self):
+        from app import menubar
+        from core.raizes_locais import raiz_uploads
+        base = _m1a4_pasta(self)
+        for extra, fixada in (({}, os.path.join(base, "data", "uploads")),
+                              ({"JARVIS_UPLOADS_DIR": "/x/plural"}, "/x/plural"),
+                              ({"JARVIS_UPLOAD_DIR": "/x/legado"}, None)):   # legado vence
+            with mock.patch.dict(os.environ, extra), \
+                    mock.patch.object(menubar, "esta_empacotado", return_value=True), \
+                    mock.patch.object(menubar, "base_dados_app", return_value=base), \
+                    mock.patch.object(menubar, "preparar_sys_path"), \
+                    mock.patch.object(menubar, "preparar_pythonpath"), \
+                    mock.patch.object(menubar.os, "chdir") as chdir:
+                for k in ("JARVIS_UPLOADS_DIR", "JARVIS_UPLOAD_DIR", "JARVIS_DB_PATH"):
+                    if k not in extra:
+                        os.environ.pop(k, None)
+                menubar._preparar_ambiente()
+                self.assertEqual(os.environ.get("JARVIS_UPLOADS_DIR"), fixada, extra)
+                self.assertEqual(raiz_uploads(), fixada or "/x/legado", extra)
+            chdir.assert_called_once_with(base)
+
+    def test_raiz_invalida_e_recusada_antes_do_socket(self):
+        from core import dashboard, runtime
+        pasta = _m1a4_pasta(self)
+        with mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": "/"}), \
+                mock.patch.object(runtime, "ThreadingHTTPServer") as rt_sock:
+            with self.assertRaises(ValueError):
+                runtime.criar_servidor("127.0.0.1", 0, db_path=os.path.join(pasta, "r.db"))
+        rt_sock.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(pasta, "r.db")))
+        with mock.patch.object(dashboard, "ThreadingHTTPServer") as d_sock:
+            with self.assertRaises(ValueError):
+                dashboard.criar_servidor("127.0.0.1", 0, uploads_dir="/")
+        d_sock.assert_not_called()
+
+    def test_main_recusa_raiz_invalida_sem_traceback(self):
+        import contextlib
+        import io
+        from core import dashboard, runtime
+        for mod, nome in ((runtime, "Runtime"), (dashboard, "Dashboard")):
+            erro = io.StringIO()
+            with mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": "/"}), \
+                    mock.patch.object(mod, "servir") as servir, contextlib.redirect_stderr(erro):
+                os.environ.pop("JARVIS_RUNTIME_URL", None)
+                self.assertEqual(mod.main([nome.lower()]), 2)
+            servir.assert_not_called()
+            self.assertIn("raiz de uploads recusada ('/')", erro.getvalue())
+            self.assertIn(f"O {nome} não iniciou", erro.getvalue())
+            self.assertNotIn("Traceback", erro.getvalue())
+
+
+class TestRaizesServidoresM1A4(unittest.TestCase):
+    """M1A.4 — com os servidores reais (porta 0): a ingestão do Runtime e o `/upload` do
+    Dashboard usam a MESMA raiz do ambiente; o Dashboard a cria privada (0700)."""
+
+    def test_runtime_e_dashboard_usam_a_raiz_do_ambiente(self):
+        import stat
+        from core import dashboard, runtime
+        pasta = _m1a4_pasta(self)
+        raiz = os.path.join(pasta, "up")
+        with mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": raiz}):
+            rt = runtime.criar_servidor("127.0.0.1", 0, db_path=os.path.join(pasta, "r.db"))
+            try:
+                self.assertEqual(rt.jarvis_ingestion.dirs_autorizados, [os.path.realpath(raiz)])
+            finally:
+                rt.server_close()
+                rt.jarvis_store.fechar()
+            d = dashboard.criar_servidor("127.0.0.1", 0)
+            try:
+                self.assertEqual(d.jarvis_uploads, raiz)
+                self.assertEqual(stat.S_IMODE(os.stat(raiz).st_mode), 0o700)
+            finally:
+                d.server_close()
+
+
+class TestLeituraConfinadaM1A4(unittest.TestCase):
+    """M1A.4 — `DocumentReader` (Estudos, Documentos, Carreira, Candidatura) só lê DENTRO da raiz
+    de uploads: caminho relativo, `..`, pasta irmã por prefixo e symlink que escapa são recusados
+    com `documento_fora_das_pastas_autorizadas` SEM abrir o arquivo (nem dizer se existe). Dentro
+    da raiz: uma leitura só (`O_NOFOLLOW`, só arquivo regular, teto de 15 MiB), e o parser usa a
+    cópia em memória — trocar o arquivo no meio da leitura é detectado."""
+
+    def setUp(self):
+        from core.document_reader import DocumentReader
+        self.pasta = _m1a4_pasta(self)
+        self.raiz = os.path.join(self.pasta, "uploads")
+        self.fora = os.path.join(self.pasta, "fora")
+        os.makedirs(os.path.join(self.raiz, "fonte"))
+        os.makedirs(self.fora)
+        _raiz_autorizada(self, self.raiz)
+        self.leitor = DocumentReader()
+
+    def _fora(self, caminho):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ
+        r = self.leitor.ler(caminho)
+        self.assertEqual((r.status, r.lacunas[:1], r.segmentos), ("erro", [LACUNA_FORA_DA_RAIZ], []),
+                         caminho)
+        return r
+
+    def test_dentro_da_raiz_le_e_a_raiz_vem_do_ambiente(self):
+        p = _m1a4_gravar(os.path.join(self.raiz, "fonte", "nota.md"), "# Título\nlinha dois")
+        r = self.leitor.ler(p)
+        self.assertEqual((r.status, r.tipo), ("sucesso", "md"))
+        self.assertIn("linha dois", r.segmentos[0].texto)
+        self.assertEqual(self.leitor.ler(Path(p)).status, "sucesso")           # PathLike
+        _raiz_autorizada(self, self.fora)          # resolvida a CADA leitura, sem cache
+        self._fora(p)
+
+    def test_fora_da_raiz_nem_abre_o_arquivo(self):
+        from core import document_reader
+        segredo = _m1a4_gravar(os.path.join(self.fora, "segredo.txt"), "SEGREDO-M1A4")
+        irma = _m1a4_gravar(self.raiz + "-irma/x.txt", "SEGREDO-M1A4")      # prefixo igual
+        os.symlink(segredo, os.path.join(self.raiz, "fonte", "link.txt"))
+        os.symlink(self.fora, os.path.join(self.raiz, "pasta_link"))
+        casos = (segredo, os.path.join(self.fora, "nao_existe.txt"), irma,
+                 os.path.join(self.raiz, "fonte", "..", "..", "fora", "segredo.txt"),
+                 os.path.join(self.raiz, "fonte", "link.txt"),
+                 os.path.join(self.raiz, "pasta_link", "segredo.txt"),
+                 "fonte/x.txt", "segredo.txt", "../fora/segredo.txt")
+        with mock.patch.object(document_reader, "ler_arquivo_regular",
+                               side_effect=AssertionError("abriu arquivo fora da raiz")) as abrir:
+            for caminho in casos:
+                self.assertNotIn("SEGREDO", repr(self._fora(caminho)))
+        abrir.assert_not_called()
+
+    def test_raiz_mal_configurada_falha_fechado(self):
+        from core.document_reader import DocumentReader, LACUNA_FORA_DA_RAIZ
+        p = _m1a4_gravar(os.path.join(self.raiz, "fonte", "a.txt"), "x")
+        _raiz_autorizada(self, "/")
+        self.assertEqual(self.leitor.ler(p).lacunas, [LACUNA_FORA_DA_RAIZ, "raiz_invalida"])
+        self.assertEqual(DocumentReader(raizes=[]).ler(p).lacunas,
+                         [LACUNA_FORA_DA_RAIZ, "sem_raiz_autorizada"])
+
+    def test_fifo_pasta_tamanho_e_permissao(self):
+        import threading
+        from core.document_reader import DocumentReader
+        fifo = os.path.join(self.raiz, "fonte", "fila.txt")
+        os.mkfifo(fifo)
+        res = {}
+        t = threading.Thread(target=lambda: res.update(r=self.leitor.ler(fifo)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "FIFO bloqueou a leitura")       # O_NONBLOCK + fstat
+        self.assertEqual(res["r"].lacunas, ["documento_inexistente"])
+        os.makedirs(os.path.join(self.raiz, "fonte", "pasta.md"))
+        self.assertEqual(self.leitor.ler(os.path.join(self.raiz, "fonte", "pasta.md")).lacunas,
+                         ["documento_inexistente"])
+        grande = _m1a4_gravar(os.path.join(self.raiz, "fonte", "g.txt"), b"x" * 64)
+        self.assertEqual(DocumentReader(max_bytes=63).ler(grande).lacunas,
+                         ["documento_invalido", "arquivo_muito_grande"])
+        self.assertEqual(DocumentReader(max_bytes=64).ler(grande).status, "sucesso")
+        from core.document_reader import MAX_DOCUMENTO_BYTES
+        self.assertEqual(MAX_DOCUMENTO_BYTES, 15 * 1024 * 1024)
+        if os.geteuid() != 0:
+            trancado = _m1a4_gravar(os.path.join(self.raiz, "fonte", "t.txt"), "x", modo=0)
+            self.addCleanup(os.chmod, trancado, 0o600)
+            self.assertEqual(self.leitor.ler(trancado).lacunas,
+                             ["documento_invalido", "arquivo_ilegivel"])
+
+    def test_troca_durante_a_leitura_symlink_final_e_crescimento(self):
+        from core import file_boundary as F
+        alvo = _m1a4_gravar(os.path.join(self.raiz, "fonte", "a.txt"), "original")
+        outro = _m1a4_gravar(os.path.join(self.raiz, "fonte", "b.txt"), "trocado")
+        ler_real, trocou = os.read, []
+
+        def _le_e_troca(fd, n):
+            if not trocou:
+                trocou.append(1)
+                os.replace(outro, alvo)            # o caminho passa a ser OUTRO inode
+            return ler_real(fd, n)
+        with mock.patch.object(F.os, "read", side_effect=_le_e_troca):
+            self.assertEqual(F.ler_arquivo_regular(alvo, 1024).motivo, "arquivo_trocado")
+        link = os.path.join(self.raiz, "fonte", "link.txt")
+        os.symlink(alvo, link)                     # último componente virou symlink
+        self.assertEqual(F.ler_arquivo_regular(link, 1024).motivo, "arquivo_ilegivel")
+        grande = _m1a4_gravar(os.path.join(self.raiz, "fonte", "g.txt"), b"y" * 100)
+        fstat_real = os.fstat
+
+        def _fstat_desatualizado(fd):               # cresceu depois do fstat
+            st = fstat_real(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid,
+                                   st.st_gid, 10, st.st_atime, st.st_mtime, st.st_ctime))
+        with mock.patch.object(F.os, "fstat", side_effect=_fstat_desatualizado):
+            self.assertEqual(F.ler_arquivo_regular(grande, 50).motivo, "arquivo_muito_grande")
+        self.assertEqual(F.ler_arquivo_regular(grande, 100).valor, b"y" * 100)
+        with self.assertRaises(ValueError):
+            F.ler_arquivo_regular(grande, 0)
+
+    def test_parser_recebe_a_copia_em_memoria(self):
+        from core.document_reader import DocumentReader
+        from core.pdf_reader import Pagina, ResultadoPDF
+        pdf = _m1a4_gravar(os.path.join(self.raiz, "curriculo", "cv.pdf"), _M1A4_PDF)
+        visto = {}
+
+        class _PdfEspiao:
+            def ler(self, caminho, dados=None):
+                visto.update(caminho=caminho, dados=dados)
+                return ResultadoPDF("sucesso", caminho, [Pagina(1, "texto do pdf")], [])
+        r = DocumentReader(pdf_reader=_PdfEspiao()).ler(pdf)
+        self.assertEqual((r.status, visto["dados"]), ("sucesso", _M1A4_PDF))
+
+
+class TestZipXmlM1A4(unittest.TestCase):
+    """M1A.4 — DOCX/XLSX nunca chegam ao XML sem os limites de ZIP da DEC-074 (valores exatos, por
+    formato, em cada chamador) e o XML só é lido pelo defusedxml: entidade, DTD com entidade e
+    entidade externa são recusados. SEM o defusedxml (ausência simulada aqui, em qualquer
+    ambiente) DOCX e XLSX falham fechado — nunca caem para `xml.etree` nem abrem a planilha."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self)
+        self.raiz = os.path.join(self.pasta, "uploads")
+        os.makedirs(os.path.join(self.raiz, "fonte"))
+        _raiz_autorizada(self, self.raiz)
+
+    def _docx(self, nome, dados):
+        return _m1a4_gravar(os.path.join(self.raiz, "fonte", nome), dados)
+
+    def test_limites_exatos_da_dec074(self):
+        import dataclasses
+        from core.file_boundary import LIMITES_DOCX, LIMITES_XLSX, validar_zip_bytes
+        mib = 1024 * 1024
+        comum = dict(max_bytes_arquivo=15 * mib, max_entradas=1000, max_razao=500,
+                     min_bytes_razao=1 * mib, max_comprimento_nome=255, max_profundidade=10)
+        self.assertEqual(dataclasses.asdict(LIMITES_DOCX),
+                         dict(comum, max_bytes_entrada=32 * mib, max_bytes_total=64 * mib))
+        self.assertEqual(dataclasses.asdict(LIMITES_XLSX),
+                         dict(comum, max_bytes_entrada=128 * mib, max_bytes_total=256 * mib))
+        self.assertEqual(validar_zip_bytes(b"x" * (15 * mib + 1), LIMITES_DOCX).motivo,
+                         "zip_muito_grande")
+        self.assertEqual(validar_zip_bytes("nao sao bytes", LIMITES_DOCX).motivo, "zip_ilegivel")
+        with self.assertRaises(ValueError):
+            validar_zip_bytes(b"", None)
+
+    def test_cada_chamador_usa_o_limite_do_seu_formato(self):
+        import io
+        from core import document_reader, file_boundary, ingestion, upload_seguro
+        dados = _m1a4_docx()
+        espiar = lambda mod: mock.patch.object(mod, "validar_zip_bytes",
+                                               wraps=file_boundary.validar_zip_bytes)
+        with espiar(document_reader) as v:
+            document_reader.DocumentReader().ler(self._docx("a.docx", dados))
+        self.assertIs(v.call_args[0][1], file_boundary.LIMITES_DOCX)
+        with espiar(document_reader) as v:
+            ingestion._extrair_docx("a.docx", dados=dados)
+        self.assertIs(v.call_args[0][1], file_boundary.LIMITES_DOCX)
+        with espiar(ingestion) as v:
+            ingestion._extrair_xlsx("a.xlsx", dados=dados)
+        self.assertIs(v.call_args[0][1], file_boundary.LIMITES_XLSX)
+        with espiar(upload_seguro) as v:
+            upload_seguro.gravar_upload(self.raiz, "vaga", "v.docx", io.BytesIO(dados), len(dados))
+        self.assertIs(v.call_args[0][1], file_boundary.LIMITES_DOCX)
+
+    def test_bombas_de_zip_recusadas_antes_do_xml(self):
+        from core import xml_seguro
+        from core.document_reader import DocumentReader
+        casos = (("razao.docx", _m1a4_bomba_razao(), "zip_razao_suspeita"),
+                 ("entradas.docx", _m1a4_docx(extras=[(f"word/x{i}.xml", b"")
+                                                      for i in range(1000)]), "zip_entradas_demais"),
+                 ("nome.docx", _m1a4_docx(extras=[("word/" + "n" * 260 + ".xml", b"x")]),
+                  "zip_nome_longo"),
+                 ("fundo.docx", _m1a4_docx(extras=[("/".join(["d"] * 11) + "/x.xml", b"x")]),
+                  "zip_nome_profundo"),
+                 ("trav.docx", _m1a4_docx(extras=[("../fora.xml", b"x")]), "zip_nome_suspeito"),
+                 ("naozip.docx", b"isto nao e zip", "zip_invalido"))
+        with mock.patch.object(xml_seguro, "fromstring",
+                               side_effect=AssertionError("XML lido antes do ZIP")):
+            for nome, dados, motivo in casos:
+                r = DocumentReader().ler(self._docx(nome, dados))
+                self.assertEqual(r.lacunas, ["documento_invalido", motivo], nome)
+
+    def test_sem_defusedxml_docx_falha_fechado_sem_fallback(self):
+        from core import xml_seguro
+        from core.document_reader import DocumentReader, LACUNA_PARSER_INSEGURO
+        chamadas = _m1a4_trava_xml_stdlib(self)
+        segredo = _m1a4_gravar(os.path.join(self.pasta, "segredo.txt"), "SEGREDO-XXE-M1A4")
+        with mock.patch.object(xml_seguro, "_DET", None):
+            for nome, doc in (("ok.docx", _m1a4_documento_xml()),
+                              ("risadas.docx", _m1a4_risadas(9)),
+                              ("xxe.docx", _m1a4_xxe(segredo))):
+                r = DocumentReader().ler(self._docx(nome, _m1a4_docx(doc)))
+                self.assertEqual((r.status, r.lacunas), ("erro", [LACUNA_PARSER_INSEGURO]), nome)
+                self.assertNotIn("SEGREDO", repr(r))
+            with self.assertRaises(xml_seguro.ParserXmlInseguro):
+                xml_seguro.fromstring(b"<a/>")
+            with self.assertRaises(xml_seguro.ParserXmlInseguro):
+                xml_seguro.openpyxl_seguro()
+        self.assertEqual(chamadas, [])
+
+    def test_openpyxl_fora_do_parser_seguro_nunca_abre_a_planilha(self):
+        """openpyxl SIMULADO (vale sem ele instalado): sem defusedxml, com DEFUSEDXML desligado
+        (env OPENPYXL_DEFUSEDXML) ou com LXML ligado → `indisponivel`; `load_workbook` não roda."""
+        import sys
+        import types
+        from core import ingestion, xml_seguro
+        from core.document_reader import LACUNA_PARSER_INSEGURO
+        planilha = _m1a4_docx()            # um ZIP válido: a recusa vem antes de abrir
+        for det, defused, lxml in ((None, True, False), (object(), False, False),
+                                   (object(), True, True), (object(), None, False)):
+            abrir = mock.Mock(side_effect=AssertionError("load_workbook em parser inseguro"))
+            fake = types.ModuleType("openpyxl")
+            fake.__version__, fake.load_workbook = "3.1.5", abrir
+            fake.xml = types.ModuleType("openpyxl.xml")
+            fake.xml.DEFUSEDXML, fake.xml.LXML = defused, lxml
+            with mock.patch.dict(sys.modules, {"openpyxl": fake, "openpyxl.xml": fake.xml}), \
+                    mock.patch.object(xml_seguro, "_DET", det):
+                ext = ingestion._extrair_xlsx("p.xlsx", dados=planilha)
+            self.assertEqual((ext.status, ext.erro), ("indisponivel", LACUNA_PARSER_INSEGURO),
+                             (det, defused, lxml))
+            abrir.assert_not_called()
+        bomba = _m1a4_bomba_razao()
+        with mock.patch.object(xml_seguro, "openpyxl_seguro",
+                               side_effect=AssertionError("abriu antes do ZIP")):
+            ext = ingestion._extrair_xlsx("b.xlsx", dados=bomba)
+        self.assertEqual((ext.status, ext.erro), ("erro", "zip_razao_suspeita"))
+
+    def test_exigir_parser_seguro_e_import_do_smoke_do_bundle(self):
+        import importlib
+        import sys
+        from core import xml_seguro
+        bom = {"defusedxml": "0.7.1", "openpyxl": "3.1.5", "openpyxl_defusedxml": True,
+               "openpyxl_lxml": False}
+        self.addCleanup(sys.modules.pop, "core.exigir_xml_seguro", None)
+        with mock.patch.object(xml_seguro, "estado", return_value=bom):
+            self.assertEqual(xml_seguro.exigir_parser_seguro(), bom)
+            sys.modules.pop("core.exigir_xml_seguro", None)
+            self.assertEqual(importlib.import_module("core.exigir_xml_seguro").ESTADO, bom)
+        sem_openpyxl = dict(bom, openpyxl=None, openpyxl_defusedxml=None, openpyxl_lxml=None)
+        for ruim in (dict(bom, defusedxml=None), dict(bom, defusedxml="0.8.0"),
+                     dict(bom, openpyxl_defusedxml=False), dict(bom, openpyxl_lxml=True),
+                     sem_openpyxl):
+            with mock.patch.object(xml_seguro, "estado", return_value=ruim):
+                with self.assertRaises(xml_seguro.ParserXmlInseguro, msg=str(ruim)):
+                    xml_seguro.exigir_parser_seguro()
+                sys.modules.pop("core.exigir_xml_seguro", None)
+                with self.assertRaises(ImportError, msg=str(ruim)):
+                    importlib.import_module("core.exigir_xml_seguro")
+        with mock.patch.object(xml_seguro, "estado", return_value=sem_openpyxl):
+            xml_seguro.exigir_parser_seguro(exigir_openpyxl=False)          # só DOCX
+
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)
+    def test_docx_positivo_e_entidades_recusadas_pelo_defusedxml(self):
+        from core import xml_seguro
+        from core.document_reader import DocumentReader
+        chamadas = _m1a4_trava_xml_stdlib(self)
+        self.assertEqual(xml_seguro.estado()["defusedxml"], "0.7.1")
+        r = DocumentReader().ler(self._docx("ok.docx", _m1a4_docx()))
+        self.assertEqual((r.status, r.segmentos[0].texto), ("sucesso", "conteudo docx"))
+        segredo = _m1a4_gravar(os.path.join(self.pasta, "segredo.txt"), "SEGREDO-XXE-M1A4")
+        for nome, doc in (("risadas.docx", _m1a4_risadas(9)), ("xxe.docx", _m1a4_xxe(segredo)),
+                          ("param.docx", _m1a4_xxe_parametro(segredo))):
+            r = DocumentReader().ler(self._docx(nome, _m1a4_docx(doc)))
+            self.assertEqual(r.lacunas, ["documento_invalido", "xml_com_entidade_recusado"], nome)
+            self.assertNotIn("SEGREDO", repr(r))
+        self.assertEqual(chamadas, [])
+
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)
+    def test_xlsx_positivo_e_entidade_recusada(self):
+        try:
+            import openpyxl  # noqa: F401
+        except ImportError:
+            self.skipTest("openpyxl ausente (requirements.txt): sem leitura de XLSX neste ambiente")
+        from core import ingestion, xml_seguro
+        estado = xml_seguro.exigir_parser_seguro()
+        self.assertEqual((estado["openpyxl_defusedxml"], estado["openpyxl_lxml"]), (True, False))
+        caminho = _mk_xlsx(os.path.join(self.pasta, "p.xlsx"),
+                           [["linguagem", "nivel"], ["python", "avancado"]])
+        with open(caminho, "rb") as f:
+            dados = f.read()
+        ok = ingestion._extrair_xlsx(caminho, dados=dados)
+        self.assertEqual(ok.status, "ok")
+        self.assertIn("python | avancado", [c.texto for c in ok.chunks])
+        for entrada in ("xl/workbook.xml", "xl/worksheets/sheet1.xml"):
+            ext = ingestion._extrair_xlsx(caminho, dados=_m1a4_injetar_entidade(dados, entrada))
+            # o openpyxl embrulha a recusa do defusedxml num ValueError: o código é o do DOCX
+            self.assertEqual((ext.status, ext.erro), ("erro", "xml_com_entidade_recusado"), entrada)
+
+
+class TestUploadSeguroM1A4(unittest.TestCase):
+    """M1A.4 — gravação do `/upload` legado (`core.upload_seguro`): destino sempre dentro da raiz,
+    nada segue symlink depois da checagem (descritores com O_NOFOLLOW), pastas 0700 e arquivo
+    0600, `.part` exclusivo com tamanho REAL, assinatura conferida, troca atômica (substitui
+    inteiro ou nada) e nenhum `.part` sobrando; `.part` órfão limpo no start."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self)
+        self.raiz = os.path.join(self.pasta, "uploads")
+
+    def _gravar(self, nome, dados, slot="curriculo", tamanho=None, **kw):
+        import io
+        from core.upload_seguro import gravar_upload
+        return gravar_upload(self.raiz, slot, nome, io.BytesIO(dados),
+                             len(dados) if tamanho is None else tamanho, **kw)
+
+    def _partes(self):
+        return [os.path.join(b, n) for b, _d, ns in os.walk(self.pasta) for n in ns + _d
+                if n.endswith(".part")]
+
+    @staticmethod
+    def _modo(caminho):
+        import stat
+        return stat.S_IMODE(os.stat(caminho).st_mode)
+
+    def test_grava_privado_atomico_e_substitui(self):
+        os.makedirs(self.raiz)
+        os.chmod(self.raiz, 0o755)                      # raiz antiga, aberta: é apertada
+        d = self._gravar("cv.pdf", _M1A4_PDF)
+        destino = os.path.join(self.raiz, "curriculo", "cv.pdf")
+        self.assertEqual((d.ok, d.valor), (True, destino))
+        self.assertEqual((self._modo(self.raiz), self._modo(os.path.dirname(destino)),
+                          self._modo(destino)), (0o700, 0o700, 0o600))
+        inode = os.stat(destino).st_ino
+        novo = _M1A4_PDF + b"% versao 2\n"
+        self.assertTrue(self._gravar("cv.pdf", novo).ok)
+        with open(destino, "rb") as f:
+            self.assertEqual(f.read(), novo)                       # substituído inteiro
+        self.assertNotEqual(os.stat(destino).st_ino, inode)        # por rename atômico
+        self.assertEqual(self._partes(), [])
+        for nome in ("v.docx", "n.txt", "n.md"):
+            self.assertTrue(self._gravar(nome, _m1a4_conteudo_valido(nome), slot="vaga").ok, nome)
+
+    def test_recusas_nao_deixam_nada_e_preservam_o_anterior(self):
+        destino = os.path.join(self.raiz, "curriculo", "cv.pdf")
+        self.assertTrue(self._gravar("cv.pdf", _M1A4_PDF).ok)
+        recusas = (("cv.pdf", _M1A4_PDF, len(_M1A4_PDF) + 10, "arquivo_incompleto"),
+                   ("cv.pdf", b"<html>nao e pdf</html>", None, "conteudo_invalido"),
+                   ("cv.docx", b"%PDF-1.4 disfarcado de docx", None, "conteudo_invalido"),
+                   ("cv.docx", _m1a4_bomba_razao(), None, "conteudo_invalido"),
+                   ("cv.txt", _M1A4_PDF, None, "conteudo_invalido"),
+                   ("cv.md", b"\x7fELF\x02\x01\x01", None, "conteudo_invalido"),
+                   ("cv.md", b"PK\x03\x04zip", None, "conteudo_invalido"),
+                   ("cv.txt", b"\xcf\xfa\xed\xfe mach-o", None, "conteudo_invalido"))
+        for nome, dados, tamanho, motivo in recusas:
+            self.assertEqual(self._gravar(nome, dados, tamanho=tamanho).motivo, motivo, nome)
+        with open(destino, "rb") as f:
+            self.assertEqual(f.read(), _M1A4_PDF)                  # o anterior intacto
+        self.assertEqual(os.listdir(os.path.dirname(destino)), ["cv.pdf"])
+        self.assertEqual(self._partes(), [])
+
+    def test_limites_e_nomes_validados_antes_de_qualquer_escrita(self):
+        from core.upload_seguro import gravar_upload
+        leitor = mock.Mock()
+        leitor.read.side_effect = AssertionError("leu o corpo")
+        self.assertEqual(gravar_upload(self.raiz, "fonte", "a.txt", leitor, 11, max_bytes=10).motivo,
+                         "arquivo_muito_grande")
+        for tamanho in (0, -1, True, "10"):
+            self.assertEqual(gravar_upload(self.raiz, "fonte", "a.txt", leitor, tamanho).motivo,
+                             "arquivo_vazio", tamanho)
+        for slot, nome in (("../fora", "a.txt"), ("curriculo", "../a.txt"), ("curriculo", "a/b.txt"),
+                           ("", "a.txt"), ("curriculo", ".."), ("curriculo", "a\x00.txt"),
+                           (".", "a.txt"), ("curriculo", None)):
+            self.assertEqual(gravar_upload(self.raiz, slot, nome, leitor, 1).motivo,
+                             "destino_invalido", (slot, nome))
+        leitor.read.assert_not_called()
+        self.assertFalse(os.path.exists(self.raiz))                # nada criado
+        self.assertEqual(gravar_upload("/", "fonte", "a.txt", leitor, 1).motivo, "destino_invalido")
+
+    def test_escrita_parcial_do_sistema_e_completada(self):
+        escrever = os.write
+        with mock.patch("os.write", side_effect=lambda fd, b: escrever(fd, bytes(b[:3]))):
+            d = self._gravar("nota.txt", b"conteudo bem maior que tres bytes", slot="fonte")
+        self.assertTrue(d.ok)
+        with open(d.valor, "rb") as f:
+            self.assertEqual(f.read(), b"conteudo bem maior que tres bytes")
+
+    def test_falha_de_disco_ou_de_troca_nao_corrompe(self):
+        self.assertTrue(self._gravar("a.txt", b"original").ok)
+        destino = os.path.join(self.raiz, "curriculo", "a.txt")
+        for alvo in ("os.write", "os.fsync", "os.replace"):
+            with mock.patch(alvo, side_effect=OSError(28, "No space left on device")):
+                self.assertEqual(self._gravar("a.txt", b"novo conteudo").motivo, "falha_ao_salvar",
+                                 alvo)
+            with open(destino, "rb") as f:
+                self.assertEqual(f.read(), b"original", alvo)
+            self.assertEqual(self._partes(), [], alvo)
+        leitor = mock.Mock()
+        leitor.read.side_effect = ConnectionResetError("cliente caiu")
+        from core.upload_seguro import gravar_upload
+        self.assertEqual(gravar_upload(self.raiz, "curriculo", "a.txt", leitor, 5).motivo,
+                         "arquivo_incompleto")
+        self.assertEqual(self._partes(), [])
+
+    def test_symlink_e_destino_especial_nunca_seguidos(self):
+        fora = os.path.join(self.pasta, "fora")
+        alvo = _m1a4_gravar(os.path.join(fora, "alvo.txt"), "intocado")
+        fonte = os.path.join(self.raiz, "fonte")
+        os.makedirs(fonte)
+        os.symlink(fora, os.path.join(self.raiz, "curriculo"))          # slot → fora
+        os.symlink(fonte, os.path.join(self.raiz, "vaga"))              # slot → outro slot
+        real = _m1a4_gravar(os.path.join(fonte, "real.txt"), "intocado")
+        os.symlink(alvo, os.path.join(fonte, "escapa.txt"))
+        os.symlink(real, os.path.join(fonte, "atalho.txt"))
+        os.makedirs(os.path.join(fonte, "pasta.txt"))
+        os.mkfifo(os.path.join(fonte, "fila.txt"))
+        for slot, nome in (("curriculo", "alvo.txt"), ("vaga", "real.txt"), ("fonte", "escapa.txt"),
+                           ("fonte", "atalho.txt"), ("fonte", "pasta.txt"), ("fonte", "fila.txt")):
+            self.assertEqual(self._gravar(nome, b"invasor", slot=slot).motivo, "destino_invalido",
+                             (slot, nome))
+        for p in (alvo, real):
+            with open(p, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "intocado")
+        self.assertEqual(os.listdir(fora), ["alvo.txt"])
+        self.assertEqual(self._partes(), [])
+
+    def test_slot_trocado_por_symlink_no_meio_da_gravacao(self):
+        """TOCTOU: o slot vira symlink para fora DEPOIS da checagem do caminho e ANTES da
+        abertura — o descritor com O_NOFOLLOW recusa; nada é escrito fora da raiz."""
+        fora = os.path.join(self.pasta, "fora")
+        os.makedirs(fora)
+        os.makedirs(os.path.join(self.raiz, "vaga"))
+        mkdir_real = os.mkdir
+
+        def _troca(nome, modo=0o777, *, dir_fd=None):
+            if nome == "vaga" and dir_fd is not None:
+                os.rename(os.path.join(self.raiz, "vaga"), os.path.join(self.pasta, "vaga-velha"))
+                os.symlink(fora, os.path.join(self.raiz, "vaga"))
+            return mkdir_real(nome, modo, dir_fd=dir_fd)
+        with mock.patch("os.mkdir", side_effect=_troca):
+            self.assertEqual(self._gravar("v.txt", b"conteudo", slot="vaga").motivo,
+                             "destino_invalido")
+        self.assertEqual(os.listdir(fora), [])
+        self.assertEqual(self._partes(), [])
+
+    def test_slot_trocado_depois_do_part_a_troca_fica_no_diretorio_conferido(self):
+        """TOCTOU na troca: o slot vira symlink para fora DEPOIS do `.part` gravado — o rename é
+        relativo ao descritor do diretório já conferido (renameat): nunca segue o symlink."""
+        fora = os.path.join(self.pasta, "fora")
+        os.makedirs(fora)
+        os.makedirs(os.path.join(self.raiz, "vaga"))
+        fsync_real = os.fsync
+
+        def _troca(fd):
+            fsync_real(fd)
+            os.rename(os.path.join(self.raiz, "vaga"), os.path.join(self.raiz, "vaga-velha"))
+            os.symlink(fora, os.path.join(self.raiz, "vaga"))
+        with mock.patch("os.fsync", side_effect=_troca):
+            self.assertTrue(self._gravar("v.txt", b"conteudo", slot="vaga").ok)
+        self.assertEqual(os.listdir(fora), [])
+        with open(os.path.join(self.raiz, "vaga-velha", "v.txt"), "rb") as f:
+            self.assertEqual(f.read(), b"conteudo")
+        self.assertEqual(self._partes(), [])
+
+    def test_start_limpa_so_partes_orfas_e_aperta_permissoes(self):
+        from core.upload_seguro import preparar_raiz_uploads
+        fora = os.path.join(self.pasta, "fora")
+        orfa = ".jarvis-" + "a" * 32 + ".part"
+        pasta_parte = ".jarvis-" + "b" * 32 + ".part"
+        cv = os.path.join(self.raiz, "curriculo")
+        manter = ["cv.pdf", "x.part", ".jarvis-zz.part", ".jarvis-" + "a" * 31 + ".part"]
+        for n in manter + [orfa]:
+            _m1a4_gravar(os.path.join(cv, n), b"x")
+        os.makedirs(os.path.join(cv, pasta_parte))                  # pasta com o nome: fica
+        _m1a4_gravar(os.path.join(fora, orfa), b"x")
+        os.chmod(fora, 0o755)
+        os.symlink(fora, os.path.join(self.raiz, "vaga"))            # slot symlink: não segue
+        os.chmod(self.raiz, 0o755)
+        os.chmod(cv, 0o755)
+        self.assertEqual(preparar_raiz_uploads(self.raiz, ("curriculo", "vaga", "fonte", "../x")), 1)
+        self.assertEqual(sorted(os.listdir(cv)), sorted(manter + [pasta_parte]))
+        self.assertTrue(os.path.exists(os.path.join(fora, orfa)))
+        self.assertEqual((self._modo(self.raiz), self._modo(cv), self._modo(fora)),
+                         (0o700, 0o700, 0o755))
+        self.assertFalse(os.path.exists(os.path.join(self.raiz, "fonte")))   # não cria slot
+        nova = os.path.join(self.pasta, "nova", "uploads")
+        self.assertEqual(preparar_raiz_uploads(nova, ("curriculo",)), 0)
+        self.assertEqual(self._modo(nova), 0o700)
+        with self.assertRaises(ValueError):
+            preparar_raiz_uploads("/", ("curriculo",))
+
+
+class TestIngestaoConfinadaM1A4(unittest.TestCase):
+    """M1A.4 — ingestão CONFINADA (`IngestionEngine`): sem raiz configurada nada é ingerido
+    (acabou o modo permissivo); fora da raiz, relativo, `..` e symlink que escapa são recusados
+    sem dizer se o arquivo existe; dentro dela, uma leitura só — hash e parser usam a MESMA
+    cópia em memória; sem o parser seguro o DOCX/XLSX fica `indisponivel` (catalogado, sem
+    conteúdo) e ZIP fora da DEC-074 vai para a quarentena antes de qualquer parser."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self)
+        self.st, self.up, self.eng = _eng5(self.pasta)
+        self.addCleanup(self.st.fechar)
+
+    def test_sem_raiz_ou_raiz_disco_inteiro_nada_e_ingerido(self):
+        from core.ingestion import IngestaoErro, IngestionEngine
+        p = _w5(self.up, "a.txt", "conteudo")
+        for kw in ({}, {"uploads_dir": "/"}, {"dirs_autorizados": ["/"]}):
+            with self.assertRaises(IngestaoErro, msg=kw) as ctx:
+                IngestionEngine(self.st, **kw).ingerir(p)
+            self.assertIn("fora dos diretórios autorizados", str(ctx.exception))
+        self.assertEqual(self.eng.catalogo(), [])
+
+    def test_fora_relativo_traversal_e_symlink_recusados_sem_oraculo(self):
+        from core.ingestion import IngestaoErro
+        fora = os.path.join(self.pasta, "fora")
+        segredo = _m1a4_gravar(os.path.join(fora, "segredo.txt"), "SEGREDO")
+        os.symlink(segredo, os.path.join(self.up, "link.txt"))
+        os.symlink(fora, os.path.join(self.up, "pasta_link"))
+        irma = _m1a4_gravar(self.up + "-irma/x.txt", "x")
+        for caminho in (segredo, os.path.join(fora, "nao_existe.txt"), irma,
+                        os.path.join(self.up, "link.txt"),
+                        os.path.join(self.up, "pasta_link", "segredo.txt"),
+                        os.path.join(self.up, "..", "fora", "segredo.txt"),
+                        "a.txt", "uploads/a.txt", b"/x.txt", None):
+            with self.assertRaises(IngestaoErro, msg=repr(caminho)) as ctx:
+                self.eng.ingerir(caminho)
+            self.assertIn("fora dos diretórios autorizados", str(ctx.exception), caminho)
+        self.assertEqual(self.eng.catalogo(), [])
+
+    def test_uma_leitura_so_para_hash_e_parser(self):
+        import hashlib
+        from core import ingestion
+        from core.ingestion import READY
+        p = _w5(self.up, "a.txt", "original python")
+        ler_real, vistos, orig = ingestion.ler_arquivo_regular, [], self.eng._extrair
+
+        def _le_e_troca(caminho, teto):            # o arquivo muda LOGO DEPOIS da leitura única
+            lido = ler_real(caminho, teto)
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write("trocado depois")
+            return lido
+
+        def _espiao(path, media, dados=None):
+            vistos.append(dados)
+            return orig(path, media, dados)
+        self.eng._extrair = _espiao
+        with mock.patch.object(ingestion, "ler_arquivo_regular", side_effect=_le_e_troca):
+            r = self.eng.ingerir(p)
+        self.assertEqual((r["status"], vistos), (READY, [b"original python"]))
+        fonte = self.st.fonte_obter(r["id"])
+        self.assertEqual((fonte["hash"], fonte["size"], fonte["path"]),
+                         (hashlib.sha256(b"original python").hexdigest(), 15, p))
+        self.assertTrue(self.eng.buscar("original"))
+        self.assertFalse(self.eng.buscar("trocado"))
+
+    def test_fifo_pasta_tamanho_e_pathlike(self):
+        import threading
+        from core.ingestion import READY, IngestaoErro, IngestionEngine
+        fifo = os.path.join(self.up, "fila.txt")
+        os.mkfifo(fifo)
+        res = {}
+
+        def _ingerir():
+            try:
+                self.eng.ingerir(fifo)
+            except IngestaoErro as e:
+                res["erro"] = str(e)
+        t = threading.Thread(target=_ingerir, daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "FIFO bloqueou a ingestão")
+        self.assertIn("arquivo inexistente", res["erro"])
+        os.makedirs(os.path.join(self.up, "pasta.txt"))
+        with self.assertRaises(IngestaoErro):
+            self.eng.ingerir(os.path.join(self.up, "pasta.txt"))
+        p = _w5(self.up, "g.txt", "x" * 64)
+        with self.assertRaises(IngestaoErro) as ctx:
+            IngestionEngine(self.st, uploads_dir=self.up, max_bytes=63).ingerir(p)
+        self.assertIn("arquivo_muito_grande", str(ctx.exception))
+        self.assertEqual(self.eng.ingerir(Path(p))["status"], READY)        # PathLike segue ok
+
+    def test_sem_parser_seguro_indisponivel_e_zip_ruim_em_quarentena(self):
+        from core import xml_seguro
+        from core.ingestion import QUARANTINED, READY
+        docx = _m1a4_gravar(os.path.join(self.up, "a.docx"), _m1a4_docx())
+        with mock.patch.object(xml_seguro, "_DET", None):
+            r = self.eng.ingerir(docx)
+        self.assertEqual((r["status"], r["error"], r["parser_version"]),
+                         (READY, "indisponivel", "defusedxml/0.7.1"))
+        self.assertEqual(self.st.chunks_de(r["id"]), [])                    # nada lido
+        bomba = _m1a4_gravar(os.path.join(self.up, "b.xlsx"), _m1a4_bomba_razao())
+        with mock.patch.object(xml_seguro, "openpyxl_seguro",
+                               side_effect=AssertionError("abriu antes do ZIP")):
+            r = self.eng.ingerir(bomba)
+        self.assertEqual((r["status"], r["error"]), (QUARANTINED, "zip_razao_suspeita"))
+
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)
+    def test_docx_positivo_pelo_defusedxml(self):
+        from core.ingestion import READY
+        r = self.eng.ingerir(_m1a4_gravar(os.path.join(self.up, "a.docx"),
+                                          _m1a4_docx(_m1a4_documento_xml(b"python docx"))))
+        self.assertEqual((r["status"], r["parser_version"]), (READY, "defusedxml/0.7.1"))
+        self.assertTrue(self.eng.buscar("python"))
+
+
+class TestMensagensHonestasM1A4(unittest.TestCase):
+    """M1A.4 — Estudos/Documentos, Carreira e Candidatura dizem POR QUE não leram: fora das
+    pastas autorizadas, leitor seguro de DOCX ausente ou arquivo inválido — lacuna estável na
+    frente, sem chamar a IA e sem cair calado em outro caminho. Nada de "Não consegui ler" para
+    tudo; o que já funcionava (documento dentro da raiz) segue funcionando."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self)
+        self.raiz = os.path.join(self.pasta, "uploads")
+        _raiz_autorizada(self, self.raiz)
+        self.fora = _m1a4_gravar(os.path.join(self.pasta, "fora", "doc.txt"), "SEGREDO-M1A4")
+        self.docx = _m1a4_gravar(os.path.join(self.raiz, "fonte", "doc.docx"), _m1a4_docx())
+        self.ruim = _m1a4_gravar(os.path.join(self.raiz, "fonte", "ruim.docx"), b"nao e zip")
+        self.cv = _m1a4_gravar(os.path.join(self.raiz, "curriculo", "cv.md"), _CV_MD)
+        self.vaga = _m1a4_gravar(os.path.join(self.raiz, "vaga", "vaga.txt"), _VAGA_TXT)
+        p = mock.patch("core.xml_seguro._DET", None)       # leitor seguro AUSENTE (simulado)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _casos(self):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO
+        return (("fora", self.fora, LACUNA_FORA_DA_RAIZ, "fora das pastas autorizadas"),
+                ("parser", self.docx, LACUNA_PARSER_INSEGURO, "leitor seguro de DOCX"),
+                ("invalido", self.ruim, "documento_invalido", "inválido"))
+
+    def _honesta(self, r, primaria, trecho, caso, ia):
+        self.assertEqual((r.status, r.lacunas[0]), ("erro", primaria), caso)
+        self.assertEqual(len(r.lacunas), len(set(r.lacunas)), caso)          # sem repetição
+        self.assertIn(trecho, r.resultado["mensagem"], caso)
+        self.assertNotIn("Não consegui ler", r.resultado["mensagem"], caso)
+        self.assertNotIn("SEGREDO", repr(r), caso)
+        self.assertEqual(ia.chamadas, 0, caso)
+
+    def test_estudos_e_documentos(self):
+        for caso, caminho, primaria, trecho in self._casos():
+            fake = _FakeOllama("nao deveria")
+            r = StudySpecialist(fake).atender(
+                Solicitacao("apoio a estudos", {}, "study", [], "baixo", False),
+                f"resuma o documento {caminho} para estudar")
+            self._honesta(r, primaria, trecho, caso, fake)
+
+    def test_carreira(self):
+        from core.specialists import CareerSpecialist
+        for caso, caminho, primaria, trecho in self._casos():
+            fake = _FakeOllama("nao deveria")
+            r = CareerSpecialist(fake).atender(
+                Solicitacao("apoio de carreira", {}, "career", [], "baixo", False),
+                f"analise meu curriculo {caminho}")
+            self._honesta(r, primaria, trecho, caso, fake)
+
+    def test_candidatura_curriculo_e_vaga(self):
+        sol = Solicitacao("descoberta e analise de vagas", {}, "job_hunter", [], "baixo", False)
+        for caso, caminho, primaria, trecho in self._casos():
+            for papel, rotulo, pedido in (
+                    ("curriculo", "currículo-base",
+                     f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {caminho}"),
+                    ("vaga", "descrição da vaga",
+                     f"prepare candidatura assistida usando o meu curriculo em {self.cv} e "
+                     f"considere a descricao da vaga que esta em {caminho}")):
+                ia = _FakeOllamaMulti()
+                r = _mk_assistente(ia).preparar(sol, pedido)
+                self._honesta(r, primaria, trecho, (caso, papel), ia)
+                self.assertIn(rotulo, r.resultado["mensagem"], (caso, papel))
+
+    def test_dentro_da_raiz_segue_funcionando(self):
+        sol = Solicitacao("descoberta e analise de vagas", {}, "job_hunter", [], "baixo", False)
+        r = _mk_assistente(_FakeOllamaMulti(_MAPA_OK)).preparar(
+            sol, f"prepare candidatura assistida usando o meu curriculo em {self.cv} e "
+                 f"considere a descricao da vaga que esta em {self.vaga}")
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertIn("md:cv.md", r.fontes)
+        self.assertIn("txt:vaga.txt", r.fontes)
+
+    def test_lacunas_e_mensagens_estaveis(self):
+        from core.document_reader import (LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO,
+                                          lacunas_de_falha, mensagem_de_falha)
+        self.assertEqual(LACUNA_FORA_DA_RAIZ, "documento_fora_das_pastas_autorizadas")
+        self.assertEqual(LACUNA_PARSER_INSEGURO, "leitor_xml_seguro_indisponivel")
+        self.assertEqual(lacunas_de_falha([LACUNA_FORA_DA_RAIZ, "fora_da_raiz"], "pdf_invalido"),
+                         [LACUNA_FORA_DA_RAIZ, "fora_da_raiz"])
+        self.assertEqual(lacunas_de_falha(["documento_invalido", "zip_invalido"],
+                                          "documento_invalido"), ["documento_invalido", "zip_invalido"])
+        self.assertEqual(lacunas_de_falha(["pdf_sem_texto"], "pdf_invalido"),
+                         ["pdf_invalido", "pdf_sem_texto"])                  # legado preservado
+        self.assertIsNone(mensagem_de_falha(["documento_inexistente"]))
+        self.assertIsNone(mensagem_de_falha(["pdf_sem_texto"]))
+        self.assertIn("(zip_razao_suspeita).",
+                      mensagem_de_falha(["documento_invalido", "zip_razao_suspeita"]))
+        self.assertIn("(PdfReadError).", mensagem_de_falha(["pdf_invalido", "PdfReadError"]))
+
+
+class TestUploadDashboardM1A4(unittest.TestCase):
+    """M1A.4 — `/upload` legado ponta a ponta (Runtime e Dashboard reais, porta 0, a MESMA raiz
+    como o RuntimeManager faz): slots, nomes e resposta iguais; arquivo 0600 em pastas 0700;
+    corpo curto (`Content-Length` mentiroso) e assinatura falsa recusados sem deixar nada; `.part`
+    órfão limpo no start; o caminho devolvido é lido pela Candidatura e pela ingestão, e caminho
+    digitado fora da raiz é recusado com mensagem honesta, sem ler."""
+
+    _RAIZ = ("uploads",)                 # a subclasse do P1 roda tudo no layout do app
+
+    def setUp(self):
+        import threading
+        from core.dashboard import criar_servidor as criar_dashboard
+        from core.runtime import criar_servidor as criar_runtime
+        self.pasta = _m1a4_pasta(self)
+        self.uploads = os.path.join(self.pasta, *self._RAIZ)
+        self.orfa = _m1a4_gravar(os.path.join(self.uploads, "fonte", ".jarvis-" + "c" * 32 + ".part"),
+                                 b"sobra de uma queda")
+        p = mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": self.uploads,
+                                         "OLLAMA_HOST": "http://127.0.0.1:1"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.rt = criar_runtime("127.0.0.1", 0, db_path=os.path.join(self.pasta, "m1a4.db"))
+        threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, self.rt)
+        self.dash = criar_dashboard("127.0.0.1", 0,
+                                    runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.addCleanup(TestRuntimeBoundaryM1A2._parar, self.dash)
+        self.dp = self.dash.server_address[1]
+
+    def _pagina(self, **extra):
+        h = {"Host": f"127.0.0.1:{self.dp}", "Origin": f"http://127.0.0.1:{self.dp}",
+             "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors",
+             "Content-Type": "application/json"}
+        h.update({k.replace("_", "-"): v for k, v in extra.items()})
+        return h
+
+    def _req(self, metodo, caminho, headers, corpo=None):
+        return TestRuntimeBoundaryM1A2._req(self, metodo, caminho, headers, corpo, porta=self.dp)
+
+    def _upload(self, nome, dados, slot="fonte", ct="application/octet-stream"):
+        from urllib.parse import quote
+        return self._req("POST", "/upload",
+                         self._pagina(Content_Type=ct, X_Filename=quote(nome, safe=""), X_Slot=slot),
+                         dados)
+
+    def _arquivos(self):
+        return sorted(os.path.relpath(os.path.join(b, n), self.uploads)
+                      for b, _d, ns in os.walk(self.uploads) for n in ns)
+
+    def test_upload_legado_privado_e_resposta_identica(self):
+        import stat
+        self.assertFalse(os.path.exists(self.orfa))                      # limpo no start
+        modo = lambda p: stat.S_IMODE(os.stat(p).st_mode)
+        for nome, slot in (("cv.pdf", "curriculo"), ("vaga.docx", "vaga"), ("nota.md", "fonte")):
+            status, corpo, _h = self._upload(nome, _m1a4_conteudo_valido(nome), slot=slot)
+            destino = os.path.join(self.uploads, slot, nome)
+            self.assertEqual((status, corpo), (200, {"ok": True, "nome": nome,
+                                                     "tipo": nome.rsplit(".", 1)[1], "slot": slot,
+                                                     "caminho": destino}))
+            self.assertEqual((modo(destino), modo(os.path.dirname(destino))), (0o600, 0o700))
+        self.assertEqual(modo(self.uploads), 0o700)
+
+    def test_corpo_curto_e_assinatura_falsa_nao_deixam_nada(self):
+        import socket
+        p = self.dp
+        cab = (f"POST /upload HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\n"
+               f"X-Filename: cv.pdf\r\nX-Slot: curriculo\r\nContent-Type: application/pdf\r\n"
+               f"Content-Length: 1000\r\n\r\n").encode() + _M1A4_PDF          # anuncia 1000
+        s = socket.create_connection(("127.0.0.1", p), timeout=10)
+        try:
+            s.sendall(cab)
+            s.shutdown(socket.SHUT_WR)                     # ...e manda menos: corpo curto
+            bruto = b""
+            while True:
+                bloco = s.recv(65536)
+                if not bloco:
+                    break
+                bruto += bloco
+        finally:
+            s.close()
+        self.assertEqual(bruto.split(b"\r\n", 1)[0], b"HTTP/1.1 400 Bad Request")
+        self.assertIn(b'"arquivo_incompleto"', bruto)
+        self.assertEqual(self._upload("cv.pdf", b"<html>falso</html>", slot="curriculo",
+                                      ct="application/pdf")[:2],
+                         (400, {"ok": False, "erro": "conteudo_invalido"}))
+        self.assertEqual(self._arquivos(), [])                           # nem arquivo, nem .part
+
+    def test_slot_que_virou_symlink_e_500_sem_escrever_fora(self):
+        fora = os.path.join(self.pasta, "fora")
+        os.makedirs(fora)
+        os.symlink(fora, os.path.join(self.uploads, "vaga"))
+        self.assertEqual(self._upload("v.txt", b"conteudo", slot="vaga")[:2],
+                         (500, {"ok": False, "erro": "destino_invalido"}))
+        self.assertEqual(os.listdir(fora), [])
+
+    def test_caminho_devolvido_e_lido_e_digitado_fora_e_recusado(self):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO
+        _s, cv, _h = self._upload("cv.md", "# CV\n## Competencias\nPython, SQL, Git\n".encode(),
+                                  slot="curriculo")
+        _s, vaga, _h = self._upload("vaga.txt", "Vaga Python. Requisitos: Python, SQL.".encode(),
+                                    slot="vaga")
+        texto = ("prepare candidatura assistida usando o meu curriculo em " + cv["caminho"] +
+                 " e considere a descricao da vaga que esta em " + vaga["caminho"])  # frase da página
+        _s, env, _h = self._req("POST", "/process", self._pagina(),
+                                json.dumps({"texto": texto, "origem": "dashboard"}))
+        lac = set(env["resposta"].get("lacunas") or [])
+        self.assertFalse({"curriculo_ausente", "vaga_ausente", "documento_invalido",
+                          "documento_inexistente", LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO} & lac,
+                         lac)
+        status, fonte, _h = self._req("POST", "/ingest/sources", self._pagina(),
+                                      json.dumps({"path": vaga["caminho"]}))
+        self.assertEqual((status, fonte.get("status")), (201, "ready"))
+        fora = _m1a4_gravar(os.path.join(self.pasta, "fora", "segredo.txt"), "SEGREDO-M1A4")
+        _s, env, _h = self._req("POST", "/process", self._pagina(),
+                                json.dumps({"texto": f"resuma o documento {fora} para estudar",
+                                            "origem": "dashboard"}))
+        self.assertEqual(env["resposta"]["lacunas"][0], LACUNA_FORA_DA_RAIZ)
+        self.assertIn("fora das pastas autorizadas", env["resposta"]["resultado"]["mensagem"])
+        self.assertNotIn("SEGREDO", json.dumps(env))
+        status, corpo, _h = self._req("POST", "/ingest/sources", self._pagina(),
+                                      json.dumps({"path": fora}))
+        self.assertEqual((status, corpo.get("erro")), (403, "ingestao_bloqueada"))
+
+
+class TestParserSeguroProcessoM1A4(unittest.TestCase):
+    """M1A.4 — integração local do parser seguro: o preflight lê o estado num PROCESSO NOVO do
+    Python de build (o que roda o py2app), e um DTD externo nunca é buscado na rede."""
+
+    def test_estado_vem_de_um_processo_novo_do_mesmo_python(self):
+        from app import build as B
+        from core import xml_seguro
+        estado = B._estado_xml_seguro()
+        self.assertNotIn("erro", estado, estado)
+        self.assertEqual(estado, xml_seguro.estado())
+        problemas, _e = B.verificar_xml_seguro()
+        integro = (estado["defusedxml"] == "0.7.1" and estado["openpyxl_defusedxml"] is True
+                   and estado["openpyxl_lxml"] is False)
+        self.assertEqual(problemas == [], integro, problemas)
+
+    @unittest.skipUnless(_HAS_DEFUSEDXML, _SEM_DEFUSEDXML)
+    def test_dtd_externo_nunca_e_buscado(self):
+        import socket
+        from core.document_reader import DocumentReader
+        pasta = _m1a4_pasta(self)
+        _raiz_autorizada(self, pasta)
+        escuta = socket.socket()
+        self.addCleanup(escuta.close)
+        escuta.bind(("127.0.0.1", 0))
+        escuta.listen(1)
+        escuta.settimeout(0.5)
+        url = f"http://127.0.0.1:{escuta.getsockname()[1]}/x.dtd".encode()
+        doc = _m1a4_documento_xml(doctype=b'<!DOCTYPE w:document SYSTEM "' + url + b'">')
+        r = DocumentReader().ler(_m1a4_gravar(os.path.join(pasta, "dtd.docx"), _m1a4_docx(doc)))
+        self.assertEqual((r.status, r.segmentos[0].texto), ("sucesso", "conteudo docx"))
+        with self.assertRaises(socket.timeout):
+            escuta.accept()                        # ninguém conectou: o DTD não foi buscado
+
+
+class TestBuildXmlSeguroM1A4(unittest.TestCase):
+    """M1A.4 — o bundle não sai com DOCX/XLSX em parser inseguro: `defusedxml` fixado com hash
+    em requirements-security.txt (instalado À PARTE pelo bootstrap), empacotado (PACKAGES),
+    conferido no preflight e no build avulso (versão 0.7.1, import, openpyxl com DEFUSEDXML True
+    e LXML False) e exigido no smoke do bundle (`core.exigir_xml_seguro`)."""
+
+    _BOM = {"defusedxml": "0.7.1", "openpyxl": "3.1.5", "openpyxl_defusedxml": True,
+            "openpyxl_lxml": False}
+
+    @staticmethod
+    def _arquivo(*partes):
+        raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(raiz, *partes), encoding="utf-8") as f:
+            return f.read()
+
+    def test_requirements_security_fixado_com_hash_e_a_parte(self):
+        from app import build as B
+        from core import xml_seguro
+        linhas = [l.strip() for l in self._arquivo("requirements-security.txt").splitlines()
+                  if l.strip() and not l.lstrip().startswith("#")]
+        self.assertEqual(linhas, ["defusedxml==0.7.1 --hash=sha256:a352e7e428770286cc899e2542b6cd"
+                                  "aedb2b4953ff269a210103ec58f6198a61"])
+        self.assertEqual((B.VERSAO_DEFUSEDXML, xml_seguro.VERSAO_DEFUSEDXML), ("0.7.1", "0.7.1"))
+        self.assertNotIn("defusedxml==", self._arquivo("requirements.txt"))   # sem hash-lock lá
+
+    def test_bundle_empacota_e_o_smoke_exige_o_parser_seguro(self):
+        from app import setup_app, validar_bundle
+        self.assertIn("defusedxml", setup_app.PACKAGES)
+        for m in ("defusedxml", "defusedxml.ElementTree", "core.exigir_xml_seguro", "openpyxl",
+                  "pypdf"):
+            self.assertIn(m, validar_bundle.MODULOS_SMOKE)
+
+    def test_bootstrap_instala_seguranca_a_parte_com_hash(self):
+        texto = self._arquivo("scripts", "bootstrap-build39.sh")
+        linhas = [l.strip() for l in texto.splitlines()
+                  if l.strip() and not l.strip().startswith(("#", "echo"))]
+        principal = [l for l in linhas if "-r requirements-app-build-py39.txt" in l]
+        seguranca = [l for l in linhas if "requirements-security.txt" in l]
+        preflight = [l for l in linhas if "app/build.py preflight" in l]
+        self.assertEqual(len(principal), 1)
+        self.assertNotIn("security", principal[0])
+        self.assertEqual(seguranca, ['"$VENV/bin/python" -m pip install --require-hashes -r '
+                                     'requirements-security.txt'])
+        self.assertLess(linhas.index(principal[0]), linhas.index(seguranca[0]))
+        self.assertLess(linhas.index(seguranca[0]), linhas.index(preflight[0]))
+        self.assertIn("set -euo pipefail", texto)              # hash divergente para o script
+
+    def test_preflight_reprova_cada_violacao_do_contrato(self):
+        from app import build as B
+        self.assertEqual(B.verificar_xml_seguro(lambda: dict(self._BOM))[0], [])
+        casos = ((dict(self._BOM, defusedxml=None), "defusedxml não importa"),
+                 (dict(self._BOM, defusedxml="0.7.0"), "≠ esperado 0.7.1"),
+                 (dict(self._BOM, openpyxl_defusedxml=False), "openpyxl fora do parser seguro"),
+                 (dict(self._BOM, openpyxl_lxml=True), "LXML=True"),
+                 (dict(self._BOM, openpyxl=None), "openpyxl não importa"),
+                 ({"erro": "Traceback (falso)"}, "não foi possível verificar"))
+        for estado, trecho in casos:
+            problemas, _e = B.verificar_xml_seguro(lambda e=estado: dict(e))
+            self.assertTrue(any(trecho in p for p in problemas), (estado, problemas))
+            res = B.verificar_ambiente_build(py_info=(3, 9, 6), importar=lambda m: None,
+                                            versao=lambda d: B.DEPS_BUILD[d],
+                                            pip_check=lambda: (0, "", ""),
+                                            xml_estado=lambda e=estado: dict(e))
+            self.assertEqual((res["ok"], res["info"]["xml_seguro_ok"]), (False, False), estado)
+            self.assertTrue(any(trecho in p for p in res["problemas"]), estado)
+
+    def test_build_avulso_recusa_sem_parser_seguro_antes_do_py2app(self):
+        import contextlib
+        import io
+        from app import build as B
+        with mock.patch.object(B, "_estado_xml_seguro", return_value=dict(self._BOM, defusedxml=None)), \
+                mock.patch.object(B, "_rodar") as rodar, \
+                mock.patch.object(B, "rodar_relink") as relink, \
+                contextlib.redirect_stdout(io.StringIO()) as saida:
+            self.assertEqual(B.rodar_build(), 1)
+        rodar.assert_not_called()
+        relink.assert_not_called()
+        self.assertIn("build recusado", saida.getvalue())
+        with mock.patch.object(B, "_estado_xml_seguro", return_value=dict(self._BOM)), \
+                mock.patch.object(B, "_rodar", return_value=0) as rodar, \
+                mock.patch.object(B, "rodar_relink", return_value=0):
+            self.assertEqual(B.rodar_build(), 0)
+        rodar.assert_called_once_with(B.comando_build())
+
+
+# ===========================================================================
+# M1A.4 — correção do P1: caminho citado no texto com ESPAÇO/ACENTO sob a raiz autorizada
+# (layout real do Jarvis.app: `~/Library/Application Support/Jarvis/data/uploads`). Um extrator
+# comum (`core.extrator_caminhos`) para Candidatura, Estudos/Documentos, Carreira e o roteamento
+# do JobHunter; fora da raiz vale só o token legado sem espaço, e o confinamento final continua
+# no DocumentReader. Raízes temporárias cujo PRÓPRIO nome tem espaço; IA falsa (contada).
+# ===========================================================================
+class TestExtratorCaminhosM1A4(unittest.TestCase):
+    """M1A.4 (P1) — `core.extrator_caminhos`: sob a raiz o caminho pode ter espaço e acento e vai até
+    a primeira extensão da allowlist do leitor seguida de fronteira; fora dela, só o token legado
+    sem espaço. Caminho externo com espaço nunca é montado, nada é extraído sob a raiz sem extensão
+    permitida e o texto vizinho nunca entra no caminho."""
+
+    R = "/Users/u/Library/Application Support/Jarvis/data/uploads"
+
+    def _c(self, texto, raizes=None):
+        from core.extrator_caminhos import caminhos_no_texto
+        return [c for _i, _f, c in caminhos_no_texto(texto, [self.R] if raizes is None else raizes)]
+
+    def test_raiz_com_espaco_nome_com_espaco_e_acento(self):
+        R = self.R
+        self.assertEqual(self._c(f"prepare candidatura assistida usando o meu curriculo em {R}/curriculo/"
+                                 f"cv.pdf e considere a descricao da vaga que esta em {R}/vaga/vaga.txt"),
+                         [f"{R}/curriculo/cv.pdf", f"{R}/vaga/vaga.txt"])      # frase da página
+        self.assertEqual(self._c(f"resuma o documento {R}/meu curriculo.pdf para estudar amanhã"),
+                         [f"{R}/meu curriculo.pdf"])
+        self.assertEqual(self._c(f"analise {R}/currículo João.md"), [f"{R}/currículo João.md"])
+        self.assertEqual(self._c(f"leia {R}/pasta x/b c.DOCX"), [f"{R}/pasta x/b c.DOCX"])
+        dev = "/Users/u/repo/data/uploads"                                     # layout dev, sem espaço
+        self.assertEqual(self._c(f"leia {dev}/fonte/apostila.md agora", [dev]), [f"{dev}/fonte/apostila.md"])
+
+    def test_texto_antes_e_depois_nao_contamina(self):
+        R = self.R
+        for texto in (f"resuma o documento {R}/meu cv.pdf para estudar", f'resuma "{R}/meu cv.pdf", ok',
+                      f"resuma ({R}/meu cv.pdf) hoje", f"resuma {R}/meu cv.pdf.", f"resuma {R}/meu cv.pdf\nfim",
+                      f"«{R}/meu cv.pdf»", f"{R}/meu cv.pdf", f"veja: {R}/meu cv.pdf; depois"):
+            self.assertEqual(self._c(texto), [f"{R}/meu cv.pdf"], texto)
+        self.assertEqual(self._c(f"leia {R}/a.pdf.txt ok"), [f"{R}/a.pdf.txt"])   # extensão no meio
+        from core.extrator_caminhos import remover_caminhos
+        livre = remover_caminhos(f"usando o meu curriculo em {R}/curriculo/meu cv.pdf e considere a vaga",
+                                 raizes=[self.R])
+        self.assertEqual(livre, "usando o meu curriculo em   e considere a vaga")
+
+    def test_extensao_invalida_nao_e_extraida_nem_em_pedaco(self):
+        R = self.R
+        for texto in (f"leia {R}/notas.xlsx", f"leia {R}/a.pdf.exe hoje", f"leia {R}/script.sh",
+                      f"leia {R}/semextensao", f"leia {R}/pasta/", f"leia {R}/x.pdfx"):
+            self.assertEqual(self._c(texto), [], texto)
+        self.assertEqual(self._c(f"leia {R}/notas.xlsx e /tmp/x.pdf"), ["/tmp/x.pdf"])
+        # outra ocorrência da raiz também fecha a busca (aqui sem espaço antes, depois de `:`)
+        self.assertEqual(self._c(f"leia {R}/a.xlsx e:{R}/b c.pdf"), [f"{R}/b c.pdf"])
+        from core.extrator_caminhos import primeiro_caminho
+        self.assertEqual(primeiro_caminho(f"a {R}/x y.md e {R}/z.md", [R]), f"{R}/x y.md")
+
+    def test_fora_da_raiz_so_o_token_legado_sem_espaco(self):
+        R = self.R
+        self.assertEqual(self._c("leia /tmp/minha pasta/doc.pdf"), ["pasta/doc.pdf"])  # nunca montado
+        self.assertEqual(self._c("leia /Users/u/Documents/meu cv.pdf"), ["cv.pdf"])
+        self.assertEqual(self._c(f"leia /evil{R}/x.pdf"), ["Support/Jarvis/data/uploads/x.pdf"])
+        self.assertEqual(self._c(f"leia {R}/../../../etc/passwd.txt"),        # o leitor recusa
+                         [f"{R}/../../../etc/passwd.txt"])
+
+    def test_sem_raiz_no_texto_igual_ao_extrator_legado(self):
+        import re
+        antigo = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
+        for texto in ("prepare candidatura usando meu curriculo CV.pdf e considere a vaga.txt",
+                      "resuma /tmp/x/doc.PDF, explique y.md e z.docx.", "leia 'a.txt' \"b.md\"",
+                      "sem caminho nenhum", "", "cv.pdfx", "/a/b c/d.pdf", "~/Documents/x.md"):
+            self.assertEqual(self._c(texto), [m.group(1) for m in antigo.finditer(texto)], texto)
+
+    def test_helper_puro_sem_dependencia_nova_e_usado_por_todos(self):
+        import ast
+        import inspect
+        from core import assisted_application, extrator_caminhos, specialists
+        externos = {a.name.split(".")[0] for n in ast.walk(ast.parse(inspect.getsource(extrator_caminhos)))
+                    if isinstance(n, ast.Import) for a in n.names}
+        externos |= {n.module.split(".")[0] for n in ast.walk(ast.parse(inspect.getsource(extrator_caminhos)))
+                     if isinstance(n, ast.ImportFrom) and n.level == 0}
+        self.assertLessEqual(externos, {"__future__", "os", "re", "typing"})   # nada fora da stdlib
+        for mod in (specialists, assisted_application):                         # sem regex paralela
+            self.assertNotIn(r'[^\s"\']+\.(?:pdf|docx|txt|md)', inspect.getsource(mod))
+
+    def test_grafias_da_raiz_realpath_til_e_raiz_invalida(self):
+        from core.extrator_caminhos import caminhos_no_texto, primeiro_caminho
+        cru = tempfile.mkdtemp(prefix="m1a4 cru ")             # o próprio nome tem espaço
+        self.addCleanup(os.rmdir, cru)
+        real = os.path.realpath(cru)
+        for escrito in dict.fromkeys((cru, real)):              # macOS: /var ↔ /private/var
+            self.assertEqual(primeiro_caminho(f"leia {escrito}/a b.md", [cru]), f"{escrito}/a b.md")
+        casa = _m1a4_pasta(self)
+        raiz = os.path.join(casa, "Library", "Application Support", "Jarvis", "data", "uploads")
+        with mock.patch.dict(os.environ, {"HOME": casa, "JARVIS_UPLOADS_DIR": raiz}):
+            self.assertEqual(primeiro_caminho("leia ~/Library/Application Support/Jarvis/data/uploads/"
+                                              "meu curriculo.pdf hoje"),
+                             os.path.join(raiz, "meu curriculo.pdf"))      # `~` só p/ a raiz
+            self.assertEqual(primeiro_caminho("leia ~/Documents/meu cv.pdf"), "cv.pdf")
+        with mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": "/"}):      # raiz mal configurada
+            self.assertEqual([c for _i, _f, c in caminhos_no_texto(f"leia {self.R}/a b.pdf")], ["b.pdf"])
+        self.assertIsNone(primeiro_caminho(None, [self.R]))
+
+
+class TestCaminhosComEspacoFluxosM1A4(unittest.TestCase):
+    """M1A.4 (P1) — Estudos/Documentos, Carreira, Candidatura e o roteamento do JobHunter leem o
+    documento citado com espaço/acento sob a raiz (o próprio nome da raiz com espaço); externo
+    com espaço, `..`, symlink para fora e outra raiz são recusados pelo DocumentReader com a
+    mensagem honesta — e nenhum caso recusado chega à IA."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self)
+        self.raiz = os.path.join(self.pasta, "Application Support", "Jarvis", "data", "uploads")
+        _raiz_autorizada(self, self.raiz)
+        self.cv = _m1a4_gravar(os.path.join(self.raiz, "curriculo", "meu currículo.md"), _CV_MD)
+        self.vaga = _m1a4_gravar(os.path.join(self.raiz, "vaga", "descrição da vaga.txt"), _VAGA_TXT)
+        self.apostila = _m1a4_gravar(os.path.join(self.raiz, "fonte", "minha apostila.md"),
+                                     "# Recursão\nUma função que chama a si mesma.\n")
+        self.fora = _m1a4_gravar(os.path.join(self.pasta, "fora com espaço", "segredo.md"),
+                                 "SEGREDO-M1A4")
+
+    @staticmethod
+    def _sol(modulo="study"):
+        return Solicitacao("pedido", {}, modulo, [], "baixo", False)
+
+    def test_estudos_le_documento_com_espaco_e_acento(self):
+        fake = _FakeOllama("resumo gerado")
+        r = StudySpecialist(fake).atender(self._sol(), f"resuma o documento {self.apostila} para estudar")
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertIn("md:minha apostila.md", r.fontes)
+        self.assertIn("Uma função que chama a si mesma", fake.ultimo_prompt)
+        r = StudySpecialist(_FakeOllama("x")).atender(
+            self._sol(), f"monte um plano de estudos do documento {self.apostila}")
+        self.assertEqual((r.status, r.resultado["documento"]["arquivo"]), ("sucesso", "minha apostila.md"))
+
+    def test_carreira_le_curriculo_com_espaco_e_acento(self):
+        from core.specialists import CareerSpecialist
+        fake = _FakeOllama("Análise do currículo.")
+        r = CareerSpecialist(fake).atender(self._sol("career"), f"analise meu curriculo {self.cv}")
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertIn("md:meu currículo.md", r.fontes)
+        self.assertIn("Django", fake.ultimo_prompt)                    # o conteúdo do CV chegou
+
+    def test_candidatura_le_curriculo_e_vaga_com_espaco(self):
+        ia = _FakeOllamaMulti(_MAPA_OK)
+        r = _mk_assistente(ia).preparar(
+            self._sol("job_hunter"), f"prepare candidatura assistida usando o meu curriculo em {self.cv} "
+                                     f"e considere a descricao da vaga que esta em {self.vaga}")
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertIn("md:meu currículo.md", r.fontes)
+        self.assertIn("txt:descrição da vaga.txt", r.fontes)
+
+    def test_candidatura_com_vaga_colada_nao_ganha_pedaco_de_caminho(self):
+        ia = _FakeOllamaMulti(_MAPA_OK)
+        r = _mk_assistente(ia).preparar(
+            self._sol("job_hunter"), f"prepare candidatura assistida usando o meu curriculo em {self.cv} "
+                                     f"e considere a descricao da vaga que esta em {_VAGA_TXT}")
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertEqual(r.fontes[:2], ["md:meu currículo.md", "vaga:texto"])
+        self.assertNotIn("Application Support", "\n".join(ia.prompts))   # caminho não virou vaga
+
+    def test_jobhunter_roteia_documento_com_espaco_para_a_candidatura(self):
+        from core.specialists import JobHunterSpecialist
+        pedidos = []
+
+        class _Assistente:
+            def preparar(self, sol, texto):
+                pedidos.append(texto)
+                return "candidatura"
+        jh = JobHunterSpecialist(searcher=mock.Mock(), assistente=_Assistente())
+        self.assertEqual(jh.atender(self._sol("job_hunter"), f"use o arquivo {self.cv}"), "candidatura")
+        self.assertEqual(len(pedidos), 1)
+
+    @unittest.skipUnless(_HAS_PDF, "pypdf/PyPDF2 não instalado (pip install -r requirements.txt)")
+    def test_exemplo_obrigatorio_til_application_support_meu_curriculo_pdf(self):
+        casa = _m1a4_pasta(self)
+        raiz = os.path.join(casa, "Library", "Application Support", "Jarvis", "data", "uploads")
+        os.makedirs(raiz)
+        _mk_pdf(os.path.join(raiz, "meu curriculo.pdf"), "Experiencia com Python e SQL")
+        texto = ("resuma o documento ~/Library/Application Support/Jarvis/data/uploads/meu curriculo.pdf "
+                 "para estudar")
+        with mock.patch.dict(os.environ, {"HOME": casa, "JARVIS_UPLOADS_DIR": raiz}):
+            fake = _FakeOllama("resumo")
+            r = StudySpecialist(fake).atender(self._sol(), texto)
+        self.assertEqual(r.status, "sucesso", r.lacunas)
+        self.assertIn("pdf:meu curriculo.pdf", r.fontes)
+        self.assertIn("Python", fake.ultimo_prompt)
+
+    def test_recusas_nunca_chegam_a_ia(self):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ
+        from core.specialists import CareerSpecialist
+        os.symlink(self.fora, os.path.join(self.raiz, "fonte", "atalho secreto.md"))
+        dev = _m1a4_gravar(os.path.join(self.pasta, "repo", "data", "uploads", "fonte", "apostila.md"), "x")
+        casos = (self.fora,                                                   # externo com espaço
+                 os.path.join(self.raiz, "..", "..", "..", "..", "fora com espaço", "segredo.md"),
+                 os.path.join(self.raiz, "fonte", "atalho secreto.md"),      # symlink para fora
+                 dev)                                                         # outra raiz (dev)
+        for caminho in casos:
+            fluxos = (("estudos", _FakeOllama("nao deveria"),
+                       lambda ia: StudySpecialist(ia).atender(self._sol(), f"resuma o documento {caminho} para estudar")),
+                      ("carreira", _FakeOllama("nao deveria"),
+                       lambda ia: CareerSpecialist(ia).atender(self._sol("career"), f"analise meu curriculo {caminho}")),
+                      ("candidatura", _FakeOllamaMulti(),
+                       lambda ia: _mk_assistente(ia).preparar(
+                           self._sol("job_hunter"), f"prepare candidatura para a vaga: {_VAGA_TXT} com meu curriculo {caminho}")))
+            for nome, ia, fluxo in fluxos:
+                r = fluxo(ia)
+                self.assertEqual((r.status, r.lacunas[0]), ("erro", LACUNA_FORA_DA_RAIZ), (nome, caminho))
+                self.assertIn("fora das pastas autorizadas", r.resultado["mensagem"], (nome, caminho))
+                self.assertEqual(ia.chamadas, 0, (nome, caminho))
+                self.assertNotIn("SEGREDO", repr(r), (nome, caminho))
+
+    def test_memoria_de_conversa_continua_vendo_o_documento(self):
+        # ConversationMemory só DETECTA que há documento (intenção forte, nunca continuação); não
+        # lê o caminho — com espaço segue detectando, sem mudança de contrato.
+        from core import conversation_memory as cm
+        texto = f"resuma {self.apostila}"
+        self.assertTrue(cm._intencao_forte(texto, cm._palavras(texto)))
+
+
+class TestCaminhosComEspacoE2EM1A4(TestUploadDashboardM1A4):
+    """M1A.4 (P1) ponta a ponta no layout do app: TODO o contrato do `/upload` (classe-mãe) e mais
+    upload → Estudos e upload → Candidatura com a raiz `…/Application Support/Jarvis/data/uploads`
+    (o próprio nome com espaço), compartilhada por Runtime e Dashboard; digitado fora da raiz,
+    mesmo com espaço, é recusado com a mensagem honesta, sem ler."""
+
+    _RAIZ = ("Application Support", "Jarvis", "data", "uploads")
+
+    def _processar(self, texto):
+        return self._req("POST", "/process", self._pagina(),
+                         json.dumps({"texto": texto, "origem": "dashboard"}))[1]["resposta"]
+
+    def test_upload_para_estudos_monta_o_plano_do_documento(self):
+        _s, up, _h = self._upload("apostila de recursão.md",
+                                  "# Recursão\nFunção que chama a si mesma.\n".encode(), slot="fonte")
+        self.assertIn(" ", up["caminho"])                                    # a raiz tem espaço
+        resp = self._processar(f"monte um plano de estudos do documento {up['caminho']}")
+        self.assertEqual((resp["status"], resp["resultado"]["tipo"]), ("sucesso", "plano_estudos"),
+                         resp.get("lacunas"))
+        self.assertEqual(resp["resultado"]["documento"]["arquivo"], up["nome"])
+
+    def test_upload_para_candidatura_le_os_dois_e_chega_a_ia(self):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO
+        _s, cv, _h = self._upload("meu cv.md", "# CV\n## Competencias\nPython, SQL, Git\n".encode(),
+                                  slot="curriculo")
+        _s, vaga, _h = self._upload("vaga.txt", "Vaga Python. Requisitos: Python, SQL.".encode(),
+                                    slot="vaga")
+        resp = self._processar("prepare candidatura assistida usando o meu curriculo em " + cv["caminho"]
+                               + " e considere a descricao da vaga que esta em " + vaga["caminho"])
+        lac = set(resp.get("lacunas") or [])
+        self.assertFalse({"curriculo_ausente", "vaga_ausente", "documento_invalido",
+                          "documento_inexistente", LACUNA_FORA_DA_RAIZ, LACUNA_PARSER_INSEGURO} & lac, lac)
+        self.assertIn("ia_local_indisponivel", lac)        # leu os dois e só parou na IA (offline)
+
+    def test_digitado_fora_com_espaco_recusado_sem_ler(self):
+        from core.document_reader import LACUNA_FORA_DA_RAIZ
+        fora = _m1a4_gravar(os.path.join(self.pasta, "Outra Pasta", "segredo com espaço.md"), "SEGREDO-M1A4")
+        for texto in (f"resuma o documento {fora} para estudar",
+                      f"monte um plano de estudos do documento {fora}"):
+            resp = self._processar(texto)
+            self.assertEqual((resp["status"], resp["lacunas"][0]), ("erro", LACUNA_FORA_DA_RAIZ), texto)
+            self.assertNotIn("SEGREDO", json.dumps(resp))

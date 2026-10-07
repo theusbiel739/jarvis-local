@@ -28,7 +28,8 @@ from .prompts import (
     build_explanation_prompt, build_summary_prompt, build_quiz_prompt,
     build_research_prompt, build_career_prompt, build_study_answer_prompt,
 )
-from .document_reader import DocumentReader
+from .document_reader import DocumentReader, lacunas_de_falha, mensagem_de_falha
+from .extrator_caminhos import primeiro_caminho
 from .web_search import WebSearcher, WebSearchError
 from .candidate_facts import _sem_acento
 
@@ -279,7 +280,6 @@ class StudySpecialist:
         ("resumo", ["resum"]),
         ("explicacao", ["explic", "explique", "o que e", "entender", "conceito"]),
     ]
-    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
 
     # Uma função de prompt por tarefa (ver core/prompts.py).
     _BUILDERS = {
@@ -439,8 +439,8 @@ class StudySpecialist:
 
     @classmethod
     def _detectar_documento(cls, texto: str):
-        m = cls._DOC_RE.search(texto or "")
-        return m.group(1) if m else None
+        # M1A.4: sob a raiz autorizada o caminho pode ter espaço/acento (`extrator_caminhos`).
+        return primeiro_caminho(texto)
 
     def _tema(self, norm: str) -> str:
         for prep in (" para ", " sobre ", " em "):
@@ -776,23 +776,27 @@ class StudySpecialist:
     def _documento_invalido(self, sol: Solicitacao, tipo_tarefa: str, tipo_doc: str,
                             caminho: str, lacunas: list) -> Resposta:
         # PDF mantém a lacuna "pdf_invalido" (compat 4.1); demais usam "documento_invalido".
+        # M1A.4: fora das pastas autorizadas / leitor seguro ausente viram a primária, e
+        # essas recusas (e o arquivo inválido) ganham mensagem honesta.
         primaria = "pdf_invalido" if tipo_doc == "pdf" else "documento_invalido"
         motivos = ", ".join(lacunas) if lacunas else "erro de leitura"
+        mensagem = mensagem_de_falha(lacunas) or (
+            f"Não consegui ler o documento ({motivos}). Formatos suportados: "
+            f"PDF de texto, DOCX, TXT e Markdown (escaneados/imagem não são suportados).")
         return Resposta(
             id=sol.id,
             status="erro",
             confianca="alta",
             fontes=[],
             evidencias=[],
-            lacunas=[primaria] + list(lacunas),
+            lacunas=lacunas_de_falha(lacunas, primaria),
             resultado={
                 "tipo": tipo_tarefa,
                 "depende_ia": tipo_tarefa in self._ROTULO,
                 "documento_utilizado": False,
                 "pdf_utilizada": False,
                 "como_sera_tratado": "requer um documento legível (.pdf de texto, .docx, .txt, .md)",
-                "mensagem": f"Não consegui ler o documento ({motivos}). Formatos suportados: "
-                            f"PDF de texto, DOCX, TXT e Markdown (escaneados/imagem não são suportados).",
+                "mensagem": mensagem,
             },
             proxima_acao_sugerida={"acao": "verificar_documento", "necessidade_aprovacao": False},
         )
@@ -1100,7 +1104,6 @@ class CareerSpecialist:
     """
 
     modulo = "career"
-    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
     _URL_RE = re.compile(r'(https?://\S+)', re.IGNORECASE)
 
     def __init__(self, ollama=None, doc_reader=None, working=None, research=None,
@@ -1118,9 +1121,8 @@ class CareerSpecialist:
 
         # Documento (vaga ou currículo) — um por pedido, como no restante do sistema.
         doc_texto, doc_meta = None, None
-        m = self._DOC_RE.search(texto_usuario or "")
-        if m:
-            caminho = m.group(1)
+        caminho = primeiro_caminho(texto_usuario)      # M1A.4: aceita espaço sob a raiz
+        if caminho:
             res = self.doc_reader.ler(caminho)
             if res.status != "sucesso":
                 return self._erro_documento(solicitacao, acao, res.tipo, res.lacunas)
@@ -1201,11 +1203,13 @@ class CareerSpecialist:
 
     def _erro_documento(self, sol, acao, tipo_doc, lacunas):
         primaria = "pdf_invalido" if tipo_doc == "pdf" else "documento_invalido"
+        mensagem = mensagem_de_falha(lacunas) or \
+            "Não consegui ler o documento fornecido (PDF de texto, DOCX, TXT ou MD)."
         return Resposta(
             id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
-            lacunas=[primaria] + list(lacunas),
+            lacunas=lacunas_de_falha(lacunas, primaria),   # M1A.4: recusa honesta na frente
             resultado={"tipo": "carreira", "acao": acao, "documento_utilizado": False,
-                       "mensagem": "Não consegui ler o documento fornecido (PDF de texto, DOCX, TXT ou MD)."},
+                       "mensagem": mensagem},
             proxima_acao_sugerida={"acao": "verificar_documento", "necessidade_aprovacao": False},
         )
 
@@ -1227,7 +1231,6 @@ class JobHunterSpecialist(SpecialistBase):
     modulo = "job_hunter"
     capability = "job_hunter"
     capabilities = ("job_hunter.search",)
-    _DOC_RE = re.compile(r'([^\s"\']+\.(?:pdf|docx|txt|md))', re.IGNORECASE)
 
     _PREFIXOS = [
         "ache vagas para", "ache vagas de", "procure vagas para", "procure vagas de",
@@ -1259,7 +1262,7 @@ class JobHunterSpecialist(SpecialistBase):
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         norm = _normalizar(texto_usuario)
         # Candidatura assistida: há um currículo (documento) ou intenção explícita.
-        if self.assistente is not None and (self._DOC_RE.search(texto_usuario or "") or "candidatura" in norm):
+        if self.assistente is not None and (primeiro_caminho(texto_usuario) or "candidatura" in norm):
             return self.assistente.preparar(solicitacao, texto_usuario)
         itens = _contexto_mkb(solicitacao)
         filtros = self._filtros(norm, itens)

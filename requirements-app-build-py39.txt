@@ -5,7 +5,8 @@
 # Depois, rode o pipeline com o Python DESSE venv (não o global):
 #     .venv-build39/bin/python app/build.py all
 #
-# NÃO é a stack de RUNTIME do app (essa é requirements.txt, instalada junto pelo bootstrap).
+# NÃO é a stack de RUNTIME do app (essa é requirements.txt, instalada junto pelo bootstrap,
+# mais requirements-security.txt, instalada à parte e com --require-hashes).
 # NÃO usar com a .venv-app (Python 3.12) — esta baseline é Python 3.9 (9.6.6).
 #
 # Conjunto FIXADO. Se alguma versão não instalar no 3.9.6, ver a "Regra para

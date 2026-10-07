@@ -42,6 +42,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
 from .runtime import RUNTIME_VERSION
+from .file_boundary import EXTENSOES_UPLOAD_LEGADO, normalizar_raiz, sanitizar_nome_legado
+from .raizes_locais import raiz_uploads
+from .upload_seguro import gravar_upload, preparar_raiz_uploads
 from .web_boundary import HOSTS_PERMITIDOS, SUPERFICIE_DASHBOARD, avaliar_requisicao
 
 HOST_PADRAO = "127.0.0.1"          # nunca 0.0.0.0
@@ -2143,13 +2146,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _upload(self):
         """Recebe um arquivo (corpo cru; nome/slot nos headers) e o grava em disco.
         O dashboard NÃO parseia o documento — quem lê é o DocumentReader, dentro do
-        pipeline, quando o caminho for processado por `POST /process`."""
-        nome = _sanitizar_nome(self.headers.get("X-Filename") or "")
-        slot = _slot_valido(self.headers.get("X-Slot"))
-        ext = os.path.splitext(nome)[1].lower()
-        if ext not in _EXT_OK:
+        pipeline, quando o caminho for processado por `POST /process`. M1A.4: gravação
+        confinada, privada e atômica em `upload_seguro`; nomes, slots e resposta legados."""
+        decisao = sanitizar_nome_legado(self.headers.get("X-Filename") or "",
+                                        EXTENSOES_UPLOAD_LEGADO)
+        if not decisao:
             self._responder(400, {"ok": False, "erro": "tipo_nao_suportado"})
             return
+        nome = decisao.valor
+        slot = _slot_valido(self.headers.get("X-Slot"))
+        ext = os.path.splitext(nome)[1].lower()
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
@@ -2158,21 +2164,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(400, {"ok": False, "erro": "arquivo_vazio"})
             return
         if length > MAX_UPLOAD_BYTES:
-            # descarta o corpo cedo e recusa
             self._responder(413, {"ok": False, "erro": "arquivo_muito_grande"})
             return
-        dados = self.rfile.read(length)
-        destino_dir = os.path.join(self.server.jarvis_uploads, slot)
-        try:
-            os.makedirs(destino_dir, exist_ok=True)
-            destino = os.path.join(destino_dir, nome)
-            with open(destino, "wb") as f:
-                f.write(dados)
-        except OSError:
-            self._responder(500, {"ok": False, "erro": "falha_ao_salvar"})
+        gravado = gravar_upload(self.server.jarvis_uploads, slot, nome, self.rfile, length,
+                                max_bytes=MAX_UPLOAD_BYTES)
+        if not gravado:
+            codigo = 500 if gravado.motivo in ("destino_invalido", "falha_ao_salvar") else 400
+            self._responder(codigo, {"ok": False, "erro": gravado.motivo})
             return
-        self._responder(200, {"ok": True, "nome": nome, "tipo": ext.lstrip("."),
-                              "slot": slot, "caminho": os.path.abspath(destino)})
+        self._responder(200, {"ok": True, "nome": nome, "tipo": ext.lstrip("."), "slot": slot,
+                              "caminho": os.path.abspath(os.path.join(
+                                  self.server.jarvis_uploads, slot, nome))})
 
     def _proxy_post(self, caminho: str, body: bytes, timeout: float = _TIMEOUT_HEALTH):
         """Encaminha um POST genérico ao Runtime (ex.: /conversations)."""
@@ -2210,11 +2212,8 @@ def _uploads_padrao(uploads_dir: str = None) -> str:
     Compatibilidade temporária com o nome singular `JARVIS_UPLOAD_DIR`.
     Precedência: argumento explícito > JARVIS_UPLOADS_DIR (plural) >
     JARVIS_UPLOAD_DIR (singular, legado) > default cwd/data/uploads."""
-    base = (uploads_dir
-            or os.environ.get("JARVIS_UPLOADS_DIR")
-            or os.environ.get("JARVIS_UPLOAD_DIR")     # legado (singular)
-            or os.path.join(os.getcwd(), "data", "uploads"))
-    return os.path.abspath(base)
+    # M1A.4: mesma resolução do Runtime/RuntimeManager (`raizes_locais.raiz_uploads`).
+    return os.path.abspath(uploads_dir) if uploads_dir else raiz_uploads()
 
 
 def validar_bind(host) -> str:
@@ -2235,6 +2234,8 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.3, DEC-068)."""
     validar_bind(host)
     destino = validar_runtime_url(runtime_url)      # também antes do socket: sem fallback
+    uploads = _uploads_padrao(uploads_dir)
+    normalizar_raiz(uploads)                        # M1A.4: raiz `/` ou relativa → erro aqui
     servidor = ThreadingHTTPServer((host, port), _Handler)
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -2242,9 +2243,9 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         raise ValueError(f"bind recusado: {host!r} resolveu para {endereco!r}, fora do "
                          f"loopback 127.0.0.1 (DEC-068)")
     servidor.jarvis_runtime = destino
-    servidor.jarvis_uploads = _uploads_padrao(uploads_dir)
+    servidor.jarvis_uploads = uploads
     try:
-        os.makedirs(servidor.jarvis_uploads, exist_ok=True)
+        preparar_raiz_uploads(uploads, _SLOTS)      # 0700 + `.part` órfão de uma queda anterior
     except OSError:
         pass
     servidor.timeout = 30
@@ -2299,6 +2300,12 @@ def main(argv: list) -> int:
         validar_runtime_url(runtime_url)
     except ValueError as erro:
         print(f"{erro}. O Dashboard não iniciou.", file=sys.stderr)
+        return 2
+    try:
+        normalizar_raiz(_uploads_padrao(uploads_dir))   # M1A.4: raiz `/`… → não sobe
+    except ValueError as erro:
+        print(f"raiz de uploads recusada ({_uploads_padrao(uploads_dir)!r}): {erro}. "
+              "O Dashboard não iniciou.", file=sys.stderr)
         return 2
     return servir(host, port, runtime_url, uploads_dir)
 
