@@ -5,8 +5,8 @@ DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) 
 cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual),
 [DEC-070](DECISIONS.md) (Meu Dia), [DEC-071](DECISIONS.md) (Integrações e Sistema) e
 [DEC-072](DECISIONS.md) (Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
-06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge liberada para implementação; próxima etapa: M1A ·
-Especificação de
+06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; M1A PASS em 07/10/2026
+(`main @ 914d89f`); próxima etapa: M1B — Truthfulness · Especificação de
 telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
 escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 

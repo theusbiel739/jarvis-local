@@ -47,8 +47,10 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   Local Web + File Boundary Security (DEC-068), M1B — verdade da interface atual (DEC-069), M3 —
   Meu Dia (DEC-070), M4 — Integrações e Sistema (DEC-071) e M5 — Conversa, Estudos, Carreira e
   Memória (DEC-072). Com o G2 PASS (06/10/2026), a implementação segue a ordem M1A → M1B → M1C →
-  M2 → M3 → M4 → M5, começando pela M1A (DEC-068). Os P1 de segurança da DEC-068 seguem abertos
-  até a M1A; o Jarvis continua só em loopback.
+  M2 → M3 → M4 → M5. **M1A = PASS em 07/10/2026** (baseline de código `main @ 914d89f`; build,
+  ship e QA real no `/Applications/Jarvis.app`): os P1 de segurança da DEC-068 foram corrigidos e
+  o Jarvis continua só em loopback. Próxima etapa: **M1B — Truthfulness** (verdade da interface
+  atual, DEC-069).
 
 ## 3. Mapa das Sprints
 
@@ -57,7 +59,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS, a partir da M1A |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`); próxima: M1B — Truthfulness |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -149,9 +151,10 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 
 ### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
 
-**G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada, próxima etapa
-M1A.** Especificação canônica em [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em
-[`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
+**G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada. M1A PASS em
+07/10/2026 (`main @ 914d89f`); próxima etapa: M1B — Truthfulness.** Especificação canônica em
+[`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
+(DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067.
 
 Não é sprint de produto: não cria capability, dado novo nem autoridade; muda a superfície de uso.
@@ -187,18 +190,19 @@ precedência offline > processando > erro > degradado > local ativo (DEC-065). E
 (ouvindo, transcrevendo, pensando, falando) só entram na Sprint 3.
 
 **P1 conhecidos (não corrigidos durante o G1; risco aceito até o G2 PASS — DEC-068):**
-- **Segurança do perímetro web local → M1A:** no Dashboard (`:3000`), GETs sem validação de `Host`
-  (inclusive proxies de dados pessoais), `POST /process`, `/upload` e `/conversations` sem
-  validação de `Host`, `Origin` ou `Content-Type`, e nenhuma proteção contra framing; o Runtime
-  (`:8765`) aceita mutações sem checagem também em `/conversations`, `/memory/proposals`
-  (inclusive aceitar proposta com `aprovado: true`), `/ingest/sources` e `/developer/workspaces`;
-  o anti-CSRF da sprint legada 11 é contornável (`Origin` por substring, `Content-Type` ausente
-  aceito). Achado por inspeção, não explorado (DEC-066, DEC-068).
-- **Fronteira de arquivos → M1A, pré-requisito da M1C:** o Estudos lê qualquer caminho local
-  citado na mensagem; a ingestão do Runtime roda sem confinamento de diretório em produção; o
-  `/upload` checa só a extensão (sem assinatura), confia no `Content-Length` e grava seguindo
-  symlink; DOCX/XLSX sem limite de descompressão (zip bomb), com expat 2.2.8 no Python do bundle.
-  Achado por inspeção, não explorado (DEC-067, DEC-068).
+- **Segurança do perímetro web local — corrigido na M1A (PASS em 07/10/2026); achado do G1:** no
+  Dashboard (`:3000`), GETs sem validação de `Host` (inclusive proxies de dados pessoais),
+  `POST /process`, `/upload` e `/conversations` sem validação de `Host`, `Origin` ou `Content-Type`,
+  e nenhuma proteção contra framing; o Runtime (`:8765`) aceita mutações sem checagem também em
+  `/conversations`, `/memory/proposals` (inclusive aceitar proposta com `aprovado: true`),
+  `/ingest/sources` e `/developer/workspaces`; o anti-CSRF da sprint legada 11 é contornável
+  (`Origin` por substring, `Content-Type` ausente aceito). Achado por inspeção, não explorado
+  (DEC-066, DEC-068).
+- **Fronteira de arquivos — corrigida na M1A (PASS em 07/10/2026), pré-requisito da M1C; achado do
+  G1:** o Estudos lê qualquer caminho local citado na mensagem; a ingestão do Runtime roda sem
+  confinamento de diretório em produção; o `/upload` checa só a extensão (sem assinatura), confia no
+  `Content-Length` e grava seguindo symlink; DOCX/XLSX sem limite de descompressão (zip bomb), com
+  expat 2.2.8 no Python do bundle. Achado por inspeção, não explorado (DEC-067, DEC-068).
 - **"Enviar candidatura" → M1B:** o botão "Enviar candidatura (requer aprovação)" do dashboard
   atual promete um envio que não existe (aprovado, o Core responde `execucao: nao_conectada`).
   Removido na M1B, sem CTA substituto (DEC-069).
@@ -271,7 +275,10 @@ rota, sem CORS; `X-Frame-Options: DENY` + `frame-ancestors 'none'`, `nosniff`, `
 `0600`, `.part` + rename atômico, assinatura, limites finitos e cleanup determinístico; DOCX/XLSX
 nunca chegam a parser XML/ZIP sem limites (`defusedxml` só com prova na M1A.1; se falhar, decisão
 humana). Subfases: M1A.1 políticas puras + prova do parser XML → M1A.2 Runtime → M1A.3 Dashboard
-boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real.
+boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real. **PASS em 07/10/2026:** M1A.1
+`20edd87`, parâmetros na DEC-074 (`1b6b711`), M1A.2 `28cfd81`, M1A.3 `7013b7b`, M1A.4 `914d89f`
+(inclui caminhos com espaço sob a raiz de uploads do app) e M1A.5 = build, ship e QA real no
+`/Applications/Jarvis.app`; `defusedxml` 0.7.1 provado, empacotado e conferido no bundle real.
 
 Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS, em
 fases **M1A** (Local Web + File Boundary Security, primeira etapa de código), **M1B** (verdade da
@@ -376,6 +383,7 @@ main @ 64b9c53
        [Dia 1/7 = 03/10/2026; encerrado antecipadamente em 06/10/2026 por decisão do Product Owner]
 → G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
+       [M1A PASS em 07/10/2026 — main @ 914d89f; próxima: M1B — Truthfulness]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
@@ -439,14 +447,15 @@ DEC-072); contrato seguro de geração de candidatura por referência/id, sem ca
 própria — DEC-072); UI de escrita de memória (aceitar, rejeitar, esquecer, corrigir) — só com DEC
 própria (DEC-072); expansão do modo discreto além da Home — decisão explícita (DEC-072);
 Developer read-only acessível pelo chat (P3 — DEC-069); perímetro web local do Dashboard e do
-Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1,
-corrigir na M1A — DEC-066/DEC-068); fronteira de arquivos — Estudos lê caminho local arbitrário,
-ingestão sem confinamento de diretório, symlink/traversal, tipo sem assinatura, zip bomb e
-expansão de entidades em DOCX/XLSX, upload sem streaming nem tamanho real (P1, pré-requisito da
-M1C, corrigir na M1A — DEC-067/DEC-068); residuais da DEC-068 (P2): outros usuários do Mac
-alcançam as portas locais (exigiria autenticação local), `aprovado: true` declarado pelo cliente em
-`/memory` e `/ingest`, parsers sem isolamento de processo, caminho absoluto na resposta do
-`/upload` legado até a Candidatura migrar, `/developer/workspaces` ativo no app empacotado.
+Runtime sem validação de `Host`/`Origin`/`Content-Type` e sem proteção contra framing (P1 —
+corrigido na M1A, PASS em 07/10/2026; DEC-066/DEC-068); fronteira de arquivos — Estudos lê
+caminho local arbitrário, ingestão sem confinamento de diretório, symlink/traversal, tipo sem
+assinatura, zip bomb e expansão de entidades em DOCX/XLSX, upload sem streaming nem tamanho real
+(P1, pré-requisito da M1C — corrigido na M1A, PASS em 07/10/2026; DEC-067/DEC-068); residuais da
+DEC-068 (P2): outros usuários do Mac alcançam as portas locais (exigiria autenticação local),
+`aprovado: true` declarado pelo cliente em `/memory` e `/ingest`, parsers sem isolamento de
+processo, caminho absoluto na resposta do `/upload` legado até a Candidatura migrar,
+`/developer/workspaces` ativo no app empacotado.
 
 **Gates futuros:** estados de voz do Orb e, depois, hands-free/wake word (bloqueados); novos
 providers cloud, seleção automática e síntese do briefing (sequência da Sprint 1); Daily
@@ -489,10 +498,10 @@ antes da Sprint 8; corte de energia de console por smart plug; fechaduras, gás 
 - Reavaliação da ordem do briefing agendado no fechamento do G2, se ter de lembrar de executar
   manualmente for uma das principais fricções (DEC-064). Evidência registrada no fechamento: nenhuma
   fricção desse tipo; a principal foi visual. Decisão humana pendente.
-- Parser XML da M1A: `defusedxml` só se a M1A.1 provar Python 3.9, openpyxl, `DocumentReader`,
-  py2app e build reproduzível; se a prova falhar, decisão humana (sem fallback silencioso). O
-  contrato da M1A foi decidido na DEC-068; a arquitetura do Dashboard v2, na DEC-066; Chat
-  Attachments v1, na DEC-067.
+- Parser XML da M1A: **resolvido** — `defusedxml` 0.7.1 provado na M1A.1 e adotado na DEC-074
+  (`requirements-security.txt`, instalado à parte com `--require-hashes`), empacotado e conferido
+  no bundle real na M1A.5. O contrato da M1A foi decidido na DEC-068; a arquitetura do Dashboard
+  v2, na DEC-066; Chat Attachments v1, na DEC-067.
 
 ## 9. Glossário de numerações
 

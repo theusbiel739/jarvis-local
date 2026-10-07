@@ -5,8 +5,8 @@ Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISION
 Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
 [DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) e
 [DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
-06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge liberada para implementação; próxima etapa: M1A ·
-**Baseline inspecionado:**
+06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
+(`main @ 914d89f`); próxima etapa: M1B — Truthfulness · **Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
 `main @ 2c4782a` (DEC-071) e `main @ 5fb12b1` (DEC-072) · Fonte de prioridade:
@@ -26,10 +26,14 @@ o que não está nela aparece como "Em breve", sem ação, ou fica fora.
 O G1 (Product Utility Gate da Sprint 2) terminou com **G2 PASS em 06/10/2026** (DEC-073). A fase
 só de design e documentação acabou: a UX Bridge está liberada para implementação, na ordem da
 seção 10, começando pela **M1A**. Cada fase é um checkpoint próprio com testes, rebuild e QA real.
+A **M1A** (Local Web + File Boundary Security, DEC-068) terminou com **PASS em 07/10/2026**, após
+build, ship e QA real no `/Applications/Jarvis.app` (baseline de código `main @ 914d89f`); a
+próxima etapa é a **M1B — Truthfulness** (verdade da interface atual, DEC-069).
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
 de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
-valeu até o G2 PASS; os P1 seguem abertos até a M1A, e o Jarvis continua só em loopback.
+valeu até o G2 PASS; os P1 de segurança da seção 2.4 foram corrigidos na M1A (PASS em
+07/10/2026), e o Jarvis continua só em loopback.
 
 ## 2. Inventário da UI atual
 
@@ -90,30 +94,35 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
   "Tente novamente"; Operações conta especialistas não conectados, mostra Memória sem a conversa e
   "0 propostas" sem fonte; Fontes não alimentam o chat, sem aviso; o briefing esconde parcial e
   truncado por seção e chama de "relevantes" e-mails escolhidos por recência.
-- **Perímetro web local — P1 de segurança, corrigir na M1A (DEC-066):** no Dashboard (`:3000`),
-  nenhum GET valida `Host` — nem a página nem os proxies de `/conversations`, `/executions`,
+- **Perímetro web local — P1 de segurança, corrigido na M1A (PASS em 07/10/2026; DEC-066):** no
+  Dashboard (`:3000`), nenhum GET valida `Host` — nem a página nem os proxies de `/conversations`,
+  `/executions`,
   `/memory` e `/history`, o que torna plausível a leitura de dados pessoais por DNS rebinding;
   `POST /process`, `/upload` e `/conversations` não validam `Host`, `Origin` nem `Content-Type`
   (só as rotas de mutação da sprint legada 11 validam), o que torna plausível CSRF por requisição
   simples; o `/process` do Runtime (`:8765`) também não valida; nenhuma resposta impede framing
   (clickjacking dos botões de aprovação). Achado por inspeção de código, não explorado. Contrato
   da correção na DEC-068.
-- **Achados da G1.3 — P1, corrigir na M1A (DEC-068):** o Runtime aceita mutações sem `Host`,
-  `Origin` ou `Content-Type` também em `/conversations`, `/memory/proposals` (inclusive aceitar
+- **Achados da G1.3 — P1, corrigidos na M1A (PASS em 07/10/2026; DEC-068):** o Runtime aceita
+  mutações sem `Host`, `Origin` ou `Content-Type` também em `/conversations`, `/memory/proposals`
+  (inclusive aceitar
   proposta com `aprovado: true` no corpo), `/ingest/sources` (inclusive excluir fonte) e
   `/developer/workspaces`; o anti-CSRF da sprint legada 11 é contornável (`Origin` comparado por
   substring — `http://localhost.evil.example` passa — e `Content-Type` ausente aceito); o proxy do
   Dashboard reescreve `Host`, remove `Origin` e fixa JSON, então a validação tem de ser feita na
   borda. Achado por inspeção e por chamadas puras aos métodos de checagem, não explorado.
-- **Fronteira de arquivos — P1, pré-requisito da M1C, corrigir na M1A (DEC-067):** o Estudos lê
-  qualquer caminho local citado no texto da mensagem (regex `_DOC_RE` do `StudySpecialist`), não
+- **Fronteira de arquivos — P1, pré-requisito da M1C, corrigida na M1A (PASS em 07/10/2026;
+  DEC-067):** o Estudos lê qualquer caminho local citado no texto da mensagem (regex `_DOC_RE` do
+  `StudySpecialist`), não
   só arquivos enviados; o `IngestionEngine` do Runtime roda sem allowlist de diretório em produção
   (ninguém define `JARVIS_UPLOADS_DIR`); o `/upload` checa só a extensão, confia no
   `Content-Length`, lê o corpo inteiro em memória e grava seguindo symlink; DOCX e XLSX são lidos
   sem limite de descompressão (zip bomb), e o Python 3.9.6 do bundle traz expat 2.2.8, anterior à
   proteção contra expansão de entidades XML. Achado por inspeção de código, não explorado.
 - **Conversa sem anexo (uso real no G1):** não há como anexar arquivo; hoje só funciona escrevendo
-  o caminho na mensagem, nos modos Estudos e Documentos. Resolvido na M1C (DEC-067).
+  na mensagem o caminho de um arquivo enviado pelo upload (desde a M1A, só dentro da raiz de
+  uploads, inclusive com espaço no caminho), nos modos Estudos e Documentos. Resolvido na M1C
+  (DEC-067).
 - Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
   dois Grafos, duas "Home".
 - O Morning Briefing é um botão na barra do chat; o card é efêmero e some ao trocar de conversa
@@ -343,10 +352,11 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   ingestão confinada, `.part` + rename atômico, assinatura, limites de ZIP/XML e cleanup
   determinístico. Pré-requisito obrigatório da M1C. Subfases: M1A.1 políticas puras + prova do
   parser XML → M1A.2 Runtime → M1A.3 Dashboard boundary → M1A.4 File boundary/uploads/parsers →
-  M1A.5 QA real. Nenhuma mudança no JS da página atual.
-- **M1B — verdade da interface (DEC-069; só depois da M1A PASS):** a UI nunca apresenta decisão
-  como execução, preparação como envio, módulo ausente como falha temporária, dado não consultado
-  como estado real nem capability futura como disponível. Remove "Enviar candidatura" e "Envio
+  M1A.5 QA real. Nenhuma mudança no JS da página atual. **PASS em 07/10/2026** (`main @ 914d89f`).
+- **M1B — verdade da interface ("Truthfulness"; DEC-069; só depois da M1A PASS — próxima
+  etapa):** a UI nunca apresenta decisão como execução, preparação como envio, módulo ausente
+  como falha temporária, dado não consultado como estado real nem capability futura como
+  disponível. Remove "Enviar candidatura" e "Envio
   bloqueado" sem CTA substituto; aprovações só como decisão ("Decisão registrada" só com
   confirmação do Core; fila da sidebar e Operações → Aprovações somente leitura; a conversa segue
   como único lugar de decisão — DEC-071);
