@@ -16944,6 +16944,39 @@ class TestSprint11Dashboard(unittest.TestCase):
         caps = {a["capability"] for a in d["agents"]}
         self.assertEqual(caps, {c.capability for c in catalogo()})   # mesma fonte, sem registry paralelo
 
+    def test_16b_agents_conectado_vem_do_core(self):
+        # M1B.3 (DEC-069, exceção B): campo aditivo e read-only, derivado só do Core real
+        s, d = self._get("/agents")
+        self.assertEqual(s, 200)
+        conectado = {a["modulo"]: a["conectado"] for a in d["agents"]}
+        self.assertEqual({m for m, c in conectado.items() if c is True},
+                         set(self.srv.jarvis_core.especialistas))
+        self.assertEqual({m for m, c in conectado.items() if c is False},
+                         {"document", "personal_organization"})
+        for a in d["agents"]:                              # aditivo: os campos de antes ficam
+            self.assertEqual(set(a), {"especialista", "capability", "modulo", "descricao",
+                                      "sinais", "conectado"})
+        self.assertEqual(d["dev_only"], ["code_agent"])
+        _s, st = self._get("/status")
+        self.assertEqual(st["especialistas"], len(d["agents"]))   # /status segue o catálogo
+
+    def test_16c_agents_conectado_segue_o_core_real(self):
+        import http.client
+        import threading
+        from core.runtime import criar_servidor
+        from core.specialists import JobHunterSpecialist
+        core = JarvisCore(especialistas={"job_hunter": JobHunterSpecialist(searcher=_FakeSearcher([]))})
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "c.db"),
+                             core=core)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection(*srv.server_address, timeout=5)
+            c.request("GET", "/agents", headers={"Host": "127.0.0.1"})
+            d = json.loads(c.getresponse().read()); c.close()
+        finally:
+            srv.shutdown(); srv.server_close(); srv.jarvis_store.fechar()
+        self.assertEqual([a["modulo"] for a in d["agents"] if a["conectado"] is True], ["job_hunter"])
+
     def test_17_code_agent_dev_only(self):
         from core.dashboard import INDEX_HTML
         s, d = self._get("/agents")
@@ -28793,8 +28826,10 @@ class TestMorningBriefingSprint20(unittest.TestCase):
         self.assertEqual(texto.splitlines()[0], "Briefing de 2026-10-02 (parcial)")
         self.assertIn("Agenda [ok · fonte fake:agenda · dados de 06:55 · consultado 07:00]\n"
                       "  - 09:00 Reunião de planejamento\n  - 14:00 Dentista\n", texto)
-        self.assertIn("E-mails relevantes [erro · fonte fake:emails_relevantes · consultado "
+        # DEC-069 (exceção A): rótulo "E-mails recentes"; o id `emails_relevantes` permanece
+        self.assertIn("E-mails recentes [erro · fonte fake:emails_relevantes · consultado "
                       "07:00]\n  Falha ao consultar a fonte.\nClima [", texto)
+        self.assertNotIn("E-mails relevantes", texto)
         self.assertNotIn("Boleto", texto)
         self.assertIn("  Dados parciais: parte da fonte não respondeu.\n"
                       "  - Enviar relatório — prazo hoje", texto)
@@ -37430,3 +37465,315 @@ class TestTruthfulnessJSM1B2(unittest.TestCase):
             env = self.envs[nome]
             self.assertEqual(self.saida["textos"][nome],
                              _resumo_resposta(env["status"], env["resposta"]), nome)
+
+
+# ===========================================================================
+# M1B.3 (DEC-069) — Truthfulness: briefing + Operações. O card do briefing só mostra estado
+# que o payload prova; "E-mails recentes" (exceção A); `/agents.conectado` (exceção B) é a
+# fonte da contagem; Memória usa a conversa ativa e não tem contador sem fonte (exceção C
+# rejeitada); Fontes avisam que o chat não as usa. Nenhuma capability, rota ou schema novo.
+# ===========================================================================
+_M1B3_FONTES = "Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas."
+_M1B3_SEM_CONVERSA = "— sem conversa ativa: abra uma conversa para ver o foco e o plano dela"
+
+
+def _m1b3_metodos(fonte, *nomes):
+    """`const opsRender = {…}` só com os métodos pedidos, copiados do JS real da página."""
+    ordem = ("home", "tasks", "timeline", "aprovacoes", "memoria", "grafo", "fontes", "skills",
+             "saude", "privacidade")
+    partes = []
+    for nome in nomes:
+        corpo = fonte.split("\n  async %s(){" % nome)[1]
+        seguinte = ordem[ordem.index(nome) + 1] if nome != ordem[-1] else None
+        if seguinte:
+            corpo = corpo.split("\n  async %s(){" % seguinte)[0]
+        partes.append("async %s(){%s" % (nome, corpo))
+    return "const opsRender = {\n" + "\n".join(partes) + "\n};"
+
+
+class TestTruthfulnessM1B3(unittest.TestCase):
+    """M1B.3 (DEC-069): o que a página e o Runtime dizem sobre briefing e Operações."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+
+    def _ops(self, nome):
+        return self.html.split("\n  async %s(){" % nome)[1].split("\n  async ")[0]
+
+    # -- briefing ------------------------------------------------------------------------
+    def test_emails_recentes(self):
+        from core.briefing_contract import SECTION_EMAILS
+        from core.briefing_engine import SECTION_LABELS
+        self.assertEqual((SECTION_EMAILS, SECTION_LABELS[SECTION_EMAILS]),
+                         ("emails_relevantes", "E-mails recentes"))     # id igual, rótulo honesto
+        self.assertNotIn("E-mails relevantes", self.html)
+
+    def test_briefing_segue_manual_e_nada_roda_no_carregamento(self):
+        corpo = _m1b1_trechos(self.html, "gerarBriefing", "cardBriefing")
+        self.assertEqual(self.html.count("/briefing/run"), 1)            # só dentro do botão
+        self.assertIn("/briefing/run", _m1b1_trechos(self.html, "gerarBriefing"))
+        self.assertEqual(self.html.count("gerarBriefing"), 2)            # definição + clique
+        self.assertIn('btnBriefing.addEventListener("click", gerarBriefing);', self.html)
+        for preservado in ("☀️ Gerar briefing", "Gerando briefing…",
+                           "somente leitura · não fica salvo na conversa"):
+            self.assertIn(preservado, self.html)
+        for promessa in ("agendamento", "agendar", "agendado", "notifica", "proativ",
+                         "automaticamente", "cloud", "nuvem"):
+            self.assertNotIn(promessa, corpo)
+
+    def test_card_nao_infere_estado(self):
+        corpo = _m1b1_trechos(self.html, "cardBriefing")
+        self.assertNotIn('? s.status : "error"', corpo)                  # status estranho ≠ "erro"
+        for prova in ("s.partial === true", "s.truncated === true", "BF_CODIGO[s.error_code]"):
+            self.assertIn(prova, corpo)
+        self.assertIn('const BF_CODIGO = { not_configured: "não configurado", '
+                      'auth_required: "autorização necessária" };', self.html)
+
+    # -- Operações -----------------------------------------------------------------------
+    def test_operacoes_contam_so_conectado(self):
+        self.assertNotIn("d.especialistas", self._ops("home"))          # catálogo de /status fora
+        for tela in ("home", "skills"):
+            self.assertIn("a.conectado===true", self._ops(tela))
+        self.assertIn("Não conectado", self._ops("skills"))
+
+    def test_memoria_usa_a_conversa_ativa_e_nao_tem_contador(self):
+        tela = self._ops("memoria")
+        self.assertIn("estado.conversationId", tela)
+        self.assertIn("'?conversation_id='+encodeURIComponent(cid)", tela)
+        self.assertIn(_M1B3_SEM_CONVERSA, tela)
+        for contador in ("Propostas de memória", "proposals"):           # rótulo e campo lido
+            self.assertNotIn(contador, self.html)
+
+    def test_fontes_avisam_que_o_chat_nao_as_usa(self):
+        self.assertIn(_M1B3_FONTES, self._ops("fontes"))
+        for promessa in ("melhora", "melhorar as respostas"):
+            self.assertNotIn(promessa, self.html)
+
+    def test_nenhuma_capability_nova(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(sorted(JarvisCore().especialistas), ["career", "job_hunter", "research", "study"])
+        self.assertEqual(SCHEMA_VERSION, 10)
+
+    def test_textos_p3_da_dec069(self):
+        # cabeçalho: "Jarvis local ativo" (não "Online", que sugere internet)
+        self.assertIn('"🟢 Jarvis local ativo · Versão "', _m1b1_trechos(self.html, "checarStatus"))
+        self.assertNotIn("Online", self.html)
+        # Histórico lista execuções, não conversas
+        self.assertIn("Nenhuma execução ainda.", _m1b1_trechos(self.html, "renderSidebar"))
+        self.assertNotIn("Sem conversas ainda.", self.html)
+        # arquivos são carregados localmente, não "enviados"
+        for texto in ("nenhum currículo carregado", "nenhuma vaga carregada",
+                      "Carregue um currículo primeiro.", "Carregue a vaga (arquivo) ou cole o texto.",
+                      "Carregue um currículo/vaga na aba Candidatura para começar."):
+            self.assertIn(texto, self.html)
+        for antigo in ("Envie", "enviad"):
+            self.assertNotIn(antigo, self.html)
+        # task: assumir também pausa
+        self.assertIn("b('takeover','Pausar e assumir')", self.html)
+        self.assertNotIn("'Assumir'", self.html)
+
+
+class _M1B3FonteAuth:
+    """Fonte de briefing (só section/origin/fetch) cuja autorização expirou."""
+    section = "emails_relevantes"
+    origin = "fake:emails_relevantes"
+
+    def fetch(self, query):
+        from core.briefing_contract import BriefingSourceAuthRequired
+        raise BriefingSourceAuthRequired("m1b3")
+
+
+_M1B3_OPS_JS = r"""
+const chamadasOps = [];
+async function opsGet(p) {                       // registra a URL; ausente no mapa = falha real
+  chamadasOps.push(p);
+  return (p in HTTP) ? { ok: true, code: 200, data: HTTP[p] }
+                     : { ok: false, code: 0, data: { erro: "runtime_indisponivel" } };
+}
+"""
+
+_M1B3_CENARIOS_JS = r"""
+const saida = { briefing: {} };
+const tela = () => document.getElementById("ops-screen").innerHTML;
+(async () => {
+  for (const [nome, payload] of Object.entries(BRIEFINGS)) saida.briefing[nome] = cardBriefing(payload).innerHTML;
+  await opsRender.home(); saida.home = tela();
+  await opsRender.skills(); saida.skills = tela();
+  await opsRender.fontes(); saida.fontes = tela();
+  estado.conversationId = "conv-m1b3"; await opsRender.memoria(); saida.memoria_ativa = tela();
+  estado.conversationId = null; await opsRender.memoria(); saida.memoria_sem = tela();
+  delete HTTP["/agents"];                       // /agents fora do ar: nenhum número inventado
+  await opsRender.home(); saida.home_sem_agents = tela();
+  await opsRender.skills(); saida.skills_sem_agents = tela();
+  saida.chamadas = chamadasOps;
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestTruthfulnessJSM1B3(unittest.TestCase):
+    """M1B.3 (DEC-069) — o JS REAL do card do briefing e das telas de Operações roda num node
+    com DOM mínimo, alimentado pelo engine real do briefing e pelo Runtime real."""
+
+    _NOMES = ("BF_ESTADO", "BF_GERAL", "BF_CODIGO", "bfQuando", "bfLink", "bfAttr", "bfTitulo",
+              "cardBriefing", "horaDe", "rolar", "opsKV")
+    saida = None
+
+    @classmethod
+    def setUpClass(cls):
+        import http.client
+        import shutil
+        import threading
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                    "(os invariantes estáticos seguem em TestTruthfulnessM1B3)")
+        from core.dashboard import INDEX_HTML
+        from core.runtime import criar_servidor
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "m1b3.db"))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        http_real = {}
+        try:
+            for rota in ("/status", "/agents", "/skills", "/memory"):
+                c = http.client.HTTPConnection(*srv.server_address, timeout=10)
+                c.request("GET", rota, headers={"Host": "127.0.0.1"})
+                http_real[rota] = json.loads(c.getresponse().read()); c.close()
+        finally:
+            srv.shutdown(); srv.server_close(); srv.jarvis_store.fechar()
+        cls.agents = http_real["/agents"]["agents"]
+        http_real["/ingest/sources"] = {"sources": []}
+        http_real["/memory?conversation_id=conv-m1b3"] = dict(
+            http_real["/memory"], conversation={"assunto": "recursão", "ancora": "recursão",
+                                                "refinamentos": []},
+            study={"tema": "Python", "status": "ativo", "total_etapas": 4})
+        dados = {"BRIEFINGS": cls._briefings(), "HTTP": http_real}
+        js = "\n".join([
+            _M1B1_DOM_JS,
+            "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n" for k, v in dados.items()),
+            _M1B3_OPS_JS,
+            _m1b1_trechos(INDEX_HTML, *cls._NOMES),
+            _m1b3_metodos(INDEX_HTML, "home", "memoria", "fontes", "skills"),
+            _M1B3_CENARIOS_JS])
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "m1b3.js")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+
+    @staticmethod
+    def _briefings():
+        """Payloads REAIS (`briefing_payload`) do engine com fontes falsas determinísticas."""
+        import itertools
+        from datetime import datetime, timedelta, timezone
+        from core.briefing_contract import BriefingItem, BriefingRequest, SECTIONS
+        from core.briefing_engine import BriefingEngine, FakeBriefingSource
+        from core.briefing_runtime import briefing_payload
+        fuso = timezone(timedelta(hours=-3))
+        t = lambda h: datetime(2026, 10, 2, h, 0, tzinfo=fuso)              # noqa: E731
+        passo = itertools.count()
+
+        def executar(fontes, **req):
+            engine = BriefingEngine(fontes, clock=lambda: t(7) + timedelta(seconds=next(passo)),
+                                    timer=lambda: next(passo) * 0.25)
+            return briefing_payload(engine.run(BriefingRequest(request_id="brief-m1b3", **req)))
+
+        def item(titulo):
+            return BriefingItem(titulo, at=t(9), ref="x:" + titulo)
+        misto = executar([
+            FakeBriefingSource("agenda", "ok", items=(item("Reunião"), item("Dentista")), as_of=t(6)),
+            _M1B3FonteAuth(),                                              # auth_required
+            FakeBriefingSource("clima", "partial", items=(item("27 graus"),), as_of=t(6)),
+            FakeBriefingSource("noticias", "error"),
+            FakeBriefingSource("tarefas_pendencias", "empty", as_of=t(6)),
+        ], max_items=1)                                                    # mkb sem fonte
+        limpo = executar([FakeBriefingSource(s, "ok", items=(item("i-" + s),), as_of=t(6))
+                          for s in SECTIONS])
+        estranho = dict(limpo, overall="novo", sections=[dict(limpo["sections"][0],
+                                                              status="novo_estado")])
+        return {"misto": misto, "limpo": limpo, "estranho": estranho}
+
+    @staticmethod
+    def _secoes(html):
+        """[(data-status, [selos], rótulo, mensagem)] de cada seção do card renderizado."""
+        import re
+        out = []
+        for bloco in html.split("<div class='bf-sec' data-status='")[1:]:
+            msg = re.search(r"<div class='bf-msg'>([^<]*)</div>", bloco)
+            out.append((bloco.split("'", 1)[0],
+                        re.findall(r"<span class='bf-badge[^']*'[^>]*>([^<]*)</span>", bloco),
+                        re.search(r"<b>([^<]*)</b>", bloco).group(1),
+                        msg.group(1) if msg else None))
+        return out
+
+    # -- briefing ------------------------------------------------------------------------
+    def test_estados_vem_do_payload(self):
+        self.assertEqual(self._secoes(self.saida["briefing"]["misto"]), [
+            ("ok", ["ok", "mais itens não exibidos"], "Agenda", "Mostrando só os primeiros itens."),
+            ("unavailable", ["indisponível", "autorização necessária"], "E-mails recentes",
+             "Autorização necessária: reconecte a fonte."),
+            ("ok", ["ok", "parcial"], "Clima", "Dados parciais: parte da fonte não respondeu."),
+            ("error", ["erro"], "Notícias", "Falha ao consultar a fonte."),
+            ("empty", ["vazio"], "Tarefas e pendências", "Nenhum item nesta seção."),
+            ("unavailable", ["indisponível", "não configurado"], "MKB", "Fonte não configurada."),
+        ])
+
+    def test_sem_flag_no_payload_nao_ha_marca(self):
+        secoes = self._secoes(self.saida["briefing"]["limpo"])
+        self.assertEqual(len(secoes), 6)
+        for st, selos, _rotulo, msg in secoes:
+            self.assertEqual((st, selos, msg), ("ok", ["ok"], None))
+
+    def test_status_desconhecido_nao_vira_erro(self):
+        [(st, selos, _rotulo, _msg)] = self._secoes(self.saida["briefing"]["estranho"])
+        self.assertEqual((st, selos), ("", ["novo_estado"]))
+
+    def test_card_preserva_texto_e_nao_promete_nuvem(self):
+        for html in self.saida["briefing"].values():
+            self.assertIn("somente leitura · não fica salvo na conversa", html)
+            for promessa in ("cloud", "nuvem", "agendamento", "agendado", "E-mails relevantes"):
+                self.assertNotIn(promessa, html)
+
+    # -- Operações -----------------------------------------------------------------------
+    def test_home_conta_so_conectado(self):
+        n = sum(1 for a in self.agents if a["conectado"] is True)
+        self.assertEqual(n, 4)
+        self.assertIn("Especialistas conectados: %d" % n, self.saida["home"])
+        self.assertNotIn("Especialistas: 6", self.saida["home"])
+        self.assertIn("Especialistas conectados: —", self.saida["home_sem_agents"])
+
+    def test_skills_rotula_nao_conectado_sem_chamar_de_disponivel(self):
+        html = self.saida["skills"]
+        self.assertIn("Conectados ao Core: 4.", html)
+        cards = {c.split("</b>")[0]: c for c in html.split('<div class="ops-card"><b>')[1:]}
+        for a in self.agents:
+            card = cards[a["capability"]]
+            if a["conectado"]:
+                self.assertIn(">disponível<", card, a["capability"])
+            else:
+                self.assertIn(">Não conectado<", card, a["capability"])
+                self.assertNotIn("disponível", card, a["capability"])
+        self.assertIn("DEV-ONLY", cards["code_agent"])                    # preservado
+        self.assertIn("O chat não usa skills nesta versão.", html)
+        self.assertIn("Nenhuma skill instalada.", html)
+        sem = self.saida["skills_sem_agents"]
+        self.assertIn("Não foi possível carregar os especialistas.", sem)
+        self.assertNotIn("Conectados ao Core", sem)
+
+    def test_memoria_com_e_sem_conversa_ativa(self):
+        self.assertIn("/memory?conversation_id=conv-m1b3", self.saida["chamadas"])
+        self.assertIn("/memory", self.saida["chamadas"])
+        ativa, sem = self.saida["memoria_ativa"], self.saida["memoria_sem"]
+        self.assertIn("recursão", ativa)
+        self.assertIn("Python", ativa)
+        self.assertNotIn(_M1B3_SEM_CONVERSA, ativa)
+        self.assertEqual(sem.count(_M1B3_SEM_CONVERSA), 2)                 # foco e plano
+        for enganoso in ("— sem foco ativo", "— nenhum<", "ropostas"):
+            self.assertNotIn(enganoso, sem)
+        self.assertNotIn("ropostas", ativa)
+
+    def test_fontes_avisam(self):
+        self.assertIn(_M1B3_FONTES, self.saida["fontes"])

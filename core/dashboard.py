@@ -183,6 +183,7 @@ INDEX_HTML = """<!DOCTYPE html>
   .bf-badge[data-status="unavailable"] { color: #f0d890; border-color: #6b5a12; }
   .bf-sec[data-status="error"] { border-left-color: #da3633; }
   .bf-badge[data-status="error"] { color: #ff9d9d; border-color: #5c2020; }
+  .bf-badge.bf-marca { color: #e6e6e6; border-style: dashed; }
   /* Candidatura */
   #view-candidatura { padding: 16px; }
   .painel { background: #12141a; border: 1px solid #23262d; border-radius: 12px;
@@ -266,11 +267,11 @@ INDEX_HTML = """<!DOCTYPE html>
           <h2>1 · Documentos</h2>
           <div class="upload-linha">
             <label class="btn-file">Currículo…<input type="file" id="file-cv" accept=".pdf,.docx,.txt,.md"></label>
-            <span id="cv-nome" class="arq">nenhum currículo enviado</span>
+            <span id="cv-nome" class="arq">nenhum currículo carregado</span>
           </div>
           <div class="upload-linha">
             <label class="btn-file">Vaga…<input type="file" id="file-vaga" accept=".pdf,.docx,.txt,.md"></label>
-            <span id="vaga-nome" class="arq">nenhuma vaga enviada</span>
+            <span id="vaga-nome" class="arq">nenhuma vaga carregada</span>
           </div>
           <textarea id="vaga-texto" placeholder="…ou cole aqui a descrição da vaga (opcional)"></textarea>
           <button id="btn-analisar" class="botao">Analisar candidatura</button>
@@ -645,7 +646,10 @@ entrada.addEventListener("keydown", (e) => {
 
 // ---- Morning Briefing (Sprint 2.1): manual, somente leitura, card efêmero -------
 // O card não entra na conversa nem é persistido; só o resumo operacional fica no Runtime.
+// M1B.3 (DEC-069): o card só mostra estado que o payload prova — `error_code` e os flags
+// `partial`/`truncated` da seção viram marcas curtas; nada é inferido.
 const BF_ESTADO = { ok: "ok", empty: "vazio", unavailable: "indisponível", error: "erro" };
+const BF_CODIGO = { not_configured: "não configurado", auth_required: "autorização necessária" };
 const BF_GERAL = { complete: "completo", partial: "parcial", unavailable: "sem dados" };
 const btnBriefing = document.getElementById("btn-briefing");
 let briefingOcupado = false;
@@ -680,13 +684,19 @@ function cardBriefing(b) {
     esc(horaDe(b.finished_at)) + " · " + esc(Math.round(b.duration_ms || 0)) +
     " ms · somente leitura · não fica salvo na conversa</div>";
   (b.sections || []).forEach(s => {
-    const st = BF_ESTADO[s.status] ? s.status : "error";
+    const st = BF_ESTADO[s.status] ? s.status : "";      // fora do contrato: mostrado como veio
     const meta = [];
     if (s.origin) meta.push("fonte " + s.origin);
     if (s.as_of) meta.push("dados de " + bfQuando(s.as_of, b.day));
     meta.push("consultado " + bfQuando(s.fetched_at, b.day));
+    const marcas = [];
+    if (BF_CODIGO[s.error_code]) marcas.push(BF_CODIGO[s.error_code]);
+    if (s.partial === true) marcas.push("parcial");
+    if (s.truncated === true) marcas.push("mais itens não exibidos");
     h += "<div class='bf-sec' data-status='" + st + "'><span class='bf-badge' data-status='" +
-      st + "'>" + esc(BF_ESTADO[st]) + "</span><b>" + esc(s.label || s.section) +
+      st + "'>" + esc(BF_ESTADO[s.status] || s.status) + "</span>" +
+      marcas.map(m => "<span class='bf-badge bf-marca'>" + esc(m) + "</span>").join("") +
+      "<b>" + esc(s.label || s.section) +
       "</b> <span class='bf-meta'>" + esc(meta.join(" · ")) + "</span>";
     if (s.message) h += "<div class='bf-msg'>" + esc(s.message) + "</div>";
     const itens = s.items || [];
@@ -782,7 +792,7 @@ function grupoDe(iso) {
 function renderSidebar(execs) {
   sidebarConteudo.innerHTML = "";
   if (!execs || !execs.length) {
-    sidebarConteudo.innerHTML = '<div class="hint">Sem conversas ainda.</div>';
+    sidebarConteudo.innerHTML = '<div class="hint">Nenhuma execução ainda.</div>';   // DEC-069
     return;
   }
   let grupoAtual = null;
@@ -1050,7 +1060,7 @@ async function carregarBiblioteca() {
     (e) => "🟢 " + ((e.texto || "candidatura").trim() || "candidatura"),
     (e) => horaDe(e.criado_em) + " · abrir");
   if (!cvs.length && !vagas.length && !cands.length)
-    sidebarConteudo.innerHTML = '<div class="hint">Envie um currículo/vaga na aba Candidatura para começar.</div>';
+    sidebarConteudo.innerHTML = '<div class="hint">Carregue um currículo/vaga na aba Candidatura para começar.</div>';
 }
 
 function secaoBiblioteca(titulo, itens, onClick, topFn, subFn) {
@@ -1182,9 +1192,9 @@ btnAnalisar.addEventListener("click", analisarCandidatura);
 
 async function analisarCandidatura() {
   const aviso = document.getElementById("cand-aviso");
-  if (!estado.cv) { aviso.textContent = "Envie um currículo primeiro."; return; }
+  if (!estado.cv) { aviso.textContent = "Carregue um currículo primeiro."; return; }
   const vagaTxt = document.getElementById("vaga-texto").value.trim();
-  if (!estado.vaga && !vagaTxt) { aviso.textContent = "Envie a vaga (arquivo) ou cole o texto."; return; }
+  if (!estado.vaga && !vagaTxt) { aviso.textContent = "Carregue a vaga (arquivo) ou cole o texto."; return; }
   // Frase de conexão longa (>30 chars) com a palavra "vaga" colada ao caminho da
   // vaga: o extrator do pipeline classifica currículo/vaga pela janela de 30 chars
   // ANTES de cada caminho; assim o nome do currículo (ex.: "cv.pdf") não vaza para
@@ -1445,7 +1455,7 @@ async function checarStatus() {
     const r = await fetch("/health");
     const h = await r.json();
     if (h.online) {
-      elStatus.textContent = "🟢 Online · Versão " + (h.versao || "?") +
+      elStatus.textContent = "🟢 Jarvis local ativo · Versão " + (h.versao || "?") +   // DEC-069
         " · Persistência " + (h.persistencia ? "ok" : "indisponível");
     } else {
       elStatus.textContent = "🔴 Offline · Versão " + (h.versao || "?");
@@ -1766,12 +1776,16 @@ function opsShow(tela){
 }
 const opsRender={
   async home(){ const r=await opsGet('/status'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Home.');return;}
+    // M1B.3 (DEC-069): conta só especialista conectado ao Core (`/agents`); o número de
+    // `/status` é o tamanho do catálogo e inclui módulos não conectados.
+    const ra=await opsGet('/agents');
+    const conectados=ra.ok?(ra.data.agents||[]).filter(a=>a.conectado===true).length:null;
     const d=r.data; el.innerHTML='<section role="region" aria-label="Home"><h1>Home</h1>'+
       '<div class="ops-card">Jarvis: <span class="ops-badge" data-tone="'+(d.persistencia?'ok':'danger')+'">'+opsSafe(d.online)+'</span>'+
       ' · Persistência: '+(d.persistencia?'ok':'—')+' · schema '+opsSafe(d.schema_versao)+'</div>'+
       '<div class="ops-card"><b>Precisa da sua ação:</b> '+ (d.acao_necessaria?('<span class="ops-badge" data-tone="warn">sim</span>'):'não') +
       ' · Aprovações pendentes: '+opsSafe(d.aprovacoes_pendentes)+'</div>'+
-      '<div class="ops-card">Tarefas ativas: '+opsSafe(d.tarefas_ativas)+' · Especialistas: '+opsSafe(d.especialistas)+'</div>'+
+      '<div class="ops-card">Tarefas ativas: '+opsSafe(d.tarefas_ativas)+' · Especialistas conectados: '+(conectados===null?'—':opsSafe(conectados))+'</div>'+
       '<div class="ops-card">Falhas recentes: '+((d.falhas_recentes||[]).length||'nenhuma')+'</div></section>'; },
   async tasks(){ const r=await opsGet('/tasks'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Tasks.');return;}
     const ts=r.data.tasks||[]; if(!ts.length){el.innerHTML='<div class="ops-empty">Nenhuma task.</div>';return;}
@@ -1798,14 +1812,18 @@ const opsRender={
       '<span class="ops-badge" data-tone="warn">'+opsSafe(a.risco)+'</span><div class="ops-muted">'+opsSafe((a.motivos||[]).join(', '))+
       ' · task/req: <span class="ops-corr">'+opsSafe(a.solicitacao_id||a.request_id)+'</span></div></div>'; });
     el.innerHTML=h+'</section>'; },
-  async memoria(){ const r=await opsGet('/memory'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Memória.');return;}
+  async memoria(){ const cid=estado.conversationId||'';
+    // M1B.3 (DEC-069): foco e plano são de UMA conversa — consulta a ativa no endpoint que já
+    // aceita o parâmetro; sem conversa ativa, diz isso em vez de "nenhum". Sem contador de
+    // propostas: esta tela não tem fonte para ele (exceção C rejeitada).
+    const r=await opsGet('/memory'+(cid?'?conversation_id='+encodeURIComponent(cid):'')); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Memória.');return;}
     const d=r.data||{}; let h='<section role="region" aria-label="Memória"><h1>Memória</h1>';
     const perfil=d.profile||{}; const conv=d.conversation||{}; const study=d.study||{};
+    const semConversa='<div class="ops-muted">— sem conversa ativa: abra uma conversa para ver o foco e o plano dela</div>';
     h+='<div class="ops-card"><b>Perfil</b> <span class="ops-badge" data-tone="ok">persistido</span>'+opsKV(perfil)+'</div>';
     h+='<div class="ops-card"><b>Foco da conversa</b> <span class="ops-badge">memória de conversa</span>'+
-       (conv.assunto?opsKV({assunto:conv.assunto}):'<div class="ops-muted">— sem foco ativo</div>')+'</div>';
-    h+='<div class="ops-card"><b>Plano de estudo ativo</b>'+(study && Object.keys(study).length?opsKV(study):'<div class="ops-muted">— nenhum</div>')+'</div>';
-    h+='<div class="ops-card"><b>Propostas de memória</b> <span class="ops-badge" data-tone="warn">proposta (requer aprovação)</span> '+opsSafe((d.proposals||[]).length||0)+'</div>';
+       (!cid?semConversa:conv.assunto?opsKV({assunto:conv.assunto}):'<div class="ops-muted">— sem foco ativo</div>')+'</div>';
+    h+='<div class="ops-card"><b>Plano de estudo ativo</b>'+(!cid?semConversa:(study && Object.keys(study).length?opsKV(study):'<div class="ops-muted">— nenhum</div>'))+'</div>';
     el.innerHTML=h+'</section>'; },
   async grafo(){ const el=document.getElementById('ops-screen');
     // Estado VAZIO por padrão: só consulta o endpoint que exige entity após entrada válida.
@@ -1818,6 +1836,8 @@ const opsRender={
       '<div id="ops-graph-res"><div class="ops-empty">Nenhuma entidade selecionada.</div></div></section>'; },
   async fontes(){ const r=await opsGet('/ingest/sources'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Fontes.');return;}
     const fs=r.data.sources||[]; let h='<section role="region" aria-label="Fontes"><h1>Fontes e arquivos</h1>';
+    // M1B.3 (DEC-069): a ingestão alimenta o Grafo; o chat não consulta Fontes nesta versão.
+    h+='<div class="ops-card ops-muted">Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas.</div>';
     // Importar arquivo → pipeline de ingestão existente (upload → /ingest/sources).
     h+='<div class="ops-card"><label for="ops-file">Adicionar arquivo (.pdf/.docx/.txt/.md)</label> '+
        '<input id="ops-file" type="file" accept=".pdf,.docx,.txt,.md" aria-label="Arquivo para ingestão"> '+
@@ -1833,10 +1853,20 @@ const opsRender={
     el.innerHTML=h+'</section>'; },
   async skills(){ const rs=await opsGet('/skills'); const ra=await opsGet('/agents'); const el=document.getElementById('ops-screen');
     let h='<section role="region" aria-label="Skills e Agentes"><h1>Skills &amp; Agentes</h1>';
-    h+='<h2>Especialistas</h2>'; (ra.data.agents||[]).forEach(a=>{ h+='<div class="ops-card"><b>'+opsSafe(a.capability)+'</b> · '+opsSafe(a.descricao)+'</div>'; });
-    (ra.data.dev_only||[]).forEach(d=>{ h+='<div class="ops-card"><b>'+opsSafe(d)+'</b> <span class="ops-badge" data-tone="warn">DEV-ONLY</span> — não executável pela UI</div>'; });
-    h+='<h2>Skills</h2>'; const sk=rs.data.skills||[]; if(!sk.length){h+='<div class="ops-empty">Nenhuma skill instalada.</div>';}
-    sk.forEach(s=>{ h+='<div class="ops-card"><b>'+opsSafe(s.name)+'</b> · grants: '+opsSafe((s.granted||[]).join(', ')||'—')+'</div>'; });
+    // M1B.3 (DEC-069): o catálogo de roteamento não é capability — `conectado` (do Core real)
+    // decide o que está disponível, e a contagem considera só conectado=true.
+    h+='<h2>Especialistas</h2>';
+    if(!ra.ok){ h+=opsErro('Não foi possível carregar os especialistas.'); }
+    else { const ags=ra.data.agents||[];
+      h+='<div class="ops-muted">Conectados ao Core: '+ags.filter(a=>a.conectado===true).length+'.</div>';
+      ags.forEach(a=>{ h+='<div class="ops-card"><b>'+opsSafe(a.capability)+'</b> · '+opsSafe(a.descricao)+' '+
+        (a.conectado===true?'<span class="ops-badge" data-tone="ok">disponível</span>':'<span class="ops-badge">Não conectado</span>')+'</div>'; });
+      (ra.data.dev_only||[]).forEach(d=>{ h+='<div class="ops-card"><b>'+opsSafe(d)+'</b> <span class="ops-badge" data-tone="warn">DEV-ONLY</span> — não executável pela UI</div>'; }); }
+    // Skills: só o registro local (instalação e permissões); nada as executa no produto.
+    h+='<h2>Skills</h2><div class="ops-muted">Registro local de instalação e permissões. O chat não usa skills nesta versão.</div>';
+    if(!rs.ok){ h+=opsErro('Não foi possível carregar as skills.'); }
+    else { const sk=rs.data.skills||[]; if(!sk.length){h+='<div class="ops-empty">Nenhuma skill instalada.</div>';}
+      sk.forEach(s=>{ h+='<div class="ops-card"><b>'+opsSafe(s.name)+'</b> · grants: '+opsSafe((s.granted||[]).join(', ')||'—')+'</div>'; }); }
     el.innerHTML=h+'</section>'; },
   async saude(){ const r=await opsGet('/diagnostics'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar o Diagnóstico.');return;}
     const d=r.data||{}; const p=d.persistencia||{}; let h='<section role="region" aria-label="Saúde"><h1>Saúde / Diagnóstico</h1>';
@@ -1855,7 +1885,7 @@ const opsRender={
 function opsAcoesTask(t){
   const b=(a,l)=>'<button class="ops-btn" onclick="opsTask(\\''+opsSafe(t.task_id)+'\\',\\''+a+'\\')">'+l+'</button> ';
   let s='';
-  if(t.state==='RUNNING'||t.state==='READY') s+=b('pause','Pausar')+b('cancel','Cancelar')+b('takeover','Assumir');
+  if(t.state==='RUNNING'||t.state==='READY') s+=b('pause','Pausar')+b('cancel','Cancelar')+b('takeover','Pausar e assumir');
   if(t.state==='PAUSED') s+=b('resume','Retomar')+b('cancel','Cancelar');
   return s||'<span class="ops-muted">—</span>';
 }

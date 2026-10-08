@@ -1027,7 +1027,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(200, {"approvals": [self._redigir(self._approval_view(a)) for a in aps]})
         elif caminho == "/agents":
             from .specialist_catalog import catalogo
-            self._responder(200, {"agents": [c.to_dict() for c in catalogo()],
+            # DEC-069 (exceção B): `conectado` é aditivo e read-only, derivado só do Core real
+            # (especialista registrado). Não habilita módulo nem cria capability.
+            core = getattr(self.server, "jarvis_core", None)
+            conectados = set(getattr(core, "especialistas", None) or ())
+            self._responder(200, {"agents": [dict(c.to_dict(), conectado=c.modulo in conectados)
+                                             for c in catalogo()],
                                   "dev_only": ["code_agent"]})
         elif caminho == "/skills":
             self._responder(200, {"skills": self._skills_view()})

@@ -111,7 +111,9 @@ def _falha(exc: Exception) -> dict:
     return {"status": STATUS_ERROR, "error_code": CODE_SOURCE_ERROR}
 
 
-SECTION_LABELS = {SECTION_AGENDA: "Agenda", SECTION_EMAILS: "E-mails relevantes",
+# DEC-069 (exceção A): a fonte traz as mensagens mais recentes da caixa de entrada, sem
+# ranking de relevância — "E-mails recentes". O id `emails_relevantes` permanece.
+SECTION_LABELS = {SECTION_AGENDA: "Agenda", SECTION_EMAILS: "E-mails recentes",
                   SECTION_WEATHER: "Clima", SECTION_NEWS: "Notícias",
                   SECTION_TASKS: "Tarefas e pendências", SECTION_MKB: "MKB"}
 _OVERALL = {RUN_COMPLETE: "completo", RUN_PARTIAL: "parcial", RUN_UNAVAILABLE: "sem dados"}

@@ -159,6 +159,9 @@ INTEGRACAO_LOCAL = frozenset({
     "TestTruthfulnessJSM1B1",
     # M1B.2 (DEC-069) — idem para o seletor de modo, a abertura de conversa e o texto do chat.
     "TestTruthfulnessJSM1B2",
+    # M1B.3 (DEC-069) — idem para o card do briefing e as telas de Operações; o setup sobe o
+    # Runtime real em 127.0.0.1:0 (banco temporário) para ler /status, /agents, /skills e /memory.
+    "TestTruthfulnessJSM1B3",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
