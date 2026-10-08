@@ -145,7 +145,7 @@ def _resumo_resposta(status, resposta: dict) -> str:
     if status == "pendente_aprovacao":
         return prox.get("pergunta") or "Esta ação é sensível. Você aprova? (sim/não)"
     if "aprovacao_recusada" in lacunas:
-        return "Recusado. Fluxo encerrado com segurança; nenhuma ação foi executada."
+        return "⛔ Recusa registrada.\nNada foi executado."      # canônico (DEC-069)
     if res.get("aprovacao") == "aprovada":
         return res.get("observacao") or "Aprovação registrada."
     if res.get("tipo") == "candidatura_assistida" and status == "sucesso":

@@ -154,6 +154,9 @@ INTEGRACAO_LOCAL = frozenset({
     # M1A.4 (P1) — o contrato do `/upload` + upload → Estudos/Candidatura com Runtime e Dashboard
     # reais na raiz do layout do app (`…/Application Support/…`, com espaço).
     "TestCaminhosComEspacoE2EM1A4",
+    # M1B.1 (DEC-069) — o JS real da página roda num subprocesso `node` (DOM mínimo, envelopes
+    # do Core real); sem servidor, sem rede. Sem node, a classe é pulada com o motivo.
+    "TestTruthfulnessJSM1B1",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

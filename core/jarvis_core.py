@@ -888,7 +888,8 @@ class JarvisCore:
 
     # -- respostas do Human Approval Gate --------------------------------
     def _resposta_pendente(self, sol: Solicitacao, reg: RegistroAprovacao) -> Resposta:
-        motivos = ", ".join(reg.motivos) if reg.motivos else "ação sensível"
+        # DEC-069 (exceção A): o gate pede uma DECISÃO; nenhuma ação externa é executada pelo
+        # Jarvis nesta versão. Os motivos do risco continuam no registro da aprovação (`reg`).
         return Resposta(
             id=sol.id,
             status="pendente_aprovacao",
@@ -899,8 +900,8 @@ class JarvisCore:
             proxima_acao_sugerida={
                 "acao": "confirmar_aprovacao",
                 "aprovacao_id": sol.id,
-                "pergunta": f"Esta é uma ação de risco {sol.nivel_risco} ({motivos}). "
-                            f"Você aprova? Responda 'sim' ou 'não'.",
+                "pergunta": "Esta ação não é executada pelo Jarvis nesta versão. Aprovar "
+                            "apenas registra sua decisão. Você aprova? (sim/não)",
                 "necessidade_aprovacao": True,
             },
         )
@@ -922,8 +923,8 @@ class JarvisCore:
         )
 
     def _resposta_aprovada(self, reg: RegistroAprovacao) -> Resposta:
-        # Aprovação registrada, mas nenhuma execução externa está conectada
-        # nesta fase (sem n8n, sem especialistas). Por isso o resultado é PARCIAL.
+        # Aprovação = decisão registrada, nunca execução (DEC-069): o Jarvis não executa
+        # ações externas nesta versão. Por isso o resultado é PARCIAL.
         return Resposta(
             id=reg.solicitacao_id,
             status="parcial",
@@ -935,8 +936,8 @@ class JarvisCore:
                 "aprovacao": "aprovada",
                 "aprovacao_id": reg.solicitacao_id,
                 "execucao": "nao_conectada",
-                "observacao": "Aprovação registrada. Nenhuma execução externa está "
-                              "conectada nesta fase (sem n8n/especialistas).",
+                "observacao": "Decisão registrada. Nada foi executado: o Jarvis não "
+                              "executa ações externas nesta versão.",
             },
             proxima_acao_sugerida={
                 "acao": "nenhuma",
@@ -948,6 +949,7 @@ class JarvisCore:
         # Recusa explícita: encerra com falha segura, sem nenhuma ação.
         # O status semântico autoritativo é o do RegistroAprovacao ("recusada");
         # no contrato, o desfecho seguro sem resultado é representado como "erro".
+        # Texto canônico da DEC-069 (M1B.1): o mesmo do card, do chat e do histórico.
         return Resposta(
             id=reg.solicitacao_id,
             status="erro",
@@ -958,7 +960,7 @@ class JarvisCore:
             resultado=None,
             proxima_acao_sugerida={
                 "acao": "nenhuma",
-                "observacao": "Fluxo encerrado com segurança; nenhuma ação foi executada.",
+                "observacao": "⛔ Recusa registrada.\nNada foi executado.",
                 "necessidade_aprovacao": False,
             },
         )

@@ -4402,8 +4402,10 @@ class TestSprint72AprovacaoStatus(unittest.TestCase):
         self.assertNotEqual(self._candidatura()["approval_status"], "pendente")
         from core.dashboard import INDEX_HTML
         self.assertIn("approval_status", INDEX_HTML)
-        self.assertIn("já foi aprovada", INDEX_HTML)
-        self.assertIn("já foi recusada", INDEX_HTML)
+        # M1B.1 (DEC-069): estado final no vocabulário de decisão (comportamento provado em
+        # TestTruthfulnessJSM1B1.test_execucao_reaberta_somente_leitura).
+        self.assertIn("📝 Decisão registrada.", INDEX_HTML)
+        self.assertIn("⛔ Recusa registrada.", INDEX_HTML)
 
     def test_execucao_sem_aprovacao_mantem_status_normal(self):
         self._post("oi")
@@ -4528,9 +4530,12 @@ class TestSprint8Dashboard(unittest.TestCase):
     def test_index_tem_ui_de_candidatura(self):
         _, html = self._get("/")
         for marca in ("/upload", "file-cv", "file-vaga", "btn-analisar", "Analisar candidatura",
-                      "renderAnalise", "compatibilidade", "Ver candidatura gerada",
-                      "Enviar candidatura", "subirArquivo"):
+                      "renderAnalise", "compatibilidade", "Ver rascunho da candidatura",
+                      "subirArquivo"):
             self.assertIn(marca, html)
+        # M1B.1 (DEC-069): preparação nunca é envio — a página servida não oferece envio.
+        for proibido in ("Enviar candidatura", "Ver candidatura gerada", "btn-enviar-cand"):
+            self.assertNotIn(proibido, html)
 
     # -- F4: Biblioteca --------------------------------------------------
     def test_executions_inclui_tipo(self):
@@ -4561,9 +4566,13 @@ class TestSprint8Dashboard(unittest.TestCase):
 
     def test_index_tem_ui_de_fila(self):
         _, html = self._get("/")
-        for marca in ("carregarFila", "decidirAprovacao", "Aprovações",
-                      "Pendentes", "Aprovadas", "Recusadas"):
+        # M1B.1 (DEC-069): a fila só lê e usa o vocabulário de decisão, sem verde de "feito".
+        for marca in ("carregarFila", "decidirAprovacao", "Aprovações", "Pendentes",
+                      "Decisões registradas", "Recusas registradas",
+                      "Somente leitura. Decida no card da conversa de origem."):
             self.assertIn(marca, html)
+        for proibido in ("🟢 Aprovadas", "🔴 Recusadas"):
+            self.assertNotIn(proibido, html)
 
     # -- contrato/compatibilidade ---------------------------------------
     def test_contrato_executions_preserva_campos(self):
@@ -4749,7 +4758,10 @@ class TestSprint81PainelEBotoes(unittest.TestCase):
     def test_painel_mostra_avisos_e_revisao(self):              # 10
         html = self._html()
         self.assertIn("Revisão humana", html)
-        self.assertIn("revisão e aprovação humana", html)
+        # M1B.1 (DEC-069): a revisão humana não é etapa "antes do envio" — o Jarvis não envia.
+        self.assertIn("⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: "
+                      "o envio é feito por você fora do Jarvis.", html)
+        self.assertNotIn("revisão e aprovação humana", html)
         self.assertIn("Avisos", html)
 
     def test_botoes_recebem_disabled(self):                     # 20
@@ -4760,12 +4772,15 @@ class TestSprint81PainelEBotoes(unittest.TestCase):
     def test_clique_repetido_nao_reenvia(self):                 # 21
         html = self._html()
         self.assertIn("aprovState", html)
-        self.assertIn('st === "resolvendo"', html)   # guarda de reentrada (2º clique)
+        # guarda de reentrada: resolvendo ou desfecho já confirmado (M1B.1) — comportamento em
+        # TestTruthfulnessJSM1B1.test_duplo_clique_envia_uma_vez
+        self.assertIn('if (st && st !== "pendente") return;', html)
 
     def test_reabrir_resolvida_sem_botoes_ativos(self):         # 22
         html = self._html()
-        self.assertIn("já foi aprovada", html)
-        self.assertIn("já foi recusada", html)
+        # M1B.1 (DEC-069): vocabulário de decisão, sem card na reabertura
+        self.assertIn("📝 Decisão registrada.", html)
+        self.assertIn("⛔ Recusa registrada.", html)
 
     def test_fila_dedup_no_front(self):                         # marcador do B6
         html = self._html()
@@ -5001,7 +5016,9 @@ class TestSprint811SyncMarcadores(unittest.TestCase):
         self.assertIn("travarAprovacao(sid)", html)
 
     def test_segundo_clique_nao_envia(self):            # 4
-        self.assertIn('st === "resolvendo"', self._html())
+        # resolvendo OU desfecho já confirmado pelo Core bloqueiam (M1B.1: só "pendente" decide);
+        # o comportamento é provado em TestTruthfulnessJSM1B1.test_duplo_clique_envia_uma_vez.
+        self.assertIn('if (st && st !== "pendente") return;', self._html())
 
     def test_duplo_clique_uma_decisao(self):            # 5
         html = self._html()
@@ -5015,15 +5032,22 @@ class TestSprint811SyncMarcadores(unittest.TestCase):
     def test_reabrir_resolvida_sem_botoes(self):        # 8
         html = self._html()
         self.assertIn("aprovState[sid]", html)
-        self.assertIn("já foi aprovada", html)
-        self.assertIn("já foi recusada", html)
+        # M1B.1 (DEC-069): reaberta, a execução é só leitura e usa o vocabulário de decisão;
+        # nem pendente ela cria card (a decisão iria para a conversa ativa, não para a dona).
+        self.assertIn("📝 Decisão registrada.", html)
+        self.assertIn("⛔ Recusa registrada.", html)
+        corpo = html.split("async function abrirExecucao(")[1].split("\n}\n")[0]
+        self.assertNotIn("cardAprovacao(", corpo)
+        self.assertIn("Decida no card da conversa de origem.", corpo)
 
     def test_recusada_em_todos_componentes(self):       # 9
         self.assertIn("finalizarAprovacao", self._html())
 
     def test_aprovada_em_todos_componentes(self):       # 10
         html = self._html()
-        self.assertIn('finalizarAprovacao(sid, aprovState[chave])', html)
+        # M1B.1 (DEC-069): o desfecho marcado nos cards vem da resposta do Core, nunca do clique.
+        self.assertIn('finalizarAprovacao(sid, desfecho)', html)
+        self.assertNotIn('decisao === "sim" ? "aprovada" : "recusada"', html)
 
     def test_erro_de_rede_estado_coerente(self):        # 11
         html = self._html()
@@ -5312,6 +5336,15 @@ class TestSprint91Conversas(unittest.TestCase):
         self.assertEqual(conv["mensagens"][0]["role"], "user")
         self.assertEqual(conv["mensagens"][1]["role"], "jarvis")
         self.assertIn("plano de estudos", conv["mensagens"][0]["texto"])
+
+    def test_recusa_persistida_com_texto_canonico(self):
+        # M1B.1 (DEC-069): a recusa fica no histórico da conversa com o mesmo texto do card.
+        cid = self._nova()
+        self._msg(cid, "envie minha candidatura para esta vaga")
+        self._msg(cid, "não")
+        _, conv = self._get("/conversations/" + cid)
+        self.assertEqual([m["role"] for m in conv["mensagens"]], ["user", "jarvis", "user", "jarvis"])
+        self.assertEqual(conv["mensagens"][-1]["texto"], _M1B1_RECUSA)
 
     def test_titulo_automatico_primeira_mensagem(self):
         cid = self._nova()
@@ -16838,8 +16871,11 @@ class TestSprint11Dashboard(unittest.TestCase):
         from core.dashboard import INDEX_HTML
         for sql in ("INSERT ", "UPDATE ", "resolver_aprovacao", "sqlite"):
             self.assertNotIn(sql, INDEX_HTML)             # front não escreve no banco
-        # única via de decisão é o endpoint (que delega ao resolutor autoritativo)
-        self.assertIn("/approvals/", INDEX_HTML)
+        # M1B.1 (DEC-069): o endpoint de decisão só altera o banco, sem o Core — a UI não o
+        # chama; a única via de decisão é o card da conversa (/process → Core).
+        self.assertNotIn("/approvals/", INDEX_HTML)
+        self.assertNotIn("/decision", INDEX_HTML)
+        self.assertIn('decidirAprovacao(sid, "sim", { viaCard: true })', INDEX_HTML)
 
     def test_09_pause_via_supervisor(self):
         s, _ = self._post("/tasks/%s/pause" % self.tid, {})
@@ -17160,8 +17196,13 @@ class TestSprint11QAFixes(unittest.TestCase):
     def test_09_a4_preview_rascunho_editar(self):
         from core.dashboard import INDEX_HTML
         self.assertIn("_a4Preview", INDEX_HTML)
-        self.assertIn("RASCUNHO — exige revisão", INDEX_HTML)
+        # M1B.1 (DEC-069): faixa canônica do rascunho; o editor avisa que não salva.
+        self.assertIn("⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: "
+                      "o envio é feito por você fora do Jarvis.", INDEX_HTML)
+        self.assertNotIn("RASCUNHO — exige revisão", INDEX_HTML)
         self.assertIn("alternarEditarCurriculo", INDEX_HTML)
+        self.assertIn("Editar texto temporariamente", INDEX_HTML)
+        self.assertIn("Alterações não são salvas.", INDEX_HTML)
         self.assertIn("Requisitos não comprovados", INDEX_HTML)
 
 
@@ -17518,9 +17559,13 @@ class TestSprint11QAFixes3(unittest.TestCase):
     # ---- ITEM 3: gate bloqueia progressão + sanitização ----
     def test_item3_botao_envio_fail_closed(self):
         from core.dashboard import INDEX_HTML
-        self.assertIn("atualizarBotaoEnvio", INDEX_HTML)
-        self.assertIn("_rascunhoIncompleto", INDEX_HTML)
-        self.assertIn("btn.disabled = true", INDEX_HTML)   # desabilita com rascunho incompleto
+        # M1B.1 (DEC-069): o botão de envio saiu da UI — não há caminho de envio para um
+        # rascunho (completo ou não); o incompleto continua sinalizado na validação factual.
+        for proibido in ("btn-enviar-cand", "atualizarBotaoEnvio", "envie minha candidatura",
+                         "Envio bloqueado"):
+            self.assertNotIn(proibido, INDEX_HTML)
+        self.assertIn("⛔ RASCUNHO INCOMPLETO — requer revisão humana", INDEX_HTML)
+        self.assertIn("pkg.rascunho_incompleto || qissues.length > 0", INDEX_HTML)
 
     def test_item3_mensagem_afirmacao_sem_lastro_detectada(self):
         # A sanitização usa este detector p/ cair no fallback factual seguro.
@@ -36426,3 +36471,658 @@ class TestCaminhosComEspacoE2EM1A4(TestUploadDashboardM1A4):
             resp = self._processar(texto)
             self.assertEqual((resp["status"], resp["lacunas"][0]), ("erro", LACUNA_FORA_DA_RAIZ), texto)
             self.assertNotIn("SEGREDO", json.dumps(resp))
+
+
+# ===========================================================================
+# M1B.1 (DEC-069) — Truthfulness: candidatura + aprovações. A UI nunca apresenta decisão como
+# execução nem preparação como envio. Invariantes da página servida, strings da exceção A no
+# Core e o comportamento do JS REAL da página (node + DOM mínimo, envelopes do Core real).
+# ===========================================================================
+_M1B1_PENDENTE = ("Esta ação não é executada pelo Jarvis nesta versão. Aprovar apenas registra "
+                  "sua decisão. Você aprova? (sim/não)")
+_M1B1_APROVADA = ("Decisão registrada. Nada foi executado: o Jarvis não executa ações externas "
+                  "nesta versão.")
+_M1B1_NADA = "Nada foi executado: o Jarvis não executa ações externas nesta versão."
+_M1B1_RASCUNHO = ("⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o envio é "
+                  "feito por você fora do Jarvis.")
+_M1B1_SO_LEITURA = "Somente leitura. Decida no card da conversa de origem."
+_M1B1_SEM_PENDENCIA = "Não havia aprovação pendente nesta conversa."
+_M1B1_RECUSA = "⛔ Recusa registrada.\nNada foi executado."
+_M1B1_FALHA = "Não foi possível registrar a decisão. Tente novamente."
+
+
+def _m1b1_trechos(fonte, *nomes):
+    """Declarações de TOPO do JS da página, pelo nome e na ordem pedida. Segue o estilo do
+    arquivo: função de uma linha fecha na própria linha; as demais em '\\n}\\n'; const em ';\\n'."""
+    partes = []
+    for nome in nomes:
+        for prefixo in (f"\nasync function {nome}(", f"\nfunction {nome}(", f"\nconst {nome} ="):
+            i = fonte.find(prefixo)
+            if i == -1:
+                continue
+            i += 1
+            linha = fonte[i:fonte.index("\n", i)]
+            if prefixo.startswith("\nconst"):
+                fim = fonte.index(";\n", i) + 2
+            elif linha.rstrip().endswith("}") and linha.count("{") == linha.count("}"):
+                fim = i + len(linha) + 1
+            else:
+                fim = fonte.index("\n}\n", i) + 3
+            partes.append(fonte[i:fim])
+            break
+        else:
+            raise AssertionError(f"{nome} não está no JS da página")
+    return "\n".join(partes)
+
+
+class TestTruthfulnessM1B1(unittest.TestCase):
+    """M1B.1 (DEC-069): o que a página e o Core dizem sobre candidatura e aprovação."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+
+    def _corpo(self, *nomes):
+        return _m1b1_trechos(self.html, *nomes)
+
+    # -- candidatura: preparação nunca é envio ------------------------------------------
+    def test_pagina_sem_envio_de_candidatura(self):
+        for proibido in ("Enviar candidatura", "Envio bloqueado", "antes de qualquer envio",
+                         "btn-enviar-cand", "envie minha candidatura", "atualizarBotaoEnvio"):
+            self.assertNotIn(proibido, self.html)
+
+    def test_rascunho_ver_e_validacao_canonicos(self):
+        self.assertEqual(self.html.count(_M1B1_RASCUNHO), 1)          # uma fonte para os dois usos
+        self.assertIn("AVISO_RASCUNHO", self._corpo("renderCandidaturaGerada"))   # faixa
+        self.assertIn("AVISO_RASCUNHO", self._corpo("blocoFontesValidacao"))      # revisão humana
+        self.assertIn(">Ver rascunho da candidatura</button>", self.html)
+        self.assertIn("✅ Sem problemas factuais detectados", self.html)
+        for antigo in ("Ver candidatura gerada", "✅ Aprovada", "aprovação humana antes"):
+            self.assertNotIn(antigo, self.html)
+
+    def test_editor_temporario_avisa_e_nao_persiste(self):
+        corpo = self._corpo("renderCandidaturaGerada", "alternarEditarCurriculo")
+        self.assertIn("✎ Editar texto temporariamente", corpo)
+        self.assertIn("Alterações não são salvas.", corpo)
+        for persistencia in ("fetch(", "processarTexto(", "localStorage", "sessionStorage",
+                             "indexedDB"):
+            self.assertNotIn(persistencia, corpo)
+        self.assertNotIn("Editar currículo", self.html)
+
+    # -- aprovações: decisão só no card, desfecho só pelo Core ---------------------------
+    def test_card_nao_marca_desfecho_pelo_clique(self):
+        corpo = self._corpo("decidirAprovacao")
+        self.assertNotIn('decisao === "sim"', corpo)
+        antes, depois = corpo.split("await processarTexto(decisao)")
+        self.assertNotIn("finalizarAprovacao", antes)                 # nada marcado antes do Core
+        self.assertIn("desfechoDaResposta(env)", depois)
+
+    def test_decisao_registrada_so_com_resultado_aprovacao(self):
+        desfecho = self._corpo("desfechoDaResposta")
+        ramo = desfecho.split('if (res.aprovacao === "aprovada")')[1].split("\n  if (")[0]
+        self.assertIn('"✅ Decisão registrada."', ramo)
+        self.assertEqual(self.html.count("✅ Decisão registrada."), 1)   # nenhum outro ✅ de decisão
+        for antigo in ("✅ Aprovado.", "⛔ Recusado.", "Aprovação aprovada", "já foi aprovada"):
+            self.assertNotIn(antigo, self.html)
+
+    def test_fila_e_reaberta_nao_decidem(self):
+        fila = self._corpo("carregarFila", "secaoFila")
+        for proibido in ("button", "decidirAprovacao", "processarTexto", "Aprovar", "Recusar"):
+            self.assertNotIn(proibido, fila)
+        self.assertIn(_M1B1_SO_LEITURA, fila)
+        self.assertNotIn("🟢", self._corpo("emojiAprovacao"))
+        reaberta = self._corpo("abrirExecucao")
+        self.assertNotIn("cardAprovacao(", reaberta)
+        self.assertIn("Decida no card da conversa de origem.", reaberta)
+
+    def test_operacoes_nao_decide(self):
+        tela = self.html.split("\n  async aprovacoes(){")[1].split("\n  async memoria(){")[0]
+        for proibido in ("<button", "opsPost", "/decision", "Aprovar", "Recusar"):
+            self.assertNotIn(proibido, tela)
+        self.assertIn(_M1B1_SO_LEITURA, tela)
+        for removido in ("opsAprovar", "opsConfirmar", "passará pelo Approval Gate do Core",
+                         "ops-dialog"):
+            self.assertNotIn(removido, self.html)
+
+    # -- Core: exceção A — só as strings; campos, status, lacunas e Developer intactos -----
+    def test_gate_pendente_canonico_sem_n8n(self):
+        core = JarvisCore()
+        inter = core.processar("envie minha candidatura para esta vaga")
+        r = inter.resposta
+        self.assertEqual((r.status, r.resultado, r.lacunas),
+                         ("pendente_aprovacao", None, ["aguardando_aprovacao_humana"]))
+        self.assertEqual(r.proxima_acao_sugerida,
+                         {"acao": "confirmar_aprovacao", "aprovacao_id": inter.solicitacao.id,
+                          "pergunta": _M1B1_PENDENTE, "necessidade_aprovacao": True})
+        self.assertNotIn("n8n", json.dumps(r.to_dict(), ensure_ascii=False))
+
+    def test_aprovada_registra_decisao_e_segue_nao_conectada(self):
+        core = JarvisCore()
+        sid = core.processar("envie minha candidatura para esta vaga").solicitacao.id
+        r = core.processar("sim").resposta
+        self.assertEqual((r.id, r.status, r.lacunas),
+                         (sid, "parcial", ["execucao_externa_nao_conectada"]))
+        self.assertEqual(r.resultado, {"aprovacao": "aprovada", "aprovacao_id": sid,
+                                       "execucao": "nao_conectada", "observacao": _M1B1_APROVADA})
+        self.assertEqual(r.proxima_acao_sugerida, {"acao": "nenhuma", "necessidade_aprovacao": False})
+        self.assertNotIn("n8n", json.dumps(r.to_dict(), ensure_ascii=False))
+        self.assertEqual(core.aprovacao.status(sid), APROVADA)
+
+    def test_recusa_e_sim_sem_pendencia(self):
+        core = JarvisCore()
+        sid = core.processar("envie minha candidatura para esta vaga").solicitacao.id
+        r = core.processar("não").resposta
+        self.assertEqual((r.status, r.resultado, r.lacunas),
+                         ("erro", None, ["aprovacao_recusada", "fluxo_encerrado_sem_acao"]))
+        self.assertEqual(r.proxima_acao_sugerida, {"acao": "nenhuma", "observacao": _M1B1_RECUSA,
+                                                   "necessidade_aprovacao": False})
+        self.assertEqual(core.aprovacao.status(sid), RECUSADA)
+        sem = core.processar("sim").resposta                          # nada mais pendente
+        self.assertNotIn("aprovacao", sem.resultado or {})
+        self.assertNotIn("aprovacao_recusada", sem.lacunas)
+
+    def test_mutacao_developer_fora_dos_textos_do_gate(self):
+        import inspect
+        espera = inspect.getsource(JarvisCore._abrir_waiting_mutacao)
+        self.assertIn("Aprova a aplicação desta alteração EXATA?", espera)
+        self.assertNotIn("_resposta_pendente", espera)
+        decide = inspect.getsource(JarvisCore._resolver_mutacao_developer)
+        for proprio in ("Alteração recusada. Nada foi alterado.", "Alteração APLICADA em"):
+            self.assertIn(proprio, decide)
+        self.assertNotIn("Decisão registrada", decide)
+
+    def test_schema_inalterado(self):
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 10)
+
+
+# DOM mínimo para o JS da página: só o que card, fila, Histórico, reabertura, Operações e
+# candidatura usam. O `processarTexto` é o Core: devolve o envelope que o cenário entregar.
+_M1B1_DOM_JS = r"""
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase(); this.children = []; this.parentNode = null;
+    this.dataset = {}; this.className = ""; this._texto = ""; this._html = "";
+    this.disabled = false; this.onclick = null; this.attrs = {}; this.style = {};
+  }
+  get classList() {
+    const el = this, lista = () => el.className.split(/\s+/).filter(Boolean);
+    return {
+      add: (c) => { if (!lista().includes(c)) el.className = lista().concat([c]).join(" "); },
+      remove: (c) => { el.className = lista().filter((x) => x !== c).join(" "); },
+      contains: (c) => lista().includes(c),
+      toggle: (c, on) => { const v = on === undefined ? !lista().includes(c) : !!on;
+                           if (v) el.classList.add(c); else el.classList.remove(c); return v; },
+    };
+  }
+  set textContent(v) { this._texto = String(v); this._html = ""; this.children = []; }
+  get textContent() { return this._texto + this.children.map((c) => c.textContent).join(""); }
+  set innerHTML(v) { this._html = String(v); this._texto = ""; this.children = []; }
+  get innerHTML() { return this._html; }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  insertBefore(c, ref) { c.parentNode = this; const i = this.children.indexOf(ref);
+                         this.children.splice(i < 0 ? 0 : i, 0, c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  focus() {}
+  addEventListener() {}
+  descendentes() { const out = []; const ir = (e) => e.children.forEach((c) => { out.push(c); ir(c); });
+                   ir(this); return out; }
+  querySelectorAll(sel) { return this.descendentes().filter((e) => casa(e, sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+function casa(e, sel) {
+  if (sel === "button") return e.tagName === "BUTTON";
+  if (sel === "[data-aprov-sid]") return e.dataset.aprovSid !== undefined;
+  if (/^\.[\w-]+$/.test(sel)) return e.classList.contains(sel.slice(1));
+  throw new Error("seletor fora do DOM mínimo: " + sel);
+}
+const corpo = new El("body"), porId = {};
+const document = {
+  createElement: (t) => new El(t),
+  getElementById: (id) => porId[id] || (porId[id] = corpo.appendChild(Object.assign(new El("div"), { id }))),
+  querySelectorAll: (sel) => corpo.querySelectorAll(sel),
+  addEventListener() {},
+};
+const conversa = document.getElementById("conversa");
+const sidebarConteudo = document.getElementById("sidebar-conteudo");
+const entrada = document.getElementById("entrada");
+const btnEnviar = document.getElementById("enviar");
+const estado = { aba: "conversas", conversationId: "conv-m1b1", conversas: [] };
+let ocupado = false;
+const chamadas = { processarTexto: [] };
+function adiado() { let ok, falha; const p = new Promise((a, b) => { ok = a; falha = b; });
+                    return { p, ok, falha }; }
+let proxima = adiado();
+async function processarTexto(texto) { chamadas.processarTexto.push(texto); return proxima.p; }
+function atualizarSidebar() {}
+function checarStatus() {}
+function trocarView() {}
+function reconciliarConversa() {}
+async function atualizarPainelPlano() {}
+function abrirCandidatura() { throw new Error("candidatura inesperada"); }
+function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function opsSafe(s) { return esc(s); }
+function opsErro(msg) { return "<div class='ops-error'>" + esc(msg) + "</div>"; }
+async function opsGet(p) { return { ok: true, code: 200, data: HTTP[p] }; }
+globalThis.fetch = async (url) => {
+  if (!(url in HTTP)) throw new Error("fetch inesperado: " + url);
+  return { ok: true, status: 200, json: async () => HTTP[url] };
+};
+const marcas = (el) => el.querySelectorAll(".marca-final").map((m) => m.textContent);
+const travado = (el) => el.querySelectorAll("button").every((b) => b.disabled);
+const textos = () => conversa.children.map((c) => c.textContent);
+"""
+
+_M1B1_CENARIOS_JS = r"""
+const saida = {};
+async function cenario(nome, fn) {
+  conversa.children = []; sidebarConteudo.children = []; sidebarConteudo._html = "";
+  chamadas.processarTexto = [];
+  saida[nome] = await fn();
+}
+async function decidir(sid, decisao, entregar) {
+  proxima = adiado();
+  const p = decidirAprovacao(sid, decisao, { viaCard: true });
+  entregar(proxima);
+  await p;
+}
+(async () => {
+  await cenario("aprovar", async () => {                    // nada de desfecho antes do Core
+    const sid = ENV.pendente_a.solicitacao.id, card = cardAprovacao(sid);
+    proxima = adiado();
+    const p = decidirAprovacao(sid, "sim", { viaCard: true });
+    const antes = { estado: aprovState[sid], travado: travado(card), marcas: marcas(card),
+                    pagina: corpo.textContent };
+    proxima.ok(ENV.aprovada_a);
+    await p;
+    return { antes, estado: aprovState[sid], travado: travado(card), marcas: marcas(card),
+             enviados: chamadas.processarTexto, conversa: textos() };
+  });
+  await cenario("recusar", async () => {
+    const sid = ENV.pendente_b.solicitacao.id, card = cardAprovacao(sid);
+    await decidir(sid, "não", (d) => d.ok(ENV.recusada_b));
+    return { estado: aprovState[sid], travado: travado(card), marcas: marcas(card), conversa: textos() };
+  });
+  await cenario("sem_pendencia", async () => {             // "sim" real do Core, sem pendência
+    const card = cardAprovacao("req-m1b1-sem");
+    await decidir("req-m1b1-sem", "sim", (d) => d.ok(ENV.sem_pendencia));
+    return { estado: aprovState["req-m1b1-sem"], marcas: marcas(card), pagina: corpo.textContent };
+  });
+  await cenario("sucesso_sem_campo", async () => {         // "sucesso" sem resultado.aprovacao
+    const sid = "req-m1b1-sucesso", card = cardAprovacao(sid);
+    await decidir(sid, "sim", (d) => d.ok({ status: "sucesso", solicitacao: { id: sid },
+      resposta: { status: "sucesso", resultado: { conteudo: "Pronto." }, lacunas: [],
+                  proxima_acao_sugerida: {} } }));
+    return { marcas: marcas(card), pagina: corpo.textContent };
+  });
+  await cenario("outra_aprovacao", async () => {           // o Core resolveu OUTRA aprovação
+    const x = ENV.pendente_f.solicitacao.id, cardX = cardAprovacao(x);
+    const cardY = cardAprovacao("req-m1b1-velho");
+    await decidir("req-m1b1-velho", "sim", (d) => d.ok(ENV.aprovada_f));
+    return { x: { estado: aprovState[x], marcas: marcas(cardX), travado: travado(cardX) },
+             y: { estado: aprovState["req-m1b1-velho"], marcas: marcas(cardY), travado: travado(cardY) } };
+  });
+  await cenario("repergunta", async () => {                // o Core manteve a pendência
+    const sid = ENV.pendente_g.solicitacao.id, card = cardAprovacao(sid);
+    await decidir(sid, "sim", (d) => d.ok(ENV.repergunta_g));
+    return { estado: aprovState[sid], marcas: marcas(card), travado: travado(card) };
+  });
+  await cenario("auditoria", async () => {                 // decidida, mas não liberada pelo Core
+    const sid = ENV.pendente_e.solicitacao.id, card = cardAprovacao(sid);
+    await decidir(sid, "sim", (d) => d.ok(ENV.auditoria_e));
+    return { estado: aprovState[sid], marcas: marcas(card), pagina: corpo.textContent };
+  });
+  await cenario("developer", async () => {                 // contrato próprio do Developer
+    const out = {};
+    for (const [sid, decisao, ok, res] of DEVELOPER) {
+      conversa.children = [];
+      const card = cardAprovacao(sid);
+      await decidir(sid, decisao, (d) => d.ok({ status: ok ? "sucesso" : "erro", solicitacao: { id: sid },
+        resposta: { status: ok ? "sucesso" : "erro", resultado: res, lacunas: [],
+                    proxima_acao_sugerida: { acao: "nenhuma", necessidade_aprovacao: false } } }));
+      out[res.tipo] = { estado: aprovState[sid], travado: travado(card), marcas: marcas(card),
+                        pagina: corpo.textContent };
+    }
+    return out;
+  });
+  await cenario("falhas", async () => {                    // sem resposta do Core: volta a pendente
+    const out = {};
+    for (const [nome, entrega] of Object.entries(FALHAS)) {
+      conversa.children = [];
+      const sid = "req-m1b1-falha-" + nome, card = cardAprovacao(sid);
+      await decidir(sid, "sim", (d) => (entrega === null ? d.falha(new Error("rede")) : d.ok(entrega)));
+      out[nome] = { estado: aprovState[sid], travado: travado(card), marcas: marcas(card),
+                    ultima: textos().slice(-1)[0] };
+    }
+    return out;
+  });
+  await cenario("duplo_clique", async () => {
+    const sid = ENV.pendente_c.solicitacao.id, card = cardAprovacao(sid);
+    proxima = adiado();
+    const cliques = [decidirAprovacao(sid, "sim", { viaCard: true }),
+                     decidirAprovacao(sid, "sim", { viaCard: true }),
+                     decidirAprovacao(sid, "não", { viaCard: true })];
+    proxima.ok(ENV.aprovada_c);
+    await Promise.all(cliques);
+    await decidirAprovacao(sid, "não", { viaCard: true });          // depois do desfecho
+    return { enviados: chamadas.processarTexto, marcas: marcas(card) };
+  });
+  await cenario("digitado", async () => {                  // "sim" digitado fecha o card pelo Core
+    proxima = adiado(); proxima.ok(ENV.pendente_d);
+    await enviar("envie minha candidatura para esta vaga");
+    const card = conversa.querySelector(".aprovacao");
+    const criado = { sid: card && card.dataset.aprovSid, conversa: textos() };
+    proxima = adiado(); proxima.ok(ENV.comum);
+    await enviar("oi");
+    const aposComum = { marcas: marcas(card), travado: travado(card) };
+    proxima = adiado(); proxima.ok(ENV.aprovada_d);
+    await enviar("sim");
+    return { criado, aposComum, estado: aprovState[card.dataset.aprovSid], marcas: marcas(card),
+             travado: travado(card) };
+  });
+  await cenario("fila", async () => {
+    await carregarFila();
+    return { botoes: sidebarConteudo.querySelectorAll("button").length,
+             itens: sidebarConteudo.children.map((c) => c.textContent) };
+  });
+  await cenario("historico", async () => {
+    renderSidebar(HTTP["/executions"].executions);
+    return { botoes: sidebarConteudo.querySelectorAll("button").length,
+             itens: sidebarConteudo.children.map((c) => c.textContent) };
+  });
+  await cenario("reaberta", async () => {
+    const out = {};
+    for (const exec of REABERTAS) {
+      conversa.children = [];
+      await abrirExecucao(exec);
+      out[exec.caso] = { botoes: conversa.querySelectorAll("button").length,
+                         cards: conversa.querySelectorAll(".aprovacao").length, conversa: textos() };
+    }
+    return out;
+  });
+  await cenario("operacoes", async () => {
+    await opsRender.aprovacoes();
+    return { html: document.getElementById("ops-screen").innerHTML };
+  });
+  await cenario("candidatura", async () => {
+    renderCandidaturaGerada(PKG.ok);
+    return { gerada: document.getElementById("candidatura-gerada").innerHTML,
+             ok: blocoFontesValidacao(PKG.ok), incompleto: blocoFontesValidacao(PKG.incompleto),
+             fallback: blocoFontesValidacao(PKG.fallback) };
+  });
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestTruthfulnessJSM1B1(unittest.TestCase):
+    """M1B.1 (DEC-069) — o JS REAL da página (extraído do INDEX_HTML) roda num node com DOM
+    mínimo, alimentado por envelopes do Core real (o mesmo `_envelope` do Runtime): o card só
+    fecha com a resposta do Core; fila, Histórico, execução reaberta e Operações não decidem."""
+
+    _NOMES = ("aprovState", "NADA_EXECUTADO", "DESFECHOS_DE_DECISAO", "SEM_PENDENCIA",
+              "AVISO_RASCUNHO", "elementosDaAprovacao", "travarAprovacao", "destravarAprovacao",
+              "finalizarAprovacao", "desfechoDaResposta", "concluirCardPeloCore",
+              "decidirAprovacao", "rolar", "addMsg", "textoDaResposta", "res_erro",
+              "ehErroTecnico", "bolhaErro", "mostrarResposta", "cardAprovacao", "criarLoader",
+              "removerLoader", "enviar", "emojiStatus", "emojiAprovacao", "ehDoDeveloper",
+              "labelAprovacao", "horaDe", "grupoDe", "renderSidebar", "abrirExecucao",
+              "ehDecisao", "dedupAprovacoes", "carregarFila", "secaoFila", "ul", "_val",
+              "_rotuloLink", "_a4Preview", "blocoFontesValidacao", "renderCandidaturaGerada")
+    saida = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                    "(os invariantes estáticos seguem em TestTruthfulnessM1B1)")
+        from core.dashboard import INDEX_HTML
+        tela = INDEX_HTML.split("\n  async aprovacoes(){")[1].split("\n  async memoria(){")[0]
+        js = "\n".join([
+            _M1B1_DOM_JS,
+            "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n"
+                    for k, v in cls._dados().items()),
+            _m1b1_trechos(INDEX_HTML, *cls._NOMES),
+            "const opsRender = { async aprovacoes(){" + tela + " };",
+            _M1B1_CENARIOS_JS])
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "m1b1.js")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+
+    @staticmethod
+    def _dados():
+        from core.runtime import _envelope, _envelope_erro
+        core = JarvisCore()
+
+        def env(inter):
+            return _envelope("req-m1b1", inter.resposta.status, inter.solicitacao.to_dict(),
+                             inter.resposta.to_dict(), 0.0)
+
+        pedido = "envie minha candidatura para esta vaga"
+        ENV = {}
+        for par, decisao in (("a", "sim"), ("b", "não"), ("c", "sim"), ("d", "sim")):
+            ENV["pendente_" + par] = env(core.processar(pedido))
+            ENV[("recusada_" if decisao == "não" else "aprovada_") + par] = env(core.processar(decisao))
+        ENV["pendente_e"] = env(core.processar(pedido))
+        with mock.patch.object(core, "_auditar", return_value=False):   # trilha indisponível
+            ENV["auditoria_e"] = env(core.processar("sim"))
+        ENV["pendente_f"] = env(core.processar(pedido))
+        ENV["aprovada_f"] = env(core.processar("sim"))
+        ENV["pendente_g"] = env(core.processar(pedido))
+        ENV["repergunta_g"] = env(core.processar("talvez"))      # o Core mantém a pendência
+        core.processar("não")                                     # encerra antes dos próximos
+        ENV["sem_pendencia"] = env(core.processar("sim"))
+        ENV["comum"] = env(core.processar("oi"))
+        # formato de _resolver_mutacao_developer (aplicada / recusada)
+        DEVELOPER = [
+            ["approval-m1b1-1", "sim", True,
+             {"tipo": "developer_mutacao_resultado", "estado": "APPLIED", "alteracao_aplicada": True,
+              "mensagem": "Alteração APLICADA em app.py (abc123def456). Backup/rollback disponível "
+                          "se necessário."}],
+            ["approval-m1b1-2", "não", False,
+             {"tipo": "developer_mutacao_rejeitada", "estado": "REJECTED", "alteracao_aplicada": False,
+              "mensagem": "Alteração recusada. Nada foi alterado."}],
+        ]
+        FALHAS = {
+            "rede": None,
+            "runtime_fora": {"status": "erro", "erro": "runtime_indisponivel",   # proxy do Dashboard
+                             "resposta": {"status": "erro", "erro": "runtime_indisponivel",
+                                          "resultado": {"mensagem": "Runtime indisponível."}}},
+            "persistencia": _envelope_erro("req-m1b1", "persistencia_falhou",
+                                           "Falha ao persistir a solicitação; nada foi gravado."),
+            "erro_interno_core": env(JarvisCore()._interacao_erro_core(ValueError("m1b1"))),
+        }
+        execs = [
+            {"request_id": "r-m1b1-1", "solicitacao_id": "s-m1b1-1", "texto": pedido,
+             "status": "pendente_aprovacao", "approval_status": "pendente",
+             "criado_em": "2026-10-07T09:00:00", "tipo": None},
+            {"request_id": "r-m1b1-2", "solicitacao_id": "s-m1b1-2", "texto": "publique o post no blog",
+             "status": "pendente_aprovacao", "approval_status": "aprovada",
+             "criado_em": "2026-10-07T09:05:00", "tipo": None},
+            {"request_id": "r-m1b1-2s", "solicitacao_id": "s-m1b1-2", "texto": "sim",
+             "status": "parcial", "approval_status": "aprovada",
+             "criado_em": "2026-10-07T09:06:00", "tipo": None},
+            {"request_id": "r-m1b1-3", "solicitacao_id": "s-m1b1-3", "texto": "apague o arquivo antigo",
+             "status": "pendente_aprovacao", "approval_status": "recusada",
+             "criado_em": "2026-10-07T09:10:00", "tipo": None},
+            {"request_id": "r-m1b1-4", "solicitacao_id": "approval-m1b1-4",
+             "texto": "troque x por y em app.py", "status": "pendente_aprovacao",
+             "approval_status": "aprovada", "criado_em": "2026-10-07T09:15:00",
+             "tipo": "developer_mutacao_waiting_approval"},
+        ]
+        HTTP = {"/executions": {"executions": execs},
+                "/approvals": {"approvals": [
+                    {"status": "pendente", "capability": "job", "risco": "alto",
+                     "motivos": ["envia conteudo a terceiros"], "solicitacao_id": "req-m1b1-ops"},
+                    {"status": "aprovada", "capability": "job", "risco": "alto", "motivos": [],
+                     "solicitacao_id": "req-m1b1-ops-velha"}]}}
+        pendente = ENV["pendente_a"]["resposta"]
+        dev_pendente = {"status": "pendente_aprovacao", "lacunas": [],
+                        "resultado": {"tipo": "developer_mutacao_waiting_approval",
+                                      "estado": "WAITING_APPROVAL", "alteracao_aplicada": False,
+                                      "mensagem": "PROPOSTA DE ALTERAÇÃO (nada foi alterado ainda)."},
+                        "proxima_acao_sugerida": {"acao": "aprovar_mutacao",
+                                                  "necessidade_aprovacao": True}}
+        REABERTAS = []
+        for caso, status, resposta in (("pendente", "pendente", pendente),
+                                       ("aprovada", "aprovada", pendente),
+                                       ("recusada", "recusada", pendente),
+                                       ("developer_aprovada", "aprovada", dev_pendente),
+                                       ("developer_recusada", "recusada", dev_pendente)):
+            rid = "r-m1b1-reaberta-" + caso
+            HTTP["/executions/" + rid] = {"request_id": rid, "status": "pendente_aprovacao",
+                                          "texto": "pedido " + caso, "resposta": resposta}
+            REABERTAS.append({"caso": caso, "request_id": rid,
+                              "solicitacao_id": "s-m1b1-reaberta-" + caso, "approval_status": status})
+        base = {"validacao": {"ok": True}, "observacoes": [], "qualidade_issues": [],
+                "rascunho_incompleto": False, "requer_aprovacao_humana": True,
+                "fontes": ["cv.md", "vaga.txt"], "curriculo_adaptado": "Resumo\nPython",
+                "curriculo_adaptado_estruturado": {"resumo_profissional": "Dev Python."},
+                "mensagem_apresentacao": "Olá!", "perguntas_entrevista": ["Fale de Python."],
+                "recomendacoes": ["Revise o resumo."]}
+        PKG = {"ok": base,
+               "incompleto": dict(base, rascunho_incompleto=True, qualidade_issues=[
+                   {"tipo": "placeholder_nao_resolvido", "encontrado": "[empresa]"}]),
+               "fallback": dict(base, observacoes=[
+                   "2 pergunta(s) descartada(s) por pressupor tecnologia ausente."])}
+        return {"ENV": ENV, "DEVELOPER": DEVELOPER, "FALHAS": FALHAS, "HTTP": HTTP,
+                "REABERTAS": REABERTAS, "PKG": PKG}
+
+    # -- card da conversa: desfecho só pela resposta do Core -----------------------------
+    def test_aprovacao_so_fecha_com_a_resposta_do_core(self):
+        s = self.saida["aprovar"]
+        self.assertEqual((s["antes"]["estado"], s["antes"]["travado"], s["antes"]["marcas"]),
+                         ("resolvendo", True, []))                 # travou, sem desfecho próprio
+        for prematuro in ("Decisão registrada", "Nada foi executado", "Aprovado"):
+            self.assertNotIn(prematuro, s["antes"]["pagina"])
+        self.assertEqual(s["marcas"], ["✅ Decisão registrada.", _M1B1_NADA])
+        self.assertEqual((s["estado"], s["travado"], s["enviados"]), ("registrada", True, ["sim"]))
+        self.assertIn(_M1B1_APROVADA, s["conversa"])               # o texto do Core na conversa
+
+    def test_recusa_confirmada_pelo_core(self):
+        s = self.saida["recusar"]
+        self.assertEqual(s["marcas"], ["⛔ Recusa registrada.", "Nada foi executado."])
+        self.assertEqual((s["estado"], s["travado"]), ("recusada", True))
+        self.assertEqual(s["conversa"][-2:], ["não", _M1B1_RECUSA])     # a bolha do chat: mesmo texto
+
+    def test_sem_pendencia_e_sucesso_sem_campo_nao_viram_decisao(self):
+        for caso in ("sem_pendencia", "sucesso_sem_campo"):
+            s = self.saida[caso]
+            self.assertEqual(s["marcas"], [_M1B1_SEM_PENDENCIA], caso)
+            self.assertNotIn("Decisão registrada", s["pagina"], caso)
+            self.assertNotIn("Nada foi executado", s["pagina"], caso)
+
+    def test_desfecho_vai_ao_card_da_aprovacao_que_o_core_resolveu(self):
+        s = self.saida["outra_aprovacao"]
+        self.assertEqual(s["x"], {"estado": "registrada", "travado": True,
+                                  "marcas": ["✅ Decisão registrada.", _M1B1_NADA]})
+        self.assertEqual(s["y"], {"estado": "sem_pendencia", "travado": True,
+                                  "marcas": [_M1B1_SEM_PENDENCIA]})
+
+    def test_repergunta_do_core_mantem_o_card_pendente(self):
+        self.assertEqual(self.saida["repergunta"], {"estado": "pendente", "marcas": [], "travado": False})
+
+    def test_auditoria_indisponivel_nao_vira_decisao_registrada(self):
+        s = self.saida["auditoria"]
+        self.assertEqual(s["estado"], "nao_liberada")
+        self.assertEqual(s["marcas"], ["Ação de risco não liberada: a trilha de auditoria está "
+                                       "indisponível. Nada foi executado."])   # o texto do Core
+        self.assertNotIn("Decisão registrada", s["pagina"])
+
+    def test_developer_mantem_contrato_proprio(self):
+        dev = self.saida["developer"]
+        self.assertEqual(set(dev), {"developer_mutacao_resultado", "developer_mutacao_rejeitada"})
+        for tipo, s in dev.items():
+            self.assertEqual((s["estado"], s["travado"], s["marcas"]), ("developer", True, []), tipo)
+            self.assertNotIn("Decisão registrada", s["pagina"], tipo)
+            self.assertNotIn("Nada foi executado", s["pagina"], tipo)
+        self.assertIn("Alteração APLICADA em app.py", dev["developer_mutacao_resultado"]["pagina"])
+        self.assertIn("Alteração recusada. Nada foi alterado.",
+                      dev["developer_mutacao_rejeitada"]["pagina"])
+
+    def test_sem_resposta_do_core_volta_a_pendente(self):
+        falhas = self.saida["falhas"]
+        self.assertEqual(set(falhas), {"rede", "runtime_fora", "persistencia", "erro_interno_core"})
+        for nome, s in falhas.items():
+            self.assertEqual((s["estado"], s["travado"], s["marcas"], s["ultima"]),
+                             ("pendente", False, [], _M1B1_FALHA), nome)
+
+    def test_duplo_clique_envia_uma_vez(self):
+        s = self.saida["duplo_clique"]
+        self.assertEqual(s["enviados"], ["sim"])
+        self.assertEqual(s["marcas"], ["✅ Decisão registrada.", _M1B1_NADA])
+
+    def test_sim_digitado_fecha_o_card_pelo_core(self):
+        s = self.saida["digitado"]
+        self.assertTrue(s["criado"]["sid"])
+        self.assertIn(_M1B1_PENDENTE, s["criado"]["conversa"])     # o gate pergunta pelo canônico
+        self.assertEqual(s["aposComum"], {"marcas": [], "travado": False})   # resposta comum: nada
+        self.assertEqual((s["estado"], s["travado"]), ("registrada", True))
+        self.assertEqual(s["marcas"], ["✅ Decisão registrada.", _M1B1_NADA])
+
+    # -- fora da conversa: somente leitura -----------------------------------------------
+    def test_fila_e_historico_somente_leitura(self):
+        fila, hist = self.saida["fila"], self.saida["historico"]
+        self.assertEqual((fila["botoes"], hist["botoes"]), (0, 0))
+        self.assertEqual(fila["itens"][0], _M1B1_SO_LEITURA)
+        texto = "\n".join(fila["itens"])
+        for esperado in ("🟠 Pendentes (1)", "📝 Decisões registradas (2)",
+                         "⛔ Recusas registradas (1)", "Aprovação pendente",
+                         "Decisão registrada · nada executado", "Recusa registrada · nada executado"):
+            self.assertIn(esperado, texto)
+        dev = [i for i in fila["itens"] if "troque x por y" in i]
+        self.assertEqual(len(dev), 1)
+        self.assertTrue(dev[0].endswith("Decisão registrada"), dev[0])   # Developer: executor próprio
+        historico = "\n".join(hist["itens"])
+        for esperado in ("📝 Decisão registrada · nada executado", "⛔ Recusa registrada · nada executado",
+                         "🟠 Aprovação pendente"):
+            self.assertIn(esperado, historico)
+        for proibido in ("🟢", "🔴", "Aprovação aprovada", "Aprovação recusada"):
+            self.assertNotIn(proibido, "\n".join(fila["itens"] + hist["itens"]))
+
+    def test_execucao_reaberta_somente_leitura(self):
+        r = self.saida["reaberta"]
+        for caso, s in r.items():
+            self.assertEqual((s["botoes"], s["cards"]), (0, 0), caso)
+        self.assertEqual(r["pendente"]["conversa"][-1],
+                         "🟠 Aprovação pendente. Decida no card da conversa de origem.")
+        self.assertEqual(r["aprovada"]["conversa"][-1], "📝 Decisão registrada. " + _M1B1_NADA)
+        self.assertEqual(r["recusada"]["conversa"][-1], "⛔ Recusa registrada. Nada foi executado.")
+        self.assertEqual(r["developer_aprovada"]["conversa"][-1], "📝 Decisão registrada.")
+        self.assertEqual(r["developer_recusada"]["conversa"][-1], "⛔ Recusa registrada.")
+
+    def test_operacoes_somente_leitura(self):
+        html = self.saida["operacoes"]["html"]
+        self.assertIn(_M1B1_SO_LEITURA, html)
+        self.assertIn("req-m1b1-ops", html)                         # o estado continua visível
+        for proibido in ("<button", "Aprovar", "Recusar", "opsAprovar"):
+            self.assertNotIn(proibido, html)
+
+    # -- candidatura -----------------------------------------------------------------------
+    def test_candidatura_rascunho_validacao_e_editor(self):
+        c = self.saida["candidatura"]
+        self.assertIn("<div class='rascunho-banner' role='note'>" + _M1B1_RASCUNHO + "</div>",
+                      c["gerada"])
+        self.assertIn("✎ Editar texto temporariamente", c["gerada"])
+        self.assertIn("Alterações não são salvas.", c["gerada"])
+        self.assertIn("aria-describedby='cv-editor-aviso'", c["gerada"])
+        self.assertIn("✅ Sem problemas factuais detectados", c["ok"])
+        self.assertIn("<h3>Revisão humana</h3><div class='arq'>" + _M1B1_RASCUNHO + "</div>", c["ok"])
+        self.assertIn("⛔ RASCUNHO INCOMPLETO — requer revisão humana", c["incompleto"])
+        self.assertIn("⚠ Conteúdo corrigido por fallback", c["fallback"])
+        for pacote in ("incompleto", "fallback"):
+            self.assertNotIn("Sem problemas factuais detectados", c[pacote])
+        for parte in c.values():
+            for proibido in ("Enviar", "Envio bloqueado", "antes de qualquer envio", "Aprovada"):
+                self.assertNotIn(proibido, parte)

@@ -103,8 +103,6 @@ INDEX_HTML = """<!DOCTYPE html>
   .item-del { flex: 0 0 auto; background: transparent; border: 0; color: #8a9099; cursor: pointer;
               font-size: 13px; padding: 4px 6px; border-radius: 6px; opacity: .55; }
   .item-del:hover, .item-del:focus-visible { opacity: 1; background: #3a1d1d; color: #ff8a8a; }
-  .item-acoes { margin-top: 6px; display: flex; gap: 6px; }
-  .item-acoes button { border: 0; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
   .hint { color: #6b7280; font-size: 12px; padding: 12px 8px; }
   #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #main-abas { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid #23262d; }
@@ -279,9 +277,8 @@ INDEX_HTML = """<!DOCTYPE html>
         <div id="analise" class="painel oculto"></div>
         <div id="gerar-area" class="painel oculto">
           <h2>3 · Candidatura</h2>
-          <button id="btn-gerar" class="botao secundario">Ver candidatura gerada</button>
+          <button id="btn-gerar" class="botao secundario">Ver rascunho da candidatura</button>
           <div id="candidatura-gerada" class="oculto"></div>
-          <button id="btn-enviar-cand" class="botao perigo oculto">Enviar candidatura (requer aprovação)</button>
         </div>
       </div>
       <div id="view-grafo" class="view">
@@ -333,10 +330,11 @@ const sidebarConteudo = document.getElementById("sidebar-conteudo");
 let ocupado = false;
 const estado = { aba: "conversas", cv: null, vaga: null, pacote: null,
                  conversationId: null, conversas: [] };
-// Bug 2 (8.1.1): estado central da aprovação por solicitacao_id ORIGINAL. Card
-// principal e itens da fila que representam a MESMA aprovação compartilham este
-// estado; a proteção contra 2º clique é IMEDIATA no cliente (não depende de
-// consulta assíncrona). Valores: "resolvendo" | "aprovada" | "recusada".
+// Bug 2 (8.1.1): estado central da aprovação por solicitacao_id ORIGINAL. Os cards
+// que representam a MESMA aprovação compartilham este estado; a proteção contra 2º
+// clique é IMEDIATA no cliente (não depende de consulta assíncrona). Valores:
+// "pendente" | "resolvendo" | o desfecho que o CORE confirmou (desfechoDaResposta) —
+// nunca derivado do clique (M1B.1, DEC-069). Fila e Histórico só leem.
 const aprovState = {};
 
 function elementosDaAprovacao(sid) {
@@ -346,7 +344,7 @@ function elementosDaAprovacao(sid) {
   });
   return out;
 }
-function travarAprovacao(sid) {                 // desabilita botões AGORA (card + fila)
+function travarAprovacao(sid) {                 // desabilita os botões do card AGORA
   elementosDaAprovacao(sid).forEach((el) => {
     el.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     el.classList.add("resolvida");
@@ -358,43 +356,92 @@ function destravarAprovacao(sid) {              // reverte (ex.: erro de rede)
     el.classList.remove("resolvida");
   });
 }
-function finalizarAprovacao(sid, status) {      // marca estado final no card
-  const rotulo = status === "aprovada" ? "✅ Aprovado." : "⛔ Recusado.";
+function finalizarAprovacao(sid, desfecho) {    // marca no card o desfecho que o Core confirmou
   elementosDaAprovacao(sid).forEach((el) => {
     if (el.classList.contains("aprovacao") && !el.querySelector(".marca-final")) {
-      const m = document.createElement("div");
-      m.className = "arq marca-final"; m.textContent = rotulo;
-      el.appendChild(m);
+      desfecho.linhas.forEach((linha) => {
+        const m = document.createElement("div");
+        m.className = "arq marca-final"; m.textContent = linha;
+        el.appendChild(m);
+      });
     }
   });
 }
 
-// Resolve uma aprovação por QUALQUER componente (card ou fila). Sincroniza todos
-// os componentes do mesmo solicitacao_id e impede reentrada antes da resposta HTTP.
+// M1B.1 (DEC-069): aprovação = decisão, nunca execução. O desfecho do card vem SÓ da
+// resposta do Core: "Decisão registrada" só existe com `resultado.aprovacao`. A mutação
+// do Developer tem contrato próprio — a resposta dela já diz o que aconteceu.
+const NADA_EXECUTADO = "Nada foi executado: o Jarvis não executa ações externas nesta versão.";
+const DESFECHOS_DE_DECISAO = ["registrada", "recusada", "developer", "nao_liberada"];
+const SEM_PENDENCIA = { estado: "sem_pendencia",
+                        linhas: ["Não havia aprovação pendente nesta conversa."] };
+function desfechoDaResposta(env) {
+  const r = (env && env.resposta) || {};
+  const res = r.resultado || {};
+  const lacunas = r.lacunas || [];
+  // sem resposta do Core: rede, Runtime fora ou erro de contrato/persistência/interno
+  if (!env || env.erro || r.erro || lacunas.includes("erro_interno_core"))
+    return { estado: "falha", linhas: [] };
+  if (env.status === "pendente_aprovacao") return { estado: "pendente", linhas: [] };
+  if (res.aprovacao === "aprovada")
+    return { estado: "registrada", linhas: ["✅ Decisão registrada."]
+             .concat(res.execucao === "nao_conectada" ? [NADA_EXECUTADO] : []) };
+  if (lacunas.includes("aprovacao_recusada"))
+    return { estado: "recusada", linhas: ["⛔ Recusa registrada.", "Nada foi executado."] };
+  if (res.tipo === "developer_mutacao_resultado" || res.tipo === "developer_mutacao_rejeitada")
+    return { estado: "developer", linhas: [] };
+  if (lacunas.includes("auditoria_indisponivel"))       // decidida, mas não liberada: o Core diz por quê
+    return { estado: "nao_liberada",
+             linhas: [(r.proxima_acao_sugerida || {}).observacao].filter(Boolean) };
+  return SEM_PENDENCIA;
+}
+
+// "sim"/"não" DIGITADOS no chat: o card da mesma aprovação (mesmo solicitacao_id) recebe o
+// desfecho que o Core confirmou. Resposta que não resolve aprovação não toca em card.
+function concluirCardPeloCore(env) {
+  const sid = env && env.solicitacao && env.solicitacao.id;
+  const desfecho = desfechoDaResposta(env);
+  if (!sid || !DESFECHOS_DE_DECISAO.includes(desfecho.estado)) return;
+  aprovState[sid] = desfecho.estado;
+  travarAprovacao(sid);
+  finalizarAprovacao(sid, desfecho);
+}
+
+// Resolve a aprovação pelo card da conversa (único lugar de decisão até a M4). Sincroniza
+// os cards do mesmo solicitacao_id e impede reentrada antes da resposta HTTP.
 async function decidirAprovacao(sid, decisao, opts) {
   opts = opts || {};
   const chave = sid || "_ativa_";
   const st = aprovState[chave];
-  if (st === "resolvendo" || st === "aprovada" || st === "recusada") return;  // 2º clique / duplo clique
+  if (st && st !== "pendente") return;           // 2º clique (resolvendo) ou desfecho já confirmado
   aprovState[chave] = "resolvendo";
-  travarAprovacao(sid);                          // desabilita card + fila imediatamente
+  travarAprovacao(sid);                          // desabilita o card imediatamente
   if (opts.viaCard) addMsg(decisao, "user");
-  let env = null, falhou = false;
+  let env = null;
   try { env = await processarTexto(decisao); }
-  catch (e) { falhou = true; }
-  const indisponivel = env && ((env.resposta && env.resposta.erro === "runtime_indisponivel")
-                               || env.erro === "runtime_indisponivel");
-  if (falhou || indisponivel) {                  // erro de rede: estado coerente, sem envio múltiplo
+  catch (e) { env = null; }
+  let desfecho = desfechoDaResposta(env);
+  if (desfecho.estado === "falha") {             // sem resposta do Core: estado coerente, sem envio múltiplo
     aprovState[chave] = "pendente";
     destravarAprovacao(sid);
     addMsg("Não foi possível registrar a decisão. Tente novamente.", "sistema");
     atualizarSidebar();
     return;
   }
-  aprovState[chave] = decisao === "sim" ? "aprovada" : "recusada";
-  if (opts.viaCard && env) mostrarResposta(env);
-  finalizarAprovacao(sid, aprovState[chave]);
-  atualizarSidebar();                            // recarrega fila/histórico sem recriar botões ativos
+  if (opts.viaCard) mostrarResposta(env);
+  const sidCore = env.solicitacao && env.solicitacao.id;
+  if (DESFECHOS_DE_DECISAO.includes(desfecho.estado) && sid && sidCore && sidCore !== sid) {
+    concluirCardPeloCore(env);                   // o Core resolveu OUTRA aprovação: o card dela
+    desfecho = SEM_PENDENCIA;                    // recebe o desfecho; este não tinha pendência
+  }
+  if (desfecho.estado === "pendente") {          // o Core manteve a pendência (ex.: repergunta)
+    aprovState[chave] = "pendente";
+    destravarAprovacao(sid);
+  } else {
+    aprovState[chave] = desfecho.estado;
+    finalizarAprovacao(sid, desfecho);
+  }
+  atualizarSidebar();                            // recarrega fila/histórico (somente leitura)
   checarStatus();
 }
 
@@ -417,7 +464,7 @@ function textoDaResposta(env) {
   if (env.status === "pendente_aprovacao")
     return prox.pergunta || "Esta ação é sensível. Você aprova? (sim/não)";
   if ((r.lacunas || []).includes("aprovacao_recusada"))
-    return "Recusado. Fluxo encerrado com segurança; nenhuma ação foi executada.";
+    return "⛔ Recusa registrada.\\nNada foi executado.";        // canônico (DEC-069)
   if (res.aprovacao === "aprovada") return res.observacao || "Aprovação registrada.";
   if (res.tipo === "candidatura_assistida" && env.status === "sucesso")
     return "Rascunho de candidatura gerado (revisão humana). Aderência: " +
@@ -468,11 +515,11 @@ function cardAprovacao(sid) {
   bA.className = "btn-aprovar"; bA.textContent = "Aprovar";
   const bR = document.createElement("button");
   bR.className = "btn-recusar"; bR.textContent = "Recusar";
-  // Card e fila compartilham o estado por solicitacao_id (Bug 2). A decisão passa
+  // Cards do mesmo solicitacao_id compartilham o estado (Bug 2). A decisão passa
   // pelo fluxo central: trava imediata (disabled real) e sem reenvio no 2º clique.
   bA.onclick = () => decidirAprovacao(sid, "sim", { viaCard: true });
   bR.onclick = () => decidirAprovacao(sid, "não", { viaCard: true });
-  // Se esta aprovação já foi resolvida por outro componente, nasce travada.
+  // Se esta aprovação já foi resolvida (por outro card do mesmo sid), nasce travada.
   if (sid && aprovState[sid] && aprovState[sid] !== "pendente") {
     bA.disabled = true; bR.disabled = true; card.classList.add("resolvida");
   }
@@ -520,6 +567,7 @@ async function enviar(texto) {
     mostrarResposta(env);                        // render automático + scroll (via rolar())
     if (env.status === "pendente_aprovacao")
       cardAprovacao(env.solicitacao && env.solicitacao.id);
+    else concluirCardPeloCore(env);              // "sim"/"não" digitados fecham o card pelo Core
   } catch (e) {
     removerLoader(loader);                        // some também em erro
     addMsg("Não foi possível obter a resposta agora. O Runtime está rodando? " +
@@ -678,14 +726,17 @@ function emojiStatus(s) {
   if (s === "parcial") return "🟡";
   return "⚪";
 }
+// M1B.1 (DEC-069): aprovação é decisão registrada, nunca "feito" — sem verde. "Nada
+// executado" só fora da mutação do Developer, que tem executor próprio.
 function emojiAprovacao(a) {
-  if (a === "aprovada") return "🟢";
-  if (a === "recusada") return "🔴";
+  if (a === "aprovada") return "📝";
+  if (a === "recusada") return "⛔";
   return "🟠";
 }
-function labelAprovacao(a) {
-  if (a === "aprovada") return "Aprovação aprovada";
-  if (a === "recusada") return "Aprovação recusada";
+function ehDoDeveloper(tipo) { return String(tipo || "").startsWith("developer_mutacao"); }
+function labelAprovacao(a, developer) {
+  if (a === "aprovada") return "Decisão registrada" + (developer ? "" : " · nada executado");
+  if (a === "recusada") return "Recusa registrada" + (developer ? "" : " · nada executado");
   return "Aprovação pendente";
 }
 function horaDe(iso) {
@@ -724,7 +775,7 @@ function renderSidebar(execs) {
     const sub = document.createElement("div");
     sub.className = "item-sub";
     sub.textContent = horaDe(e.criado_em) +
-      (ap ? " · " + emojiAprovacao(ap) + " " + labelAprovacao(ap) : "");
+      (ap ? " · " + emojiAprovacao(ap) + " " + labelAprovacao(ap, ehDoDeveloper(e.tipo)) : "");
     item.appendChild(top); item.appendChild(sub);
     item.onclick = () => {
       document.querySelectorAll("#sidebar-conteudo .item.ativo").forEach(x => x.classList.remove("ativo"));
@@ -932,16 +983,21 @@ async function abrirExecucao(exec) {
     conversa.innerHTML = "";
     addMsg(rec.texto || "(sem texto)", "user");
     mostrarResposta({ status: rec.status, request_id: rec.request_id, resposta: rec.resposta || {} });
-    // Só mostra card ativo se a aprovação AINDA estiver pendente; senão, estado
-    // final. Consulta o estado LOCAL (aprovState) além do persistido, para não
-    // recriar botões ativos de uma aprovação já resolvida nesta sessão (Bug 2).
+    // M1B.1 (DEC-069): execução reaberta é SÓ LEITURA — nunca cria card: a pendência
+    // pertence à conversa de origem, e daqui a decisão iria para a conversa ativa.
+    // Estado LOCAL (aprovState, só o que o Core confirmou) antes do persistido (Bug 2).
     if (rec.status === "pendente_aprovacao") {
       const sid = exec.solicitacao_id;
-      const ap = (sid && aprovState[sid]) || exec.approval_status;
-      if (ap === "aprovada") addMsg("✅ Esta ação já foi aprovada.", "sistema");
-      else if (ap === "recusada") addMsg("⛔ Esta ação já foi recusada.", "sistema");
-      else if (ap === "resolvendo") addMsg("Decisão em processamento…", "sistema");
-      else cardAprovacao(sid);
+      const local = sid && aprovState[sid];
+      const ap = local === "registrada" ? "aprovada" : local === "recusada" ? "recusada"
+                 : exec.approval_status;
+      const developer = ehDoDeveloper(resultado.tipo);
+      if (local === "resolvendo") addMsg("Decisão em processamento…", "sistema");
+      else if (ap === "aprovada")
+        addMsg("📝 Decisão registrada." + (developer ? "" : " " + NADA_EXECUTADO), "sistema");
+      else if (ap === "recusada")
+        addMsg("⛔ Recusa registrada." + (developer ? "" : " Nada foi executado."), "sistema");
+      else addMsg("🟠 Aprovação pendente. Decida no card da conversa de origem.", "sistema");
     }
   } catch (e) {
     addMsg("Não foi possível abrir a execução.", "sistema");
@@ -1029,14 +1085,21 @@ async function carregarFila() {
   const pend = itens.filter(e => e.approval_status === "pendente");
   const apr = itens.filter(e => e.approval_status === "aprovada");
   const rec = itens.filter(e => e.approval_status === "recusada");
-  secaoFila("🟠 Pendentes", pend, true);
-  secaoFila("🟢 Aprovadas", apr, false);
-  secaoFila("🔴 Recusadas", rec, false);
-  if (!pend.length && !apr.length && !rec.length)
+  if (!pend.length && !apr.length && !rec.length) {
     sidebarConteudo.innerHTML = '<div class="hint">Nenhuma aprovação registrada ainda.</div>';
+    return;
+  }
+  // M1B.1 (DEC-069): a fila só LÊ. Decidir daqui mandaria "sim/não" para a conversa ativa,
+  // não para a dona da aprovação; a decisão fica no card da conversa de origem (até a M4).
+  const aviso = document.createElement("div");
+  aviso.className = "hint"; aviso.textContent = "Somente leitura. Decida no card da conversa de origem.";
+  sidebarConteudo.appendChild(aviso);
+  secaoFila("🟠 Pendentes", pend);
+  secaoFila("📝 Decisões registradas", apr);
+  secaoFila("⛔ Recusas registradas", rec);
 }
 
-function secaoFila(titulo, itens, acionavel) {
+function secaoFila(titulo, itens) {
   if (!itens || !itens.length) return;
   const gh = document.createElement("div");
   gh.className = "grupo"; gh.textContent = titulo + " (" + itens.length + ")";
@@ -1048,27 +1111,10 @@ function secaoFila(titulo, itens, acionavel) {
     top.className = "item-top";
     top.textContent = emojiAprovacao(e.approval_status) + " " + ((e.texto || "ação sensível").trim() || "ação sensível");
     const sub = document.createElement("div");
-    sub.className = "item-sub"; sub.textContent = horaDe(e.criado_em);
-    const sid = e.solicitacao_id;
-    if (sid) item.dataset.aprovSid = sid;        // mesma identidade do card (Bug 2)
+    sub.className = "item-sub";
+    sub.textContent = horaDe(e.criado_em) + " · " + labelAprovacao(e.approval_status, ehDoDeveloper(e.tipo));
     item.appendChild(top); item.appendChild(sub);
-    top.onclick = () => abrirExecucao(e);
-    if (acionavel) {
-      const acoes = document.createElement("div");
-      acoes.className = "item-acoes";
-      const bA = document.createElement("button");
-      bA.className = "btn-aprovar"; bA.textContent = "Aprovar";
-      bA.onclick = (ev) => { ev.stopPropagation(); decidirAprovacao(sid, "sim", { viaCard: false }); };
-      const bR = document.createElement("button");
-      bR.className = "btn-recusar"; bR.textContent = "Recusar";
-      bR.onclick = (ev) => { ev.stopPropagation(); decidirAprovacao(sid, "não", { viaCard: false }); };
-      // Se já está resolvendo/resolvida nesta sessão, nasce travada.
-      if (sid && aprovState[sid] && aprovState[sid] !== "pendente") {
-        bA.disabled = true; bR.disabled = true; item.classList.add("resolvida");
-      }
-      acoes.appendChild(bA); acoes.appendChild(bR);
-      item.appendChild(acoes);
-    }
+    item.onclick = () => abrirExecucao(e);       // só mostra a execução; nunca decide
     sidebarConteudo.appendChild(item);
   });
 }
@@ -1127,7 +1173,6 @@ async function analisarCandidatura() {
       renderAnalise(res);
       document.getElementById("gerar-area").classList.remove("oculto");
       document.getElementById("candidatura-gerada").classList.add("oculto");
-      document.getElementById("btn-enviar-cand").classList.add("oculto");
       aviso.textContent = "";
     } else {
       const r = env.resposta || {};
@@ -1195,6 +1240,8 @@ function blocoCategorias(pkg) {
   return html;
 }
 
+const AVISO_RASCUNHO =
+  "⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o envio é feito por você fora do Jarvis.";
 function blocoFontesValidacao(pkg) {
   const val = pkg.validacao || {};
   const obs = pkg.observacoes || [];
@@ -1210,12 +1257,13 @@ function blocoFontesValidacao(pkg) {
     valHtml = "<div class='chip falta'>⛔ RASCUNHO INCOMPLETO — requer revisão humana</div>" +
       ul(qissues.map(q => q.tipo + ": " + (q.encontrado || "")));
   } else if (okFactual) {
-    valHtml = "<div class='chip ok'>✅ Aprovada</div>";
+    valHtml = "<div class='chip ok'>✅ Sem problemas factuais detectados</div>";
   } else {
     valHtml = "<div class='chip falta'>⚠ Conteúdo corrigido por fallback</div>" + ul(fallbacks);
   }
+  // DEC-069: preparação nunca é envio — o Jarvis não envia candidaturas.
   const revisao = pkg.requer_aprovacao_humana
-    ? "<div class='arq'>⚠ Rascunho: exige revisão e aprovação humana antes de qualquer envio.</div>"
+    ? "<div class='arq'>" + AVISO_RASCUNHO + "</div>"
     : "";
   const avisosLista = outros.length ? ("<h3>Avisos</h3>" + ul(outros)) : "";
   return "<h3>Fontes utilizadas</h3>" + ul(pkg.fontes || []) +
@@ -1322,12 +1370,15 @@ function renderCandidaturaGerada(pkg) {
   el.classList.remove("oculto");
   const estr = pkg.curriculo_adaptado_estruturado || {};
   const cru = pkg.curriculo_adaptado || "";
+  // O editor é só uma área temporária: nada do que é digitado é persistido (DEC-069).
   el.innerHTML =
-    "<div class='rascunho-banner' role='note'>⚠ RASCUNHO — exige revisão e aprovação humana antes de qualquer envio.</div>" +
+    "<div class='rascunho-banner' role='note'>" + AVISO_RASCUNHO + "</div>" +
     "<h3>Currículo adaptado</h3>" +
-    "<button class='btn-editar' onclick='alternarEditarCurriculo()'>✎ Editar currículo</button>" +
+    "<button class='btn-editar' onclick='alternarEditarCurriculo()'>✎ Editar texto temporariamente</button> " +
+    "<span id='cv-editor-aviso' class='arq'>Alterações não são salvas.</span>" +
     "<div id='cv-preview'>" + _a4Preview(estr, cru) + "</div>" +
-    "<textarea id='cv-editor' class='oculto' aria-label='Editar currículo adaptado'>" + esc(cru) + "</textarea>" +
+    "<textarea id='cv-editor' class='oculto' aria-label='Editar texto temporariamente' " +
+      "aria-describedby='cv-editor-aviso'>" + esc(cru) + "</textarea>" +
     "<h3>Mensagem de apresentação</h3><pre class='doc'>" + esc(pkg.mensagem_apresentacao || "—") + "</pre>" +
     "<h3>Perguntas previstas</h3>" + ul(pkg.perguntas_entrevista || []) +
     "<h3>Recomendações</h3>" + ul(pkg.recomendacoes || []);
@@ -1340,34 +1391,11 @@ function alternarEditarCurriculo() {
   ed.classList.toggle("oculto", editando);
 }
 
+// M1B.1 (DEC-069): não há envio de candidatura na UI — o Jarvis prepara e analisa; o envio
+// é do usuário, fora do Jarvis. Rascunho incompleto segue sinalizado em "Validação factual".
 document.getElementById("btn-gerar").addEventListener("click", () => {
   const pkg = estado.pacote; if (!pkg) return;
   renderCandidaturaGerada(pkg);
-  atualizarBotaoEnvio(pkg);
-});
-
-// Fail-closed (item 3 QA Sprint 11): rascunho_incompleto NÃO pode progredir para
-// envio/aprovação. O botão fica visível mas desabilitado, com o motivo. Não remove
-// a aprovação humana — impede apenas seguir com conteúdo reprovado pelo gate.
-function _rascunhoIncompleto(pkg){
-  return !!(pkg && (pkg.rascunho_incompleto || (pkg.qualidade_issues||[]).length));
-}
-function atualizarBotaoEnvio(pkg){
-  const btn = document.getElementById("btn-enviar-cand");
-  btn.classList.remove("oculto");
-  if(_rascunhoIncompleto(pkg)){
-    btn.disabled = true;
-    btn.title = "RASCUNHO INCOMPLETO — corrija os itens sinalizados antes de enviar.";
-    btn.textContent = "Envio bloqueado — rascunho incompleto";
-  } else {
-    btn.disabled = false;
-    btn.title = "";
-    btn.textContent = "Enviar candidatura (requer aprovação)";
-  }
-}
-document.getElementById("btn-enviar-cand").addEventListener("click", () => {
-  if(_rascunhoIncompleto(estado.pacote)) return;   // fail-closed
-  enviar("envie minha candidatura para esta vaga");
 });
 
 // Reabre uma candidatura PERSISTIDA (Biblioteca/Histórico) reconstruindo o painel
@@ -1379,7 +1407,6 @@ function abrirCandidatura(pkg) {
   renderAnalise(pkg);                       // compatibilidade, tecnologias, fontes, validação, avisos, revisão
   document.getElementById("gerar-area").classList.remove("oculto");
   renderCandidaturaGerada(pkg);             // currículo (com níveis), mensagem, perguntas, recomendações
-  atualizarBotaoEnvio(pkg);
   document.getElementById("cand-aviso").textContent = "Candidatura reaberta da biblioteca (dados persistidos).";
 }
 
@@ -1557,10 +1584,6 @@ SPRINT11_HTML = """
 .ops-empty,.ops-loading,.ops-error{padding:16px;color:var(--s11-muted);text-align:center}
 .ops-error{color:var(--s11-danger)}
 .ops-corr{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:#10141b;padding:2px 6px;border-radius:6px}
-#ops-dialog{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:10000}
-#ops-dialog.aberto{display:flex}
-.ops-dialog-box{background:var(--s11-surface);border:1px solid var(--s11-border);border-radius:12px;
-  padding:20px;max-width:520px;width:90%}
 #ops-open{position:fixed;right:16px;bottom:16px;z-index:9000}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 @media (max-width:760px){#ops-overlay{grid-template-columns:1fr}#ops-nav{display:none}}
@@ -1600,10 +1623,6 @@ SPRINT11_HTML = """
   <main id="ops-main" role="main" aria-live="polite" tabindex="-1">
     <div id="ops-screen"><div class="ops-loading" role="status">Carregando…</div></div>
   </main>
-</div>
-
-<div id="ops-dialog" role="dialog" aria-modal="true" aria-label="Confirmação de ação de risco">
-  <div class="ops-dialog-box" id="ops-dialog-box"></div>
 </div>
 
 <script>
@@ -1743,12 +1762,12 @@ const opsRender={
     el.innerHTML=h+'</section>'; },
   async aprovacoes(){ const r=await opsGet('/approvals'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar as Aprovações.');return;}
     const aps=(r.data.approvals||[]).filter(a=>a.status==='pendente'); if(!aps.length){el.innerHTML='<div class="ops-empty">Nenhuma aprovação pendente.</div>';return;}
-    let h='<section role="region" aria-label="Aprovações"><h1>Aprovações</h1>';
+    // M1B.1 (DEC-069): somente leitura até a M4 — decidir aqui só mudaria o banco, sem o Core.
+    let h='<section role="region" aria-label="Aprovações"><h1>Aprovações</h1>'+
+      '<div class="ops-card ops-muted">Somente leitura. Decida no card da conversa de origem.</div>';
     aps.forEach(a=>{ h+='<div class="ops-card"><b>'+opsSafe(a.capability||'ação')+'</b> · risco '+
       '<span class="ops-badge" data-tone="warn">'+opsSafe(a.risco)+'</span><div class="ops-muted">'+opsSafe((a.motivos||[]).join(', '))+
-      ' · task/req: <span class="ops-corr">'+opsSafe(a.solicitacao_id||a.request_id)+'</span></div>'+
-      '<button class="ops-btn" onclick="opsAprovar(\\''+opsSafe(a.solicitacao_id)+'\\',\\'approve\\')">Aprovar</button> '+
-      '<button class="ops-btn danger" onclick="opsAprovar(\\''+opsSafe(a.solicitacao_id)+'\\',\\'reject\\')">Recusar</button></div>'; });
+      ' · task/req: <span class="ops-corr">'+opsSafe(a.solicitacao_id||a.request_id)+'</span></div></div>'; });
     el.innerHTML=h+'</section>'; },
   async memoria(){ const r=await opsGet('/memory'); const el=document.getElementById('ops-screen'); if(!r.ok){el.innerHTML=opsErro('Não foi possível carregar a Memória.');return;}
     const d=r.data||{}; let h='<section role="region" aria-label="Memória"><h1>Memória</h1>';
@@ -1816,25 +1835,8 @@ async function opsTask(id, acao){
   if(!r.ok){ alert('Falha ('+r.code+'): a decisão pertence ao Supervisor.'); }
   opsShow('tasks');
 }
-function opsAprovar(id, action){
-  const box=document.getElementById('ops-dialog-box');
-  box.innerHTML='<h2>Confirmar '+(action==='approve'?'aprovação':'recusa')+'</h2>'+
-    '<p>Esta ação de risco será '+(action==='approve'?'APROVADA':'RECUSADA')+' e passará pelo Approval Gate do Core.</p>'+
-    '<p class="ops-muted">ID: <span class="ops-corr">'+opsSafe(id)+'</span></p>'+
-    '<button class="ops-btn" onclick="opsConfirmar(\\''+opsSafe(id)+'\\',\\''+action+'\\')">Confirmar</button> '+
-    '<button class="ops-btn danger" onclick="opsDialog(false)">Cancelar</button>';
-  opsDialog(true);
-}
-async function opsConfirmar(id, action){
-  opsDialog(false);
-  const r=await opsPost('/approvals/'+encodeURIComponent(id)+'/decision', {action});
-  if(!r.ok){ document.getElementById('ops-screen').insertAdjacentHTML('afterbegin', opsErro('Decisão não aplicada.', id)); }
-  opsShow('aprovacoes');   // recarrega do Core (fonte de verdade)
-}
-function opsDialog(abrir){ document.getElementById('ops-dialog').classList.toggle('aberto', abrir); }
-document.addEventListener('keydown', e=>{  // teclado: Esc fecha modal/overlay
-  if(e.key==='Escape'){ if(document.getElementById('ops-dialog').classList.contains('aberto')) opsDialog(false);
-    else if(document.getElementById('ops-overlay').classList.contains('aberto')) opsToggle(false); }
+document.addEventListener('keydown', e=>{  // teclado: Esc fecha o overlay
+  if(e.key==='Escape' && document.getElementById('ops-overlay').classList.contains('aberto')) opsToggle(false);
 });
 </script>
 """
