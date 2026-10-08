@@ -157,6 +157,8 @@ INTEGRACAO_LOCAL = frozenset({
     # M1B.1 (DEC-069) — o JS real da página roda num subprocesso `node` (DOM mínimo, envelopes
     # do Core real); sem servidor, sem rede. Sem node, a classe é pulada com o motivo.
     "TestTruthfulnessJSM1B1",
+    # M1B.2 (DEC-069) — idem para o seletor de modo, a abertura de conversa e o texto do chat.
+    "TestTruthfulnessJSM1B2",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

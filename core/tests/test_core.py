@@ -5346,6 +5346,31 @@ class TestSprint91Conversas(unittest.TestCase):
         self.assertEqual([m["role"] for m in conv["mensagens"]], ["user", "jarvis", "user", "jarvis"])
         self.assertEqual(conv["mensagens"][-1]["texto"], _M1B1_RECUSA)
 
+    def test_documento_em_automatico_e_modulo_indisponivel_honesto(self):
+        # M1B.2 (DEC-069) — o caso real da M1A.5: Automático + "Resuma o documento …" vai ao
+        # módulo `document`, que não existe. Resposta honesta, sem implementar o módulo.
+        cid = self._nova()
+        _, env = self._msg(cid, "Resuma o documento relatorio.pdf")
+        resp = env["resposta"]
+        self.assertEqual((env["solicitacao"]["modulo"], resp["status"], resp["resultado"]),
+                         ("document", "erro", None))                   # contrato do Core igual
+        self.assertEqual(resp["lacunas"][0], "especialista_indisponivel:document")
+        _, conv = self._get("/conversations/" + cid)
+        self.assertEqual(conv["mensagens"][-1]["texto"], _M1B2_MODULO)   # histórico honesto
+        for enganoso in ("tente novamente", "Tente novamente", "Runtime", "[erro]"):
+            self.assertNotIn(enganoso, conv["mensagens"][-1]["texto"])
+
+    def test_conversa_antiga_em_geral_abre_sem_migrar(self):
+        # M1B.2 (DEC-069): Geral sai das escolhas novas, mas a conversa antiga continua nele
+        # (nada migra em silêncio) e recebe o texto honesto do Core.
+        cid = self._nova()
+        self.assertTrue(self.rt.jarvis_store.conversa_definir_modo(cid, "general"))  # "antiga"
+        _, env = self._msg(cid, "oi")
+        self.assertEqual(env["resposta"]["resultado"]["mensagem"], _M1B2_GERAL)
+        code, conv = self._get("/conversations/" + cid)
+        self.assertEqual((code, conv["mode"]), (200, "general"))
+        self.assertEqual(conv["mensagens"][-1]["texto"], _M1B2_GERAL)
+
     def test_titulo_automatico_primeira_mensagem(self):
         cid = self._nova()
         self._msg(cid, "primeira mensagem que vira o título")
@@ -36677,6 +36702,8 @@ function casa(e, sel) {
   if (sel === "button") return e.tagName === "BUTTON";
   if (sel === "[data-aprov-sid]") return e.dataset.aprovSid !== undefined;
   if (/^\.[\w-]+$/.test(sel)) return e.classList.contains(sel.slice(1));
+  const opcao = /^option\[value="([^"]+)"\]$/.exec(sel);
+  if (opcao) return e.tagName === "OPTION" && e.value === opcao[1];
   throw new Error("seletor fora do DOM mínimo: " + sel);
 }
 const corpo = new El("body"), porId = {};
@@ -37126,3 +37153,280 @@ class TestTruthfulnessJSM1B1(unittest.TestCase):
         for parte in c.values():
             for proibido in ("Enviar", "Envio bloqueado", "antes de qualquer envio", "Aprovada"):
                 self.assertNotIn(proibido, parte)
+
+
+# ===========================================================================
+# M1B.2 (DEC-069) — Truthfulness: modos + respostas do chat. Automático é roteamento (não
+# proatividade); Geral sai das escolhas novas sem migrar conversas antigas; Documentos é
+# leitura local sem anexo; módulo inexistente não é falha temporária; sem texto não é
+# "Concluído.". Strings do Core só as da exceção A; contratos, status e roteamento iguais.
+# ===========================================================================
+_M1B2_ROTULO_AUTOMATICO = "✨ Automático (escolhe pela mensagem)"
+_M1B2_ROTULO_DOCUMENTOS = "📚 Documentos (leitura local)"
+_M1B2_AJUDA_AUTOMATICO = ("Automático só decide como responder cada mensagem. O Jarvis não age "
+                          "sozinho, não agenda nada e não usa a nuvem por conta própria.")
+_M1B2_AJUDA_DOCUMENTOS = ("Trabalha com documentos que já estejam disponíveis nas pastas "
+                          "autorizadas do Jarvis. Anexos pela conversa ainda não estão disponíveis.")
+_M1B2_GERAL = ("Conversa livre ainda não está disponível. Use Automático, Estudos, Pesquisa ou "
+               "Vagas & Carreira.")
+_M1B2_DESCONHECIDA = "Reescreva mencionando o domínio: estudo, pesquisa, vaga/currículo ou carreira."
+_M1B2_MODULO = "Ainda não sei fazer isso: este módulo não está disponível nesta versão."
+_M1B2_SEM_TEXTO = "O Jarvis não retornou texto nesta resposta."
+
+
+def _m1b2_opcoes(fonte):
+    """[(valor, rótulo)] das opções ESTÁTICAS do seletor de modo da página."""
+    import html as _html
+    import re as _re
+    bloco = fonte.split('<select id="modo-conversa"')[1].split("</select>")[0]
+    return [(v, _html.unescape(t))
+            for v, t in _re.findall(r'<option value="([^"]+)">([^<]*)</option>', bloco)]
+
+
+class TestTruthfulnessM1B2(unittest.TestCase):
+    """M1B.2 (DEC-069): o seletor de modo e as respostas do chat dizem o que é real."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+
+    # -- seletor de modo -----------------------------------------------------------------
+    def test_seletor_sem_geral_e_com_rotulos_canonicos(self):
+        from core.conversation_mode import MODE_LABELS, MODES
+        opcoes = _m1b2_opcoes(self.html)
+        self.assertEqual([v for v, _t in opcoes],
+                         ["automatic", "research", "study", "career", "documents"])
+        self.assertEqual(dict(opcoes)["automatic"], _M1B2_ROTULO_AUTOMATICO)
+        self.assertEqual(dict(opcoes)["documents"], _M1B2_ROTULO_DOCUMENTOS)
+        for valor, rotulo in opcoes:                       # um só vocabulário de rótulos
+            self.assertEqual(rotulo, MODE_LABELS[valor], valor)
+        self.assertIn("general", MODES)                    # continua válido p/ conversas antigas
+        tag = self.html.split('<select id="modo-conversa"')[1].split(">")[0]
+        self.assertIn('aria-describedby="modo-ajuda"', tag)   # ajuda ligada ao seletor
+        self.assertIn('<span id="modo-ajuda" class="modo-ajuda"></span>', self.html)
+
+    def test_ajudas_canonicas_e_sem_promessa(self):
+        ajudas = _m1b1_trechos(self.html, "AJUDA_MODO")
+        for texto in (_M1B2_AJUDA_AUTOMATICO, _M1B2_AJUDA_DOCUMENTOS, _M1B2_GERAL):
+            self.assertIn(texto, ajudas)
+        for promessa in ("📎", "Anexar", "anexar", "proativ", "qualquer arquivo"):
+            self.assertNotIn(promessa, self.html)
+        self.assertEqual(self.html.count("Anexos"), 1)     # só na ajuda canônica de Documentos
+
+    # -- Core: exceção A (texto) — status, lacunas e campos iguais -------------------------
+    def test_geral_e_desconhecida_com_texto_fiel(self):
+        core = JarvisCore()
+        for modo in ("general", "automatic"):              # saudação em Automático também é "geral"
+            r = core.processar("oi", mode=modo).resposta
+            self.assertEqual((r.status, r.lacunas), ("sucesso", []), modo)
+            self.assertEqual(r.resultado["mensagem"], _M1B2_GERAL, modo)
+            self.assertEqual(r.resultado["capacidades_previstas"],
+                             ["study", "research", "job_hunter", "career", "document",
+                              "personal_organization"])           # campo intacto
+            self.assertEqual(r.proxima_acao_sugerida,
+                             {"acao": "descrever_tarefa", "necessidade_aprovacao": False,
+                              "sugestao": "Diga o que precisa: estudo, pesquisa, vaga/currículo "
+                                          "ou carreira."})
+        d = core.processar("qwerty zxcvb plft").resposta
+        self.assertEqual((d.status, d.resultado, d.lacunas[0]), ("erro", None, "intencao_nao_reconhecida"))
+        self.assertEqual(d.proxima_acao_sugerida, {"acao": "reformular_pedido",
+                                                   "sugestao": _M1B2_DESCONHECIDA,
+                                                   "necessidade_aprovacao": False})
+        textos = (r.resultado["mensagem"], r.proxima_acao_sugerida["sugestao"],
+                  d.proxima_acao_sugerida["sugestao"])
+        for texto in textos:                               # nada de módulo que não existe
+            for inexistente in ("organiza", "documento", "PDF", "Fase 2", "especialistas integrados"):
+                self.assertNotIn(inexistente, texto)
+
+    def test_modulo_inexistente_segue_inexistente_com_contrato_igual(self):
+        core = JarvisCore()
+        self.assertEqual(sorted(core.especialistas), ["career", "job_hunter", "research", "study"])
+        for texto, modulo in (("Resuma o documento relatorio.pdf", "document"),     # caso da M1A.5
+                              ("organize minhas tarefas da semana", "personal_organization")):
+            i = core.processar(texto)                      # Automático
+            r = i.resposta
+            self.assertEqual((i.solicitacao.modulo, r.status, r.resultado), (modulo, "erro", None))
+            self.assertEqual(r.lacunas[0], "especialista_indisponivel:" + modulo)
+            self.assertEqual(r.proxima_acao_sugerida["acao"], "aguardar_implementacao_do_modulo")
+
+    def test_texto_persistido_honesto(self):
+        from core.runtime import _resumo_resposta
+        core = JarvisCore()
+
+        def persistido(texto, modo="automatic"):
+            r = core.processar(texto, mode=modo).resposta
+            return _resumo_resposta(r.status, r.to_dict())
+        for texto in ("Resuma o documento relatorio.pdf", "organize minhas tarefas da semana"):
+            self.assertEqual(persistido(texto), _M1B2_MODULO)
+        self.assertEqual(persistido("oi", "general"), _M1B2_GERAL)
+        self.assertEqual(persistido("qwerty zxcvb plft"), _M1B2_DESCONHECIDA)
+        sem_texto = _resumo_resposta("sucesso", {"resultado": {"tipo": "x"}})
+        self.assertEqual(sem_texto, _M1B2_SEM_TEXTO)       # nem "Concluído" nem "[sucesso]"
+        # fora da DEC-069: outro erro sem texto segue como antes (nada vira mensagem nova)
+        self.assertEqual(_resumo_resposta("erro", {"lacunas": ["erro_interno_core", "ValueError"]}),
+                         "[erro]")
+
+    def test_pesquisa_estudos_carreira_e_documentos_seguem_roteando(self):
+        c = _core_roteamento_stub()
+        for texto, modo, esperado in (("pesquise quem criou a linguagem python", "research", "research"),
+                                      ("explique recursividade", "study", "study"),
+                                      ("analise meu perfil profissional", "career", "career"),
+                                      ("pesquise vagas Java em São Paulo", "career", "job_hunter"),
+                                      ("resuma o documento", "documents", "study"),
+                                      ("explique recursividade", "automatic", "study")):
+            i = c.processar(texto, mode=modo)
+            self.assertEqual(i.solicitacao.modulo, esperado, (texto, modo))
+            self.assertEqual((i.resposta.status, i.resposta.resultado["conteudo"]), ("sucesso", "ok"))
+
+
+# Seletor real (<select>/<option>) sobre o DOM mínimo da M1B.1, com as opções ESTÁTICAS da
+# página; o fetch registra método + URL para provar que abrir uma conversa não migra o modo.
+_M1B2_DOM_JS = r"""
+class Select extends El {
+  get value() { const o = this.children.find((c) => c.selected); return o ? o.value : ""; }
+  set value(v) { let ok = false; for (const c of this.children) { c.selected = !ok && c.value === v; ok = ok || c.selected; } }
+}
+porId["modo-conversa"] = corpo.appendChild(Object.assign(new Select("select"), { id: "modo-conversa" }));
+for (const [valor, rotulo] of OPCOES) {
+  const o = document.createElement("option"); o.value = valor; o.textContent = rotulo;
+  porId["modo-conversa"].appendChild(o);
+}
+const chamadasHttp = [];
+globalThis.fetch = async (url, opts) => {
+  chamadasHttp.push(((opts && opts.method) || "GET") + " " + url);
+  if (!(url in HTTP)) throw new Error("fetch inesperado: " + url);
+  return { ok: true, status: 200, json: async () => HTTP[url] };
+};
+"""
+
+_M1B2_CENARIOS_JS = r"""
+const saida = {};
+const foto = () => ({ valor: modoSelect.value, ajuda: modoAjuda.textContent,
+                      opcoes: modoSelect.children.map((o) => [o.value, o.textContent, !!o.disabled]) });
+(async () => {
+  setModoSelect("automatic"); saida.automatico = foto();
+  setModoSelect("documents"); saida.documentos = foto();
+  setModoSelect("research"); saida.pesquisa = foto();
+  setModoSelect("general"); saida.geral = foto();          // conversa antiga em Geral
+  setModoSelect("study"); saida.saiu_de_geral = foto();
+  estado.aba = "historico";
+  await abrirConversa("conv-geral");
+  saida.abrir_geral = Object.assign(foto(), { conversa: estado.conversationId, http: chamadasHttp.slice(),
+                                              mensagens: conversa.children.map((c) => c.textContent) });
+  saida.textos = {};
+  for (const [nome, env] of Object.entries(ENV)) saida.textos[nome] = textoDaResposta(env);
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestTruthfulnessJSM1B2(unittest.TestCase):
+    """M1B.2 (DEC-069) — o JS REAL da página (seletor de modo, abertura de conversa e texto
+    da resposta) roda num node com DOM mínimo, alimentado por envelopes do Core real."""
+
+    _NOMES = ("modoSelect", "modoAjuda", "AJUDA_MODO", "setModoSelect", "rolar", "addMsg",
+              "abrirConversa", "textoDaResposta", "res_erro")
+    _ANTIGA = ("Jarvis Core ativo (Fase 2). Ainda não há especialistas integrados; posso rotear "
+               "seu pedido e mostrar como ele seria tratado.")
+    saida = envs = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                    "(os invariantes estáticos seguem em TestTruthfulnessM1B2)")
+        from core.dashboard import INDEX_HTML
+        from core.runtime import _envelope
+        core = JarvisCore()
+
+        def env(inter):
+            return _envelope("req-m1b2", inter.resposta.status, inter.solicitacao.to_dict(),
+                             inter.resposta.to_dict(), 0.0)
+        cls.envs = {
+            "documento_automatico": env(core.processar("Resuma o documento relatorio.pdf")),
+            "organizacao_automatico": env(core.processar("organize minhas tarefas da semana")),
+            "geral": env(core.processar("oi", mode="general")),
+            "saudacao_automatico": env(core.processar("oi")),
+            "desconhecida": env(core.processar("qwerty zxcvb plft")),
+            "estudo": env(core.processar("monte um plano de estudos de python", mode="study")),
+            "sucesso_sem_texto": {"status": "sucesso", "resposta": {
+                "status": "sucesso", "resultado": {"tipo": "x"}, "lacunas": [],
+                "proxima_acao_sugerida": {}}},
+            "erro_interno": env(JarvisCore()._interacao_erro_core(ValueError("m1b2"))),
+        }
+        dados = {"ENV": cls.envs, "OPCOES": _m1b2_opcoes(INDEX_HTML),
+                 "HTTP": {"/conversations/conv-geral": {
+                     "conversation_id": "conv-geral", "mode": "general", "titulo": "antiga",
+                     "mensagens": [{"role": "user", "texto": "oi"},
+                                   {"role": "jarvis", "texto": cls._ANTIGA}]}}}
+        js = "\n".join([
+            _M1B1_DOM_JS,
+            "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n" for k, v in dados.items()),
+            _M1B2_DOM_JS,
+            _m1b1_trechos(INDEX_HTML, *cls._NOMES),
+            _M1B2_CENARIOS_JS])
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "m1b2.js")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+
+    # -- modos ---------------------------------------------------------------------------
+    def test_automatico_explica_roteamento_sem_prometer_acao(self):
+        a = self.saida["automatico"]
+        self.assertEqual((a["valor"], a["ajuda"]), ("automatic", _M1B2_AJUDA_AUTOMATICO))
+        self.assertEqual(a["opcoes"][0], ["automatic", _M1B2_ROTULO_AUTOMATICO, False])
+
+    def test_geral_nao_aparece_para_nova_escolha(self):
+        for caso in ("automatico", "documentos", "pesquisa", "saiu_de_geral"):
+            self.assertNotIn("general", [v for v, _t, _d in self.saida[caso]["opcoes"]], caso)
+        self.assertEqual(self.saida["saiu_de_geral"]["valor"], "study")
+
+    def test_conversa_antiga_em_geral_mostra_o_modo_sem_migrar(self):
+        g = self.saida["geral"]
+        self.assertEqual((g["valor"], g["ajuda"]), ("general", _M1B2_GERAL))
+        self.assertIn(["general", "💬 Geral", True], g["opcoes"])     # visível, não escolhível
+        a = self.saida["abrir_geral"]
+        self.assertEqual((a["valor"], a["ajuda"], a["conversa"]), ("general", _M1B2_GERAL, "conv-geral"))
+        self.assertEqual(a["http"], ["GET /conversations/conv-geral"])  # nenhum PATCH: nada migra
+        self.assertEqual(a["mensagens"], ["oi", self._ANTIGA])          # histórico preservado
+
+    def test_documentos_leitura_local_sem_prometer_anexo(self):
+        d = self.saida["documentos"]
+        self.assertEqual((d["valor"], d["ajuda"]), ("documents", _M1B2_AJUDA_DOCUMENTOS))
+        self.assertIn(["documents", _M1B2_ROTULO_DOCUMENTOS, False], d["opcoes"])
+        self.assertEqual(self.saida["pesquisa"]["ajuda"], "")          # modos já verdadeiros: sem ajuda
+
+    # -- respostas do chat ---------------------------------------------------------------
+    def test_modulo_inexistente_tem_mensagem_propria(self):
+        t = self.saida["textos"]
+        for caso in ("documento_automatico", "organizacao_automatico"):
+            self.assertEqual(t[caso], _M1B2_MODULO, caso)
+            for enganoso in ("ente novamente", "Runtime", "legível", "temporári"):
+                self.assertNotIn(enganoso, t[caso], caso)
+
+    def test_geral_e_desconhecida_honestas_no_chat(self):
+        t = self.saida["textos"]
+        self.assertEqual((t["geral"], t["saudacao_automatico"]), (_M1B2_GERAL, _M1B2_GERAL))
+        self.assertEqual(t["desconhecida"], _M1B2_DESCONHECIDA)
+
+    def test_sem_texto_nao_vira_conclusao(self):
+        t = self.saida["textos"]
+        self.assertEqual(t["sucesso_sem_texto"], _M1B2_SEM_TEXTO)
+        self.assertNotIn("Concluído", json.dumps(t, ensure_ascii=False))
+        # fora da DEC-069: erro sem texto segue com a mensagem genérica de antes
+        self.assertEqual(t["erro_interno"],
+                         "Não recebi uma resposta legível do Runtime. Tente novamente.")
+
+    def test_chat_e_historico_dizem_o_mesmo(self):
+        from core.runtime import _resumo_resposta
+        for nome in ("documento_automatico", "organizacao_automatico", "geral",
+                     "saudacao_automatico", "desconhecida", "estudo", "sucesso_sem_texto"):
+            env = self.envs[nome]
+            self.assertEqual(self.saida["textos"][nome],
+                             _resumo_resposta(env["status"], env["resposta"]), nome)

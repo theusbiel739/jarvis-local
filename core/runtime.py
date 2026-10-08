@@ -151,10 +151,15 @@ def _resumo_resposta(status, resposta: dict) -> str:
     if res.get("tipo") == "candidatura_assistida" and status == "sucesso":
         return ("Rascunho de candidatura gerado (revisão humana). Aderência: "
                 + str(res.get("compatibilidade") or "?") + ".")
+    if any(str(l).startswith("especialista_indisponivel") for l in lacunas):
+        # módulo não conectado ≠ falha temporária: sem "tente novamente" (DEC-069)
+        return "Ainda não sei fazer isso: este módulo não está disponível nesta versão."
     if resp.get("erro") and not res.get("mensagem"):
         return resp.get("mensagem") or ("Erro: " + str(resp.get("erro")))
+    # sucesso sem texto não vira conclusão genérica (DEC-069)
     return (res.get("conteudo") or res.get("mensagem") or prox.get("sugestao")
-            or ("[" + str(status) + "]"))
+            or ("O Jarvis não retornou texto nesta resposta." if status == "sucesso"
+                else "[" + str(status) + "]"))
 
 
 def _envelope(request_id, status, solicitacao, resposta, dur_ms, origem=None):

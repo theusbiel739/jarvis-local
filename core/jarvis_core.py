@@ -809,16 +809,16 @@ class JarvisCore:
             confianca="alta",
             fontes=[],
             lacunas=[],
+            # DEC-069 (exceção A): conversa livre não existe nesta versão; a sugestão só cita
+            # domínios com especialista conectado (documento e organização não estão).
             resultado={
-                "mensagem": "Jarvis Core ativo (Fase 2). Ainda não há especialistas "
-                            "integrados; posso rotear seu pedido e mostrar como ele "
-                            "seria tratado.",
+                "mensagem": "Conversa livre ainda não está disponível. Use Automático, "
+                            "Estudos, Pesquisa ou Vagas & Carreira.",
                 "capacidades_previstas": capacidades,
             },
             proxima_acao_sugerida={
                 "acao": "descrever_tarefa",
-                "sugestao": "Diga o que precisa: estudo, pesquisa, vaga/currículo, "
-                            "carreira, documento/PDF ou organização de tarefas.",
+                "sugestao": "Diga o que precisa: estudo, pesquisa, vaga/currículo ou carreira.",
                 "necessidade_aprovacao": False,
             },
         )
@@ -833,10 +833,12 @@ class JarvisCore:
                 "intencao_nao_reconhecida",
                 "nao foi possivel mapear o pedido a um especialista conhecido",
             ],
+            # DEC-069 (exceção A): só domínios com especialista conectado — "documento" e
+            # "organização" levariam a módulos que não existem nesta versão.
             proxima_acao_sugerida={
                 "acao": "reformular_pedido",
                 "sugestao": "Reescreva mencionando o domínio: estudo, pesquisa, "
-                            "vaga/currículo, carreira, documento ou organização.",
+                            "vaga/currículo ou carreira.",
                 "necessidade_aprovacao": False,
             },
         )

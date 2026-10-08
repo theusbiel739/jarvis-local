@@ -14,13 +14,14 @@ from __future__ import annotations
 MODES = ("automatic", "research", "study", "career", "documents", "general")
 MODE_DEFAULT = "automatic"
 
-# Rótulo + emoji para a UI (o dashboard consome via /conversations).
+# Rótulo + emoji canônicos (DEC-069) — os mesmos do seletor do dashboard. `general` não é
+# oferecido para nova escolha (conversa livre não existe); só aparece em conversa antiga.
 MODE_LABELS = {
-    "automatic": "✨ Automático",
+    "automatic": "✨ Automático (escolhe pela mensagem)",
     "research": "🌐 Pesquisa",
     "study": "🎓 Estudos",
     "career": "💼 Vagas & Carreira",
-    "documents": "📚 Documentos",
+    "documents": "📚 Documentos (leitura local)",
     "general": "💬 Geral",
 }
 

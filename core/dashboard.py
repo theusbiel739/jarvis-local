@@ -109,11 +109,13 @@ INDEX_HTML = """<!DOCTYPE html>
   #main-abas .maba { background: none; border: 0; color: #8a9099; padding: 8px 12px;
                      font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent; }
   #main-abas .maba.ativa { color: #e6e6e6; border-bottom-color: #1f6feb; }
-  #modo-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px 0; }
+  #modo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px 0; }
   .modo-label { font-size: 12px; color: #8a9099; }
   #modo-conversa { background: #12141a; color: #e6e6e6; border: 1px solid #262a33;
                    border-radius: 8px; padding: 5px 8px; font-size: 13px; cursor: pointer; }
   #modo-conversa:focus-visible { outline: 2px solid #1f6feb; outline-offset: 1px; }
+  .modo-ajuda { order: 1; flex-basis: 100%; font-size: 12px; color: #8a9099; }
+  .modo-ajuda:empty { display: none; }
   .view { flex: 1; overflow-y: auto; min-height: 0; display: none; }
   .view.ativa { display: block; }
   #conversa { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -246,14 +248,14 @@ INDEX_HTML = """<!DOCTYPE html>
       <div id="view-conversa" class="view ativa">
         <div id="modo-bar">
           <label for="modo-conversa" class="modo-label">Modo:</label>
-          <select id="modo-conversa" aria-label="Modo da conversa">
-            <option value="automatic">✨ Automático</option>
+          <select id="modo-conversa" aria-label="Modo da conversa" aria-describedby="modo-ajuda">
+            <option value="automatic">✨ Automático (escolhe pela mensagem)</option>
             <option value="research">🌐 Pesquisa</option>
             <option value="study">🎓 Estudos</option>
             <option value="career">💼 Vagas &amp; Carreira</option>
-            <option value="documents">📚 Documentos</option>
-            <option value="general">💬 Geral</option>
+            <option value="documents">📚 Documentos (leitura local)</option>
           </select>
+          <span id="modo-ajuda" class="modo-ajuda"></span>
           <button id="btn-briefing" class="botao secundario" type="button"
                   title="Morning Briefing manual (somente leitura)">☀️ Gerar briefing</button>
         </div>
@@ -308,7 +310,30 @@ const btnEnviar = document.getElementById("enviar");
 const modoSelect = document.getElementById("modo-conversa");
 
 // Conversation mode: reflete o modo da conversa ATIVA e persiste a troca (PATCH).
-function setModoSelect(mode){ if (modoSelect) modoSelect.value = mode || "automatic"; }
+// M1B.2 (DEC-069): a ajuda ligada ao seletor diz o que o modo faz de verdade. "Geral"
+// (conversa livre) não existe como capability: some das escolhas novas, mas a conversa
+// antiga que já está em Geral abre com o modo dela — sem migração silenciosa.
+const modoAjuda = document.getElementById("modo-ajuda");
+const AJUDA_MODO = {
+  automatic: "Automático só decide como responder cada mensagem. O Jarvis não age sozinho, não agenda nada e não usa a nuvem por conta própria.",
+  documents: "Trabalha com documentos que já estejam disponíveis nas pastas autorizadas do Jarvis. Anexos pela conversa ainda não estão disponíveis.",
+  general: "Conversa livre ainda não está disponível. Use Automático, Estudos, Pesquisa ou Vagas & Carreira.",
+};
+function setModoSelect(mode){
+  if (!modoSelect) return;
+  mode = mode || "automatic";
+  let geral = modoSelect.querySelector('option[value="general"]');
+  if (mode === "general" && !geral) {            // só a conversa antiga em Geral mostra a opção
+    geral = document.createElement("option");
+    geral.value = "general"; geral.textContent = "💬 Geral"; geral.disabled = true;
+    modoSelect.appendChild(geral);
+  } else if (mode !== "general" && geral) {
+    geral.remove();
+  }
+  modoSelect.value = mode;
+  if (modoAjuda) modoAjuda.textContent = AJUDA_MODO[mode] || "";
+}
+setModoSelect(modoSelect && modoSelect.value);   // ajuda visível desde o carregamento
 if (modoSelect) modoSelect.addEventListener("change", async () => {
   const mode = modoSelect.value;
   if (!estado.conversationId) await novaConversa(false); // garante conversa p/ persistir o modo
@@ -469,10 +494,14 @@ function textoDaResposta(env) {
   if (res.tipo === "candidatura_assistida" && env.status === "sucesso")
     return "Rascunho de candidatura gerado (revisão humana). Aderência: " +
            (res.compatibilidade || "?") + ".";
+  // M1B.2 (DEC-069): módulo não conectado não é falha temporária — sem "tente novamente".
+  if ((r.lacunas || []).some((l) => String(l).startsWith("especialista_indisponivel")))
+    return "Ainda não sei fazer isso: este módulo não está disponível nesta versão.";
   if (r.erro && !res.mensagem) return res_erro(r);
-  // Fallback humano — nunca exibir um cru "[erro]"/"[status]" ao usuário.
+  // Fallback humano — nunca exibir um cru "[erro]"/"[status]" ao usuário; sucesso sem
+  // texto não é evidência de conclusão, então nada de "Concluído." (DEC-069).
   return res.conteudo || res.mensagem || prox.sugestao ||
-         (env.status === "sucesso" ? "Concluído." :
+         (env.status === "sucesso" ? "O Jarvis não retornou texto nesta resposta." :
           "Não recebi uma resposta legível do Runtime. Tente novamente.");
 }
 function res_erro(r) {
