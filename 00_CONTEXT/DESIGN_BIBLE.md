@@ -6,7 +6,8 @@ cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual),
 [DEC-070](DECISIONS.md) (Meu Dia), [DEC-071](DECISIONS.md) (Integrações e Sistema) e
 [DEC-072](DECISIONS.md) (Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
 06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; M1A PASS em 07/10/2026
-(`main @ 914d89f`); próxima etapa: M1B — Truthfulness · Especificação de
+(`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); próxima etapa: M1C — Chat
+Attachments v1 · Especificação de
 telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
 escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 

@@ -244,7 +244,7 @@ python3 -m core.dashboard                                   # Dashboard em 127.0
 # opcional: python3 -m core.dashboard --port 3000 --runtime http://127.0.0.1:8765
 ```
 
-Abra **http://127.0.0.1:3000** no navegador e converse. O cabeçalho mostra o status do Runtime (Online/Offline), a versão e a persistência (via `GET /health`). Escreva no campo de texto e pressione **Enter** para enviar (**Shift+Enter** quebra linha). Cada mensagem vira `POST /process` com `origem: "dashboard"`.
+Abra **http://127.0.0.1:3000** no navegador e converse. O cabeçalho mostra o estado do Jarvis local (🟢 Jarvis local ativo ou 🔴 Offline), a versão e a persistência (via `GET /health`). Escreva no campo de texto e pressione **Enter** para enviar (**Shift+Enter** quebra linha). Cada mensagem vira `POST /process` com `origem: "dashboard"`.
 
 Quando uma resposta vem com `status = pendente_aprovacao`, aparece um card **⚠ Aprovação necessária** com os botões **Aprovar** e **Recusar**, que enviam `sim`/`não` pelo mesmo `POST /process` — o Approval Gate do Core é preservado.
 
@@ -252,18 +252,18 @@ A barra lateral tem uma aba **Conversas** (padrão, estilo ChatGPT): o botão **
 
 Quando a conversa tem um **plano de estudos** (Sprint 9.3), um painel só-leitura aparece no topo dela com o tema, o status, o progresso percentual, as etapas concluídas/total, a lista de etapas (com indicador visual) e a próxima etapa recomendada. O plano é criado ao pedir "monte um plano de estudos de X" e o acompanhamento é por **linguagem natural** no próprio chat ("concluí a etapa 1", "qual é meu progresso?", "o que falta estudar?", "continue o plano") — não há botão de edição nesta fase. O painel lê os endpoints só-leitura `GET /study/plans?conversation_id=` e `GET /study/plans/{plan_id}`, atualiza após cada mensagem e reaparece após reinício.
 
-A mesma barra lateral também tem a aba **Histórico**, que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa; se estiver com aprovação pendente, o card Aprovar/Recusar reaparece. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
+A mesma barra lateral também tem a aba **Histórico**, que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa, só para leitura: uma aprovação pendente aparece como "🟠 Aprovação pendente. Decida no card da conversa de origem.", sem botões. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
 
 ### Fluxo de candidatura no dashboard (Sprint 8)
 
 A barra lateral tem três abas — **Histórico**, **Biblioteca** e **Aprovações** — e a área principal alterna entre **Conversa** e **Candidatura**. Na aba Candidatura você conduz quase todo o fluxo sem terminal:
 
-1. **Enviar documentos** — botões *Currículo* e *Vaga* aceitam PDF, DOCX, TXT ou Markdown. O arquivo é gravado em `data/uploads/<slot>/` (nunca no banco) e pode ser substituído. Opcionalmente, cole a descrição da vaga como texto.
-2. **Analisar candidatura** — o dashboard chama o pipeline existente via `POST /process` e mostra **compatibilidade (%)**, **tecnologias encontradas/ausentes**, **pontos fortes/fracos** e **recomendações**.
-3. **Ver candidatura gerada** — revela o **currículo adaptado**, a **mensagem de apresentação** e as **perguntas previstas** do mesmo pacote.
-4. **Enviar candidatura** — ação sensível que passa pelo **Approval Gate** e aparece na aba **Aprovações**, onde é possível aprovar/recusar.
+1. **Carregar documentos** — botões *Currículo* e *Vaga* aceitam PDF, DOCX, TXT ou Markdown. O arquivo é gravado em `data/uploads/<slot>/` (nunca no banco) e pode ser substituído. Opcionalmente, cole a descrição da vaga como texto.
+2. **Analisar candidatura** — o dashboard chama o pipeline existente via `POST /process` e mostra **compatibilidade (%)**, **tecnologias encontradas/ausentes**, **pontos fortes/fracos** e **recomendações**. A análise roda em contexto próprio, independente da conversa aberta: não herda o modo, não grava mensagem nem muda o título da conversa e nunca lê ou decide aprovação pendente (o pedido vai sem `conversation_id`, com `metadados.fluxo = "assisted_application"` — DEC-075).
+3. **Ver rascunho da candidatura** — revela o **currículo adaptado**, a **mensagem de apresentação** e as **perguntas previstas** do mesmo pacote, com o aviso "⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o envio é feito por você fora do Jarvis."; a edição do texto é temporária ("Alterações não são salvas.").
+4. **Sem envio** — não há botão de envio: o Jarvis não envia candidaturas, e o envio é feito por você fora do Jarvis (DEC-069).
 
-A **Biblioteca** lista os currículos e vagas enviados (de `GET /uploads`) e as candidaturas persistidas (de `GET /executions`); clicar reutiliza ou reabre o item. A **Fila de Aprovações** reflete o estado real do SQLite (pendentes/aprovadas/recusadas). O upload usa uma rota local do dashboard (`POST /upload`); o Runtime e o Core não ganharam nenhuma API nova. A **geração de texto** da candidatura depende do Ollama local (passo de homologação); upload, leitura, análise determinística, persistência e fila funcionam sem IA.
+A **Biblioteca** lista os currículos e vagas carregados (de `GET /uploads`) e as candidaturas persistidas (de `GET /executions`); clicar reutiliza ou reabre o item. A fila **Aprovações** é somente leitura e reflete o estado real do SQLite (pendentes, decisões registradas e recusas registradas); a decisão é só no card da conversa de origem, e aprovar apenas registra a decisão — nada é executado nesta versão. O upload usa uma rota local do dashboard (`POST /upload`); o Runtime e o Core não ganharam nenhuma API nova. A **geração de texto** da candidatura depende do Ollama local (passo de homologação); upload, leitura, análise determinística, persistência e fila funcionam sem IA.
 
 Suba os dois serviços como acima; para escolher o diretório de uploads use `--uploads` ou a variável **`JARVIS_UPLOADS_DIR`** (nome oficial, no plural). O nome antigo no singular `JARVIS_UPLOAD_DIR` ainda é aceito por compatibilidade; a precedência é: `--uploads` > `JARVIS_UPLOADS_DIR` > `JARVIS_UPLOAD_DIR` > `data/uploads` (padrão).
 

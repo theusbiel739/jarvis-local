@@ -49,8 +49,12 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   Memória (DEC-072). Com o G2 PASS (06/10/2026), a implementação segue a ordem M1A → M1B → M1C →
   M2 → M3 → M4 → M5. **M1A = PASS em 07/10/2026** (baseline de código `main @ 914d89f`; build,
   ship e QA real no `/Applications/Jarvis.app`): os P1 de segurança da DEC-068 foram corrigidos e
-  o Jarvis continua só em loopback. Próxima etapa: **M1B — Truthfulness** (verdade da interface
-  atual, DEC-069).
+  o Jarvis continua só em loopback. **M1B = PASS em 09/10/2026** (Truthfulness — verdade da
+  interface atual, DEC-069; baseline de código `main @ 078e002`; build, ship e QA real no
+  `/Applications/Jarvis.app`): a UI atual não apresenta decisão como execução, preparação como
+  envio, módulo ausente como falha temporária, dado não consultado como estado real nem capability
+  futura como disponível; a Candidatura roda em contexto isolado (DEC-075, implementada na M1B.4 e
+  validada no QA real da M1B.5). Próxima etapa: **M1C — Chat Attachments v1** (DEC-067).
 
 ## 3. Mapa das Sprints
 
@@ -59,7 +63,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`); próxima: M1B — Truthfulness |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima: M1C — Chat Attachments v1 |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -152,7 +156,8 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 ### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
 
 **G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada. M1A PASS em
-07/10/2026 (`main @ 914d89f`); próxima etapa: M1B — Truthfulness.** Especificação canônica em
+07/10/2026 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); próxima etapa: M1C —
+Chat Attachments v1.** Especificação canônica em
 [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067.
@@ -203,12 +208,18 @@ precedência offline > processando > erro > degradado > local ativo (DEC-065). E
   confinamento de diretório em produção; o `/upload` checa só a extensão (sem assinatura), confia no
   `Content-Length` e grava seguindo symlink; DOCX/XLSX sem limite de descompressão (zip bomb), com
   expat 2.2.8 no Python do bundle. Achado por inspeção, não explorado (DEC-067, DEC-068).
-- **"Enviar candidatura" → M1B:** o botão "Enviar candidatura (requer aprovação)" do dashboard
-  atual promete um envio que não existe (aprovado, o Core responde `execucao: nao_conectada`).
-  Removido na M1B, sem CTA substituto (DEC-069).
-- **Aprovação apresentada como execução → M1B (DEC-069):** o gate pede aprovação para ações sem
-  executor; o card e a fila marcam "✅ Aprovado." sem conferir a resposta, e a fila decide na
-  conversa ativa; Operações → Aprovações só altera o banco e diz passar pelo Core.
+- **"Enviar candidatura" — corrigido na M1B (PASS em 09/10/2026):** o botão "Enviar candidatura
+  (requer aprovação)" do dashboard atual prometia um envio que não existe (aprovado, o Core
+  responde `execucao: nao_conectada`). Removido na M1B, sem CTA substituto (DEC-069).
+- **Aprovação apresentada como execução — corrigida na M1B (PASS em 09/10/2026; DEC-069):** o gate
+  pede aprovação para ações sem executor; o card e a fila marcavam "✅ Aprovado." sem conferir a
+  resposta, e a fila decidia na conversa ativa; Operações → Aprovações só alterava o banco e dizia
+  passar pelo Core.
+- **Candidatura herdava a conversa ativa — P1 de privacidade achado na auditoria da M1B.4,
+  corrigido pela DEC-075 (implementada na M1B.4, validada no QA real da M1B.5):** a aba Candidatura
+  mandava o pedido pela conversa aberta e herdava o modo dela; em Pesquisa, trechos do caminho
+  local, o nome do arquivo e o conteúdo da vaga podiam ir à pesquisa externa, e palavras da vaga
+  podiam decidir uma aprovação pendente. Agora roda em contexto descartável próprio.
 
 **M1B (DEC-069):** a UI nunca apresenta decisão como execução, preparação como envio, módulo
 ausente como falha temporária, dado não consultado como estado real nem capability futura como
@@ -219,7 +230,11 @@ payload e "E-mails recentes"; especialistas por `conectado` em `/agents` (exceç
 conversa ativa; contador de propostas oculto (exceção C rejeitada); strings do Core ajustadas
 (exceção A); `@claude` e integrações fora (M5/M4). Subfases: M1B.1 P1 candidatura + aprovações →
 M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1B.4 testes consolidados
-→ M1B.5 rebuild + QA visual.
+→ M1B.5 rebuild + QA visual. **PASS em 09/10/2026:** M1B.1 `1bd1201`, M1B.2 `83afe14`, M1B.3
+`5cd07dc`, M1B.4 `078e002` (auditoria consolidada; DEC-075 — Candidatura em contexto isolado; causa
+dos erros do chat pela lacuna — busca externa, IA local ou genérica — igual na tela e no histórico)
+e M1B.5 = build, ship e QA real no `/Applications/Jarvis.app` (Candidatura nos seis modos, com a
+saída externa bloqueada e registrada).
 
 **M3 — Meu Dia (DEC-070):** só endpoints existentes (`/health`, `/diagnostics`, `/conversations`,
 `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core. Faixa global só para offline e
@@ -383,7 +398,8 @@ main @ 64b9c53
        [Dia 1/7 = 03/10/2026; encerrado antecipadamente em 06/10/2026 por decisão do Product Owner]
 → G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
-       [M1A PASS em 07/10/2026 — main @ 914d89f; próxima: M1B — Truthfulness]
+       [M1A PASS em 07/10/2026 — main @ 914d89f; M1B PASS em 09/10/2026 — main @ 078e002;
+        próxima: M1C — Chat Attachments v1]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
@@ -430,12 +446,20 @@ intermitente `TestSemanticShadowRuntimePhaseB` (busca web real); `MODULES.md` co
 desatualizado ("Estrutura prevista"); cenas da Sprint 9; OAuth O1–O4 da DEC-061 (P2: `status`
 da CLI por presença e não validade; teste explícito de independência agenda × Gmail;
 `invalid_client`/API desligada mapeados como `auth_required`; access token em memória após
-revogação); botão "Enviar candidatura (requer aprovação)" promete envio inexistente (P1, corrigir
-na M1B da UX Bridge — DEC-065/DEC-066/DEC-069); aprovação apresentada como execução no card, na
-fila e em Operações (P1, corrigir na M1B — DEC-069); modo "Geral" com texto fixo da "Fase 2",
-módulos inexistentes como falha temporária, especialistas não conectados contados, Memória sem a
-conversa ativa, contador de propostas sem fonte, Fontes sem aviso de uso e briefing sem parcial e
-truncado (P2, corrigir na M1B — DEC-069); unificação de aprovação chat × Operações, com
+revogação); botão "Enviar candidatura (requer aprovação)" prometia envio inexistente (P1 —
+corrigido na M1B, PASS em 09/10/2026; DEC-065/DEC-066/DEC-069); aprovação apresentada como
+execução no card, na fila e em Operações (P1 — corrigido na M1B, PASS em 09/10/2026; DEC-069); modo
+"Geral" com texto fixo da "Fase 2", módulos inexistentes como falha temporária, especialistas não
+conectados contados, Memória sem a conversa ativa, contador de propostas sem fonte, Fontes sem aviso
+de uso e briefing sem parcial e truncado (P2 — corrigidos na M1B, PASS em 09/10/2026; DEC-069);
+residuais da M1B (P2): pendência órfã após reinício — a aprovação restaurada não volta à conversa
+de origem (M4) —, pendência de mutação do Developer sem o diff, rota antiga
+`POST /approvals/{id}/decision` (só banco, sem uso pela UI; M4) e card de aprovação não
+reidratado após recarregar a página; residuais da M1B (P3): briefing "parcial" quando só a MKB não
+está configurada, tasks FAILED em alguns pedidos que só pedem aprovação, orientação do Ollama
+sobre fontes também em Estudos e heurística `objetivo_de_candidatura_anterior` (uma linha de
+experiência como "Estágio … na Empresa X" é lida como objetivo de candidatura anterior e deixa o
+rascunho incompleto); unificação de aprovação chat × Operações, com
 `conversation_id` e pendências que continuam decidíveis depois de reinício, pré-requisito para
 aprovações e contador na Home (contrato e lifecycle na M4, exibição na M5 — DEC-069/DEC-070/
 DEC-071); avisos técnicos com janela de tempo (M4 — DEC-070); plano de estudo de outra conversa em

@@ -321,7 +321,7 @@ python3 -m core.google_oauth --gmail desconectar   # revoga e apaga só o item d
 ```
 
 Sem `--gmail` (ou com `--calendar`), os comandos continuam sendo os da agenda. Sem a variável,
-"E-mails relevantes" fica "Fonte não configurada"; com o cliente e sem conexão, "Autorização
+"E-mails recentes" fica "Fonte não configurada"; com o cliente e sem conexão, "Autorização
 necessária".
 
 Configuração local (G0.1A, DEC-060): o Runtime e a CLI do OAuth leem, além do ambiente, um

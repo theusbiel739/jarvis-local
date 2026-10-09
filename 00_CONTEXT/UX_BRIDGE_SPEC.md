@@ -3,13 +3,16 @@
 **Decisões:** [DEC-065](DECISIONS.md) (especificação), [DEC-066](DECISIONS.md) (arquitetura do
 Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISIONS.md) (M1A — Local
 Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
-[DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema) e
-[DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
-06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
-(`main @ 914d89f`); próxima etapa: M1B — Truthfulness · **Baseline inspecionado:**
+[DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema),
+[DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória) e [DEC-075](DECISIONS.md)
+(M1B — Candidatura em contexto isolado) · **Estado:** G2 PASS em 06/10/2026
+([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
+(`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima etapa: M1C — Chat
+Attachments v1 · **Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
-`main @ 2c4782a` (DEC-071) e `main @ 5fb12b1` (DEC-072) · Fonte de prioridade:
+`main @ 2c4782a` (DEC-071), `main @ 5fb12b1` (DEC-072) e `main @ 5cd07dc` (DEC-075) · Fonte de
+prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
 
@@ -27,8 +30,11 @@ O G1 (Product Utility Gate da Sprint 2) terminou com **G2 PASS em 06/10/2026** (
 só de design e documentação acabou: a UX Bridge está liberada para implementação, na ordem da
 seção 10, começando pela **M1A**. Cada fase é um checkpoint próprio com testes, rebuild e QA real.
 A **M1A** (Local Web + File Boundary Security, DEC-068) terminou com **PASS em 07/10/2026**, após
-build, ship e QA real no `/Applications/Jarvis.app` (baseline de código `main @ 914d89f`); a
-próxima etapa é a **M1B — Truthfulness** (verdade da interface atual, DEC-069).
+build, ship e QA real no `/Applications/Jarvis.app` (baseline de código `main @ 914d89f`). A
+**M1B — Truthfulness** (verdade da interface atual, DEC-069) terminou com **PASS em 09/10/2026**,
+também após build, ship e QA real no `/Applications/Jarvis.app` (baseline de código
+`main @ 078e002`); inclui a DEC-075 (Candidatura em contexto isolado), implementada na M1B.4 e
+validada no QA real da M1B.5. A próxima etapa é a **M1C — Chat Attachments v1** (DEC-067).
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
 de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
@@ -37,7 +43,8 @@ valeu até o G2 PASS; os P1 de segurança da seção 2.4 foram corrigidos na M1A
 
 ## 2. Inventário da UI atual
 
-Três superfícies, todas locais (`127.0.0.1`).
+Três superfícies, todas locais (`127.0.0.1`). Inventário do G1, atualizado no fechamento da M1B
+(09/10/2026) nos pontos que ela mudou.
 
 ### 2.1 Dashboard principal (`:3000`)
 
@@ -46,13 +53,13 @@ servidor só faz proxy do Runtime (`:8765`); nenhuma regra de negócio vive nele
 
 | Área | Conteúdo | Contrato usado |
 |---|---|---|
-| Cabeçalho | "Jarvis Local", Online/Offline, versão, persistência | `GET /health` |
+| Cabeçalho | "Jarvis Local", "🟢 Jarvis local ativo" ou "🔴 Offline" (M1B), versão, persistência | `GET /health` |
 | Sidebar — Conversas | criar, abrir, excluir; não há renomear (o `PATCH` só altera o modo e o título é a primeira mensagem — corrigido na DEC-072) | `/conversations` (GET/POST/PATCH/DELETE) |
-| Sidebar — Histórico | execuções persistidas | `GET /executions` |
+| Sidebar — Histórico | execuções persistidas; reabrir é só leitura, sem card de aprovação (M1B) | `GET /executions` |
 | Sidebar — Biblioteca | currículos, vagas, candidaturas | `GET /uploads`, `GET /executions` |
-| Sidebar — Aprovações | fila pendentes/aprovadas/recusadas | `GET /executions` (`approval_status`) |
-| 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos, Geral); ☀️ Gerar briefing (card efêmero); card Aprovar/Recusar | `POST /process`, `POST /briefing/run` |
-| 📋 Candidatura | upload de CV/vaga, colar vaga, Analisar, Ver candidatura gerada, editar currículo, preview A4, "Enviar candidatura (requer aprovação)" | `POST /upload`, `POST /process` |
+| Sidebar — Aprovações | fila de pendentes, decisões registradas e recusas registradas, somente leitura ("Decida no card da conversa de origem." — M1B) | `GET /executions` (`approval_status`) |
+| 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos; "Geral" só em conversas antigas, desabilitado — M1B); ☀️ Gerar briefing (manual, card efêmero); card Aprovar/Recusar (decisão; desfecho só pela resposta do Core — M1B) | `POST /process`, `POST /briefing/run` |
+| 📋 Candidatura | upload de CV/vaga, colar vaga, Analisar, Ver rascunho da candidatura, editar texto temporariamente, preview A4; sem envio (M1B); análise em contexto próprio, sem a conversa aberta (DEC-075) | `POST /upload`, `POST /process` (sem `conversation_id`, com `metadados.fluxo = "assisted_application"`) |
 | 🕸 Grafo | vizinhos por ID de entidade, só leitura | `GET /graph/*` |
 | Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha) | `POST /process` |
 
@@ -62,14 +69,14 @@ Aberto por botão flutuante, com navegação própria:
 
 | Tela | Conteúdo | Contrato usado |
 |---|---|---|
-| Home | online/degradado, persistência, schema, aprovações pendentes, tarefas ativas, falhas recentes | `GET /status` |
-| Tasks | board do Supervisor; Pausar, Cancelar, Assumir, Retomar | `GET /tasks`, `POST /tasks/{id}/{ação}` |
+| Home | online/degradado, persistência, schema, aprovações pendentes, tarefas ativas, falhas recentes, especialistas conectados (só `conectado=true` — M1B) | `GET /status`, `GET /agents` |
+| Tasks | board do Supervisor; Pausar, Cancelar, Pausar e assumir, Retomar | `GET /tasks`, `POST /tasks/{id}/{ação}` |
 | Timeline | eventos operacionais com detalhe técnico | `GET /history` |
-| Aprovações | pendentes; Aprovar/Recusar com diálogo de confirmação | `GET /approvals`, `POST /approvals/{id}` |
-| Memória | perfil, foco da conversa, plano de estudo, propostas | `GET /memory` |
+| Aprovações | pendentes e decididas, somente leitura (M1B); a rota antiga de decisão segue no Runtime, sem uso pela UI (M4) | `GET /approvals` (`POST /approvals/{id}/decision` sem uso) |
+| Memória | perfil e, da conversa ativa, foco e plano de estudo; sem contador de propostas (M1B) | `GET /memory?conversation_id=` |
 | Grafo | exploração por nome de entidade | `GET /graph/*` |
-| Fontes | fontes ingeridas; importar arquivo | `/ingest/sources` |
-| Skills & Agentes | catálogo de especialistas; `code_agent` DEV-ONLY | `GET /agents`, `GET /skills` |
+| Fontes | fontes ingeridas; importar arquivo; aviso "Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas." (M1B) | `/ingest/sources` |
+| Skills & Agentes | especialistas conectados e "Não conectado" (M1B); skills só como registro local — o chat não usa skills; `code_agent` DEV-ONLY | `GET /agents`, `GET /skills` |
 | Saúde | runtime, persistência, tarefas por estado, eventos, nota do Ollama | `GET /diagnostics` (parte) |
 | Privacidade | só nomes de segredos | `GET /privacy` |
 
@@ -80,20 +87,35 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 
 ### 2.4 Problemas observados
 
-- **Violação da regra central — P1 conhecido, corrigir na M1B:** o botão "Enviar candidatura
-  (requer aprovação)" da view Candidatura envia ao chat "envie minha candidatura para esta vaga";
-  depois da aprovação o Core só registra a decisão e responde `execucao: nao_conectada`
+- **Violação da regra central — P1, corrigido na M1B (PASS em 09/10/2026):** o botão "Enviar
+  candidatura (requer aprovação)" da view Candidatura envia ao chat "envie minha candidatura para
+  esta vaga"; depois da aprovação o Core só registra a decisão e responde `execucao: nao_conectada`
   (`core/jarvis_core.py`, `_resposta_aprovada`). Nada é enviado, mas o rótulo promete envio — e o
   roadmap proíbe qualquer ação "Candidatar". Não é corrigido durante o G1 (mudar o Jarvis.app
   contaminaria o gate). Decidido na DEC-069: o botão sai, sem CTA substituto.
-- **Achados da G1.4 — corrigir na M1B (DEC-069):** P1 — o gate pede aprovação para ações de risco
-  alto sem executor (a verdade só aparece depois, com jargão); o card e a fila marcam "✅ Aprovado."
-  sem conferir a resposta, e a fila manda "sim/não" para a conversa ativa, não para a dona da
-  aprovação; Operações → Aprovações só altera o banco e o diálogo diz que passa pelo Core. P2 —
-  "💬 Geral" sempre responde com um texto fixo da "Fase 2"; módulos inexistentes aparecem como
-  "Tente novamente"; Operações conta especialistas não conectados, mostra Memória sem a conversa e
-  "0 propostas" sem fonte; Fontes não alimentam o chat, sem aviso; o briefing esconde parcial e
-  truncado por seção e chama de "relevantes" e-mails escolhidos por recência.
+- **Achados da G1.4 — corrigidos na M1B (PASS em 09/10/2026; DEC-069):** P1 — o gate pede aprovação
+  para ações de risco alto sem executor (a verdade só aparece depois, com jargão); o card e a fila
+  marcam "✅ Aprovado." sem conferir a resposta, e a fila manda "sim/não" para a conversa ativa, não
+  para a dona da aprovação; Operações → Aprovações só altera o banco e o diálogo diz que passa pelo
+  Core. P2 — "💬 Geral" sempre responde com um texto fixo da "Fase 2"; módulos inexistentes aparecem
+  como "Tente novamente"; Operações conta especialistas não conectados, mostra Memória sem a
+  conversa e "0 propostas" sem fonte; Fontes não alimentam o chat, sem aviso; o briefing esconde
+  parcial e truncado por seção e chama de "relevantes" e-mails escolhidos por recência.
+- **Achado da auditoria da M1B.4 — P1 de privacidade, corrigido pela DEC-075 (implementada na
+  M1B.4, validada no QA real da M1B.5):** a aba Candidatura mandava o pedido pela conversa aberta
+  e herdava o modo dela; em Pesquisa, trechos do caminho local dos uploads, o nome do arquivo e o
+  conteúdo da vaga podiam ir à pesquisa externa, e palavras da vaga ("para", "pode", "ok")
+  podiam decidir uma aprovação pendente da conversa ou restaurada no reinício. Agora a Candidatura
+  roda em contexto descartável próprio: sem `conversation_id`, com o marcador fechado
+  `metadados.fluxo = "assisted_application"`, sempre no pipeline da candidatura assistida.
+- **Residuais da M1B:** P2 — pendência órfã após reinício (a aprovação restaurada não volta à
+  conversa de origem; M4); pendência de mutação do Developer sem o diff; rota antiga
+  `POST /approvals/{id}/decision` (só banco, sem uso pela UI; M4); card de aprovação não
+  reidratado após recarregar a página (o "sim"/"não" digitado na conversa segue valendo). P3 —
+  briefing "parcial" quando só a MKB não está configurada; tasks FAILED em alguns pedidos que só
+  pedem aprovação; orientação do Ollama sobre fontes também em Estudos; heurística
+  `objetivo_de_candidatura_anterior` (linha de experiência como "Estágio … na Empresa X" lida
+  como objetivo de candidatura anterior, deixando o rascunho incompleto).
 - **Perímetro web local — P1 de segurança, corrigido na M1A (PASS em 07/10/2026; DEC-066):** no
   Dashboard (`:3000`), nenhum GET valida `Host` — nem a página nem os proxies de `/conversations`,
   `/executions`,
@@ -353,22 +375,22 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   determinístico. Pré-requisito obrigatório da M1C. Subfases: M1A.1 políticas puras + prova do
   parser XML → M1A.2 Runtime → M1A.3 Dashboard boundary → M1A.4 File boundary/uploads/parsers →
   M1A.5 QA real. Nenhuma mudança no JS da página atual. **PASS em 07/10/2026** (`main @ 914d89f`).
-- **M1B — verdade da interface ("Truthfulness"; DEC-069; só depois da M1A PASS — próxima
-  etapa):** a UI nunca apresenta decisão como execução, preparação como envio, módulo ausente
-  como falha temporária, dado não consultado como estado real nem capability futura como
-  disponível. Remove "Enviar candidatura" e "Envio
-  bloqueado" sem CTA substituto; aprovações só como decisão ("Decisão registrada" só com
+- **M1B — verdade da interface ("Truthfulness"; DEC-069; só depois da M1A PASS):** a UI nunca
+  apresenta decisão como execução, preparação como envio, módulo ausente como falha temporária, dado
+  não consultado como estado real nem capability futura como disponível. Remove "Enviar candidatura"
+  e "Envio bloqueado" sem CTA substituto; aprovações só como decisão ("Decisão registrada" só com
   confirmação do Core; fila da sidebar e Operações → Aprovações somente leitura; a conversa segue
-  como único lugar de decisão — DEC-071);
-  Automático, Geral (oculto) e Documentos com texto honesto; módulo inexistente com mensagem
-  própria; briefing com estados vindos do payload; especialistas por `conectado` em `/agents`
-  (exceção B); strings do Core ajustadas (exceção A). Subfases: M1B.1 P1 candidatura + aprovações →
-  M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status → M1B.4 testes
-  consolidados → M1B.5 rebuild + QA visual.
-- **M1C — Chat Attachments v1 (DEC-067):** anexos locais na Conversa do Dashboard atual — 📎,
-  chips, enviando/pronto/erro, remover e envio com `attachment_ids`; o Runtime é dono do registro
-  e do arquivo. Única capability nova da UX Bridge; comportamento na seção 10.2. Depende da M1A.
-  Na página atual, M1B e M1C são as únicas mudanças aprovadas antes de ela virar `/legacy`.
+  como único lugar de decisão — DEC-071); Automático, Geral (oculto) e Documentos com texto honesto;
+  módulo inexistente com mensagem própria; briefing com estados vindos do payload; especialistas por
+  `conectado` em `/agents` (exceção B); strings do Core ajustadas (exceção A). Subfases: M1B.1 P1
+  candidatura + aprovações → M1B.2 modos + respostas do chat → M1B.3 briefing + Operações + status →
+  M1B.4 testes consolidados → M1B.5 rebuild + QA visual. **PASS em 09/10/2026** (`main @ 078e002`;
+  inclui a DEC-075 — Candidatura em contexto isolado — e a causa dos erros do chat pela lacuna,
+  igual na tela e no histórico).
+- **M1C — Chat Attachments v1 (DEC-067; próxima etapa):** anexos locais na Conversa do Dashboard
+  atual — 📎, chips, enviando/pronto/erro, remover e envio com `attachment_ids`; o Runtime é dono do
+  registro e do arquivo. Única capability nova da UX Bridge; comportamento na seção 10.2. Depende da
+  M1A. Na página atual, M1B e M1C são as únicas mudanças aprovadas antes de ela virar `/legacy`.
 - **M2 — fundação do Dashboard v2 (sem portar as telas atuais):** shell do Dashboard v2 em
   `core/dashboard_assets/`, tokens `--jv-*`, sidebar e barra superior, rotas por hash, Orb básico
   (a derivação completa da seção 8 fica na M6), itens futuros honestos ("Voz" e "Casa" como "Em
