@@ -175,6 +175,11 @@ INTEGRACAO_LOCAL = frozenset({
     # Runtime → Core reais em 127.0.0.1:0). Sem node, só as partes em node são puladas.
     "TestCausaDoErroM1B4",
     "TestCausaDoErroE2EM1B4",
+    # M1C.1 (DEC-067) — attachments no Runtime real em 127.0.0.1:0 (banco e raiz de anexos
+    # temporários): reconciliação no start e DELETE /conversations/{id} por HTTP; vínculo banco
+    # × raiz de anexos com o Runtime real (porta 0, cwd e pastas temporários).
+    "TestAnexoRuntimeM1C1",
+    "TestVinculoBancoRaizM1C1",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
@@ -229,6 +234,11 @@ def _forcar_offline(bucket: str) -> None:
         atexit.register(shutil.rmtree, uploads, True)
         os.environ["JARVIS_UPLOADS_DIR"] = uploads
         os.environ.pop("JARVIS_UPLOAD_DIR", None)
+        # M1C.1 (DEC-067): idem para a raiz de anexos — a reconciliação do start do Runtime
+        # nunca alcança `data/attachments` do repositório nem a do app.
+        anexos = tempfile.mkdtemp(prefix="jarvis-suite-anexos-")
+        atexit.register(shutil.rmtree, anexos, True)
+        os.environ["JARVIS_ATTACHMENTS_DIR"] = anexos
         # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
         # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
         for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):

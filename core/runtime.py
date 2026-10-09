@@ -36,7 +36,8 @@ from .contract import novo_id, Solicitacao
 from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .persistence import PersistenceStore, PersistenceError
-from .raizes_locais import raiz_uploads, raizes_documentos
+from .raizes_locais import (banco_customizado, raiz_anexos, raiz_anexos_do_banco, raiz_uploads,
+                            raizes_documentos)
 from .web_boundary import HOSTS_PERMITIDOS, SUPERFICIE_RUNTIME, avaliar_requisicao
 
 RUNTIME_VERSION = "6.1"
@@ -910,7 +911,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if not cid:
                     self._responder(400, {"status": "erro", "erro": "conversation_id_ausente"})
                     return
-                removida = store.excluir_conversa(cid)
+                # M1C.1: com attachments, registros + mensagens + conversa numa transação e,
+                # depois, os arquivos (DEC-067). Sem o AttachmentStore, a FK falha fechado.
+                anexos = getattr(self.server, "jarvis_anexos", None)
+                removida = (anexos.excluir_conversa(cid) if anexos is not None
+                            else store.excluir_conversa(cid))
                 core = getattr(self.server, "jarvis_core", None)
                 if removida and core is not None and hasattr(core, "esquecer_conversa"):
                     core.esquecer_conversa(cid)     # descarta estado transitório órfão
@@ -1483,6 +1488,9 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     `config_local` é o diagnóstico da configuração local (só estado e nomes)."""
     validar_bind(host)
     raizes_documentos()          # M1A.4: raiz de uploads inválida (`/`…) → erro antes do socket
+    # M1C.1: raiz de anexos inválida, ou banco customizado sem raiz explícita → erro antes do
+    # socket, do banco e de qualquer reconciliação (vínculo banco × raiz, sem fallback).
+    raiz_de_anexos = raiz_anexos_do_banco(store is not None or banco_customizado(db_path))
     servidor = ThreadingHTTPServer((host, port), _Handler)
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -1580,7 +1588,21 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     # (ex.: registrar a última pesquisa). O JarvisCore continua agnóstico à persistência.
     _injetar_memory_engine(servidor.jarvis_core, servidor.jarvis_store)
     restaurar_aprovacao_pendente(servidor.jarvis_core, servidor.jarvis_store)
+    servidor.jarvis_anexos, servidor.jarvis_anexos_reconciliacao = _iniciar_anexos(
+        servidor.jarvis_store, raiz_de_anexos)
     return servidor
+
+
+def _iniciar_anexos(store, raiz):
+    """M1C.1 (DEC-067): attachments da Conversa — registro neste banco, arquivo na raiz de
+    anexos. Uma reconciliação determinística ANTES de servir (sem thread). Se ela falhar, só os
+    anexos ficam desligados (None): excluir conversa com anexo falha fechado pela FK."""
+    from .attachments import AttachmentStore
+    try:
+        anexos = AttachmentStore(store, raiz)
+        return anexos, anexos.reconciliar()
+    except (OSError, ValueError, PersistenceError):
+        return None, {"erro": "reconciliacao_falhou"}
 
 
 def _injetar_memory_engine(core, store) -> None:
@@ -1646,6 +1668,12 @@ def main(argv: list) -> int:
         raizes_documentos()      # M1A.4: raiz de uploads inválida → não sobe (sem traceback)
     except ValueError as erro:
         print(f"raiz de uploads recusada ({raiz_uploads()!r}): {erro}. O Runtime não iniciou.",
+              file=sys.stderr)
+        return 2
+    try:
+        raiz_anexos_do_banco(banco_customizado(db_path))   # M1C.1: vínculo banco × raiz
+    except ValueError as erro:
+        print(f"raiz de anexos recusada ({raiz_anexos()!r}): {erro}. O Runtime não iniciou.",
               file=sys.stderr)
         return 2
     return servir(host, port, db_path)

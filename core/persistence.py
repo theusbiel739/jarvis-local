@@ -20,7 +20,9 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 10  # v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+from .attachment_contract import DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES, READY, UPLOADING
+
+SCHEMA_VERSION = 11  # v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -41,6 +43,10 @@ def _agora() -> str:
 
 def _dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _lista_sql(valores) -> str:
+    return ", ".join("'%s'" % v for v in valores)
 
 
 _SCHEMA = (
@@ -318,6 +324,36 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS ix_brain_ledger_month ON brain_cost_ledger(month, provider)",
     "CREATE INDEX IF NOT EXISTS ix_brain_ledger_day ON brain_cost_ledger(day)",
     "CREATE INDEX IF NOT EXISTS ix_brain_ledger_task ON brain_cost_ledger(task_id)",
+    # M1C.1 (DEC-067) — Chat Attachments v1. Aditivo: nenhuma tabela existente é alterada.
+    # Um attachment pertence a UMA conversa: FK real (não nasce sem conversa, e a conversa não
+    # some por baixo dele — inclusive numa versão anterior do Jarvis, que falha fechado) e dono
+    # imutável (trigger: não se move nem se reaproveita em outra conversa). Só metadados: o
+    # arquivo fica na raiz de anexos, nomeado pelo `attachment_id`; `storage_ref` é o próprio id
+    # + extensão, um componente relativo, nunca caminho. Sem conteúdo nem texto extraído.
+    """CREATE TABLE IF NOT EXISTS attachments (
+        attachment_id     TEXT PRIMARY KEY,
+        conversation_id   TEXT NOT NULL,
+        filename          TEXT NOT NULL,
+        media_type        TEXT NOT NULL CHECK (media_type IN (%s)),
+        size              INTEGER CHECK (size IS NULL OR size >= 0),
+        storage_ref       TEXT NOT NULL UNIQUE
+                          CHECK (instr(storage_ref, '/') = 0 AND instr(storage_ref, '\\') = 0
+                                 AND substr(storage_ref, 1, length(attachment_id) + 1)
+                                     = attachment_id || '.'),
+        sha256            TEXT,
+        created_at        TEXT NOT NULL,
+        processing_state  TEXT NOT NULL CHECK (processing_state IN (%s)),
+        error_code        TEXT,
+        CHECK (processing_state <> 'ready'
+               OR (size > 0 AND sha256 IS NOT NULL AND error_code IS NULL)),
+        CHECK (processing_state <> 'error' OR error_code IS NOT NULL),
+        FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
+    )""" % (_lista_sql(MEDIA_TYPES.values()), _lista_sql(ESTADOS)),
+    "CREATE INDEX IF NOT EXISTS ix_attachments_conv ON attachments(conversation_id, created_at)",
+    """CREATE TRIGGER IF NOT EXISTS tr_attachments_dono_imutavel
+        BEFORE UPDATE OF conversation_id ON attachments
+        WHEN NEW.conversation_id IS NOT OLD.conversation_id
+        BEGIN SELECT RAISE(ABORT, 'attachment_conversation_id_imutavel'); END""",
 )
 # Uso que CONSOME orçamento: reserva aberta (pior caso) + concluída (real; sem real conhecido,
 # o estimado). released/failed devolvem o saldo.
@@ -719,6 +755,110 @@ class PersistenceStore:
                            status=None) -> None:
         self._transacao(lambda c: self._insert_mensagem(
             c, conversation_id, role, texto, request_id, status))
+
+    # -- attachments (M1C.1, DEC-067) --------------------------------------
+    # Só o registro. O arquivo e a ordem banco × disco são de `core.attachments`. Toda leitura
+    # pedida em nome de uma conversa traz o `conversation_id` no próprio WHERE: o registro de
+    # outra conversa é indistinguível de inexistente.
+    def anexo_criar(self, attachment_id, conversation_id, filename, media_type,
+                    storage_ref) -> bool:
+        """Registra o attachment em `uploading` SOMENTE se a conversa existe — checagem e escrita
+        no mesmo INSERT…SELECT (a FK é a segunda barreira). False = conversa inexistente."""
+        def _op(conn):
+            cur = conn.execute(
+                """INSERT INTO attachments
+                     (attachment_id, conversation_id, filename, media_type, storage_ref,
+                      created_at, processing_state)
+                   SELECT ?, conversation_id, ?, ?, ?, ?, ?
+                     FROM conversations WHERE conversation_id = ?""",
+                (attachment_id, filename, media_type, storage_ref, _agora(), UPLOADING,
+                 conversation_id))
+            return cur.rowcount == 1
+        return self._transacao(_op)
+
+    def anexo_concluir(self, attachment_id, size, sha256) -> bool:
+        """`uploading` → `ready`, com tamanho e hash do que foi gravado. False se o registro já
+        não está em `uploading` (removido ou conversa excluída durante a gravação)."""
+        def _op(conn):
+            return conn.execute(
+                """UPDATE attachments SET processing_state = ?, size = ?, sha256 = ?,
+                          error_code = NULL
+                    WHERE attachment_id = ? AND processing_state = ?""",
+                (READY, size, sha256, attachment_id, UPLOADING)).rowcount == 1
+        return self._transacao(_op)
+
+    def anexo_falhar(self, attachment_id, error_code) -> bool:
+        """`uploading`/`ready` → `error` com código do conjunto fechado do contrato."""
+        if error_code not in ERROS:
+            raise ValueError("error_code fora do conjunto fechado")
+
+        def _op(conn):
+            return conn.execute(
+                """UPDATE attachments SET processing_state = ?, error_code = ?
+                    WHERE attachment_id = ? AND processing_state IN (?, ?)""",
+                (ERROR, error_code, attachment_id, UPLOADING, READY)).rowcount == 1
+        return self._transacao(_op)
+
+    def anexo_obter(self, conversation_id, attachment_id) -> dict:
+        """O attachment DESTA conversa (ownership no WHERE); `deleted` não volta."""
+        row = self._consultar_um(
+            "SELECT * FROM attachments WHERE attachment_id = ? AND conversation_id = ? "
+            "AND processing_state <> ?", (attachment_id, conversation_id, DELETED))
+        return dict(row) if row else None
+
+    def anexos_listar(self, conversation_id) -> list:
+        rows = self._consultar(
+            "SELECT * FROM attachments WHERE conversation_id = ? AND processing_state <> ? "
+            "ORDER BY created_at ASC, rowid ASC", (conversation_id, DELETED))
+        return [dict(r) for r in rows]
+
+    def anexo_marcar_removido(self, conversation_id, attachment_id):
+        """Fase 1 da remoção: o attachment DESTA conversa vira `deleted` (inutilizável já) e
+        devolve seu `storage_ref`; None se inexistente, de outra conversa ou já removido."""
+        def _op(conn):
+            row = conn.execute(
+                "SELECT storage_ref FROM attachments WHERE attachment_id = ? "
+                "AND conversation_id = ? AND processing_state <> ?",
+                (attachment_id, conversation_id, DELETED)).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE attachments SET processing_state = ? WHERE attachment_id = ?",
+                         (DELETED, attachment_id))
+            return row["storage_ref"]
+        return self._transacao_imediata(_op)
+
+    def anexo_apagar(self, attachment_id) -> bool:
+        """Fase 2 da remoção: apaga o registro `deleted` depois que o arquivo saiu do disco."""
+        def _op(conn):
+            return conn.execute(
+                "DELETE FROM attachments WHERE attachment_id = ? AND processing_state = ?",
+                (attachment_id, DELETED)).rowcount == 1
+        return self._transacao(_op)
+
+    def excluir_conversa_com_anexos(self, conversation_id):
+        """Exclui conversa, mensagens e registros de attachments numa transação só — tudo ou
+        nada: se outra FK impedir, nenhum attachment é tocado. Devolve os `storage_ref` dos
+        attachments excluídos (quem chama apaga os arquivos DEPOIS do commit) ou None se a
+        conversa não existia. Como `excluir_conversa`, não toca em `executions`."""
+        def _op(conn):
+            if not conn.execute("SELECT 1 FROM conversations WHERE conversation_id = ?",
+                                (conversation_id,)).fetchone():
+                return None
+            refs = [r["storage_ref"] for r in conn.execute(
+                "SELECT storage_ref FROM attachments WHERE conversation_id = ?",
+                (conversation_id,))]
+            conn.execute("DELETE FROM attachments WHERE conversation_id = ?", (conversation_id,))
+            conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
+            conn.execute("DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,))
+            return refs
+        return self._transacao_imediata(_op)
+
+    def anexos_para_reconciliar(self) -> list:
+        """Todos os registros, sem dono: só para a reconciliação do start do Runtime."""
+        rows = self._consultar(
+            "SELECT attachment_id, storage_ref, processing_state, size FROM attachments "
+            "ORDER BY rowid ASC", ())
+        return [dict(r) for r in rows]
 
     # -- planos de estudo (Sprint 9.3) -----------------------------------
     def criar_plano_estudo(self, plan_id, conversation_id, tema="", etapas=None,

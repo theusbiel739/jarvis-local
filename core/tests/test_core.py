@@ -9716,8 +9716,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
-        self.assertEqual(self._store().health()["schema_versao"], 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(self._store().health()["schema_versao"], 11)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9943,8 +9943,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(st2.health()["schema_versao"], 11)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9953,7 +9953,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(st2.health()["schema_versao"], 11)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -10180,13 +10180,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(st2.health()["schema_versao"], 11)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(st2.health()["schema_versao"], 11)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10781,8 +10781,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(st.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(st.health()["schema_versao"], 11)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10807,15 +10807,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(st2.health()["schema_versao"], 11)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 10)
+            self.assertEqual(st2.health()["schema_versao"], 11)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -11420,8 +11420,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(store.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(store.health()["schema_versao"], 11)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11736,8 +11736,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 10)
-            self.assertEqual(st.health()["schema_versao"], 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(st.health()["schema_versao"], 11)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11974,7 +11974,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -12110,7 +12110,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12620,7 +12620,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12901,7 +12901,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -13305,7 +13305,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13632,7 +13632,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13982,7 +13982,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -14162,7 +14162,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -14303,7 +14303,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -14504,7 +14504,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14721,7 +14721,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14977,7 +14977,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -15473,7 +15473,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15664,7 +15664,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
 
 class _RelogioFake:
@@ -15964,22 +15964,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 10)
-        self.assertEqual(st2.health()["schema_versao"], 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(st2.health()["schema_versao"], 11)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 10)
+        self.assertEqual(st2.health()["schema_versao"], 11)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 10)
-        self.assertEqual(st.health()["schema_versao"], 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(st.health()["schema_versao"], 11)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -16357,7 +16357,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 10)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 11)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -17068,7 +17068,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -18744,7 +18744,7 @@ class TestConversationMode(unittest.TestCase):
         conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
         conn.commit(); conn.close()
         st = PersistenceStore(db).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 10)
+        self.assertEqual(st.health()["schema_versao"], 11)
         self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
         self.assertEqual(st.conversa_modo("old"), "automatic")
 
@@ -26892,12 +26892,12 @@ class TestBrainBudgetSprint13(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao = 9")
         conn.commit(); conn.close()
         st2 = PersistenceStore(self._db).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (10, 10))
+        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (11, 11))
         self.assertEqual(st2.buscar_conversa("c-antiga")["titulo"], "conversa v9")
         self.assertEqual(st2.buscar_execucao("req-antiga")["status"], "sucesso")
         self.assertTrue(self._cheap(self._budget(store=st2)).allowed)
         PersistenceStore(self._db).inicializar()        # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 10)
+        self.assertEqual(st2.health()["schema_versao"], 11)
 
     # 15
     def test_privacy_restricted_nunca_chega_ao_orcamento(self):
@@ -28807,7 +28807,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                                 detalhe=json.dumps(diag))
             (linha,) = store.listar_eventos(r.request_id)
             self.assertEqual(json.loads(linha["detalhe"]), diag)
-            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (10, 10))
+            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (11, 11))
         finally:
             store.fechar()
 
@@ -29116,7 +29116,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(resumo["sections"][0]["items"], 2)        # só a contagem
         self.assertEqual(resumo["request_id"], d["briefing"]["request_id"])
         self.assertEqual(store.health()["schema_versao"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 10)                       # nenhuma tabela nova
+        self.assertEqual(SCHEMA_VERSION, 11)                       # nenhuma tabela nova
 
     def test_execucao_nao_muta_nada_alem_do_evento(self):
         srv = self._servidor()
@@ -36697,7 +36697,7 @@ class TestTruthfulnessM1B1(unittest.TestCase):
 
     def test_schema_inalterado(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
 
 # DOM mínimo para o JS da página: só o que card, fila, Histórico, reabertura, Operações e
@@ -37567,7 +37567,7 @@ class TestTruthfulnessM1B3(unittest.TestCase):
     def test_nenhuma_capability_nova(self):
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(sorted(JarvisCore().especialistas), ["career", "job_hunter", "research", "study"])
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_textos_p3_da_dec069(self):
         # cabeçalho: "Jarvis local ativo" (não "Online", que sugere internet)
@@ -37844,7 +37844,7 @@ class TestTruthfulnessM1B4(unittest.TestCase):
         # DEC-069: nenhuma rota nova; exceção B usa a rota que já existia; exceção C rejeitada
         from core import web_boundary as w
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
         dashboard = {r.padrao for r in w.ROTAS_DASHBOARD}
         self.assertIn("/agents", dashboard)
         self.assertFalse([p for p in dashboard if "proposals" in p])    # sem proxy de propostas
@@ -39036,3 +39036,1057 @@ class TestCausaDoErroE2EM1B4(unittest.TestCase):
                                                      "urlopen_sem_causa")))
         for nome, s in self.saida.items():
             self.assertEqual(s["salvo"], self._tela(nome), nome)
+
+
+# ===========================================================================
+# M1C.1 — Chat Attachments v1: contrato, persistência e lifecycle (DEC-067/DEC-068)
+# ===========================================================================
+_M1C1_CHAVES = {"attachment_id", "conversation_id", "filename", "media_type", "size",
+                "storage_ref", "sha256", "created_at", "processing_state", "error_code"}
+
+
+def _m1c1_xlsx():
+    """XLSX SINTÉTICO mínimo (partes OOXML de uma planilha), só com a stdlib: a suíte oficial
+    roda no Python do sistema, sem openpyxl."""
+    import io
+    import zipfile
+    ns = "http://schemas.openxmlformats.org/"
+    partes = (
+        ("[Content_Types].xml",
+         '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="%spackage/2006/content-types">'
+         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.'
+         'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-'
+         'officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/'
+         'sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.'
+         'worksheet+xml"/></Types>' % ns),
+        ("_rels/.rels",
+         '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="%spackage/2006/'
+         'relationships"><Relationship Id="rId1" Type="%sofficeDocument/2006/relationships/'
+         'officeDocument" Target="xl/workbook.xml"/></Relationships>' % (ns, ns)),
+        ("xl/workbook.xml",
+         '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%sspreadsheetml/2006/main" '
+         'xmlns:r="%sofficeDocument/2006/relationships"><sheets><sheet name="Plan1" sheetId="1" '
+         'r:id="rId1"/></sheets></workbook>' % (ns, ns)),
+        ("xl/_rels/workbook.xml.rels",
+         '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="%spackage/2006/'
+         'relationships"><Relationship Id="rId1" Type="%sofficeDocument/2006/relationships/'
+         'worksheet" Target="worksheets/sheet1.xml"/></Relationships>' % (ns, ns)),
+        ("xl/worksheets/sheet1.xml",
+         '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="%sspreadsheetml/2006/main">'
+         '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sintetico</t></is></c>'
+         '<c r="B1"><v>1</v></c></row></sheetData></worksheet>' % ns),
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for nome, xml in partes:
+            z.writestr(nome, xml)
+    return buf.getvalue()
+
+
+def _m1c1_conteudo(nome, pasta=None):
+    """Conteúdo SINTÉTICO cuja assinatura confere com a extensão (os 6 formatos da v1)."""
+    ext = os.path.splitext(nome)[1].lower()
+    if ext == ".xlsx":
+        return _m1c1_xlsx()
+    if ext == ".csv":
+        return "nome,valor\nsintético,1\n".encode("utf-8")
+    return _m1a4_conteudo_valido(nome)
+
+
+class _AnexosM1C1(unittest.TestCase):
+    """Banco + raiz de anexos temporários, duas conversas sintéticas (A e B)."""
+
+    def setUp(self):
+        from core.attachments import AttachmentStore
+        from core.persistence import PersistenceStore
+        self.pasta = _m1a4_pasta(self, "m1c1-")
+        self.raiz = os.path.join(self.pasta, "data", "attachments")
+        self.st = PersistenceStore(os.path.join(self.pasta, "j.db")).inicializar()
+        self.st.criar_conversa("conv-a", "A")
+        self.st.criar_conversa("conv-b", "B")
+        self.an = AttachmentStore(self.st, self.raiz)
+
+    def _criar(self, nome="nota.pdf", dados=None, conversa="conv-a", tamanho=None, an=None):
+        import io
+        dados = _m1c1_conteudo(nome, self.pasta) if dados is None else dados
+        return (an or self.an).criar(conversa, nome, io.BytesIO(dados),
+                                     len(dados) if tamanho is None else tamanho)
+
+    def _arquivos(self):
+        return sorted(os.listdir(self.raiz)) if os.path.isdir(self.raiz) else []
+
+    def _linhas(self, conversa=None):
+        sql = "SELECT * FROM attachments" + (" WHERE conversation_id = ?" if conversa else "")
+        return self._sql(sql, (conversa,) if conversa else ())
+
+    def _sql(self, sql, params=()):
+        import sqlite3
+        con = sqlite3.connect(self.st.caminho)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        try:
+            with con:
+                return [dict(r) for r in con.execute(sql, params).fetchall()]
+        finally:
+            con.close()
+
+
+class TestAnexoContratoM1C1(_AnexosM1C1):
+    """M1C.1 — o registro segue a DEC-067: id do servidor, conversa obrigatória, nome
+    sanitizado só para exibição, media_type e estados fechados, storage_ref relativo derivado do
+    id, sha256 do que foi gravado; error_code só com códigos que a M1A já tinha."""
+
+    def test_registro_valido_e_completo(self):
+        import hashlib
+        import re
+        from datetime import datetime
+        dados = _M1A4_PDF
+        d = self._criar("Relatório final (v2).pdf", dados)
+        self.assertTrue(d.ok, d.motivo)
+        reg = d.valor
+        self.assertEqual(set(reg), _M1C1_CHAVES)
+        self.assertRegex(reg["attachment_id"], r"^att-[0-9a-f]{32}$")
+        self.assertEqual((reg["conversation_id"], reg["filename"], reg["media_type"], reg["size"],
+                          reg["processing_state"], reg["error_code"]),
+                         ("conv-a", "Relat_rio_final_v2_.pdf", "application/pdf", len(dados),
+                          "ready", None))
+        self.assertEqual(reg["sha256"], hashlib.sha256(dados).hexdigest())
+        self.assertEqual(reg["storage_ref"], reg["attachment_id"] + ".pdf")
+        self.assertIsNotNone(datetime.fromisoformat(reg["created_at"]).tzinfo)
+        for valor in reg.values():                   # nada absoluto, nenhuma pista da raiz
+            self.assertFalse(isinstance(valor, str) and (valor.startswith("/") or
+                                                         self.pasta in valor), valor)
+        self.assertEqual(self._linhas(), [reg])      # o que voltou é o que está no banco
+        with open(os.path.join(self.raiz, reg["storage_ref"]), "rb") as f:
+            self.assertEqual(f.read(), dados)
+        self.assertFalse(re.search(r"Relat", " ".join(self._arquivos())))
+
+    def test_seis_formatos_e_media_type_fechado(self):
+        import sqlite3
+        from core.attachment_contract import MEDIA_TYPES
+        self.assertEqual(sorted(MEDIA_TYPES), [".csv", ".docx", ".md", ".pdf", ".txt", ".xlsx"])
+        for nome in ("a.pdf", "b.docx", "c.txt", "d.MD", "e.csv", "f.xlsx"):
+            d = self._criar(nome)
+            self.assertTrue(d.ok, (nome, d.motivo))
+            ext = os.path.splitext(nome)[1].lower()
+            self.assertEqual((d.valor["media_type"], d.valor["storage_ref"][-len(ext):]),
+                             (MEDIA_TYPES[ext], ext), nome)
+        antes = (self._linhas(), self._arquivos())
+        for nome in ("foto.png", "foto.jpg", "a.pdf.exe", "sem_extensao", "audio.mp3",
+                     "video.mp4", "a.zip", "a.doc", "a.xls"):
+            self.assertEqual(self._criar(nome, b"qualquer").motivo, "extensao_nao_permitida", nome)
+        self.assertEqual((self._linhas(), self._arquivos()), antes)   # nada registrado/gravado
+        with self.assertRaises(sqlite3.IntegrityError):
+            self._sql("UPDATE attachments SET media_type = 'image/png'")
+
+    def test_ids_unicos_e_gerados_pelo_servidor(self):
+        from core.persistence import PersistenceError
+        ids = {self._criar("n.txt").valor["attachment_id"] for _ in range(20)}
+        self.assertEqual(len(ids), 20)
+        aid = sorted(ids)[0]
+        with self.assertRaises(PersistenceError):                       # PK: nunca duplica
+            self.st.anexo_criar(aid, "conv-b", "x.txt", "text/plain", aid + ".txt")
+        self.assertEqual(self.an.obter("conv-a", aid)["conversation_id"], "conv-a")
+
+    def test_nome_sanitizado_e_recusas_antes_de_qualquer_registro(self):
+        for nome, motivo in (("../x.pdf", "nome_com_separador"), ("/etc/x.pdf", "nome_com_separador"),
+                             ("a\\b.pdf", "nome_com_separador"), ("a\x00.pdf", "nome_invalido"),
+                             ("a\x1f.pdf", "nome_invalido"), ("   ", "nome_vazio"), ("", "nome_vazio"),
+                             (".pdf", "extensao_nao_permitida"), (None, "nome_invalido"),
+                             (b"a.pdf", "nome_invalido")):
+            self.assertEqual(self._criar(nome, _M1A4_PDF).motivo, motivo, repr(nome))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+        self.assertEqual(self._criar("Exame Maria Silva.pdf").valor["filename"],
+                         "Exame_Maria_Silva.pdf")
+        self.assertEqual(self._criar("..%2fx.pdf").valor["filename"], "2fx.pdf")
+        self.assertTrue(all(n.startswith("att-") for n in self._arquivos()))   # nome físico = id
+
+    def test_conversation_id_obrigatoria_e_existente(self):
+        import sqlite3
+        for conversa, motivo in ((None, "conversation_id_invalido"), ("", "conversation_id_invalido"),
+                                 (7, "conversation_id_invalido"),
+                                 ("conv-z", "conversa_nao_encontrada"),
+                                 ("../conv-a", "conversa_nao_encontrada")):
+            self.assertEqual(self._criar(conversa=conversa).motivo, motivo, repr(conversa))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+        self.assertFalse(self.st.anexo_criar("att-" + "0" * 32, "conv-z", "x.pdf",
+                                             "application/pdf", "att-" + "0" * 32 + ".pdf"))
+        base = ("INSERT INTO attachments (attachment_id, conversation_id, filename, media_type, "
+                "storage_ref, created_at, processing_state) VALUES (?, ?, 'x.pdf', "
+                "'application/pdf', ?, 'agora', 'uploading')")
+        aid = "att-" + "1" * 32
+        for conversa in (None, "conv-z"):                       # NOT NULL e FK no próprio banco
+            with self.assertRaises(sqlite3.IntegrityError, msg=repr(conversa)):
+                self._sql(base, (aid, conversa, aid + ".pdf"))
+
+    def test_estado_e_error_code_fechados(self):
+        import sqlite3
+        from core import file_boundary, upload_seguro
+        from core.attachment_contract import ERROS, ESTADOS
+        self.assertEqual(ESTADOS, ("uploading", "ready", "error", "deleted"))
+        fontes = (open(file_boundary.__file__, encoding="utf-8").read()
+                  + open(upload_seguro.__file__, encoding="utf-8").read())
+        for codigo in ERROS:                     # nenhum código novo: todos já existiam na M1A
+            self.assertIn('"%s"' % codigo, fontes, codigo)
+        aid = self._criar().valor["attachment_id"]
+        for sql in ("UPDATE attachments SET processing_state = 'pronto'",
+                    "UPDATE attachments SET sha256 = NULL",                       # ready sem hash
+                    "UPDATE attachments SET size = 0",                            # ready vazio
+                    "UPDATE attachments SET error_code = 'conteudo_invalido'",    # ready com erro
+                    "UPDATE attachments SET processing_state = 'error'"):         # erro sem código
+            with self.assertRaises(sqlite3.IntegrityError, msg=sql):
+                self._sql(sql)
+        with self.assertRaises(ValueError):
+            self.st.anexo_falhar(aid, "qualquer_coisa")
+        self.assertEqual(self._linhas()[0]["processing_state"], "ready")
+
+    def test_storage_ref_relativo_e_do_proprio_id(self):
+        import sqlite3
+        from core.attachment_contract import storage_ref_valido
+        a = self._criar().valor
+        b = self._criar("b.txt").valor
+        for ref in ("/etc/passwd", "..", "../" + a["storage_ref"], "x/" + a["storage_ref"],
+                    "a\\b", b["storage_ref"], a["attachment_id"], "att-123.pdf"):
+            with self.assertRaises(sqlite3.IntegrityError, msg=ref):
+                self._sql("UPDATE attachments SET storage_ref = ? WHERE attachment_id = ?",
+                          (ref, a["attachment_id"]))
+            self.assertFalse(storage_ref_valido(ref, a["attachment_id"]), ref)
+        self.assertTrue(storage_ref_valido(a["storage_ref"], a["attachment_id"]))
+
+    def test_limite_por_arquivo_e_o_da_m1a(self):
+        import io
+        from core.attachments import MAX_BYTES_ANEXO
+        from core.file_boundary import LIMITES_DOCX, LIMITES_XLSX, MAX_UPLOAD_BYTES_LEGADO
+        self.assertEqual(MAX_BYTES_ANEXO, 15 * 1024 * 1024)
+        self.assertEqual({MAX_BYTES_ANEXO, MAX_UPLOAD_BYTES_LEGADO, LIMITES_DOCX.max_bytes_arquivo,
+                          LIMITES_XLSX.max_bytes_arquivo}, {MAX_BYTES_ANEXO})
+
+        class _NuncaLer(io.RawIOBase):
+            def read(self, n=-1):
+                raise AssertionError("leu antes de recusar o tamanho")
+        for tamanho, motivo in ((0, "arquivo_vazio"), (MAX_BYTES_ANEXO + 1, "arquivo_muito_grande"),
+                                (-1, "tamanho_invalido"), (True, "tamanho_invalido")):
+            self.assertEqual(self.an.criar("conv-a", "a.pdf", _NuncaLer(), tamanho).motivo,
+                             motivo, tamanho)
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+
+class TestAnexoOwnershipM1C1(_AnexosM1C1):
+    """M1C.1 — um attachment pertence a exatamente uma conversa: toda leitura/remoção exige o
+    `conversation_id` dono; o de outra conversa é indistinguível de inexistente; o dono não muda;
+    a raiz de anexos não é raiz de documentos (caminho digitado nunca alcança um anexo)."""
+
+    def test_de_a_nao_e_obtido_como_se_fosse_de_b(self):
+        from core.attachment_contract import novo_attachment_id
+        a = self._criar("a.pdf").valor
+        aid = a["attachment_id"]
+        self.assertIsNone(self.an.obter("conv-b", aid))
+        self.assertEqual(self.an.listar("conv-b"), [])
+        self.assertEqual(self.an.ler("conv-b", aid).motivo,
+                         self.an.ler("conv-a", novo_attachment_id()).motivo)   # = inexistente
+        self.assertFalse(self.an.ler("conv-b", aid).ok)
+        self.assertFalse(self.an.remover("conv-b", aid))
+        self.assertEqual(self.an.obter("conv-a", aid), a)                     # intacto
+        self.assertEqual([r["attachment_id"] for r in self.an.listar("conv-a")], [aid])
+        self.assertEqual(self.an.ler("conv-a", aid).valor, _M1A4_PDF)
+        for conversa in (None, 1, "", "conv-a "):
+            self.assertIsNone(self.an.obter(conversa, aid), repr(conversa))
+
+    def test_ids_malformados_nao_chegam_ao_banco_nem_ao_disco(self):
+        aid = self._criar().valor["attachment_id"]
+        for ruim in ("../" + aid, "/etc/passwd", aid + "/..", aid.upper(), "att-..", None, 1,
+                     aid + ".pdf"):
+            self.assertIsNone(self.an.obter("conv-a", ruim), repr(ruim))
+            self.assertFalse(self.an.ler("conv-a", ruim).ok, repr(ruim))
+            self.assertFalse(self.an.remover("conv-a", ruim), repr(ruim))
+        self.assertEqual(len(self._arquivos()), 1)
+
+    def test_dono_imutavel_sem_mover_nem_reaproveitar(self):
+        import sqlite3
+        aid = self._criar().valor["attachment_id"]
+        with self.assertRaises(sqlite3.IntegrityError):
+            self._sql("UPDATE attachments SET conversation_id = 'conv-b'")
+        self.assertEqual(self._linhas()[0]["conversation_id"], "conv-a")
+        b = self._criar(conversa="conv-b").valor                 # o mesmo arquivo em B = NOVO id
+        self.assertNotEqual(b["attachment_id"], aid)
+        self.assertEqual(b["sha256"], self._linhas("conv-a")[0]["sha256"])
+
+    def test_raiz_de_anexos_nao_e_raiz_de_documentos(self):
+        from core.file_boundary import caminho_em_raizes
+        from core.raizes_locais import raiz_anexos, raiz_uploads, raizes_documentos
+        env = {"JARVIS_UPLOADS_DIR": os.path.join(self.pasta, "data", "uploads"),
+               "JARVIS_ATTACHMENTS_DIR": self.raiz}
+        self.assertEqual(raizes_documentos(env), [env["JARVIS_UPLOADS_DIR"]])
+        self.assertNotIn(self.raiz, raizes_documentos(env))
+        caminho = os.path.join(self.raiz, self._criar().valor["storage_ref"])
+        self.assertEqual(caminho_em_raizes(caminho, raizes_documentos(env)).motivo, "fora_da_raiz")
+        cwd = os.getcwd()                                        # padrão: irmã de uploads
+        self.assertEqual(os.path.dirname(raiz_anexos({})), os.path.dirname(raiz_uploads({})))
+        self.assertEqual(raiz_anexos({}), os.path.join(cwd, "data", "attachments"))
+        self.assertEqual(raiz_anexos({"JARVIS_ATTACHMENTS_DIR": "rel/anexos"}),
+                         os.path.join(cwd, "rel", "anexos"))     # nunca relativa
+
+
+class TestAnexoStorageM1C1(_AnexosM1C1):
+    """M1C.1 — o arquivo fica DENTRO da raiz de anexos, plano e nomeado pelo id, com pasta 0700
+    e arquivo 0600; a raiz é fixada e aberta sem seguir symlink; arquivo trocado por symlink,
+    storage_ref adulterado e raiz trocada nunca são seguidos."""
+
+    @staticmethod
+    def _modo(caminho):
+        import stat
+        return stat.S_IMODE(os.stat(caminho).st_mode)
+
+    def test_dentro_da_raiz_privado_e_sem_part(self):
+        os.makedirs(self.raiz)
+        os.chmod(self.raiz, 0o755)                            # raiz antiga, aberta: é apertada
+        reg = self._criar("a.docx").valor
+        arquivo = os.path.join(self.raiz, reg["storage_ref"])
+        self.assertEqual(os.path.commonpath([self.raiz, os.path.realpath(arquivo)]), self.raiz)
+        self.assertEqual(os.path.dirname(os.path.realpath(arquivo)), self.raiz)   # plano
+        self.assertEqual((self._modo(self.raiz), self._modo(arquivo)), (0o700, 0o600))
+        self.assertEqual(self._arquivos(), [reg["storage_ref"]])
+        self.assertNotIn("conv-a", " ".join(self._arquivos()))   # nada montado com a conversa
+
+    def test_raiz_trocada_por_symlink_e_recusada(self):
+        fora = os.path.join(self.pasta, "fora")
+        os.makedirs(fora)
+        os.makedirs(os.path.dirname(self.raiz))
+        os.symlink(fora, self.raiz)                           # aparece DEPOIS da construção
+        d = self._criar()
+        self.assertEqual(d.motivo, "falha_ao_salvar")
+        self.assertEqual(os.listdir(fora), [])                # nada escrito pelo symlink
+        self.assertEqual([(r["processing_state"], r["error_code"]) for r in self._linhas()],
+                         [("error", "falha_ao_salvar")])
+        _m1a4_gravar(os.path.join(fora, "att-%s.pdf" % ("c" * 32)), _M1A4_PDF)
+        with self.assertRaises(OSError):                      # start: só os anexos desligam
+            self.an.reconciliar()
+        self.assertEqual(os.listdir(fora), ["att-%s.pdf" % ("c" * 32)])   # nada apagado lá
+
+    def test_raiz_trocada_depois_nao_e_lida_nem_invalida(self):
+        aid = self._criar().valor["attachment_id"]
+        copia = self.raiz + "-copia"
+        os.rename(self.raiz, copia)
+        os.symlink(copia, self.raiz)
+        self.assertEqual(self.an.ler("conv-a", aid).motivo, "arquivo_ilegivel")
+        self.assertEqual(self._linhas()[0]["processing_state"], "ready")   # transitório
+        os.unlink(self.raiz)
+        os.rename(copia, self.raiz)
+        self.assertEqual(self.an.ler("conv-a", aid).valor, _M1A4_PDF)
+
+    def test_arquivo_trocado_por_symlink_nao_e_seguido(self):
+        segredo = _m1a4_gravar(os.path.join(self.pasta, "segredo.pdf"), _M1A4_PDF)
+        reg = self._criar().valor
+        arquivo = os.path.join(self.raiz, reg["storage_ref"])
+        os.unlink(arquivo)
+        os.symlink(segredo, arquivo)                          # mesmo conteúdo, mesmo tamanho
+        d = self.an.ler("conv-a", reg["attachment_id"])
+        self.assertEqual((d.ok, d.motivo, d.valor), (False, "arquivo_trocado", None))
+        self.assertEqual([(r["processing_state"], r["error_code"]) for r in self._linhas()],
+                         [("error", "arquivo_trocado")])
+        self.assertFalse(os.path.lexists(arquivo))            # o link saiu (erro ⇒ sem arquivo)
+        with open(segredo, "rb") as f:
+            self.assertEqual(f.read(), _M1A4_PDF)             # o alvo, intacto
+
+    def test_symlink_para_outro_anexo_e_conteudo_trocado(self):
+        a = self._criar("a.txt", b"conteudo A sintetico").valor
+        b = self._criar("b.txt", b"conteudo B sintetico").valor
+        arq_a = os.path.join(self.raiz, a["storage_ref"])
+        os.unlink(arq_a)
+        os.symlink(os.path.join(self.raiz, b["storage_ref"]), arq_a)
+        self.assertEqual(self.an.ler("conv-a", a["attachment_id"]).motivo, "arquivo_trocado")
+        self.assertEqual(self.an.ler("conv-a", b["attachment_id"]).valor, b"conteudo B sintetico")
+        c = self._criar("c.txt", b"conteudo C sintetico").valor
+        _m1a4_gravar(os.path.join(self.raiz, c["storage_ref"]), b"conteudo X sintetico")
+        self.assertEqual(self.an.ler("conv-a", c["attachment_id"]).motivo, "arquivo_trocado")
+        igual = self._criar("i.txt", b"conteudo B sintetico").valor     # MESMO conteúdo de B
+        arq_i = os.path.join(self.raiz, igual["storage_ref"])
+        os.unlink(arq_i)
+        os.symlink(os.path.join(self.raiz, b["storage_ref"]), arq_i)
+        self.assertEqual(self.an.ler("conv-a", igual["attachment_id"]).motivo, "arquivo_trocado")
+        self.assertFalse(os.path.lexists(arq_i))                         # o link saiu; B fica
+        self.assertEqual(self.an.ler("conv-a", b["attachment_id"]).valor, b"conteudo B sintetico")
+
+    def test_storage_ref_adulterado_nunca_apaga_o_de_outro(self):
+        import sqlite3
+        a = self._criar("a.txt", b"conteudo A sintetico").valor
+        b = self._criar("b.txt", b"conteudo B sintetico").valor
+        with self.assertRaises(sqlite3.IntegrityError):       # o banco não aceita apontar para B
+            self._sql("UPDATE attachments SET storage_ref = ? WHERE attachment_id = ?",
+                      (b["storage_ref"], a["attachment_id"]))
+        self.assertTrue(self.an.excluir_conversa("conv-a"))
+        self.assertEqual(self._arquivos(), [])                # A e B eram da mesma conversa
+        c = self._criar("c.txt", conversa="conv-b").valor
+        self.assertEqual(self._arquivos(), [c["storage_ref"]])
+
+
+class TestAnexoLifecycleM1C1(_AnexosM1C1):
+    """M1C.1 — lifecycle determinístico banco × disco: nunca `ready` sem arquivo; criação
+    incompleta, arquivo ausente/trocado, órfão, `.part` e exclusão parcial são fechados pela
+    reconciliação do start; excluir a conversa remove registros e arquivos, tudo ou nada no banco."""
+
+    def test_excluir_conversa_remove_registros_e_arquivos(self):
+        self.st.adicionar_mensagem("conv-a", "user", "oi")
+        for nome in ("a.pdf", "b.xlsx", "c.csv"):
+            self.assertTrue(self._criar(nome).ok, nome)
+        self.assertEqual(self._criar("ruim.pdf", b"<html>nao e pdf</html>").motivo,
+                         "conteudo_invalido")
+        b = self._criar("b.md", conversa="conv-b").valor
+        self.st.registrar_processamento(request_id="r1", solicitacao={"id": "s1"},
+                                        resposta={"status": "sucesso"}, origem="dashboard",
+                                        texto="oi", metadados={"conversation_id": "conv-a"},
+                                        eventos=[])
+        self.assertEqual(len(self._linhas("conv-a")), 4)
+        self.assertTrue(self.an.excluir_conversa("conv-a"))
+        self.assertEqual(self._linhas("conv-a"), [])
+        self.assertIsNone(self.st.buscar_conversa("conv-a"))
+        self.assertEqual(self._sql("SELECT * FROM messages WHERE conversation_id = 'conv-a'"), [])
+        self.assertEqual(self._arquivos(), [b["storage_ref"]])            # só o de B sobrou
+        self.assertEqual(self.an.ler("conv-b", b["attachment_id"]).ok, True)
+        self.assertIsNotNone(self.st.buscar_execucao("r1"))   # executions: como antes (M1C.1)
+        self.assertFalse(self.an.excluir_conversa("conv-a"))  # idempotente
+        self.assertFalse(self.an.excluir_conversa("conv-inexistente"))
+
+    def test_excluir_e_tudo_ou_nada_no_banco(self):
+        from core.persistence import PersistenceError
+        aid = self._criar().valor["attachment_id"]
+        self.st.criar_plano_estudo("p1", "conv-a", tema="t", etapas=["a"])   # outra FK (pré-M1C)
+        with self.assertRaises(PersistenceError):
+            self.an.excluir_conversa("conv-a")
+        self.assertIsNotNone(self.st.buscar_conversa("conv-a"))
+        self.assertEqual(self.an.ler("conv-a", aid).valor, _M1A4_PDF)   # anexo intacto
+
+    def test_exclusao_legada_falha_fechado_com_anexo(self):
+        from core.persistence import PersistenceError
+        aid = self._criar().valor["attachment_id"]
+        with self.assertRaises(PersistenceError):            # FK: nunca some por baixo do anexo
+            self.st.excluir_conversa("conv-a")
+        self.assertEqual(self.an.ler("conv-a", aid).valor, _M1A4_PDF)
+        self.assertTrue(self.st.excluir_conversa("conv-b"))   # sem anexo: como antes
+
+    def test_unlink_que_falha_vira_orfao_e_o_start_limpa(self):
+        ref = self._criar().valor["storage_ref"]
+        with mock.patch("core.attachments.os.unlink", side_effect=PermissionError(13, "x")):
+            self.assertTrue(self.an.excluir_conversa("conv-a"))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], [ref]))
+        self.assertEqual(self.an.reconciliar()["orfaos"], 1)
+        self.assertEqual(self._arquivos(), [])
+
+    def test_remover_em_duas_fases_idempotente_e_recuperavel(self):
+        a = self._criar().valor
+        self.assertTrue(self.an.remover("conv-a", a["attachment_id"]))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+        self.assertFalse(self.an.remover("conv-a", a["attachment_id"]))
+        b = self._criar().valor
+        with mock.patch("core.attachments.os.unlink", side_effect=PermissionError(13, "x")):
+            self.assertTrue(self.an.remover("conv-a", b["attachment_id"]))
+        self.assertEqual([r["processing_state"] for r in self._linhas()], ["deleted"])
+        self.assertIsNone(self.an.obter("conv-a", b["attachment_id"]))   # inutilizável já
+        self.assertEqual(self.an.listar("conv-a"), [])
+        self.assertFalse(self.an.ler("conv-a", b["attachment_id"]).ok)
+        self.assertFalse(self.an.remover("conv-a", b["attachment_id"]))
+        self.assertEqual(self.an.reconciliar()["removidos"], 1)
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_criacao_incompleta_ou_invalida_nao_deixa_arquivo(self):
+        casos = (("a.pdf", _M1A4_PDF, len(_M1A4_PDF) + 10, "arquivo_incompleto"),
+                 ("a.pdf", b"<html>nao e pdf</html>", None, "conteudo_invalido"),
+                 ("a.docx", _M1A4_PDF, None, "conteudo_invalido"),
+                 ("a.xlsx", _M1A4_PDF, None, "conteudo_invalido"),
+                 ("a.xlsx", _m1a4_bomba_razao(), None, "conteudo_invalido"),      # DEC-074
+                 ("a.csv", b"PK\x03\x04 zip disfarcado", None, "conteudo_invalido"),
+                 ("a.txt", b"\x7fELF\x02\x01\x01", None, "conteudo_invalido"))
+        for nome, dados, tamanho, motivo in casos:
+            self.assertEqual(self._criar(nome, dados, tamanho=tamanho).motivo, motivo, nome)
+        self.assertEqual([(r["processing_state"], r["error_code"], r["size"], r["sha256"])
+                          for r in self._linhas()],
+                         [("error", m, None, None) for _n, _d, _t, m in casos])
+        self.assertEqual(self._arquivos(), [])                # nem arquivo nem `.part`
+
+    def test_ready_so_depois_do_arquivo(self):
+        from core.persistence import PersistenceError
+        with mock.patch.object(self.st, "anexo_concluir", side_effect=PersistenceError("x")):
+            self.assertEqual(self._criar().motivo, "falha_ao_salvar")
+        with mock.patch("core.attachments.os.replace", side_effect=OSError(28, "disco cheio")):
+            self.assertEqual(self._criar().motivo, "falha_ao_salvar")
+        with mock.patch("core.attachments.os.fsync", side_effect=OSError(5, "E/S")):
+            self.assertEqual(self._criar().motivo, "falha_ao_salvar")
+        self.assertEqual([(r["processing_state"], r["error_code"]) for r in self._linhas()],
+                         [("error", "falha_ao_salvar")] * 3)
+        self.assertEqual(self._arquivos(), [])
+
+    def test_ready_so_e_gravado_com_o_arquivo_no_lugar(self):
+        vistos = []
+        concluir = self.st.anexo_concluir
+
+        def _espiao(attachment_id, size, sha256):
+            vistos.append((self._arquivos(), self._linhas()[-1]["processing_state"]))
+            return concluir(attachment_id, size, sha256)
+        with mock.patch.object(self.st, "anexo_concluir", side_effect=_espiao):
+            reg = self._criar().valor
+        self.assertEqual(vistos, [([reg["storage_ref"]], "uploading")])   # arquivo já no lugar
+
+    def test_conversa_excluida_ou_anexo_removido_durante_a_gravacao(self):
+        import io
+
+        class _Leitor(io.BytesIO):
+            def __init__(self, dados, ao_ler):
+                super().__init__(dados)
+                self.ao_ler = ao_ler
+
+            def read(self, n=-1):
+                if self.ao_ler:
+                    self.ao_ler(), setattr(self, "ao_ler", None)
+                return super().read(n)
+
+        remover = lambda: self.an.remover("conv-b", self.an.listar("conv-b")[0]["attachment_id"])
+        d = self.an.criar("conv-b", "a.pdf", _Leitor(_M1A4_PDF, remover), len(_M1A4_PDF))
+        self.assertEqual(d.motivo, "arquivo_inexistente")
+        excluir = lambda: self.an.excluir_conversa("conv-a")
+        d = self.an.criar("conv-a", "a.pdf", _Leitor(_M1A4_PDF, excluir), len(_M1A4_PDF))
+        self.assertEqual(d.motivo, "conversa_nao_encontrada")
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_queda_no_meio_e_reconciliada_no_start(self):
+        from core.attachment_contract import novo_attachment_id
+        os.makedirs(self.raiz)
+        meio = novo_attachment_id()                          # caiu antes do rename
+        self.st.anexo_criar(meio, "conv-a", "m.pdf", "application/pdf", meio + ".pdf")
+        _m1a4_gravar(os.path.join(self.raiz, ".jarvis-%s.part" % ("a" * 32)), _M1A4_PDF)
+        fim = novo_attachment_id()                           # caiu entre o rename e o `ready`
+        self.st.anexo_criar(fim, "conv-a", "f.pdf", "application/pdf", fim + ".pdf")
+        _m1a4_gravar(os.path.join(self.raiz, fim + ".pdf"), _M1A4_PDF)
+        contagem = self.an.reconciliar()
+        self.assertEqual((contagem["incompletos"], contagem["partes"]), (2, 1))
+        self.assertEqual({(r["attachment_id"], r["processing_state"], r["error_code"])
+                          for r in self._linhas()},
+                         {(meio, "error", "arquivo_incompleto"), (fim, "error", "arquivo_incompleto")})
+        self.assertEqual(self._arquivos(), [])
+
+    def test_registro_sem_arquivo_e_arquivo_trocado(self):
+        sem = self._criar("sem.pdf").valor
+        maior = self._criar("maior.txt").valor
+        ler = self._criar("ler.pdf").valor
+        os.unlink(os.path.join(self.raiz, sem["storage_ref"]))
+        with open(os.path.join(self.raiz, maior["storage_ref"]), "ab") as f:
+            f.write(b" acrescimo")
+        os.unlink(os.path.join(self.raiz, ler["storage_ref"]))
+        self.assertEqual(self.an.ler("conv-a", ler["attachment_id"]).motivo, "arquivo_inexistente")
+        contagem = self.an.reconciliar()
+        self.assertEqual((contagem["ausentes"], contagem["trocados"]), (1, 1))
+        estados = {r["attachment_id"]: (r["processing_state"], r["error_code"])
+                   for r in self._linhas()}
+        self.assertEqual(estados, {sem["attachment_id"]: ("error", "arquivo_inexistente"),
+                                   maior["attachment_id"]: ("error", "arquivo_trocado"),
+                                   ler["attachment_id"]: ("error", "arquivo_inexistente")})
+        self.assertEqual(self._arquivos(), [])                # erro ⇒ sem arquivo
+        self.assertEqual(self.an.ler("conv-a", maior["attachment_id"]).motivo, "arquivo_trocado")
+        self.assertEqual(self._sql("SELECT COUNT(*) AS n FROM attachments "
+                                   "WHERE processing_state = 'ready'")[0]["n"], 0)
+
+    def test_orfao_e_removido_lixo_alheio_fica(self):
+        from core.attachment_contract import novo_attachment_id
+        ok = self._criar().valor
+        orfao = novo_attachment_id() + ".pdf"
+        _m1a4_gravar(os.path.join(self.raiz, orfao), _M1A4_PDF)
+        os.symlink(os.path.join(self.pasta, "nada"), os.path.join(self.raiz,
+                                                                 novo_attachment_id() + ".md"))
+        alheio = _m1a4_gravar(os.path.join(self.raiz, "notas.txt"), b"nao e do Jarvis")
+        pasta = os.path.join(self.raiz, novo_attachment_id() + ".txt")
+        os.makedirs(pasta)
+        contagem = self.an.reconciliar()
+        self.assertEqual(contagem, {"partes": 0, "incompletos": 0, "ausentes": 0, "trocados": 0,
+                                    "removidos": 0, "orfaos": 2})
+        self.assertTrue(all(isinstance(v, int) for v in contagem.values()))
+        self.assertEqual(self._arquivos(), sorted([ok["storage_ref"], "notas.txt",
+                                                   os.path.basename(pasta)]))
+        self.assertTrue(os.path.isfile(alheio))
+        self.assertEqual(self.an.reconciliar(), dict.fromkeys(contagem, 0))   # idempotente
+        self.assertEqual(self.an.ler("conv-a", ok["attachment_id"]).valor, _M1A4_PDF)
+
+    def test_sem_raiz_ainda_nada_e_criado_no_start(self):
+        self.assertEqual(sum(self.an.reconciliar().values()), 0)
+        self.assertFalse(os.path.exists(self.raiz))
+
+    def test_nada_vai_para_log_eventos_ou_execucoes(self):
+        import contextlib
+        import io
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(saida):
+            a = self._criar("Exame Maria Silva.pdf").valor
+            self._criar("Exame Maria Silva.pdf", b"<html>")
+            self.an.ler("conv-a", a["attachment_id"])
+            self.an.ler("conv-b", a["attachment_id"])
+            os.unlink(os.path.join(self.raiz, a["storage_ref"]))
+            self.an.reconciliar()
+            self.an.excluir_conversa("conv-a")
+        self.assertEqual(saida.getvalue(), "")
+        self.assertEqual(self._sql("SELECT COUNT(*) AS n FROM operational_events")[0]["n"], 0)
+        self.assertEqual(self._sql("SELECT COUNT(*) AS n FROM executions")[0]["n"], 0)
+
+
+class TestAnexoMigracaoM1C1(unittest.TestCase):
+    """M1C.1 — schema v11 aditivo: um banco v10 sobe sem perder conversas, mensagens nem o resto;
+    a versão anterior abre o banco novo (e falha fechado ao excluir conversa com anexo); retirar
+    a tabela, o índice e o trigger devolve exatamente o schema v10."""
+
+    _V10_EXTRA = ("tr_attachments_dono_imutavel", "ix_attachments_conv", "attachments")
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1c1-mig-")
+
+    @classmethod
+    def _ddl_v10(cls):
+        from core import persistence
+        return [d for d in persistence._SCHEMA if "attachments" not in d]
+
+    def _criar_v10(self, nome):
+        """O que o `inicializar` da v10 faz: o mesmo `_SCHEMA` sem os objetos da M1C.1."""
+        import sqlite3
+        caminho = os.path.join(self.pasta, nome)
+        con = sqlite3.connect(caminho)
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            for ddl in self._ddl_v10():
+                con.execute(ddl)
+            try:                                  # FTS5 opcional, como no `inicializar`
+                con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5("
+                            "texto, chunk_id UNINDEXED, source_id UNINDEXED)")
+            except sqlite3.Error:
+                pass
+            if con.execute("SELECT COUNT(*) FROM schema_info").fetchone()[0] == 0:
+                con.execute("INSERT INTO schema_info(versao) VALUES (10)")
+            else:
+                con.execute("UPDATE schema_info SET versao = 10")
+        con.close()
+        return caminho
+
+    @staticmethod
+    def _despejo(caminho, tabelas=("conversations", "messages", "study_plans", "executions",
+                                   "approvals", "preferences", "schema_info")):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return {t: con.execute("SELECT * FROM %s ORDER BY rowid" % t).fetchall()
+                    for t in tabelas}
+        finally:
+            con.close()
+
+    @staticmethod
+    def _objetos(caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return sorted(con.execute("SELECT type, name, sql FROM sqlite_master "
+                                      "WHERE name NOT LIKE 'sqlite_%'").fetchall(), key=str)
+        finally:
+            con.close()
+
+    def _popular_v10(self, caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        with con:
+            con.execute("INSERT INTO conversations VALUES ('c1', 'Uma', 'dashboard', 'ativa', "
+                        "'2026-10-01', '2026-10-01', 'study')")
+            con.execute("INSERT INTO conversations (conversation_id, titulo) VALUES ('c2', 'Legado')")
+            con.execute("INSERT INTO messages (conversation_id, role, texto, request_id, status, "
+                        "criado_em) VALUES ('c1', 'user', 'oi sintetico', 'r1', 'ok', '2026-10-01')")
+            con.execute("INSERT INTO study_plans (plan_id, conversation_id, tema, etapas_json) "
+                        "VALUES ('p1', 'c1', 'tema', '[]')")
+            con.execute("INSERT INTO executions (request_id, texto, status) VALUES ('r1', 'oi', 'ok')")
+            con.execute("INSERT INTO approvals (solicitacao_id, status) VALUES ('s1', 'pendente')")
+            con.execute("INSERT INTO preferences (chave, valor, atualizado_em) "
+                        "VALUES ('k', 'v', '2026-10-01')")
+        con.close()
+
+    def test_v10_sobe_para_v11_preservando_tudo(self):
+        import io
+        from core.attachments import AttachmentStore
+        from core.persistence import PersistenceStore
+        caminho = self._criar_v10("v10.db")
+        self._popular_v10(caminho)
+        antes = self._despejo(caminho)
+        st = PersistenceStore(caminho).inicializar()
+        self.assertEqual(st.health()["schema_versao"], 11)
+        depois = self._despejo(caminho)
+        self.assertEqual(depois["schema_info"], [(11,)])
+        for tabela in antes:
+            if tabela != "schema_info":
+                self.assertEqual(depois[tabela], antes[tabela], tabela)
+        nomes = {o[1] for o in self._objetos(caminho)}
+        self.assertTrue(set(self._V10_EXTRA) <= nomes)
+        st.inicializar()                                           # idempotente
+        self.assertEqual(self._despejo(caminho), depois)
+        an = AttachmentStore(st, os.path.join(self.pasta, "anexos"))
+        self.assertTrue(an.criar("c2", "a.txt", io.BytesIO(b"sintetico"), 9).ok)   # conversa antiga
+
+    def test_versao_anterior_abre_o_banco_novo_e_falha_fechado(self):
+        import io
+        import sqlite3
+        from core.attachments import AttachmentStore
+        from core.persistence import PersistenceStore
+        caminho = os.path.join(self.pasta, "v11.db")
+        st = PersistenceStore(caminho).inicializar()
+        st.criar_conversa("c1")
+        st.criar_conversa("c2")
+        an = AttachmentStore(st, os.path.join(self.pasta, "anexos"))
+        aid = an.criar("c1", "a.txt", io.BytesIO(b"sintetico"), 9).valor["attachment_id"]
+        self._criar_v10("v11.db")                                  # rollback: a v10 abre o banco
+        self.assertEqual(self._despejo(caminho)["schema_info"], [(10,)])
+        con = sqlite3.connect(caminho)
+        con.execute("PRAGMA foreign_keys = ON")
+        with self.assertRaises(sqlite3.IntegrityError):             # exclusão da v10, com anexo
+            with con:
+                con.execute("DELETE FROM messages WHERE conversation_id = 'c1'")
+                con.execute("DELETE FROM conversations WHERE conversation_id = 'c1'")
+        with con:                                                  # sem anexo: como sempre
+            con.execute("DELETE FROM conversations WHERE conversation_id = 'c2'")
+        con.close()
+        st2 = PersistenceStore(caminho).inicializar()               # volta para a v11
+        self.assertEqual(st2.health()["schema_versao"], 11)
+        self.assertEqual(AttachmentStore(st2, os.path.join(self.pasta, "anexos"))
+                         .ler("c1", aid).valor, b"sintetico")
+
+    def test_retirar_os_objetos_da_m1c1_devolve_o_schema_v10(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        referencia = self._objetos(self._criar_v10("ref.db"))
+        caminho = os.path.join(self.pasta, "rev.db")
+        PersistenceStore(caminho).inicializar()
+        con = sqlite3.connect(caminho)
+        with con:
+            con.execute("DROP TRIGGER tr_attachments_dono_imutavel")
+            con.execute("DROP INDEX ix_attachments_conv")
+            con.execute("DROP TABLE attachments")
+        con.close()
+        self.assertEqual(self._objetos(caminho), referencia)
+
+
+class TestAnexoRuntimeM1C1(unittest.TestCase):
+    """M1C.1 — no Runtime real (porta 0): raiz de anexos explícita e validada antes do socket,
+    reconciliação antes de servir, `DELETE /conversations/{id}` remove registros e arquivos;
+    se a reconciliação falha, só os anexos desligam e a exclusão com anexo falha fechado.
+    RuntimeManager e Jarvis.app passam a raiz absoluta, como a de uploads."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1c1-rt-")
+        self.raiz = os.path.join(self.pasta, "data", "attachments")
+        self.db = os.path.join(self.pasta, "rt.db")
+
+    def _servidor(self, raiz=None):
+        import threading
+        from core import runtime
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": raiz or self.raiz}):
+            srv = runtime.criar_servidor("127.0.0.1", 0, db_path=self.db)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), srv.jarvis_store.fechar()))
+        return srv
+
+    @staticmethod
+    def _delete(srv, cid):
+        import http.client
+        host, port = srv.server_address
+        con = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            con.request("DELETE", "/conversations/" + cid)
+            r = con.getresponse()
+            return r.status, json.loads(r.read() or b"{}")
+        finally:
+            con.close()
+
+    def test_start_reconcilia_antes_de_servir(self):
+        from core.attachment_contract import novo_attachment_id
+        from core.persistence import PersistenceStore
+        st = PersistenceStore(self.db).inicializar()
+        st.criar_conversa("c1")
+        meio = novo_attachment_id()
+        st.anexo_criar(meio, "c1", "m.pdf", "application/pdf", meio + ".pdf")
+        _m1a4_gravar(os.path.join(self.raiz, novo_attachment_id() + ".pdf"), _M1A4_PDF, 0o644)
+        _m1a4_gravar(os.path.join(self.raiz, ".jarvis-%s.part" % ("b" * 32)), b"meio")
+        os.chmod(self.raiz, 0o755)
+        srv = self._servidor()
+        self.assertEqual(srv.jarvis_anexos.raiz, self.raiz)
+        self.assertEqual(srv.jarvis_anexos_reconciliacao,
+                         {"partes": 1, "incompletos": 1, "ausentes": 0, "trocados": 0,
+                          "removidos": 0, "orfaos": 1})
+        self.assertEqual(os.listdir(self.raiz), [])
+        import stat
+        self.assertEqual(stat.S_IMODE(os.stat(self.raiz).st_mode), 0o700)
+        self.assertEqual(srv.jarvis_store.anexos_para_reconciliar()[0]["processing_state"], "error")
+
+    def test_delete_http_remove_anexos_e_arquivos(self):
+        import io
+        srv = self._servidor()
+        st, an = srv.jarvis_store, srv.jarvis_anexos
+        st.criar_conversa("conv-a")
+        st.criar_conversa("conv-b")
+        st.adicionar_mensagem("conv-a", "user", "oi")
+        for nome in ("a.pdf", "b.txt"):
+            dados = _m1a4_conteudo_valido(nome)
+            self.assertTrue(an.criar("conv-a", nome, io.BytesIO(dados), len(dados)).ok)
+        b = an.criar("conv-b", "c.md", io.BytesIO(b"# sintetico"), 11).valor
+        self.assertEqual(self._delete(srv, "conv-a"),
+                         (200, {"ok": True, "conversation_id": "conv-a", "erro": None}))
+        self.assertEqual(sorted(os.listdir(self.raiz)), [b["storage_ref"]])
+        self.assertEqual(an.listar("conv-a"), [])
+        self.assertIsNone(st.buscar_conversa("conv-a"))
+        self.assertEqual(self._delete(srv, "conv-a")[0], 404)          # idempotente, como antes
+        self.assertTrue(an.ler("conv-b", b["attachment_id"]).ok)
+
+    def test_reconciliacao_que_falha_desliga_so_os_anexos(self):
+        from core.attachment_contract import novo_attachment_id
+        from core.persistence import PersistenceStore
+        st = PersistenceStore(self.db).inicializar()
+        st.criar_conversa("com-anexo")
+        st.criar_conversa("sem-anexo")
+        aid = novo_attachment_id()
+        st.anexo_criar(aid, "com-anexo", "a.pdf", "application/pdf", aid + ".pdf")
+        _m1a4_gravar(self.raiz, b"um arquivo no lugar da pasta")
+        srv = self._servidor()
+        self.assertIsNone(srv.jarvis_anexos)
+        self.assertEqual(srv.jarvis_anexos_reconciliacao, {"erro": "reconciliacao_falhou"})
+        self.assertEqual(self._delete(srv, "sem-anexo")[0], 200)
+        self.assertEqual(self._delete(srv, "com-anexo")[0], 500)        # FK: falha fechado
+        self.assertIsNotNone(srv.jarvis_store.buscar_conversa("com-anexo"))
+        self.assertEqual(len(srv.jarvis_store.anexos_para_reconciliar()), 1)
+
+    def test_raiz_invalida_recusada_antes_do_socket_e_no_main(self):
+        import contextlib
+        import io
+        from core import runtime
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": "/"}), \
+                mock.patch.object(runtime, "ThreadingHTTPServer") as sock:
+            with self.assertRaises(ValueError):
+                runtime.criar_servidor("127.0.0.1", 0, db_path=self.db)
+        sock.assert_not_called()
+        self.assertFalse(os.path.exists(self.db))
+        erro = io.StringIO()
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": "/"}), \
+                mock.patch.object(runtime, "servir") as servir, contextlib.redirect_stderr(erro):
+            self.assertEqual(runtime.main(["runtime"]), 2)
+        servir.assert_not_called()
+        self.assertIn("raiz de anexos recusada ('/')", erro.getvalue())
+        self.assertNotIn("Traceback", erro.getvalue())
+
+    def test_runtime_manager_passa_a_raiz_absoluta_so_quando_vinculada(self):
+        cwd = os.getcwd()
+        casos = (({}, os.path.join(cwd, "data", "attachments")),        # banco e raiz padrão
+                 ({"JARVIS_ATTACHMENTS_DIR": "/x/anexos"}, "/x/anexos"),
+                 ({"JARVIS_ATTACHMENTS_DIR": "rel/an"}, os.path.join(cwd, "rel", "an")),
+                 ({"JARVIS_DB_PATH": "/x/outro.db", "JARVIS_ATTACHMENTS_DIR": "/x/an"}, "/x/an"),
+                 ({"JARVIS_DB_PATH": "/x/outro.db"}, None),                # nunca a raiz padrão
+                 ({"JARVIS_DB_PATH": "/x/outro.db", "JARVIS_ATTACHMENTS_DIR": ""}, None))
+        for extra, esperado in casos:
+            envs = []
+            with mock.patch.dict(os.environ, {"JARVIS_AUTO_OPEN_BROWSER": "0"}):
+                for k in ("JARVIS_ATTACHMENTS_DIR", "JARVIS_DB_PATH", "JARVIS_N8N_URL",
+                          "JARVIS_RUNTIME_PORT", "JARVIS_DASHBOARD_PORT"):
+                    os.environ.pop(k, None)
+                os.environ.update(extra)
+                m, _est = _rm_harness()
+                spawn = m.spawn
+                m.spawn = lambda cmd, env, _s=spawn: (envs.append(dict(env)), _s(cmd, env))[1]
+                m.iniciar(timeout=5)
+                m.encerrar()
+                self.assertEqual(os.environ.get("JARVIS_ATTACHMENTS_DIR"),
+                                 extra.get("JARVIS_ATTACHMENTS_DIR"))     # o próprio ambiente intacto
+            self.assertEqual([e.get("JARVIS_ATTACHMENTS_DIR") for e in envs],
+                             [esperado, esperado], extra)
+
+    def test_app_empacotado_fixa_a_raiz_de_anexos_com_o_banco_do_app(self):
+        from app import menubar
+        base = self.pasta
+        casos = (({}, os.path.join(base, "jarvis_operational.db"),
+                  os.path.join(base, "data", "attachments")),
+                 ({"JARVIS_ATTACHMENTS_DIR": "/x/anexos"}, os.path.join(base, "jarvis_operational.db"),
+                  "/x/anexos"),
+                 ({"JARVIS_DB_PATH": "/x/outro.db", "JARVIS_ATTACHMENTS_DIR": "/x/an"}, "/x/outro.db",
+                  "/x/an"),
+                 ({"JARVIS_DB_PATH": "/x/outro.db"}, "/x/outro.db", None))   # sem raiz inventada
+        for extra, banco, raiz in casos:
+            with mock.patch.dict(os.environ, extra), \
+                    mock.patch.object(menubar, "esta_empacotado", return_value=True), \
+                    mock.patch.object(menubar, "base_dados_app", return_value=base), \
+                    mock.patch.object(menubar, "preparar_sys_path"), \
+                    mock.patch.object(menubar, "preparar_pythonpath"), \
+                    mock.patch.object(menubar.os, "chdir"):
+                for k in ("JARVIS_ATTACHMENTS_DIR", "JARVIS_UPLOADS_DIR", "JARVIS_UPLOAD_DIR",
+                          "JARVIS_DB_PATH"):
+                    if k not in extra:
+                        os.environ.pop(k, None)
+                menubar._preparar_ambiente()
+                self.assertEqual((os.environ.get("JARVIS_DB_PATH"),
+                                  os.environ.get("JARVIS_ATTACHMENTS_DIR")), (banco, raiz), extra)
+                if not extra:                                  # irmã da raiz de uploads
+                    self.assertEqual(os.path.dirname(raiz),
+                                     os.path.dirname(os.environ["JARVIS_UPLOADS_DIR"]))
+
+
+def _m1c1_retrato(pasta):
+    """Tudo o que existe sob `pasta`: tipo, modo, tamanho, mtime_ns, inode e sha256 (ou alvo do
+    symlink). Só lê bytes: nunca abre banco nem segue symlink."""
+    import hashlib
+    import stat
+    retrato = {}
+    for base, dirs, arquivos in os.walk(pasta):
+        for nome in dirs + arquivos:
+            caminho = os.path.join(base, nome)
+            info = os.lstat(caminho)
+            if stat.S_ISLNK(info.st_mode):
+                conteudo = "->" + os.readlink(caminho)
+            elif stat.S_ISREG(info.st_mode):
+                with open(caminho, "rb") as f:
+                    conteudo = hashlib.sha256(f.read()).hexdigest()
+            else:
+                conteudo = "dir"
+            retrato[os.path.relpath(caminho, pasta)] = (info.st_mode, info.st_size,
+                                                        info.st_mtime_ns, info.st_ino, conteudo)
+    return retrato
+
+
+class TestVinculoBancoRaizM1C1(unittest.TestCase):
+    """M1C.1 — vínculo banco × raiz de anexos (decisão humana): banco padrão + raiz padrão e
+    banco customizado + raiz explícita sobem; banco customizado (`--db`, `JARVIS_DB_PATH` ou store
+    injetado) com a raiz padrão é recusado ANTES do socket, do banco e de qualquer reconciliação,
+    sem tocar em nenhum arquivo. Dois pares banco/raiz nunca se alteram."""
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1c1-vinc-")
+
+    def _no_cwd(self, pasta):
+        antigo = os.getcwd()
+        os.chdir(pasta)
+        self.addCleanup(os.chdir, antigo)
+
+    def _servidor(self, **kw):
+        from core import runtime
+        srv = runtime.criar_servidor("127.0.0.1", 0, **kw)
+        self.addCleanup(lambda: (srv.server_close(), srv.jarvis_store.fechar()))
+        return srv
+
+    def _mundo(self, nome):
+        """Um par banco/raiz com um anexo `ready`, um `uploading` velho, um órfão e um `.part`."""
+        import io
+        from core.attachment_contract import novo_attachment_id
+        from core.attachments import AttachmentStore
+        from core.persistence import PersistenceStore
+        pasta = os.path.join(self.pasta, nome)
+        raiz = os.path.join(pasta, "attachments")
+        st = PersistenceStore(os.path.join(pasta, nome + ".db")).inicializar()
+        st.criar_conversa("conv-" + nome)
+        pronto = AttachmentStore(st, raiz).criar("conv-" + nome, nome + ".pdf",
+                                                 io.BytesIO(_M1A4_PDF), len(_M1A4_PDF)).valor
+        velho = novo_attachment_id()
+        st.anexo_criar(velho, "conv-" + nome, "v.pdf", "application/pdf", velho + ".pdf")
+        _m1a4_gravar(os.path.join(raiz, novo_attachment_id() + ".pdf"), _M1A4_PDF)
+        _m1a4_gravar(os.path.join(raiz, ".jarvis-%s.part" % ("d" * 32)), b"meio")
+        st.fechar()
+        return pasta, st.caminho, raiz, pronto
+
+    def test_mesma_variavel_que_a_persistencia_le(self):
+        from core import persistence, raizes_locais
+        self.assertEqual(raizes_locais.ENV_BANCO, persistence._ENV_DB)
+
+    def test_banco_padrao_e_raiz_padrao_sobem_pareados(self):
+        from core.attachment_contract import novo_attachment_id
+        self._no_cwd(self.pasta)
+        orfao = os.path.join(self.pasta, "data", "attachments", novo_attachment_id() + ".pdf")
+        _m1a4_gravar(orfao, _M1A4_PDF)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("JARVIS_DB_PATH", None)
+            os.environ.pop("JARVIS_ATTACHMENTS_DIR", None)
+            srv = self._servidor()
+        self.assertEqual(os.path.realpath(srv.jarvis_store.caminho),
+                         os.path.join(self.pasta, "data", "jarvis_operational.db"))
+        self.assertEqual(srv.jarvis_anexos.raiz, os.path.join(self.pasta, "data", "attachments"))
+        self.assertEqual(srv.jarvis_anexos_reconciliacao["orfaos"], 1)
+        self.assertFalse(os.path.exists(orfao))
+
+    def test_banco_customizado_com_raiz_explicita_sobe(self):
+        from core.persistence import PersistenceStore
+        raiz = os.path.join(self.pasta, "raiz-a")
+        db = os.path.join(self.pasta, "a.db")
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": raiz}):
+            os.environ.pop("JARVIS_DB_PATH", None)
+            self.assertEqual(self._servidor(db_path=db).jarvis_anexos.raiz, raiz)
+            self.assertEqual(self._servidor(store=PersistenceStore(db)).jarvis_anexos.raiz, raiz)
+            os.environ["JARVIS_DB_PATH"] = db
+            self.assertEqual(self._servidor().jarvis_anexos.raiz, raiz)
+
+    def test_banco_customizado_sem_raiz_explicita_e_recusado_sem_tocar_em_nada(self):
+        import contextlib
+        import io
+        from core import attachments, runtime
+        from core.persistence import PersistenceStore
+        self._no_cwd(self.pasta)                         # a raiz padrão fica DENTRO do teste
+        _pasta, db, _raiz, _pronto = self._mundo("custom")
+        padrao = os.path.join(self.pasta, "data", "attachments")
+        _m1a4_gravar(os.path.join(padrao, "att-%s.pdf" % ("e" * 32)), _M1A4_PDF)   # "órfão"
+        _m1a4_gravar(os.path.join(padrao, ".jarvis-%s.part" % ("f" * 32)), b"meio")
+        os.chmod(padrao, 0o755)
+        antes = _m1c1_retrato(self.pasta)
+        variantes = (("db_path", {}, {"db_path": db}),
+                     ("JARVIS_DB_PATH", {"JARVIS_DB_PATH": db}, {}),
+                     ("store", {}, {"store": PersistenceStore(db)}),
+                     ("raiz vazia", {"JARVIS_ATTACHMENTS_DIR": ""}, {"db_path": db}))
+        for nome, env, kw in variantes:
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(runtime, "ThreadingHTTPServer") as sock, \
+                    mock.patch.object(attachments.AttachmentStore, "reconciliar") as rec:
+                if "JARVIS_ATTACHMENTS_DIR" not in env:
+                    os.environ.pop("JARVIS_ATTACHMENTS_DIR", None)
+                if "JARVIS_DB_PATH" not in env:
+                    os.environ.pop("JARVIS_DB_PATH", None)
+                with self.assertRaises(ValueError) as erro:
+                    runtime.criar_servidor("127.0.0.1", 0, **kw)
+                self.assertIn("JARVIS_ATTACHMENTS_DIR", str(erro.exception), nome)
+                sock.assert_not_called()
+                rec.assert_not_called()
+            self.assertEqual(_m1c1_retrato(self.pasta), antes, nome)   # nem banco nem arquivo
+        for argv, env in ((["runtime", "--db", db], {}), (["runtime"], {"JARVIS_DB_PATH": db})):
+            saida = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(runtime, "servir") as servir, \
+                    contextlib.redirect_stderr(saida):
+                os.environ.pop("JARVIS_ATTACHMENTS_DIR", None)
+                if not env:
+                    os.environ.pop("JARVIS_DB_PATH", None)
+                self.assertEqual(runtime.main(argv), 2, argv)
+            servir.assert_not_called()
+            self.assertIn("raiz de anexos recusada", saida.getvalue())
+            self.assertIn("exige JARVIS_ATTACHMENTS_DIR explícita", saida.getvalue())
+            self.assertIn("O Runtime não iniciou", saida.getvalue())
+            self.assertNotIn("Traceback", saida.getvalue())
+        self.assertEqual(_m1c1_retrato(self.pasta), antes)
+
+    def test_dois_pares_banco_raiz_nunca_se_alteram(self):
+        pasta_a, db_a, raiz_a, pronto_a = self._mundo("a")
+        pasta_b, db_b, raiz_b, pronto_b = self._mundo("b")
+        esperado = {"partes": 1, "incompletos": 1, "ausentes": 0, "trocados": 0, "removidos": 0,
+                    "orfaos": 1}                              # só o que foi plantado na PRÓPRIA raiz
+        retrato_b = _m1c1_retrato(pasta_b)
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": raiz_a}):
+            srv_a = self._servidor(db_path=db_a)
+        self.assertEqual(srv_a.jarvis_anexos_reconciliacao, esperado)
+        self.assertEqual(_m1c1_retrato(pasta_b), retrato_b)   # iniciar A: B intacto, byte a byte
+        self.assertEqual(sorted(os.listdir(raiz_a)), [pronto_a["storage_ref"]])
+        srv_a.server_close()
+        srv_a.jarvis_store.fechar()
+        retrato_a = _m1c1_retrato(pasta_a)
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": raiz_b}):
+            srv_b = self._servidor(db_path=db_b)
+        self.assertEqual(srv_b.jarvis_anexos_reconciliacao, esperado)
+        self.assertEqual(_m1c1_retrato(pasta_a), retrato_a)   # iniciar B: A intacto, byte a byte
+        self.assertEqual(sorted(os.listdir(raiz_b)), [pronto_b["storage_ref"]])
+        self.assertEqual(srv_b.jarvis_anexos.ler("conv-b", pronto_b["attachment_id"]).valor,
+                         _M1A4_PDF)
+
+    def test_att_validos_de_b_nunca_sao_orfaos_para_a(self):
+        from core.attachments import AttachmentStore
+        from core.persistence import PersistenceStore
+        _pa, db_a, raiz_a, _pronto_a = self._mundo("a")
+        _pb, _db_b, raiz_b, pronto_b = self._mundo("b")
+        an_a = AttachmentStore(PersistenceStore(db_a).inicializar(), raiz_a)
+        self.assertEqual([an_a.reconciliar()["orfaos"] for _ in range(2)], [1, 0])   # só o de A
+        self.assertIn(pronto_b["storage_ref"], os.listdir(raiz_b))
+        self.assertTrue(os.path.isfile(os.path.join(raiz_b, pronto_b["storage_ref"])))

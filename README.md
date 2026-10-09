@@ -134,9 +134,15 @@ O runtime persiste automaticamente o estado operacional em um banco SQLite local
 Caminho do banco: `data/jarvis_operational.db` por padrão, sobrescrito por `JARVIS_DB_PATH` ou pela opção `--db`:
 
 ```bash
-JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime
+JARVIS_DB_PATH=/tmp/jarvis_qa.db \
+JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
+python3 -m core.runtime
+
+JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
 python3 -m core.runtime --db /tmp/jarvis_qa.db
 ```
+
+Bancos customizados exigem uma raiz de attachments explicitamente associada. Não reutilize a mesma raiz de attachments entre bancos diferentes.
 
 O arquivo do banco (e seus auxiliares WAL/SHM) está no `.gitignore` e nunca deve ser versionado.
 
@@ -152,12 +158,16 @@ Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
 Testar a persistência com reinício:
 
 ```bash
-JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime &          # sobe o runtime
+JARVIS_DB_PATH=/tmp/jarvis_qa.db \
+JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
+python3 -m core.runtime &                                           # sobe o runtime
 curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
   -d '{"texto":"envie minha candidatura para esta vaga","origem":"cli"}'   # -> pendente_aprovacao
 curl -s http://127.0.0.1:8765/executions                            # execução gravada
 kill %1                                                             # encerra o runtime
-JARVIS_DB_PATH=/tmp/jarvis_qa.db python3 -m core.runtime &          # reinicia no mesmo banco
+JARVIS_DB_PATH=/tmp/jarvis_qa.db \
+JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
+python3 -m core.runtime &                                           # reinicia no mesmo banco
 curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
   -d '{"texto":"nao","origem":"cli"}'                              # resolve a aprovação restaurada
 ```

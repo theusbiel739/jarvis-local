@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 
-from .raizes_locais import ENV_UPLOADS, raiz_uploads
+from .raizes_locais import ENV_ANEXOS, ENV_UPLOADS, banco_customizado, raiz_anexos, raiz_uploads
 
 # --- estados da interface ---------------------------------------------------
 OFFLINE = "offline"          # 🔴
@@ -556,6 +556,12 @@ class RuntimeManager:
             # M1A.4 (DEC-068): a MESMA raiz de uploads, ABSOLUTA, para Runtime e Dashboard —
             # os serviços não dependem do próprio cwd para a File Boundary.
             env[ENV_UPLOADS] = raiz_uploads(env)
+            # M1C.1 (DEC-067): idem para os anexos, mas a raiz PADRÃO só acompanha o banco
+            # padrão. Banco customizado sem raiz explícita segue sem ela: o Runtime recusa.
+            if env.get(ENV_ANEXOS) or not banco_customizado(env=env):
+                env[ENV_ANEXOS] = raiz_anexos(env)
+            else:
+                env.pop(ENV_ANEXOS, None)
             try:
                 popen = self.spawn(cmd, env)
             except OSError as e:
