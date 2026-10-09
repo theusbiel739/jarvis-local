@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.parse
 from contextlib import nullcontext
@@ -45,6 +46,9 @@ PORT_PADRAO = 8765
 MAX_BODY_BYTES = 256 * 1024      # limite do corpo da requisição
 _SOCKET_TIMEOUT = 30             # timeout seguro por conexão
 _ORIGEM_PADRAO = "api"
+# DEC-075 — marcador FECHADO da aba Candidatura em `metadados` (opcional e aditivo).
+CHAVE_FLUXO = "fluxo"
+FLUXO_CANDIDATURA = "assisted_application"
 
 
 # ---------------------------------------------------------------------------
@@ -93,9 +97,19 @@ def validar_entrada(dados):
     if conversation_id is not None and (not isinstance(conversation_id, str) or not conversation_id.strip()):
         return False, {"erro": "conversation_id_invalido",
                        "mensagem": "'conversation_id' deve ser uma string não vazia quando presente."}
+    # DEC-075 — `metadados.fluxo` só aceita a Candidatura, e nunca junto de uma conversa: o
+    # contrato isolado e o da conversa não se misturam (falha fechado, sem escolher um).
+    fluxo = metadados.get(CHAVE_FLUXO)
+    if fluxo is not None and fluxo != FLUXO_CANDIDATURA:
+        return False, {"erro": "fluxo_invalido",
+                       "mensagem": f"'metadados.{CHAVE_FLUXO}' só aceita '{FLUXO_CANDIDATURA}'."}
+    if fluxo is not None and conversation_id is not None:
+        return False, {"erro": "fluxo_com_conversa",
+                       "mensagem": f"O fluxo '{FLUXO_CANDIDATURA}' não aceita 'conversation_id'."}
     return True, {"texto": texto, "request_id": _rid_de(dados),
                   "origem": origem.strip(), "metadados": metadados,
-                  "conversation_id": conversation_id.strip() if conversation_id else None}
+                  "conversation_id": conversation_id.strip() if conversation_id else None,
+                  "fluxo": fluxo}
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +149,33 @@ def _com_contexto(contexto: str, mensagem_atual: str) -> str:
             + contexto + "\n\nMensagem atual: " + (mensagem_atual or "").strip())
 
 
+# M1B.4 (DEC-069) — as MESMAS linhas da bolha de erro da página (`ERRO_EXIBIDO`). A causa vem
+# das lacunas gravadas onde a exceção foi pega (WebSearchError → pesquisa_web_falhou;
+# OllamaError → ia_local_indisponivel), nunca de uma substring do texto técnico.
+_ERRO_EXIBIDO = {
+    "pesquisa": ("Não foi possível concluir a pesquisa agora porque a fonte externa não respondeu.",
+                 "O que fazer: tente novamente mais tarde."),
+    "ia_local": ("Não consegui gerar a resposta agora: a IA local (Ollama) parece indisponível. "
+                 "Se a busca encontrou fontes, elas continuam válidas.",
+                 "O que fazer: verifique se o serviço (ex.: Ollama) está ativo e tente novamente."),
+    "desconhecida": ("Não foi possível concluir esta ação.", "O que fazer: tente novamente."),
+}
+# Texto técnico cru (`ehErroTecnico` da página): só decide se o texto sai da mensagem principal.
+_ERRO_TECNICO = re.compile(r"urlopen|errno|connection refused|traceback|<[^>]*error", re.IGNORECASE)
+
+
+def _causa_do_erro(status, resposta: dict, texto: str):
+    """Espelha `causaDoErro` da página: resposta concluída e conteúdo nunca são erro."""
+    lacunas = resposta.get("lacunas") or []
+    if status == "sucesso" or (resposta.get("resultado") or {}).get("conteudo"):
+        return None
+    if "pesquisa_web_falhou" in lacunas:
+        return "pesquisa"
+    if not _ERRO_TECNICO.search(texto or ""):
+        return None
+    return "ia_local" if "ia_local_indisponivel" in lacunas else "desconhecida"
+
+
 def _resumo_resposta(status, resposta: dict) -> str:
     """Texto EXIBIDO da resposta do Jarvis (curto), para o histórico da conversa —
     espelha o `textoDaResposta` do Dashboard. Nunca guarda o pacote completo."""
@@ -155,11 +196,15 @@ def _resumo_resposta(status, resposta: dict) -> str:
         # módulo não conectado ≠ falha temporária: sem "tente novamente" (DEC-069)
         return "Ainda não sei fazer isso: este módulo não está disponível nesta versão."
     if resp.get("erro") and not res.get("mensagem"):
-        return resp.get("mensagem") or ("Erro: " + str(resp.get("erro")))
-    # sucesso sem texto não vira conclusão genérica (DEC-069)
-    return (res.get("conteudo") or res.get("mensagem") or prox.get("sugestao")
-            or ("O Jarvis não retornou texto nesta resposta." if status == "sucesso"
-                else "[" + str(status) + "]"))
+        texto = resp.get("mensagem") or ("Erro: " + str(resp.get("erro")))
+    else:
+        # sucesso sem texto não vira conclusão genérica (DEC-069); erro sem texto não tem
+        # causa conhecida, então não culpa ninguém (a mesma mensagem da tela)
+        texto = (res.get("conteudo") or res.get("mensagem") or prox.get("sugestao")
+                 or ("O Jarvis não retornou texto nesta resposta." if status == "sucesso"
+                     else "\n".join(_ERRO_EXIBIDO["desconhecida"])))
+    causa = _causa_do_erro(status, resp, texto)
+    return "\n".join(_ERRO_EXIBIDO[causa]) if causa else texto
 
 
 def _envelope(request_id, status, solicitacao, resposta, dur_ms, origem=None):
@@ -345,6 +390,37 @@ def _executar_turno(core: JarvisCore, texto: str, store=None, mode: str = "autom
     return holder.get("inter") or core.processar(texto, mode)
 
 
+def _processar_candidatura(core: JarvisCore, campos: dict, store, lock, t0: float):
+    """DEC-075 — a aba Candidatura chega SEM conversation_id e com `metadados.fluxo` =
+    'assisted_application'. Nada do caminho conversacional roda aqui: nem `ativar_conversa`
+    (logo, nunca a `__sem_conversa__`), nem memory engine, precedência Developer, modo de
+    conversa, orquestração por classificador ou shadows de interpretação. O Core usa um
+    contexto descartável (`processar_candidatura`). Persiste só a execução (histórico de
+    execuções), sem aprovação e sem mensagem de conversa."""
+    rid, origem, texto = campos["request_id"], campos["origem"], campos["texto"]
+    try:
+        with (lock or nullcontext()):
+            hist = getattr(core, "history", None)
+            ev_antes = len(hist) if hist is not None else 0
+            inter = core.processar_candidatura(texto)
+            if store is not None:
+                novos = hist.eventos[ev_antes:] if hist is not None else []
+                store.registrar_processamento(
+                    rid, inter.solicitacao.to_dict(), inter.resposta.to_dict(), origem, texto,
+                    campos["metadados"], [_evento_dict(e) for e in novos])
+    except PersistenceError:
+        dur = round((perf_counter() - t0) * 1000, 3)
+        return _envelope_erro(rid, "persistencia_falhou",
+                              "Falha ao persistir a solicitação; nada foi gravado.", dur), 500
+    except Exception:   # noqa: BLE001 — jamais vaza traceback ao cliente
+        dur = round((perf_counter() - t0) * 1000, 3)
+        return _envelope_erro(rid, "erro_interno",
+                              "Falha interna ao processar a solicitação.", dur), 500
+    dur_ms = round((perf_counter() - t0) * 1000, 3)
+    return _envelope(rid, inter.resposta.status, inter.solicitacao.to_dict(),
+                     inter.resposta.to_dict(), dur_ms, origem), 200
+
+
 def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
@@ -371,6 +447,8 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
 
     rid, origem = campos["request_id"], campos["origem"]
     t0 = perf_counter()
+    if campos["fluxo"] == FLUXO_CANDIDATURA:          # DEC-075: Candidatura em contexto próprio
+        return _processar_candidatura(core, campos, store, lock, t0)
     try:
         with (lock or nullcontext()):
             conv_id = campos.get("conversation_id")

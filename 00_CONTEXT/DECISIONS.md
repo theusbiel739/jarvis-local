@@ -3767,6 +3767,52 @@ do Apache POI); XLSX com 256 MiB por entrada e 512 MiB no total (proposta da M1A
 Briefing dependentes de data são pré-existentes, foram reproduzidos no HEAD limpo e não bloqueiam
 a M1A.1.
 
+## JARVIS-DEC-075 — Contexto isolado da Candidatura
+
+**Status:** Aceita · **Data:** 08/10/2026 — decisão humana na revisão da M1B.4; base
+`main @ 5cd07dc`. **Complementa a DEC-069**; a correção entra na própria M1B.4.
+
+**Contexto:** a auditoria da M1B.4 achou um P1 anterior à M1B: a aba Candidatura manda o pedido
+pela conversa ativa e herda o modo dela. Em Pesquisa, trechos do caminho local dos uploads, o nome
+do arquivo e o conteúdo da vaga podem ir para a pesquisa externa. Só tirar o `conversation_id` não
+basta: pedidos sem conversa usam a memória compartilhada `__sem_conversa__`, que também recebe (e
+restaura no reinício) aprovações pendentes. O Core lê o texto como sim/não antes de rotear, e
+palavras da vaga ("para", "pode", "ok") recusavam ou aprovavam a aprovação de outra conversa.
+
+**Decisão:**
+- A Candidatura continua no `/process`, **sem `conversation_id`** e com o marcador opcional e
+  fechado `metadados.fluxo = "assisted_application"`, específico deste fluxo. Não há marcador
+  genérico de isolamento reutilizável.
+- Nesse fluxo:
+  - usa contexto descartável, exclusivo da requisição;
+  - nunca usa `__sem_conversa__`;
+  - nunca lê nem escreve aprovação pendente compartilhada;
+  - não persiste mensagens em conversa nem cria conversa escondida;
+  - não altera título nem modo de conversa;
+  - vai deterministicamente ao pipeline real de candidatura assistida do JobHunter, sem depender
+    do modo da conversa nem do classificador geral;
+  - o texto dos documentos e da vaga é dado, não comando de ação externa.
+- `conversation_id` junto com o marcador falha fechado, em vez de escolher um dos contratos em
+  silêncio.
+- O endpoint `/process` continua o mesmo; o campo é opcional e aditivo. O n8n e o comportamento
+  genérico de pedidos sem conversa não mudam.
+
+**Consequências:**
+- A pendência órfã após reinício (aprovação restaurada em `__sem_conversa__`, inalcançável pela
+  conversa de origem) continua P2, para o lifecycle de aprovações (M4).
+- A pesquisa por link de vaga fornecido pelo usuário, que já é do pipeline da Candidatura, não é
+  redesenhada agora.
+- Fica registrado como hardening futuro: a Pesquisa nunca deveria enviar caminho local gerado
+  internamente sem decisão explícita.
+
+**Atualizados:** somente este registro.
+
+**Alternativas rejeitadas:**
+- só remover o `conversation_id`;
+- marcador genérico de isolamento;
+- tornar descartável todo pedido sem conversa (mudaria o n8n e o contrato genérico);
+- endpoint novo.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

@@ -162,6 +162,19 @@ INTEGRACAO_LOCAL = frozenset({
     # M1B.3 (DEC-069) — idem para o card do briefing e as telas de Operações; o setup sobe o
     # Runtime real em 127.0.0.1:0 (banco temporário) para ler /status, /agents, /skills e /memory.
     "TestTruthfulnessJSM1B3",
+    # M1B.4 (DEC-069) — ponta a ponta: o JS real da página num node falando por HTTP com
+    # Dashboard → Runtime → Core reais em 127.0.0.1:0 (banco e workspace temporários).
+    "TestTruthfulnessE2EM1B4",
+    # DEC-075 (M1B.4) — Candidatura em contexto isolado: Dashboard → Runtime → Core reais em
+    # 127.0.0.1:0 (banco temporário, IA local falsa, Research/busca web instrumentados) e o
+    # clique real da página num node. Sem node, só a classe do clique é pulada.
+    "TestCandidaturaIsoladaDEC075",
+    "TestCandidaturaIsoladaJSDEC075",
+    # M1B.4 (DEC-069) — causa honesta do erro: a bolha REAL da página num node (envelopes de
+    # especialistas reais) e o chat ponta a ponta com a rede de pesquisa bloqueada (Dashboard →
+    # Runtime → Core reais em 127.0.0.1:0). Sem node, só as partes em node são puladas.
+    "TestCausaDoErroM1B4",
+    "TestCausaDoErroE2EM1B4",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

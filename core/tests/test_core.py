@@ -17094,9 +17094,11 @@ class TestSprint11Dashboard(unittest.TestCase):
             dash.shutdown(); dash.server_close()
 
     def test_34_erro_tecnico_em_qualquer_status(self):
-        # FIX Ollama OFF: bolhaErro dispara p/ QUALQUER status (research OFF => 'parcial').
+        # FIX Ollama OFF: bolhaErro dispara p/ QUALQUER status não concluído (research OFF =>
+        # 'parcial'); M1B.4: a causa exibida vem das lacunas (causaDoErro), não do texto.
         from core.dashboard import INDEX_HTML
-        self.assertIn("if (ehErroTecnico(txt)) { bolhaErro", INDEX_HTML)
+        self.assertIn("if (causa) { bolhaErro(env, causa, txt); return; }", INDEX_HTML)
+        self.assertIn('if (env.status === "sucesso" || res.conteudo) return null;', INDEX_HTML)
         self.assertNotIn('status === "erro" && ehErroTecnico', INDEX_HTML)
         import re as _re
         msg = "Encontrei 5 fontes, mas nao consegui consolidar com a IA local (<urlopen error [Errno 61] Connection refused>)."
@@ -18305,9 +18307,11 @@ class TestPosSprint11Lifecycle(unittest.TestCase):
 
     def test_ux_sem_fallback_cru_de_status(self):
         from core.dashboard import INDEX_HTML
-        # o fallback antigo '[' + env.status + ']' foi substituído por mensagem humana
+        # o fallback antigo '[' + env.status + ']' foi substituído por mensagem humana; na
+        # M1B.4 ela é a genérica de ERRO_EXIBIDO (sem culpar Runtime, rede ou Ollama)
         self.assertNotIn('"[" + env.status + "]"', INDEX_HTML)
-        self.assertIn("Não recebi uma resposta legível", INDEX_HTML)
+        self.assertIn('ERRO_EXIBIDO.desconhecida.join("\\n")', INDEX_HTML)
+        self.assertNotIn("Não recebi uma resposta legível", INDEX_HTML)
 
     # 25) desconexão do cliente não derruba/polui o servidor (write em socket morto é silencioso)
     def test_runtime_responder_engole_desconexao(self):
@@ -36929,8 +36933,9 @@ class TestTruthfulnessJSM1B1(unittest.TestCase):
     _NOMES = ("aprovState", "NADA_EXECUTADO", "DESFECHOS_DE_DECISAO", "SEM_PENDENCIA",
               "AVISO_RASCUNHO", "elementosDaAprovacao", "travarAprovacao", "destravarAprovacao",
               "finalizarAprovacao", "desfechoDaResposta", "concluirCardPeloCore",
-              "decidirAprovacao", "rolar", "addMsg", "textoDaResposta", "res_erro",
-              "ehErroTecnico", "bolhaErro", "mostrarResposta", "cardAprovacao", "criarLoader",
+              "decidirAprovacao", "rolar", "addMsg", "ERRO_EXIBIDO", "textoDaResposta", "res_erro",
+              "ehErroTecnico", "causaDoErro", "bolhaErro", "mostrarResposta", "cardAprovacao",
+              "criarLoader",
               "removerLoader", "enviar", "emojiStatus", "emojiAprovacao", "ehDoDeveloper",
               "labelAprovacao", "horaDe", "grupoDe", "renderSidebar", "abrirExecucao",
               "ehDecisao", "dedupAprovacoes", "carregarFila", "secaoFila", "ul", "_val",
@@ -37207,6 +37212,15 @@ _M1B2_GERAL = ("Conversa livre ainda não está disponível. Use Automático, Es
 _M1B2_DESCONHECIDA = "Reescreva mencionando o domínio: estudo, pesquisa, vaga/currículo ou carreira."
 _M1B2_MODULO = "Ainda não sei fazer isso: este módulo não está disponível nesta versão."
 _M1B2_SEM_TEXTO = "O Jarvis não retornou texto nesta resposta."
+# M1B.4 (DEC-069) — linhas da bolha de erro (ERRO_EXIBIDO), iguais na tela e no histórico: a
+# causa vem das lacunas (pesquisa_web_falhou / ia_local_indisponivel); sem causa, genérica.
+_M1B4_ERRO_PESQUISA = ("Não foi possível concluir a pesquisa agora porque a fonte externa não "
+                       "respondeu.\nO que fazer: tente novamente mais tarde.")
+_M1B4_ERRO_IA_LOCAL = ("Não consegui gerar a resposta agora: a IA local (Ollama) parece "
+                       "indisponível. Se a busca encontrou fontes, elas continuam válidas.\n"
+                       "O que fazer: verifique se o serviço (ex.: Ollama) está ativo e tente "
+                       "novamente.")
+_M1B4_ERRO_GENERICO = "Não foi possível concluir esta ação.\nO que fazer: tente novamente."
 
 
 def _m1b2_opcoes(fonte):
@@ -37297,9 +37311,9 @@ class TestTruthfulnessM1B2(unittest.TestCase):
         self.assertEqual(persistido("qwerty zxcvb plft"), _M1B2_DESCONHECIDA)
         sem_texto = _resumo_resposta("sucesso", {"resultado": {"tipo": "x"}})
         self.assertEqual(sem_texto, _M1B2_SEM_TEXTO)       # nem "Concluído" nem "[sucesso]"
-        # fora da DEC-069: outro erro sem texto segue como antes (nada vira mensagem nova)
+        # M1B.4: erro sem texto não tem causa conhecida → a mesma mensagem genérica da tela
         self.assertEqual(_resumo_resposta("erro", {"lacunas": ["erro_interno_core", "ValueError"]}),
-                         "[erro]")
+                         _M1B4_ERRO_GENERICO)
 
     def test_pesquisa_estudos_carreira_e_documentos_seguem_roteando(self):
         c = _core_roteamento_stub()
@@ -37360,7 +37374,7 @@ class TestTruthfulnessJSM1B2(unittest.TestCase):
     da resposta) roda num node com DOM mínimo, alimentado por envelopes do Core real."""
 
     _NOMES = ("modoSelect", "modoAjuda", "AJUDA_MODO", "setModoSelect", "rolar", "addMsg",
-              "abrirConversa", "textoDaResposta", "res_erro")
+              "abrirConversa", "ERRO_EXIBIDO", "textoDaResposta", "res_erro")
     _ANTIGA = ("Jarvis Core ativo (Fase 2). Ainda não há especialistas integrados; posso rotear "
                "seu pedido e mostrar como ele seria tratado.")
     saida = envs = None
@@ -37454,14 +37468,14 @@ class TestTruthfulnessJSM1B2(unittest.TestCase):
         t = self.saida["textos"]
         self.assertEqual(t["sucesso_sem_texto"], _M1B2_SEM_TEXTO)
         self.assertNotIn("Concluído", json.dumps(t, ensure_ascii=False))
-        # fora da DEC-069: erro sem texto segue com a mensagem genérica de antes
-        self.assertEqual(t["erro_interno"],
-                         "Não recebi uma resposta legível do Runtime. Tente novamente.")
+        # M1B.4: erro sem texto → mensagem genérica, sem culpar Runtime, rede ou Ollama
+        self.assertEqual(t["erro_interno"], _M1B4_ERRO_GENERICO)
 
     def test_chat_e_historico_dizem_o_mesmo(self):
         from core.runtime import _resumo_resposta
         for nome in ("documento_automatico", "organizacao_automatico", "geral",
-                     "saudacao_automatico", "desconhecida", "estudo", "sucesso_sem_texto"):
+                     "saudacao_automatico", "desconhecida", "estudo", "sucesso_sem_texto",
+                     "erro_interno"):                       # M1B.4: agora também o erro
             env = self.envs[nome]
             self.assertEqual(self.saida["textos"][nome],
                              _resumo_resposta(env["status"], env["resposta"]), nome)
@@ -37777,3 +37791,1248 @@ class TestTruthfulnessJSM1B3(unittest.TestCase):
 
     def test_fontes_avisam(self):
         self.assertIn(_M1B3_FONTES, self.saida["fontes"])
+
+
+# ===========================================================================
+# M1B.4 (DEC-069) — Truthfulness consolidada: M1B.1–M1B.3 como UM contrato. Um checklist
+# estático do vocabulário (proibidos da Design Bible, obsoletos fora, canônicos dentro) e
+# um teste PONTA A PONTA: o JS real da página roda num node e fala por HTTP com Dashboard →
+# Runtime → Core reais (proxy, borda M1A, persistência) — sem envelope sintético.
+# ===========================================================================
+class TestTruthfulnessM1B4(unittest.TestCase):
+    """O vocabulário da página atual como um só contrato (DEC-069 + Design Bible)."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+
+    def test_nenhum_rotulo_proibido_da_design_bible(self):
+        for proibido in ("Enviar candidatura", "Envio bloqueado", "Candidatar", "Candidatura automática",
+                         "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis", "Sempre com você",
+                         "Sempre ativo", "Autorizado", "Agendar briefing", "Briefing agendado",
+                         "Aprovado", "Aprovada", "antes de qualquer envio", "antes de enviar",
+                         "E-mails relevantes", "Salvar na MKB", "Salvar na memória",
+                         "Adicionar às Fontes", "OCR"):
+            self.assertNotIn(proibido, self.html)
+        # usos permitidos e explicados: especialistas (exceção B), não integrações; "Projetos"
+        # é seção do currículo na prévia A4; "Concluído" só no comentário que explica a remoção
+        self.assertEqual(self.html.count("Conectado"), self.html.count("Conectados ao Core: "))
+        self.assertEqual(self.html.count("Projetos"), self.html.count("<h4>Projetos</h4>"))
+        for linha in self.html.splitlines():
+            if "Concluído" in linha:
+                self.assertTrue(linha.strip().startswith("//"), linha)
+
+    def test_textos_obsoletos_da_m1b_fora(self):
+        for obsoleto in ("Ver candidatura gerada", "✅ Aprovado", "⛔ Recusado", "Aprovação aprovada",
+                         "já foi aprovada", "Jarvis Core ativo", "Especialistas: ", "Propostas de memória",
+                         "'Assumir'", "Sem conversas ainda", "Online", "Envie", "enviad", "opsAprovar",
+                         "Approval Gate do Core", "Editar currículo", '<option value="general">'):
+            self.assertNotIn(obsoleto, self.html)
+
+    def test_textos_canonicos_da_dec069_presentes(self):
+        for canonico in (_M1B1_RASCUNHO, "Ver rascunho da candidatura",
+                         "✅ Sem problemas factuais detectados", "Editar texto temporariamente",
+                         "Alterações não são salvas.", '"✅ Decisão registrada."', _M1B1_NADA,
+                         '"⛔ Recusa registrada.", "Nada foi executado."', _M1B1_SEM_PENDENCIA,
+                         _M1B1_SO_LEITURA, _M1B2_ROTULO_AUTOMATICO, _M1B2_AJUDA_AUTOMATICO,
+                         _M1B2_ROTULO_DOCUMENTOS, _M1B2_AJUDA_DOCUMENTOS, _M1B2_GERAL, _M1B2_MODULO,
+                         _M1B2_SEM_TEXTO, _M1B3_FONTES, "🟢 Jarvis local ativo", "Nenhuma execução ainda.",
+                         "Pausar e assumir", "Carregue um currículo primeiro."):
+            self.assertIn(canonico, self.html)
+
+    def test_rotas_e_schema_da_m1b(self):
+        # DEC-069: nenhuma rota nova; exceção B usa a rota que já existia; exceção C rejeitada
+        from core import web_boundary as w
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(SCHEMA_VERSION, 10)
+        dashboard = {r.padrao for r in w.ROTAS_DASHBOARD}
+        self.assertIn("/agents", dashboard)
+        self.assertFalse([p for p in dashboard if "proposals" in p])    # sem proxy de propostas
+
+    def test_core_e_runtime_com_os_textos_da_excecao_a(self):
+        from core.briefing_engine import SECTION_LABELS
+        from core.runtime import _resumo_resposta
+        core = JarvisCore()
+        pend = core.processar("envie minha candidatura para esta vaga").resposta
+        aprov = core.processar("sim").resposta
+        core.processar("envie minha candidatura para esta vaga")
+        recus = core.processar("não").resposta
+        self.assertEqual(pend.proxima_acao_sugerida["pergunta"], _M1B1_PENDENTE)
+        self.assertEqual((aprov.resultado["observacao"], aprov.resultado["execucao"]),
+                         (_M1B1_APROVADA, "nao_conectada"))
+        self.assertEqual(_resumo_resposta(recus.status, recus.to_dict()), _M1B1_RECUSA)
+        self.assertEqual(core.processar("oi", mode="general").resposta.resultado["mensagem"], _M1B2_GERAL)
+        self.assertEqual(core.processar("qwerty zxcvb plft").resposta.proxima_acao_sugerida["sugestao"],
+                         _M1B2_DESCONHECIDA)
+        self.assertEqual(SECTION_LABELS["emails_relevantes"], "E-mails recentes")
+
+
+_M1B4_E2E_JS = r"""
+let base = BASE;
+const requisicoes = [];
+globalThis.fetch = (url, opts) => {                 // o fetch da PÁGINA, apontado à Dashboard real
+  requisicoes.push(((opts && opts.method) || "GET") + " " + url);
+  return fetchReal(base + url, opts);
+};
+let briefingOcupado = false;
+const textoConversa = () => conversa.children.map((c) => c.textContent);
+const cardsAtuais = () => conversa.querySelectorAll(".aprovacao");
+const foto = (card) => ({ sid: card.dataset.aprovSid, estado: aprovState[card.dataset.aprovSid],
+                          travado: travado(card), marcas: marcas(card) });
+async function conversaNova() { estado.conversationId = null; await novaConversa(false); return estado.conversationId; }
+async function pedirAprovacao() {
+  await enviar("envie minha candidatura para esta vaga");
+  const cs = cardsAtuais(); return cs[cs.length - 1];
+}
+async function json(url, opts) { const r = await fetchReal(base + url, opts); return { status: r.status, corpo: await r.json() }; }
+"""
+
+_M1B4_CENARIOS_JS = r"""
+const saida = {};
+(async () => {
+  estado.aba = "historico";
+  await carregarHistorico();                                   // banco novo
+  saida.historico_vazio = sidebarConteudo.innerHTML;
+
+  // -- aprovação = decisão (conversa A) -------------------------------------------------
+  const a = await conversaNova();
+  saida.nova = { conversa: a, modo: modoSelect.value, ajuda: modoAjuda.textContent,
+                 opcoes: modoSelect.children.map((o) => o.value) };
+  let card = await pedirAprovacao();
+  const p = decidirAprovacao(card.dataset.aprovSid, "sim", { viaCard: true });
+  const antes = foto(card);                                    // antes da resposta do Core
+  await p;
+  saida.aprovar = { antes, depois: foto(card) };
+  card = await pedirAprovacao();
+  await decidirAprovacao(card.dataset.aprovSid, "não", { viaCard: true });
+  saida.recusar = foto(card);
+  card = await pedirAprovacao();
+  await enviar("sim");                                         // decisão digitada
+  saida.digitado = foto(card);
+  const velho = cardAprovacao("req-e2e-sem-pendencia");
+  await decidirAprovacao("req-e2e-sem-pendencia", "sim", { viaCard: true });
+  saida.sem_pendencia = foto(velho);
+  base = BASE_FORA;                                            // Runtime fora do ar
+  const fora = cardAprovacao("req-e2e-runtime-fora");
+  await decidirAprovacao("req-e2e-runtime-fora", "sim", { viaCard: true });
+  saida.runtime_fora = Object.assign(foto(fora), { ultima: textoConversa().slice(-1)[0] });
+  base = BASE;
+  saida.conversa_a = (await json("/conversations/" + a)).corpo.mensagens.map((m) => m.texto);
+
+  // -- capability inexistente (conversa B) ----------------------------------------------
+  const b = await conversaNova();
+  conversa.children = [];
+  await enviar("Resuma o documento relatorio.pdf");
+  await enviar("organize minhas tarefas da semana");
+  saida.modulos = { tela: textoConversa().filter((t, i) => i % 2 === 1),
+                    salvo: (await json("/conversations/" + b)).corpo.mensagens.map((m) => m.texto) };
+
+  // -- Developer: executor próprio, execução real (conversa C) --------------------------
+  await conversaNova();
+  conversa.children = [];
+  await enviar("Autorize o projeto WS em " + WS);
+  await enviar('No projeto WS, troque "beta" por "BETA" no a.txt e aplique.');
+  card = cardsAtuais()[0];
+  const perguntaDev = textoConversa().slice(-2)[0];
+  await decidirAprovacao(card.dataset.aprovSid, "sim", { viaCard: true });
+  saida.developer = Object.assign(foto(card), { pergunta: perguntaDev, tela: textoConversa() });
+
+  // -- modos: conversa antiga em Geral (conversa D) -------------------------------------
+  const d = await conversaNova();
+  await json("/conversations/" + d, { method: "PATCH", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify({ mode: "general" }) });
+  const n0 = requisicoes.length;
+  await abrirConversa(d);
+  const aoAbrir = requisicoes.slice(n0);
+  await enviar("oi");
+  saida.geral = { modo: modoSelect.value, ajuda: modoAjuda.textContent, ao_abrir: aoAbrir,
+                  opcoes: modoSelect.children.map((o) => [o.value, !!o.disabled]),
+                  resposta: textoConversa().slice(-1)[0],
+                  persistido: (await json("/conversations/" + d)).corpo.mode };
+
+  // -- briefing manual ------------------------------------------------------------------
+  const n1 = requisicoes.length;
+  await gerarBriefing();
+  const cardB = conversa.querySelector(".briefing");
+  saida.briefing = { requisicoes: requisicoes.slice(n1), html: cardB ? cardB.innerHTML : null };
+
+  // -- Operações (conversa E com plano de estudo real) ----------------------------------
+  const e = await conversaNova();
+  await enviar("monte um plano de estudos de Python");
+  const tela = () => document.getElementById("ops-screen").innerHTML;
+  await opsRender.home(); saida.ops_home = tela();
+  await opsRender.skills(); saida.ops_skills = tela();
+  await opsRender.fontes(); saida.ops_fontes = tela();
+  const n2 = requisicoes.length;
+  await opsRender.memoria(); saida.ops_memoria = { html: tela(), req: requisicoes.slice(n2) };
+  estado.conversationId = null;
+  await opsRender.memoria(); saida.ops_memoria_sem = tela();
+  estado.conversationId = e;
+  saida.proposals = (await fetchReal(base + "/memory/proposals")).status;   // exceção C: sem proxy
+
+  // -- Tasks: "Pausar e assumir" pausa de verdade ---------------------------------------
+  await opsRender.tasks(); saida.tasks_antes = tela();
+  const tk = await opsPost("/tasks/" + encodeURIComponent(TASK) + "/takeover", {});
+  await opsRender.tasks(); saida.tasks = { ok: tk.ok, depois: tela() };
+
+  // -- leituras fora da conversa: fila, reabertura, Operações, Histórico ----------------
+  await conversaNova();
+  await pedirAprovacao();                                       // fica pendente
+  await carregarFila();
+  saida.fila = { botoes: sidebarConteudo.querySelectorAll("button").length,
+                 itens: sidebarConteudo.children.map((c) => c.textContent) };
+  const execs = (await json("/executions")).corpo.executions;
+  const reab = {};
+  for (const ap of ["aprovada", "recusada", "pendente"]) {
+    const ex = execs.find((x) => x.approval_status === ap && x.texto === "envie minha candidatura para esta vaga");
+    conversa.children = [];
+    await abrirExecucao(ex);
+    reab[ap] = { botoes: conversa.querySelectorAll("button").length, cards: cardsAtuais().length,
+                 ultima: textoConversa().slice(-1)[0] };
+  }
+  saida.reaberta = reab;
+  await opsRender.aprovacoes(); saida.ops_aprovacoes = tela();
+  await carregarHistorico();
+  saida.historico = { botoes: sidebarConteudo.querySelectorAll("button").length,
+                      itens: sidebarConteudo.querySelectorAll(".item").map((c) => c.textContent) };
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestTruthfulnessE2EM1B4(unittest.TestCase):
+    """M1B.4 (DEC-069) — PONTA A PONTA: o JS real da página (card, chat, modos, briefing,
+    Operações, fila, Histórico) roda num node cujo `fetch` fala com a Dashboard real, que faz
+    proxy ao Runtime real (Core, persistência e borda M1A de verdade). Sem envelope sintético."""
+
+    _NOMES = ("aprovState", "NADA_EXECUTADO", "DESFECHOS_DE_DECISAO", "SEM_PENDENCIA", "modoSelect",
+              "modoAjuda", "AJUDA_MODO", "BF_ESTADO", "BF_GERAL", "BF_CODIGO", "btnBriefing",
+              "elementosDaAprovacao", "travarAprovacao", "destravarAprovacao", "finalizarAprovacao",
+              "desfechoDaResposta", "concluirCardPeloCore", "decidirAprovacao", "rolar", "addMsg",
+              "ERRO_EXIBIDO", "textoDaResposta", "res_erro", "ehErroTecnico", "causaDoErro",
+              "bolhaErro", "mostrarResposta",
+              "cardAprovacao", "processarTexto", "criarLoader", "removerLoader", "enviar",
+              "setModoSelect", "novaConversa", "abrirConversa", "abrirExecucao", "emojiStatus",
+              "emojiAprovacao", "ehDoDeveloper", "labelAprovacao", "horaDe", "grupoDe",
+              "renderSidebar", "carregarHistorico", "ehDecisao", "dedupAprovacoes", "carregarFila",
+              "secaoFila", "bfQuando", "bfLink", "bfAttr", "bfTitulo", "cardBriefing", "gerarBriefing",
+              "opsGet", "opsPost", "opsSafe", "opsErro", "opsKV", "opsAcoesTask")
+    saida = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        import threading
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o ponta a ponta do JS da página não roda aqui "
+                                    "(o contrato estático segue em TestTruthfulnessM1B4)")
+        from core.dashboard import INDEX_HTML, criar_servidor as db_srv
+        from core.orchestrator import nova_task, _para_row
+        from core.project_catalog import ProjectCatalog
+        from core.runtime import criar_servidor as rt_srv
+        tmp = tempfile.mkdtemp(prefix="m1b4-")
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+        cls.ws = os.path.realpath(os.path.join(tmp, "ws"))
+        os.makedirs(cls.ws)
+        with open(os.path.join(cls.ws, "a.txt"), "w", encoding="utf-8") as f:
+            f.write("alpha beta gamma\n")
+        rt = rt_srv("127.0.0.1", 0, db_path=os.path.join(tmp, "e2e.db"))
+        rt.jarvis_core.developer._ollama = None                       # hermético (fallback)
+        rt.jarvis_core.developer.catalog = ProjectCatalog(os.path.join(tmp, "catalog.json"))
+        rt.jarvis_store.task_upsert(_para_row(dict(nova_task("job_hunter"), state="RUNNING")))
+        cls.task = rt.jarvis_store.tasks_list()[0]["task_id"]
+        url_rt = "http://127.0.0.1:%d" % rt.server_address[1]
+        dash = db_srv("127.0.0.1", 0, runtime_url=url_rt, uploads_dir=os.path.join(tmp, "up"))
+        fora = db_srv("127.0.0.1", 0, runtime_url="http://127.0.0.1:1",
+                      uploads_dir=os.path.join(tmp, "up2"))
+        servidores = (rt, dash, fora)
+        for s in servidores:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        dados = {"BASE": "http://127.0.0.1:%d" % dash.server_address[1],
+                 "BASE_FORA": "http://127.0.0.1:%d" % fora.server_address[1],
+                 "WS": cls.ws, "TASK": cls.task, "HTTP": {}, "OPCOES": _m1b2_opcoes(INDEX_HTML)}
+        js = "\n".join([
+            "const fetchReal = globalThis.fetch;",
+            _M1B1_DOM_JS,
+            "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n" for k, v in dados.items()),
+            _M1B2_DOM_JS,
+            _M1B4_E2E_JS,
+            _m1b1_trechos(INDEX_HTML, *cls._NOMES),
+            _m1b3_metodos(INDEX_HTML, "home", "tasks", "aprovacoes", "memoria", "fontes", "skills"),
+            _M1B4_CENARIOS_JS])
+        try:
+            with tempfile.TemporaryDirectory() as tmpjs:
+                arquivo = os.path.join(tmpjs, "m1b4.js")
+                with open(arquivo, "w", encoding="utf-8") as f:
+                    f.write(js)
+                r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120)
+        finally:
+            for s in servidores:
+                s.shutdown(); s.server_close()
+            rt.jarvis_store.fechar()
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+        with open(os.path.join(cls.ws, "a.txt"), encoding="utf-8") as f:
+            cls.arquivo_dev = f.read()
+
+    # -- aprovação = decisão; aprovação ≠ execução ---------------------------------------
+    def test_aprovar_so_fecha_pela_resposta_do_core(self):
+        s = self.saida["aprovar"]
+        self.assertEqual((s["antes"]["estado"], s["antes"]["travado"], s["antes"]["marcas"]),
+                         ("resolvendo", True, []))
+        self.assertEqual(s["depois"]["marcas"], ["✅ Decisão registrada.", _M1B1_NADA])
+        self.assertEqual((s["depois"]["estado"], s["depois"]["travado"]), ("registrada", True))
+
+    def test_recusa_digitado_sem_pendencia_e_runtime_fora(self):
+        self.assertEqual(self.saida["recusar"]["marcas"], ["⛔ Recusa registrada.", "Nada foi executado."])
+        self.assertEqual(self.saida["digitado"]["marcas"], ["✅ Decisão registrada.", _M1B1_NADA])
+        self.assertEqual(self.saida["sem_pendencia"]["marcas"], [_M1B1_SEM_PENDENCIA])
+        fora = self.saida["runtime_fora"]
+        self.assertEqual((fora["estado"], fora["travado"], fora["marcas"], fora["ultima"]),
+                         ("pendente", False, [], _M1B1_FALHA))
+
+    def test_historico_salvo_diz_decisao_nao_execucao(self):
+        msgs = self.saida["conversa_a"]
+        self.assertIn(_M1B1_PENDENTE, msgs)
+        self.assertIn(_M1B1_APROVADA, msgs)
+        self.assertIn(_M1B1_RECUSA, msgs)
+        for falso in ("executado com sucesso", "enviada", "Aprovado", "Concluído"):
+            self.assertFalse(any(falso in m for m in msgs), falso)
+
+    def test_developer_mantem_executor_proprio(self):
+        dev = self.saida["developer"]
+        self.assertEqual(self.arquivo_dev, "alpha BETA gamma\n")       # executou de verdade
+        self.assertEqual((dev["estado"], dev["travado"], dev["marcas"]), ("developer", True, []))
+        self.assertTrue(any("Alteração APLICADA em a.txt" in t for t in dev["tela"]))
+        for falso in ("Decisão registrada", "Nada foi executado"):    # seria mentira aqui
+            self.assertFalse(any(falso in t for t in dev["tela"]), falso)
+        # P2 registrado na M1B.4: a pergunta da pendência do Developer é genérica (sem o diff)
+        self.assertEqual(dev["pergunta"], "Esta ação é sensível. Você aprova? (sim/não)")
+
+    def test_capability_inexistente_honesta_na_tela_e_no_historico(self):
+        m = self.saida["modulos"]
+        self.assertEqual(m["tela"], [_M1B2_MODULO, _M1B2_MODULO])
+        self.assertEqual(m["salvo"][1::2], [_M1B2_MODULO, _M1B2_MODULO])
+        for enganoso in ("ente novamente", "Runtime", "legível", "[erro]"):
+            self.assertFalse(any(enganoso in t for t in m["tela"] + m["salvo"]), enganoso)
+
+    # -- modos ---------------------------------------------------------------------------
+    def test_modos_sem_geral_novo_e_conversa_antiga_intacta(self):
+        n = self.saida["nova"]
+        self.assertEqual((n["modo"], n["ajuda"]), ("automatic", _M1B2_AJUDA_AUTOMATICO))
+        self.assertNotIn("general", n["opcoes"])
+        g = self.saida["geral"]
+        self.assertEqual((g["modo"], g["ajuda"], g["persistido"]), ("general", _M1B2_GERAL, "general"))
+        self.assertIn(["general", True], g["opcoes"])
+        self.assertEqual(g["resposta"], _M1B2_GERAL)
+        self.assertFalse([r for r in g["ao_abrir"] if r.startswith("PATCH")])   # nada migrou
+
+    # -- briefing ------------------------------------------------------------------------
+    def test_briefing_manual_real(self):
+        b = self.saida["briefing"]
+        self.assertEqual([r for r in b["requisicoes"] if "/briefing/" in r], ["POST /briefing/run"])
+        self.assertIn("<b>E-mails recentes</b>", b["html"])
+        self.assertIn("somente leitura · não fica salvo na conversa", b["html"])
+        self.assertIn(">não configurado</span>", b["html"])           # error_code real do payload
+        for falso in ("E-mails relevantes", "cloud", "nuvem", "agendad"):
+            self.assertNotIn(falso, b["html"])
+
+    # -- Operações -----------------------------------------------------------------------
+    def test_operacoes_pelo_proxy_real(self):
+        self.assertIn("Especialistas conectados: 4", self.saida["ops_home"])
+        sk = self.saida["ops_skills"]
+        self.assertIn("Conectados ao Core: 4.", sk)
+        self.assertEqual((sk.count(">disponível<"), sk.count(">Não conectado<")), (4, 2))
+        self.assertIn("O chat não usa skills nesta versão.", sk)
+        self.assertIn(_M1B3_FONTES, self.saida["ops_fontes"])
+        mem = self.saida["ops_memoria"]
+        self.assertTrue(any(r.startswith("GET /memory?conversation_id=conv-") for r in mem["req"]), mem["req"])
+        # o plano e o foco SÓ existem para a conversa: chegaram porque o proxy levou o id
+        # ("Python" sozinho não prova — o Perfil global também o tem)
+        self.assertIn("plan-", mem["html"])
+        for vazio in ("— nenhum", "— sem foco ativo"):
+            self.assertNotIn(vazio, mem["html"])
+        self.assertEqual(self.saida["ops_memoria_sem"].count(_M1B3_SEM_CONVERSA), 2)
+        for html in (mem["html"], self.saida["ops_memoria_sem"]):
+            self.assertNotIn("ropostas", html)
+        self.assertEqual(self.saida["proposals"], 404)                # exceção C: sem proxy
+
+    def test_tasks_pausar_e_assumir_pausa_de_verdade(self):
+        self.assertIn("Pausar e assumir", self.saida["tasks_antes"])
+        t = self.saida["tasks"]
+        self.assertTrue(t["ok"])
+        self.assertIn('data-state="PAUSED"', t["depois"])
+        self.assertNotIn("Pausar e assumir", t["depois"])            # pausada: só Retomar/Cancelar
+
+    # -- fora da conversa: só leitura ----------------------------------------------------
+    def test_fila_reabertura_operacoes_e_historico_so_leem(self):
+        fila = self.saida["fila"]
+        self.assertEqual(fila["botoes"], 0)
+        self.assertEqual(fila["itens"][0], _M1B1_SO_LEITURA)
+        r = self.saida["reaberta"]
+        self.assertEqual({k: (v["botoes"], v["cards"]) for k, v in r.items()},
+                         {"aprovada": (0, 0), "recusada": (0, 0), "pendente": (0, 0)})
+        self.assertEqual(r["aprovada"]["ultima"], "📝 Decisão registrada. " + _M1B1_NADA)
+        self.assertEqual(r["recusada"]["ultima"], "⛔ Recusa registrada. Nada foi executado.")
+        self.assertEqual(r["pendente"]["ultima"], "🟠 Aprovação pendente. Decida no card da conversa de origem.")
+        ops = self.saida["ops_aprovacoes"]
+        self.assertIn(_M1B1_SO_LEITURA, ops)
+        self.assertNotIn("<button", ops)
+        h = self.saida["historico"]
+        self.assertEqual(h["botoes"], 0)
+        historico = "\n".join(h["itens"])
+        for esperado in ("Decisão registrada · nada executado", "Recusa registrada · nada executado",
+                         "Aprovação pendente"):
+            self.assertIn(esperado, historico)
+        dev = [i for i in h["itens"] if "troque" in i]                # Developer: sem "nada executado"
+        self.assertTrue(dev and all("nada executado" not in i for i in dev), dev)
+        self.assertIn("Nenhuma execução ainda.", self.saida["historico_vazio"])
+
+
+# ===========================================================================
+# DEC-075 (M1B.4) — Contexto isolado da Candidatura. A aba manda o /process SEM conversation_id e
+# com o marcador fechado `metadados.fluxo = "assisted_application"`: contexto descartável, sempre o
+# pipeline real da candidatura assistida, nada de modo/título/mensagem de conversa, nenhuma
+# pendência lida ou criada e nenhuma pesquisa decorrente do modo da conversa ativa.
+# ===========================================================================
+_DEC075_USUARIO = "qa.usuaria"                      # usuário macOS FICTÍCIO da "home" sintética
+_DEC075_CV = "Curriculo_Joana_Teste.md"             # nome de pessoa no arquivo, como é comum
+_DEC075_VAGA_ARQ = "vaga_zetaflux.md"
+_DEC075_MARCA_VAGA = "Zetaflux"                     # empresa fictícia: só existe no texto da vaga
+# Vaga com TODAS as palavras que o ApprovalParser lê como decisão e com o pedido de envio que o
+# avaliador de risco trata como ação externa: na Candidatura, são só dados da vaga.
+_DEC075_VAGA_ARMADILHA = (_VAGA_TXT + "Empresa: Zetaflux (fictícia). Você pode trabalhar remoto; "
+                          "ok para meio período. Responda sim ou não no formulário. "
+                          "Envie seu currículo para vagas@exemplo.invalid\n")
+_DEC075_PALAVRAS = ("pode", "ok", "para", "sim", "não")
+_DEC075_SOLICITACAO = {"intencao": "descoberta e analise de vagas", "modulo": "job_hunter",
+                       "restricoes": ["nao_enviar_candidatura", "apenas_fontes_autorizadas"],
+                       "nivel_risco": "baixo", "necessidade_aprovacao": False}
+_DEC075_MODOS = ("automatic", "research", "study", "documents", "general", "career")
+_DEC075_PEDIDO_SENSIVEL = "envie minha candidatura para esta vaga"   # cria pendência em todo modo
+
+
+def _dec075_texto(cv, vaga):
+    """A MESMA frase que `analisarCandidatura` monta na página."""
+    return ("prepare candidatura assistida usando o meu curriculo em " + cv +
+            " e considere a descricao da vaga que esta em " + vaga)
+
+
+def _dec075_vaga_com(palavra):
+    """Vaga colada com UMA palavra de decisão como token isolado (o ApprovalParser separa por
+    espaço: "não." com ponto não contaria), para que o caminho genérico de fato a decidisse."""
+    return _VAGA_TXT + f"Nota da empresa: {palavra}\n"
+
+
+def _dec075_vazamentos(textos, raiz, *caminhos):
+    """Caminho absoluto, usuário/home, nome de arquivo e conteúdo da vaga presentes nos textos
+    (consultas externas e pedidos ao Research). Vazio = nada vazou."""
+    alvos = ([raiz, "/Users/", _DEC075_USUARIO, "Library", "Application Support", "Joana",
+              _DEC075_MARCA_VAGA, "Kubernetes"] + list(caminhos)
+             + [os.path.basename(c) for c in caminhos])
+    junto = "\n".join(textos).lower()
+    return sorted({a for a in alvos if a and a.lower() in junto})
+
+
+def _dec075_sem_id(sol):
+    """Solicitação comparável: sem o id e sem o contexto da MKB (o mesmo provedor do Core)."""
+    return {k: v for k, v in sol.items() if k not in ("id", "contexto_autorizado")}
+
+
+class _Dec075Pilha:
+    """Dashboard → Runtime → Core reais (porta 0, banco temporário) na raiz de uploads de uma
+    "home" sintética, IA local FALSA e determinística, Research e busca web instrumentados e
+    rede externa bloqueada e registrada."""
+
+    def __init__(self, pasta):
+        self.uploads = os.path.join(pasta, "Users", _DEC075_USUARIO, "Library",
+                                    "Application Support", "Jarvis", "data", "uploads")
+        self.db = os.path.join(pasta, "dec075.db")
+        self.pesquisas, self.consultas, self.urls_externas = [], [], []
+        self._patches, self.rt, self.dash = [], None, None
+
+    def iniciar(self):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        from core import web_search
+        consultas, urls = self.consultas, self.urls_externas
+
+        def _fetch(_buscador, _url, consulta):          # onde a consulta sairia para a web
+            consultas.append(consulta)
+            raise web_search.WebSearchError("DEC-075: busca web bloqueada no teste")
+        abrir = urllib.request.OpenerDirector.open
+
+        def _abrir(opener, url, *a, **k):               # loopback passa; o resto é registrado
+            alvo = url if isinstance(url, str) else url.full_url
+            if urllib.parse.urlsplit(alvo).hostname not in ("127.0.0.1", "localhost", "::1"):
+                urls.append(alvo)
+                raise urllib.error.URLError("DEC-075: rede externa bloqueada no teste")
+            return abrir(opener, url, *a, **k)
+        for p in (mock.patch.dict(os.environ, {"JARVIS_UPLOADS_DIR": self.uploads,
+                                               "OLLAMA_HOST": "http://127.0.0.1:1"}),
+                  mock.patch.object(web_search.WebSearcher, "_fetch", _fetch),
+                  mock.patch.object(urllib.request.OpenerDirector, "open", _abrir)):
+            p.start()
+            self._patches.append(p)
+        self.subir()
+        return self
+
+    def subir(self):
+        """(Re)inicia Runtime e Dashboard no MESMO banco — como o app ao reabrir."""
+        import threading
+        from core.dashboard import criar_servidor as criar_dashboard
+        from core.runtime import criar_servidor as criar_runtime
+        self.rt = criar_runtime("127.0.0.1", 0, db_path=self.db)
+        core = self.rt.jarvis_core
+        core.developer._ollama = None
+        core.especialistas["job_hunter"].assistente.ollama = _FakeOllamaMulti(_MAPA_OK)
+        research, pesquisas = core.especialistas["research"], self.pesquisas
+        atender = research.atender
+
+        def _atender(sol, texto_usuario=""):             # Research instrumentado (delega)
+            pesquisas.append(texto_usuario)
+            return atender(sol, texto_usuario)
+        research.atender = _atender                      # o mesmo objeto que o pipeline usa
+        self.dash = criar_dashboard("127.0.0.1", 0, uploads_dir=self.uploads,
+                                    runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}")
+        for s in (self.rt, self.dash):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.dp = self.dash.server_address[1]
+
+    def derrubar(self):
+        for s in (self.dash, self.rt):
+            if s is not None:
+                TestRuntimeBoundaryM1A2._parar(s)
+        self.rt = self.dash = None
+
+    def encerrar(self):
+        self.derrubar()
+        while self._patches:
+            self._patches.pop().stop()
+
+    def aprovacoes(self):
+        return sorted((a["solicitacao_id"], a["status"], a["decisao"])
+                      for a in self.rt.jarvis_store.listar_aprovacoes(500))
+
+    def pendente_sem_conversa(self):
+        wm = self.rt.jarvis_core._workings["__sem_conversa__"]
+        return wm.solicitacao_pendente.id if wm.tem_pendencia() else None
+
+
+class TestContratoCandidaturaDEC075(unittest.TestCase):
+    """DEC-075 — o marcador fechado (função pura), o Core em contexto descartável e a página."""
+
+    def test_marcador_fechado_opcional_e_nunca_com_conversa(self):
+        from core.runtime import CHAVE_FLUXO, FLUXO_CANDIDATURA, validar_entrada
+        self.assertEqual((CHAVE_FLUXO, FLUXO_CANDIDATURA), ("fluxo", "assisted_application"))
+        for corpo in ({"texto": "oi"}, {"texto": "oi", "metadados": {"fluxo": None}}):
+            ok, campos = validar_entrada(corpo)
+            self.assertEqual((ok, campos["fluxo"]), (True, None))       # aditivo: nada muda
+        ok, campos = validar_entrada({"texto": "x", "conversation_id": None,
+                                      "metadados": {"fluxo": "assisted_application"}})
+        self.assertEqual((ok, campos["fluxo"], campos["conversation_id"]),
+                         (True, "assisted_application", None))
+        for valor in ("isolado", "", "ASSISTED_APPLICATION", True, 1, ["assisted_application"]):
+            ok, err = validar_entrada({"texto": "x", "metadados": {"fluxo": valor}})
+            self.assertEqual((ok, err["erro"]), (False, "fluxo_invalido"), valor)
+        ok, err = validar_entrada({"texto": "x", "conversation_id": "c1",
+                                   "metadados": {"fluxo": "assisted_application"}})
+        self.assertEqual((ok, err["erro"]), (False, "fluxo_com_conversa"))
+
+    def test_as_palavras_da_vaga_decidiriam_se_chegassem_ao_gate(self):
+        # controle dos testes ponta a ponta: cada texto É lido como decisão pelo ApprovalParser
+        # (a prova de "nunca decide" não é vazia); a vaga-armadilha inteira seria ambígua
+        decisoes = {p: ApprovalParser().interpretar(_dec075_texto("/x/cv.md", _dec075_vaga_com(p)))
+                    for p in _DEC075_PALAVRAS}
+        self.assertEqual(decisoes, {"pode": "sim", "ok": "sim", "para": "nao", "sim": "sim",
+                                    "não": "nao"})
+
+    def test_core_vai_direto_ao_pipeline_em_contexto_descartavel(self):
+        pasta = _m1a4_pasta(self, "dec075-core-")
+        _raiz_autorizada(self, pasta)
+        cv = _m1a4_gravar(os.path.join(pasta, "curriculo", _DEC075_CV), _CV_MD)
+        core = JarvisCore()
+        core.developer._ollama = None
+        assistente = core.especialistas["job_hunter"].assistente
+        assistente.ollama = _FakeOllamaMulti(_MAPA_OK)
+        core.ativar_conversa(None)
+        core.processar(_DEC075_PEDIDO_SENSIVEL)                       # pendência na __sem_conversa__
+        core.ativar_conversa("c1")
+        core.processar(_DEC075_PEDIDO_SENSIVEL)                       # pendência na conversa ativa
+        sem, c1 = core._workings["__sem_conversa__"], core._workings["c1"]
+        pendencias = (sem.solicitacao_pendente.id, c1.solicitacao_pendente.id)
+        turnos = (len(sem.turnos), len(c1.turnos))
+        usada, preparar = [], assistente.preparar
+
+        def _espiao(sol, texto):
+            usada.append(assistente.working)
+            return preparar(sol, texto)
+        proibido = AssertionError("o fluxo da Candidatura não passa por aqui")
+        with mock.patch.object(assistente, "preparar", _espiao), \
+                mock.patch.object(core.classificador, "classificar", side_effect=proibido), \
+                mock.patch.object(core.risco, "avaliar", side_effect=proibido), \
+                mock.patch.object(core.parser_aprovacao, "interpretar", side_effect=proibido), \
+                mock.patch.object(core.especialistas["research"], "atender", side_effect=proibido):
+            inter = core.processar_candidatura(_dec075_texto(cv, _DEC075_VAGA_ARMADILHA))
+        self.assertEqual((inter.resposta.status, inter.resposta.resultado.get("tipo")),
+                         ("sucesso", "candidatura_assistida"), inter.resposta.lacunas)
+        self.assertEqual(_dec075_sem_id(inter.solicitacao.to_dict()), _DEC075_SOLICITACAO)
+        # contexto descartável: nem a conversa ativa nem a __sem_conversa__, e nada fica para trás
+        self.assertEqual(len(usada), 1)
+        self.assertTrue(usada[0] is not sem and usada[0] is not c1)
+        self.assertFalse(usada[0].tem_pendencia())
+        self.assertTrue(core.working is c1 and assistente.working is c1)
+        self.assertEqual(core._conversa_ativa, "c1")
+        self.assertEqual(set(core._workings), {"__sem_conversa__", "c1"})
+        self.assertEqual((sem.solicitacao_pendente.id, c1.solicitacao_pendente.id), pendencias)
+        self.assertEqual([core.aprovacao.registro(p).status for p in pendencias], [PENDENTE] * 2)
+        self.assertEqual((len(sem.turnos), len(c1.turnos)), turnos)
+
+    def test_pagina_manda_a_candidatura_sem_conversa_e_com_o_marcador(self):
+        from core.dashboard import INDEX_HTML
+        analisar = _m1b1_trechos(INDEX_HTML, "analisarCandidatura")
+        self.assertIn("await processarCandidatura(texto)", analisar)
+        self.assertNotIn("processarTexto", analisar)
+        envio = _m1b1_trechos(INDEX_HTML, "processarCandidatura")
+        self.assertIn('metadados: { fluxo: "assisted_application" }', envio)
+        for proibido in ("conversation_id", "conversationId", "novaConversa"):
+            self.assertNotIn(proibido, envio)
+
+
+class TestCandidaturaIsoladaDEC075(unittest.TestCase):
+    """DEC-075 ponta a ponta por HTTP, com o corpo exato que a página manda: os seis modos da
+    conversa ativa (com uma aprovação pendente viva nela), pendência na `__sem_conversa__`,
+    estado restaurado após reinício, palavras de decisão e "Envie…" no conteúdo da vaga, falha
+    fechada e privacidade (Research e busca web instrumentados)."""
+
+    def setUp(self):
+        self.p = _Dec075Pilha(_m1a4_pasta(self, "dec075-")).iniciar()
+        self.addCleanup(self.p.encerrar)
+        _s, self.cv, _h = self._upload(_DEC075_CV, _CV_MD, "curriculo")
+        _s, self.vaga, _h = self._upload(_DEC075_VAGA_ARQ, _DEC075_VAGA_ARMADILHA, "vaga")
+
+    # -- transporte (cabeçalhos de um fetch da própria página) -------------------------
+    def _req(self, metodo, caminho, corpo=None, **extra):
+        h = {"Host": f"127.0.0.1:{self.p.dp}", "Sec-Fetch-Site": "same-origin",
+             "Sec-Fetch-Mode": "cors"}
+        if metodo != "GET":
+            h.update({"Origin": f"http://127.0.0.1:{self.p.dp}", "Content-Type": "application/json"})
+        h.update({k.replace("_", "-"): v for k, v in extra.items()})
+        if corpo is not None and not isinstance(corpo, (bytes, str)):
+            corpo = json.dumps(corpo)
+        return TestRuntimeBoundaryM1A2._req(self, metodo, caminho, h, corpo, porta=self.p.dp)
+
+    def _upload(self, nome, texto, slot):
+        from urllib.parse import quote
+        return self._req("POST", "/upload", texto.encode("utf-8"), Content_Type="text/markdown",
+                         X_Filename=quote(nome, safe=""), X_Slot=slot)
+
+    def _candidatura(self, vaga, **extra):
+        corpo = {"texto": _dec075_texto(self.cv["caminho"], vaga), "origem": "dashboard",
+                 "metadados": {"fluxo": "assisted_application"}}
+        corpo.update(extra)
+        return self._req("POST", "/process", corpo)
+
+    def _chat(self, texto, cid=None):
+        corpo = {"texto": texto, "origem": "dashboard"}
+        if cid:
+            corpo["conversation_id"] = cid
+        return self._req("POST", "/process", corpo)[1]
+
+    def _conversa(self, modo):
+        _s, c, _h = self._req("POST", "/conversations", {"origem": "dashboard"})
+        if modo != "automatic":
+            s, d, _h = self._req("PATCH", "/conversations/" + c["conversation_id"], {"mode": modo})
+            self.assertEqual((s, d["mode"]), (200, modo))
+        return c["conversation_id"]
+
+    def _foto(self, cid):
+        _s, c, _h = self._req("GET", "/conversations/" + cid)
+        return {"mode": c["mode"], "titulo": c["titulo"],
+                "mensagens": [(m["role"], m["texto"]) for m in c["mensagens"]]}
+
+    def _execucoes(self):
+        return len(self._req("GET", "/executions")[1]["executions"])
+
+    def _assert_pipeline(self, status, env):
+        """O MESMO pipeline real da Candidatura, qualquer que seja a conversa ativa."""
+        self.assertEqual((status, env["status"]), (200, "sucesso"), env["resposta"].get("lacunas"))
+        self.assertEqual(_dec075_sem_id(env["solicitacao"]), _DEC075_SOLICITACAO)
+        res = env["resposta"]["resultado"]
+        self.assertEqual(res["tipo"], "candidatura_assistida")
+        for etapa in ("match_categorias", "curriculo_adaptado", "mensagem_apresentacao", "validacao"):
+            self.assertTrue(res.get(etapa), etapa)                    # análise → rascunho → validação
+        self.assertFalse(res["historico_utilizado"])                 # nenhum turno de conversa
+
+    def _sem_pesquisa(self):
+        self.assertEqual((self.p.pesquisas, self.p.consultas, self.p.urls_externas), ([], [], []))
+
+    # -- os seis modos da conversa ativa -------------------------------------------------
+    def _modo(self, modo):
+        cid = self._conversa(modo)
+        env = self._chat(_DEC075_PEDIDO_SENSIVEL, cid)               # pendência viva NA conversa
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        pendente = env["solicitacao"]["id"]
+        conversa, aprovacoes, execucoes = self._foto(cid), self.p.aprovacoes(), self._execucoes()
+        del self.p.pesquisas[:], self.p.consultas[:]
+        for vaga in (self.vaga["caminho"], _DEC075_VAGA_ARMADILHA):  # arquivo e vaga colada
+            self._assert_pipeline(*self._candidatura(vaga)[:2])
+        self.assertEqual(self._foto(cid), conversa)                  # modo, título e mensagens
+        self.assertEqual(self.p.aprovacoes(), aprovacoes)            # nada consumido, nada criado
+        self.assertIsNone(self.p.pendente_sem_conversa())            # nenhuma pendência compartilhada
+        self._sem_pesquisa()
+        self.assertEqual(self._execucoes(), execucoes + 2)           # o histórico de execuções segue
+        env = self._chat("sim", cid)                                 # a pendência segue DA conversa
+        self.assertEqual(env["resposta"]["resultado"]["observacao"], _M1B1_APROVADA)
+        self.assertIn((pendente, "aprovada", "sim"), self.p.aprovacoes())
+
+    def test_conversa_automatico(self):
+        self._modo("automatic")
+
+    def test_conversa_pesquisa(self):
+        self._modo("research")
+
+    def test_conversa_estudos(self):
+        self._modo("study")
+
+    def test_conversa_documentos(self):
+        self._modo("documents")
+
+    def test_conversa_geral_legado(self):
+        self._modo("general")
+
+    def test_conversa_vagas_e_carreira(self):
+        self._modo("career")
+
+    # -- pendências fora da conversa -----------------------------------------------------
+    def test_pendencia_na_sem_conversa_nunca_e_lida_nem_decidida(self):
+        env = self._chat(_DEC075_PEDIDO_SENSIVEL)                    # cliente sem conversa (n8n)
+        self.assertEqual(env["status"], "pendente_aprovacao")
+        pendente, aprovacoes = env["solicitacao"]["id"], self.p.aprovacoes()
+        for palavra in _DEC075_PALAVRAS:
+            self._assert_pipeline(*self._candidatura(_dec075_vaga_com(palavra))[:2])
+        self.assertEqual(self.p.aprovacoes(), aprovacoes)
+        self.assertEqual(self.p.pendente_sem_conversa(), pendente)
+        self._sem_pesquisa()
+        # controle: o pedido GENÉRICO sem conversa continua igual — a mesma frase com "não" decide
+        env = self._chat(_dec075_texto(self.cv["caminho"], _dec075_vaga_com("não")))
+        self.assertEqual(env["resposta"]["proxima_acao_sugerida"]["observacao"], _M1B1_RECUSA)
+        self.assertIn((pendente, "recusada", "nao"), self.p.aprovacoes())
+
+    def test_pendencia_restaurada_no_reinicio_nunca_e_decidida(self):
+        cid = self._conversa("automatic")
+        pendente = self._chat(_DEC075_PEDIDO_SENSIVEL, cid)["solicitacao"]["id"]
+        self.p.derrubar()
+        self.p.subir()                                               # o app reabre
+        self.assertEqual(self.p.pendente_sem_conversa(), pendente)   # restaurada na __sem_conversa__
+        aprovacoes, conversa = self.p.aprovacoes(), self._foto(cid)
+        for palavra in _DEC075_PALAVRAS:
+            self._assert_pipeline(*self._candidatura(_dec075_vaga_com(palavra))[:2])
+        self._assert_pipeline(*self._candidatura(_DEC075_VAGA_ARMADILHA)[:2])
+        self.assertEqual(self.p.aprovacoes(), aprovacoes)
+        self.assertEqual(self.p.pendente_sem_conversa(), pendente)
+        self.assertEqual(self._foto(cid), conversa)
+        self._sem_pesquisa()
+
+    def test_vaga_com_envie_seu_curriculo_nao_aciona_o_approval_gate(self):
+        vaga = _VAGA_TXT + "Envie seu currículo para vagas@exemplo.invalid\n"
+        self._assert_pipeline(*self._candidatura(vaga)[:2])          # risco baixo, sem aprovação
+        self.assertEqual(self.p.aprovacoes(), [])
+        self.assertIsNone(self.p.pendente_sem_conversa())
+        # controle: pelo caminho genérico, a mesma frase cai no gate — o motivo da DEC-075
+        self.assertEqual(self._chat(_dec075_texto(self.cv["caminho"], vaga))["status"],
+                         "pendente_aprovacao")
+
+    # -- contrato ------------------------------------------------------------------------
+    def test_marcador_vai_sempre_ao_pipeline_nunca_a_outro_dominio(self):
+        # sem documento, cada texto que o classificador mandaria para busca de vagas, Pesquisa
+        # ou Estudos chega ao MESMO pipeline da Candidatura, que só pede o currículo
+        for texto in ("busque vagas de python remoto", "pesquise sobre a Zetaflux",
+                      "monte um plano de estudos de Python", _DEC075_PEDIDO_SENSIVEL, "sim"):
+            corpo = {"texto": texto, "origem": "dashboard",
+                     "metadados": {"fluxo": "assisted_application"}}
+            status, env, _h = self._req("POST", "/process", corpo)
+            self.assertEqual((status, env["solicitacao"]["modulo"],
+                              env["resposta"]["resultado"]["tipo"], env["resposta"]["lacunas"]),
+                             (200, "job_hunter", "candidatura_assistida", ["curriculo_ausente"]), texto)
+        self.assertEqual(self.p.aprovacoes(), [])
+        self._sem_pesquisa()
+
+    def test_marcador_com_conversa_ou_valor_desconhecido_falha_fechado(self):
+        cid = self._conversa("research")
+        conversa, execucoes = self._foto(cid), self._execucoes()
+        status, env, _h = self._candidatura(self.vaga["caminho"], conversation_id=cid)
+        self.assertEqual((status, env["resposta"]["erro"]), (400, "fluxo_com_conversa"))
+        corpo = {"texto": _dec075_texto(self.cv["caminho"], self.vaga["caminho"]),
+                 "origem": "dashboard", "metadados": {"fluxo": "isolado"}}
+        status, env, _h = self._req("POST", "/process", corpo)
+        self.assertEqual((status, env["resposta"]["erro"]), (400, "fluxo_invalido"))
+        self.assertEqual((self._foto(cid), self._execucoes()), (conversa, execucoes))
+        self._sem_pesquisa()
+
+    # -- privacidade ---------------------------------------------------------------------
+    def test_zero_research_pelo_modo_e_o_controle_que_vazava(self):
+        cid = self._conversa("research")
+        cv, vg = self.cv["caminho"], self.vaga["caminho"]
+        # controle: o contrato ANTIGO da página (Candidatura como turno da conversa ativa em
+        # Pesquisa) leva caminho, nome no arquivo e conteúdo da vaga à consulta externa (vaga
+        # colada sem "Envie…": com ele, o turno antigo pararia no gate antes do Research)
+        for vaga in (vg, _VAGA_TXT + "Empresa: Zetaflux (fictícia).\n"):
+            self.assertEqual(self._chat(_dec075_texto(cv, vaga), cid)["solicitacao"]["modulo"],
+                             "research")
+        self.assertTrue(self.p.pesquisas and self.p.consultas)
+        vazou = _dec075_vazamentos(self.p.consultas, self.p.uploads, cv, vg)
+        # caminho (trechos), nome da pessoa no arquivo e conteúdo da vaga ("Zetaflux" pode cair
+        # fora do corte de 160 caracteres da consulta; "Kubernetes" também é só da vaga)
+        self.assertTrue({"Library", "Application Support", "Joana", "Kubernetes"} <= set(vazou),
+                        (vazou, self.p.consultas))
+        # DEC-075: o mesmo pedido pela aba Candidatura — zero Research, consulta ou URL externa
+        del self.p.pesquisas[:], self.p.consultas[:]
+        for vaga in (vg, _DEC075_VAGA_ARMADILHA):
+            self._assert_pipeline(*self._candidatura(vaga)[:2])
+        self._sem_pesquisa()
+
+    def test_link_da_vaga_segue_na_pesquisa_do_proprio_pipeline_sem_dado_local(self):
+        url = "https://vagas.exemplo.invalid/123"
+        self._assert_pipeline(*self._candidatura(_VAGA_TXT + "Detalhes em " + url + "\n")[:2])
+        self.assertEqual(self.p.pesquisas, ["pesquise sobre a vaga " + url])   # só o link do usuário
+        self.assertTrue(self.p.consultas)
+        self.assertEqual(_dec075_vazamentos(self.p.pesquisas + self.p.consultas, self.p.uploads,
+                                            self.cv["caminho"], self.vaga["caminho"]), [])
+        self.assertEqual(self.p.urls_externas, [])
+
+
+_DEC075_JS = r"""
+const requisicoes = [], analises = [], erros = [];
+globalThis.fetch = (url, opts) => {                 // o fetch da PÁGINA, na Dashboard real
+  requisicoes.push({ metodo: (opts && opts.method) || "GET", url,
+                     corpo: opts && opts.body ? JSON.parse(opts.body) : null });
+  return fetchReal(BASE + url, opts);
+};
+processarTexto = async (texto) => { chamadas.processarTexto.push(texto);
+                                    throw new Error("a Candidatura passou pelo chat"); };
+function renderAnalise(pkg) { analises.push(pkg.tipo); }
+function renderErroAnalise(msg) { erros.push(msg); }
+async function real(url, metodo, corpo, headers) {
+  const r = await fetchReal(BASE + url, { method: metodo || "GET",
+    headers: headers || (corpo === undefined ? {} : { "Content-Type": "application/json" }),
+    body: corpo === undefined ? undefined : (typeof corpo === "string" ? corpo : JSON.stringify(corpo)) });
+  return r.json();
+}
+async function foto(cid) {
+  const c = await real("/conversations/" + cid);
+  return { mode: c.mode, titulo: c.titulo, mensagens: c.mensagens.length };
+}
+"""
+
+_DEC075_CENARIOS_JS = r"""
+const saida = {};
+(async () => {
+  estado.cv = await real("/upload", "POST", CV_TEXTO, { "X-Filename": encodeURIComponent(CV_NOME),
+                                                         "X-Slot": "curriculo", "Content-Type": "text/markdown" });
+  estado.vaga = null;                                    // vaga COLADA: o caminho das palavras
+  for (const modo of MODOS) {
+    const c = await real("/conversations", "POST", { origem: "dashboard" });
+    if (modo !== "automatic") await real("/conversations/" + c.conversation_id, "PATCH", { mode: modo });
+    await real("/process", "POST", { texto: PEDIDO_SENSIVEL, origem: "dashboard",
+                                     conversation_id: c.conversation_id });   // pendência viva
+    estado.conversationId = c.conversation_id;           // a conversa ATIVA da página
+    const antes = await foto(c.conversation_id);
+    requisicoes.length = 0; analises.length = 0; erros.length = 0; chamadas.processarTexto = [];
+    document.getElementById("vaga-texto").value = VAGA_COLADA;
+    await analisarCandidatura();                          // o clique em "Analisar candidatura"
+    saida[modo] = { requisicoes: requisicoes.slice(), chat: chamadas.processarTexto.length,
+                    analises: analises.slice(), erros: erros.slice(),
+                    ativa: estado.conversationId === c.conversation_id,
+                    antes, depois: await foto(c.conversation_id) };
+  }
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestCandidaturaIsoladaJSDEC075(unittest.TestCase):
+    """DEC-075 — o clique REAL em "Analisar candidatura": `analisarCandidatura` e
+    `processarCandidatura` da página rodam num node falando por HTTP com Dashboard → Runtime →
+    Core reais, com a conversa ativa em cada um dos seis modos e uma aprovação pendente viva
+    nela. O Research e a busca web do Runtime ficam instrumentados durante todo o percurso."""
+
+    saida = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o clique real da página não roda aqui "
+                                    "(o contrato HTTP segue em TestCandidaturaIsoladaDEC075)")
+        from core.dashboard import INDEX_HTML
+        pasta = os.path.realpath(tempfile.mkdtemp(prefix="dec075-js-"))
+        cls.addClassCleanup(shutil.rmtree, pasta, True)
+        p = _Dec075Pilha(pasta).iniciar()
+        try:
+            dados = {"BASE": f"http://127.0.0.1:{p.dp}", "HTTP": {}, "MODOS": list(_DEC075_MODOS),
+                     "CV_NOME": _DEC075_CV, "CV_TEXTO": _CV_MD,
+                     "VAGA_COLADA": _DEC075_VAGA_ARMADILHA, "PEDIDO_SENSIVEL": _DEC075_PEDIDO_SENSIVEL}
+            js = "\n".join([
+                "const fetchReal = globalThis.fetch;",
+                _M1B1_DOM_JS,
+                "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n" for k, v in dados.items()),
+                _DEC075_JS,
+                _m1b1_trechos(INDEX_HTML, "processarCandidatura", "btnAnalisar", "analisarCandidatura"),
+                _DEC075_CENARIOS_JS])
+            with tempfile.TemporaryDirectory() as tmpjs:
+                arquivo = os.path.join(tmpjs, "dec075.js")
+                with open(arquivo, "w", encoding="utf-8") as f:
+                    f.write(js)
+                r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120)
+            cls.aprovacoes, cls.sem_conversa = p.aprovacoes(), p.pendente_sem_conversa()
+            cls.pesquisas, cls.consultas = list(p.pesquisas), list(p.consultas)
+            cls.urls_externas = list(p.urls_externas)
+        finally:
+            p.encerrar()
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+
+    def test_clique_manda_so_o_pedido_isolado_em_todos_os_modos(self):
+        self.assertEqual(sorted(self.saida), sorted(_DEC075_MODOS))
+        for modo, s in self.saida.items():
+            with self.subTest(modo=modo):
+                self.assertEqual([(r["metodo"], r["url"]) for r in s["requisicoes"]],
+                                 [("POST", "/process")])               # nenhuma conversa criada
+                corpo = s["requisicoes"][0]["corpo"]
+                self.assertEqual(sorted(corpo), ["metadados", "origem", "texto"])   # sem conversation_id
+                self.assertEqual(corpo["metadados"], {"fluxo": "assisted_application"})
+                self.assertEqual((s["chat"], s["analises"], s["erros"]),
+                                 (0, ["candidatura_assistida"], []))
+                self.assertTrue(s["ativa"])                            # a página segue na conversa
+                self.assertEqual(s["depois"], s["antes"])              # modo, título e mensagens
+                self.assertEqual(s["depois"]["mode"], modo)
+
+    def test_zero_research_zero_consulta_e_zero_url_externa(self):
+        self.assertEqual((self.pesquisas, self.consultas, self.urls_externas), ([], [], []))
+
+    def test_pendencias_das_conversas_intactas_e_nenhuma_compartilhada(self):
+        self.assertEqual([a[1:] for a in self.aprovacoes], [("pendente", None)] * len(_DEC075_MODOS))
+        self.assertIsNone(self.sem_conversa)
+
+
+# ===========================================================================
+# M1B.4 (DEC-069) — causa honesta do erro. A causa vem das lacunas que o especialista grava ao
+# pegar a exceção (WebSearchError → pesquisa_web_falhou; OllamaError → ia_local_indisponivel),
+# nunca de uma substring: `urlopen` também é a busca web. Sem causa, mensagem genérica. A tela
+# (bolha da página) e o histórico (runtime._resumo_resposta) dizem as MESMAS linhas.
+# ===========================================================================
+_M1B4_TUNEL = "Tunnel connection failed: 403 Forbidden"       # o erro real do QA da M1B.4
+
+
+def _m1b4_rede_bloqueada(erro):
+    """Bloqueia (só) o que sairia da máquina, como o proxy do QA: loopback passa."""
+    import urllib.parse
+    import urllib.request
+    abrir = urllib.request.OpenerDirector.open
+
+    def _abrir(opener, url, *a, **k):
+        alvo = url if isinstance(url, str) else url.full_url
+        if urllib.parse.urlsplit(alvo).hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise erro(alvo)
+        return abrir(opener, url, *a, **k)
+    return mock.patch.object(urllib.request.OpenerDirector, "open", _abrir)
+
+
+_M1B4_LINHAS_JS = r"""
+function desesc(s) { return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+                              .replace(/&#39;/g, "'").replace(/&amp;/g, "&"); }
+function linhas(el) {                          // o que a tela mostra: bolha de erro ou mensagem
+  if (el.attrs.role !== "alert") return { bolha: false, linhas: el.textContent.split("\n") };
+  const h = el._html;
+  const guia = /<div style='color:#9aa0a6;font-size:12px'>(.*?)<\/div>/.exec(h);
+  const det = /<summary>Detalhes técnicos<\/summary><code>([\s\S]*?)<\/code>/.exec(h);
+  return { bolha: true, linhas: [desesc(h.slice(0, h.indexOf("<div"))), desesc(guia[1])],
+           detalhes: desesc(det[1]) };
+}
+"""
+
+
+class TestCausaDoErroM1B4(unittest.TestCase):
+    """Envelopes de especialistas REAIS com falhas controladas (busca bloqueada como no QA,
+    conexão recusada, HTTP 503, Ollama recusado em Estudos e na pesquisa parcial) e os casos
+    sem causa conhecida. O histórico (`_resumo_resposta`) e a bolha da página (JS real, node)
+    dizem as mesmas linhas."""
+
+    envs = None
+
+    @classmethod
+    def setUpClass(cls):
+        import urllib.error
+        from core.ollama import OllamaClient
+        from core.runtime import _envelope
+        from core.web_search import Fonte, WebSearcher
+        sol_r = Solicitacao("pesquisa e sintese", {}, "research", [], "baixo", False)
+        sol_s = Solicitacao("estudo", {}, "study", [], "baixo", False)
+        ollama_fora = OllamaClient(host="http://127.0.0.1:1")         # IA local REALMENTE fora
+
+        def env(resposta, sol=sol_r):
+            return _envelope("req-m1b4", resposta.status, sol.to_dict(), resposta.to_dict(), 0.0)
+
+        def pesquisa(erro):
+            with _m1b4_rede_bloqueada(erro):
+                return env(ResearchSpecialist(ollama=ollama_fora, searcher=WebSearcher(timeout=2))
+                           .atender(sol_r, "pesquise sobre linguagem Python"))
+
+        class _ComFontes:                                              # busca ok, sem rede
+            def buscar(self, consulta, n=5):
+                return [Fonte("Python", "https://exemplo.invalid/python", "exemplo.invalid",
+                              "Python é uma linguagem de programação.")]
+
+        interno = JarvisCore()._interacao_erro_core(ValueError("m1b4"))
+
+        def falha(status, lacunas, **resultado):
+            return env(Resposta(id="r", status=status, confianca="baixa", fontes=[],
+                                lacunas=lacunas, proxima_acao_sugerida={}, resultado=resultado))
+        cls.envs = {
+            "pesquisa_bloqueada": pesquisa(lambda u: urllib.error.URLError(_M1B4_TUNEL)),
+            "pesquisa_recusada": pesquisa(
+                lambda u: urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))),
+            "pesquisa_http_503": pesquisa(
+                lambda u: urllib.error.HTTPError(u, 503, "Service Unavailable", None, None)),
+            "ia_local_estudo": env(StudySpecialist(ollama_fora).atender(
+                sol_s, "explique recursividade em Python"), sol_s),
+            "ia_local_pesquisa_parcial": env(ResearchSpecialist(ollama=ollama_fora,
+                                                                searcher=_ComFontes())
+                                             .atender(sol_r, "pesquise sobre linguagem Python")),
+            "ia_local_resposta_vazia": env(StudySpecialist(ollama_fora)._ia_indisponivel(
+                sol_s, "resposta_academica", "a IA local retornou resposta vazia"), sol_s),
+            "erro_interno": env(interno.resposta, interno.solicitacao),
+            "urlopen_sem_causa": falha("erro", ["servico_local_falhou"], mensagem=(
+                "Falha ao consultar o serviço local: <urlopen error [Errno 61] Connection refused>")),
+            "sucesso_com_traceback": falha("sucesso", [], tipo="resposta_academica", conteudo=(
+                "Um Traceback (most recent call last) mostra a pilha; [Errno 2] indica arquivo "
+                "ausente.")),
+            "parcial_com_conteudo": falha("parcial", ["fallback_temporal"], tipo="pesquisa_web",
+                                          conteudo="Segundo as fontes, <urlopen error> aparece "
+                                                   "quando o servidor recusa a conexão."),
+        }
+
+    _ESPERADO = {"pesquisa_bloqueada": _M1B4_ERRO_PESQUISA, "pesquisa_recusada": _M1B4_ERRO_PESQUISA,
+                 "pesquisa_http_503": _M1B4_ERRO_PESQUISA, "ia_local_estudo": _M1B4_ERRO_IA_LOCAL,
+                 "ia_local_pesquisa_parcial": _M1B4_ERRO_IA_LOCAL,
+                 "erro_interno": _M1B4_ERRO_GENERICO, "urlopen_sem_causa": _M1B4_ERRO_GENERICO}
+
+    def _historico(self, nome):
+        from core.runtime import _resumo_resposta
+        e = self.envs[nome]
+        return _resumo_resposta(e["status"], e["resposta"])
+
+    def test_os_envelopes_reais_trazem_a_causa_e_o_texto_tecnico_do_qa(self):
+        r = {n: e["resposta"] for n, e in self.envs.items()}
+        self.assertIn(_M1B4_TUNEL, r["pesquisa_bloqueada"]["resultado"]["mensagem"])   # o caso do QA
+        self.assertIn("Connection refused", r["pesquisa_recusada"]["resultado"]["mensagem"])
+        for n in ("pesquisa_bloqueada", "pesquisa_recusada", "pesquisa_http_503"):
+            self.assertEqual((r[n]["status"], r[n]["lacunas"]), ("erro", ["pesquisa_web_falhou"]), n)
+        self.assertEqual((r["ia_local_estudo"]["status"], r["ia_local_estudo"]["lacunas"]),
+                         ("erro", ["ia_local_indisponivel"]))
+        self.assertEqual((r["ia_local_pesquisa_parcial"]["status"],
+                          r["ia_local_pesquisa_parcial"]["lacunas"]), ("parcial", ["ia_local_indisponivel"]))
+        for n in ("pesquisa_bloqueada", "ia_local_estudo", "urlopen_sem_causa"):
+            self.assertIn("urlopen", json.dumps(r[n]), n)     # o mesmo "urlopen", causas diferentes
+
+    def test_historico_diz_a_causa_que_as_lacunas_provam(self):
+        for nome, esperado in self._ESPERADO.items():
+            self.assertEqual(self._historico(nome), esperado, nome)
+        for nome in ("pesquisa_bloqueada", "pesquisa_recusada", "pesquisa_http_503",
+                     "erro_interno", "urlopen_sem_causa"):
+            self.assertNotIn("Ollama", self._historico(nome), nome)   # busca/desconhecido ≠ Ollama
+        for nome in ("erro_interno", "urlopen_sem_causa"):
+            for causa in ("pesquisa", "fonte externa", "rede", "Runtime", "IA local"):
+                self.assertNotIn(causa, self._historico(nome), (nome, causa))
+        # legível sem bolha (IA local vazia) e conteúdo (sucesso/parcial) seguem como vieram
+        self.assertEqual(self._historico("ia_local_resposta_vazia"),
+                         self.envs["ia_local_resposta_vazia"]["resposta"]["resultado"]["mensagem"])
+        for nome in ("sucesso_com_traceback", "parcial_com_conteudo"):
+            self.assertEqual(self._historico(nome),
+                             self.envs[nome]["resposta"]["resultado"]["conteudo"], nome)
+
+    def test_pagina_e_runtime_com_as_mesmas_linhas_e_o_mesmo_detector(self):
+        import re as _re
+        from core.dashboard import INDEX_HTML
+        from core.runtime import _ERRO_EXIBIDO, _ERRO_TECNICO
+        for linhas in _ERRO_EXIBIDO.values():
+            for linha in linhas:
+                self.assertIn(json.dumps(linha, ensure_ascii=False), INDEX_HTML)
+        js = _re.search(r"function ehErroTecnico\(t\)\{ return /(.+?)/i\.test", INDEX_HTML).group(1)
+        self.assertEqual(js, _ERRO_TECNICO.pattern)
+        self.assertNotIn("/urlopen|connection refused|errno 61/i", INDEX_HTML)   # a causa por substring
+
+    def test_tela_igual_ao_historico_em_todos_os_casos(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node ausente: a bolha real da página não roda aqui")
+        from core.dashboard import INDEX_HTML
+        js = "\n".join([
+            _M1B1_DOM_JS, "const HTTP = {};\n",
+            f"const ENVS = {json.dumps(self.envs, ensure_ascii=False)};\n",
+            _m1b1_trechos(INDEX_HTML, "rolar", "addMsg", "ERRO_EXIBIDO", "textoDaResposta",
+                          "res_erro", "ehErroTecnico", "causaDoErro", "bolhaErro", "mostrarResposta"),
+            _M1B4_LINHAS_JS,
+            "const saida = {};\n"
+            "for (const [nome, env] of Object.entries(ENVS)) {\n"
+            "  conversa.children = []; mostrarResposta(env);\n"
+            "  saida[nome] = linhas(conversa.children[conversa.children.length - 1]);\n"
+            "}\nprocess.stdout.write(JSON.stringify(saida));\n"])
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "m1b4_erro.js")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        tela = json.loads(r.stdout)
+        for nome in self.envs:
+            self.assertEqual("\n".join(tela[nome]["linhas"]), self._historico(nome), nome)
+        bolhas = {n for n, t in tela.items() if t["bolha"]}
+        self.assertEqual(bolhas, set(self._ESPERADO) - {"erro_interno"})   # sem texto: só a mensagem
+        self.assertIn(_M1B4_TUNEL, tela["pesquisa_bloqueada"]["detalhes"])  # o técnico fica nos detalhes
+
+
+_M1B4_ERRO_E2E_JS = r"""
+const saida = {};
+async function caso(nome, modo, texto) {
+  estado.aba = "outra";
+  estado.conversationId = null; await novaConversa(false);
+  const cid = estado.conversationId;
+  if (modo !== "automatic")
+    await json("/conversations/" + cid, { method: "PATCH", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ mode: modo }) });
+  conversa.children = [];
+  await enviar(texto);                                    // o chat da página, ao vivo
+  const tela = linhas(conversa.children[conversa.children.length - 1]);
+  await abrirConversa(cid);                               // a conversa reaberta: o histórico
+  const salvas = conversa.children.filter((c) => c.className === "msg jarvis").map((c) => c.textContent);
+  saida[nome] = { tela, salvo: salvas[salvas.length - 1] };
+}
+(async () => {
+  await caso("pesquisa_bloqueada", "research", "pesquise sobre linguagem Python");    // o QA da M1B.4
+  await caso("ia_local_estudo", "study", "explique recursividade em Python");
+  await caso("ia_local_pesquisa_parcial", "research", "pesquise sobre biblioteca-local");
+  await caso("erro_interno", "automatic", "provocar erro interno agora");
+  await caso("urlopen_sem_causa", "career", "analise meu perfil profissional");
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+class TestCausaDoErroE2EM1B4(unittest.TestCase):
+    """O caso do QA da M1B.4 ponta a ponta: o chat REAL da página (node) fala com Dashboard →
+    Runtime → Core reais, com a rede de pesquisa bloqueada de verdade (como o proxy do QA) e a IA
+    local recusando conexão. A bolha ao vivo e a conversa reaberta dizem a mesma coisa."""
+
+    saida = urls = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        import threading
+        import urllib.error
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o chat real da página não roda aqui "
+                                    "(a causa segue provada em TestCausaDoErroM1B4)")
+        from core.dashboard import INDEX_HTML, criar_servidor as criar_dashboard
+        from core.runtime import criar_servidor as criar_runtime
+        from core.web_search import Fonte, WebSearcher
+        pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1b4-erro-"))
+        cls.addClassCleanup(shutil.rmtree, pasta, True)
+        cls.urls = urls = []
+
+        def _bloqueio(url):                                  # a mesma recusa do proxy do QA
+            urls.append(url)
+            return urllib.error.URLError(_M1B4_TUNEL)
+        buscar = WebSearcher.buscar
+
+        def _buscar(self, consulta, max_resultados=5):        # só este tema tem fontes (sem rede)
+            if "biblioteca-local" in consulta:
+                return [Fonte("Biblioteca", "https://exemplo.invalid/b", "exemplo.invalid", "Trecho.")]
+            return buscar(self, consulta, max_resultados)
+        for p in (mock.patch.dict(os.environ, {"OLLAMA_HOST": "http://127.0.0.1:1",
+                                               "JARVIS_UPLOADS_DIR": os.path.join(pasta, "up")}),
+                  _m1b4_rede_bloqueada(_bloqueio),
+                  mock.patch.object(WebSearcher, "buscar", _buscar)):
+            p.start()
+            cls.addClassCleanup(p.stop)
+        rt = criar_runtime("127.0.0.1", 0, db_path=os.path.join(pasta, "m1b4.db"))
+        core = rt.jarvis_core
+        core.developer._ollama = None
+        classificar = core.classificador.classificar
+
+        def _classificar(texto):                              # erro INTERNO do Core, sob demanda
+            if "provocar erro interno" in texto:
+                raise RuntimeError("m1b4: falha interna")
+            return classificar(texto)
+        core.classificador.classificar = _classificar
+        core.especialistas["career"].atender = lambda sol, texto_usuario="": Resposta(
+            id=sol.id, status="erro", confianca="baixa", fontes=[], lacunas=["servico_local_falhou"],
+            proxima_acao_sugerida={}, resultado={"mensagem": "Falha ao consultar o serviço local: "
+                                                             "<urlopen error [Errno 61] Connection refused>"})
+        dash = criar_dashboard("127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{rt.server_address[1]}",
+                               uploads_dir=os.path.join(pasta, "up"))
+        for s in (rt, dash):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        dados = {"BASE": f"http://127.0.0.1:{dash.server_address[1]}", "HTTP": {},
+                 "OPCOES": _m1b2_opcoes(INDEX_HTML)}
+        js = "\n".join([
+            "const fetchReal = globalThis.fetch;",
+            _M1B1_DOM_JS,
+            "".join(f"const {k} = {json.dumps(v, ensure_ascii=False)};\n" for k, v in dados.items()),
+            _M1B2_DOM_JS, _M1B4_E2E_JS,
+            _m1b1_trechos(INDEX_HTML, *TestTruthfulnessE2EM1B4._NOMES),
+            _M1B4_LINHAS_JS, _M1B4_ERRO_E2E_JS])
+        try:
+            with tempfile.TemporaryDirectory() as tmpjs:
+                arquivo = os.path.join(tmpjs, "m1b4_erro_e2e.js")
+                with open(arquivo, "w", encoding="utf-8") as f:
+                    f.write(js)
+                r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120)
+        finally:
+            for s in (dash, rt):
+                s.shutdown(); s.server_close()
+            rt.jarvis_store.fechar()
+        if r.returncode != 0:
+            raise AssertionError("o JS da página falhou no node:\n" + r.stderr[-4000:])
+        cls.saida = json.loads(r.stdout)
+
+    def _tela(self, nome):
+        return "\n".join(self.saida[nome]["tela"]["linhas"])
+
+    def test_qa_busca_bloqueada_nao_culpa_ollama(self):
+        s = self.saida["pesquisa_bloqueada"]
+        self.assertEqual((s["tela"]["bolha"], self._tela("pesquisa_bloqueada")), (True, _M1B4_ERRO_PESQUISA))
+        self.assertIn(_M1B4_TUNEL, s["tela"]["detalhes"])            # o erro real do QA, nos detalhes
+        self.assertNotIn("Ollama", self._tela("pesquisa_bloqueada") + s["salvo"])
+        self.assertTrue(self.urls and all("duckduckgo.com" in u for u in self.urls), self.urls)
+
+    def test_ollama_realmente_fora_continua_identificado(self):
+        for nome in ("ia_local_estudo", "ia_local_pesquisa_parcial"):
+            self.assertEqual((self.saida[nome]["tela"]["bolha"], self._tela(nome)),
+                             (True, _M1B4_ERRO_IA_LOCAL), nome)
+            self.assertIn("Connection refused", self.saida[nome]["tela"]["detalhes"], nome)
+
+    def test_erro_interno_e_urlopen_sem_causa_ficam_genericos(self):
+        self.assertEqual((self.saida["erro_interno"]["tela"]["bolha"], self._tela("erro_interno")),
+                         (False, _M1B4_ERRO_GENERICO))
+        self.assertEqual((self.saida["urlopen_sem_causa"]["tela"]["bolha"],
+                          self._tela("urlopen_sem_causa")), (True, _M1B4_ERRO_GENERICO))
+        for nome in ("erro_interno", "urlopen_sem_causa"):
+            for causa in ("Ollama", "IA local", "pesquisa", "fonte externa", "Runtime"):
+                self.assertNotIn(causa, self._tela(nome) + self.saida[nome]["salvo"], (nome, causa))
+
+    def test_tela_e_historico_dizem_o_mesmo(self):
+        self.assertEqual(sorted(self.saida), sorted(("pesquisa_bloqueada", "ia_local_estudo",
+                                                     "ia_local_pesquisa_parcial", "erro_interno",
+                                                     "urlopen_sem_causa")))
+        for nome, s in self.saida.items():
+            self.assertEqual(s["salvo"], self._tela(nome), nome)

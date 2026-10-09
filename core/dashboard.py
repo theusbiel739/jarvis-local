@@ -500,10 +500,11 @@ function textoDaResposta(env) {
     return "Ainda não sei fazer isso: este módulo não está disponível nesta versão.";
   if (r.erro && !res.mensagem) return res_erro(r);
   // Fallback humano — nunca exibir um cru "[erro]"/"[status]" ao usuário; sucesso sem
-  // texto não é evidência de conclusão, então nada de "Concluído." (DEC-069).
+  // texto não é evidência de conclusão, então nada de "Concluído." (DEC-069); erro sem
+  // texto não tem causa conhecida, então não culpa ninguém.
   return res.conteudo || res.mensagem || prox.sugestao ||
          (env.status === "sucesso" ? "O Jarvis não retornou texto nesta resposta." :
-          "Não recebi uma resposta legível do Runtime. Tente novamente.");
+          ERRO_EXIBIDO.desconhecida.join("\\n"));
 }
 function res_erro(r) {
   return (r.mensagem) || (r.erro ? ("Erro: " + r.erro) : "Ocorreu um erro.");
@@ -511,17 +512,34 @@ function res_erro(r) {
 
 // Sprint 11 — apresentação de erro: mensagem humana + orientação + ID correlacionável,
 // com detalhes técnicos em disclosure (não despeja stacktrace/erro cru como texto principal).
+// M1B.4 (DEC-069): a CAUSA vem das lacunas que o especialista grava ao pegar a exceção
+// (WebSearchError → pesquisa_web_falhou; OllamaError → ia_local_indisponivel), nunca de uma
+// substring: `urlopen` também é a busca web, e não só o Ollama. O texto técnico só decide o
+// que vai para os detalhes. O histórico grava estas MESMAS linhas (runtime._resumo_resposta).
+const ERRO_EXIBIDO = {
+  pesquisa: ["Não foi possível concluir a pesquisa agora porque a fonte externa não respondeu.",
+             "O que fazer: tente novamente mais tarde."],
+  ia_local: ["Não consegui gerar a resposta agora: a IA local (Ollama) parece indisponível. Se a busca encontrou fontes, elas continuam válidas.",
+             "O que fazer: verifique se o serviço (ex.: Ollama) está ativo e tente novamente."],
+  desconhecida: ["Não foi possível concluir esta ação.", "O que fazer: tente novamente."]
+};
 function ehErroTecnico(t){ return /urlopen|errno|connection refused|traceback|<[^>]*error/i.test(String(t||"")); }
+// Resposta concluída e conteúdo nunca são erro: só a mensagem de status de um turno não
+// concluído (erro ou parcial) vira a bolha de erro.
+function causaDoErro(env, txt) {
+  const r = env.resposta || {}, res = r.resultado || {}, lacunas = r.lacunas || [];
+  if (env.status === "sucesso" || res.conteudo) return null;
+  if (lacunas.includes("pesquisa_web_falhou")) return "pesquisa";
+  if (!ehErroTecnico(txt)) return null;                 // mensagem legível: exibe como veio
+  return lacunas.includes("ia_local_indisponivel") ? "ia_local" : "desconhecida";
+}
 function copiarId(t){ try{ navigator.clipboard.writeText(t); }catch(e){} }
-function bolhaErro(env, tecnico){
+function bolhaErro(env, causa, tecnico){
   const id = (env && (env.request_id || (env.resposta && env.resposta.id))) || "";
   const div = document.createElement("div");
   div.className = "msg jarvis"; div.setAttribute("role", "alert");
-  const humano = /urlopen|connection refused|errno 61/i.test(tecnico)
-    ? "Não consegui gerar a resposta agora: a IA local (Ollama) parece indisponível. Se a busca encontrou fontes, elas continuam válidas."
-    : "Não foi possível concluir esta ação.";
-  let html = esc(humano) +
-    "<div style='color:#9aa0a6;font-size:12px'>O que fazer: verifique se o serviço (ex.: Ollama) está ativo e tente novamente.</div>";
+  const [humano, oQueFazer] = ERRO_EXIBIDO[causa];
+  let html = esc(humano) + "<div style='color:#9aa0a6;font-size:12px'>" + esc(oQueFazer) + "</div>";
   if (id) html += "<div style='font-size:12px'>ID: <code>" + esc(id) + "</code> " +
     "<button onclick=\\"copiarId('" + esc(id) + "')\\">Copiar ID</button></div>";
   html += "<details><summary>Detalhes técnicos</summary><code>" + esc(tecnico) + "</code></details>";
@@ -529,9 +547,10 @@ function bolhaErro(env, tecnico){
 }
 function mostrarResposta(env){
   const txt = textoDaResposta(env);
-  // dispara para QUALQUER status (inclui 'parcial', ex.: busca ok mas Ollama OFF) quando o
-  // texto exibido carrega um erro técnico cru (urlopen/Errno/traceback...).
-  if (ehErroTecnico(txt)) { bolhaErro(env, txt); return; }
+  // dispara para QUALQUER status não concluído (inclui 'parcial', ex.: busca ok mas Ollama
+  // OFF); a causa exibida é a das lacunas, nunca deduzida do texto técnico.
+  const causa = causaDoErro(env, txt);
+  if (causa) { bolhaErro(env, causa, txt); return; }
   addMsg(txt, "jarvis");
 }
 
@@ -566,6 +585,18 @@ async function processarTexto(texto) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ texto: texto, origem: "dashboard",
                            conversation_id: estado.conversationId })
+  });
+  return await resp.json();
+}
+
+// DEC-075: a Candidatura NÃO é turno de chat. Vai sem conversation_id e com o marcador fechado
+// do fluxo; o Runtime usa um contexto descartável só desta análise — modo, título e mensagens
+// da conversa ativa ficam intocados e nenhuma aprovação pendente é lida ou criada.
+async function processarCandidatura(texto) {
+  const resp = await fetch("/process", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: texto, origem: "dashboard",
+                           metadados: { fluxo: "assisted_application" } })
   });
   return await resp.json();
 }
@@ -1205,7 +1236,7 @@ async function analisarCandidatura() {
 
   btnAnalisar.disabled = true; aviso.textContent = "Analisando… (pode levar alguns segundos)";
   try {
-    const env = await processarTexto(texto);
+    const env = await processarCandidatura(texto);
     const res = (env.resposta || {}).resultado || {};
     if (env.status === "sucesso" && res.tipo === "candidatura_assistida") {
       estado.pacote = res;

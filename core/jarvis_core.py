@@ -469,6 +469,52 @@ class JarvisCore:
         self.working.registrar_turno(inter)
         return inter
 
+    def processar_candidatura(self, texto_usuario: str) -> Interacao:
+        """DEC-075 — análise da aba Candidatura num contexto DESCARTÁVEL, exclusivo deste pedido.
+
+        Uma WorkingMemory nova (nunca a de uma conversa nem a `__sem_conversa__`) fica ativa só
+        durante a chamada e é descartada no fim: nenhuma pendência (aprovação, clarificação,
+        autorização) é lida ou deixada, e o turno não entra em conversa alguma. O pedido vai
+        SEMPRE ao pipeline real de candidatura assistida do JobHunter — sem modo de conversa,
+        classificador geral, Developer nem avaliação de risco sobre o texto: currículo e vaga
+        são dados, não comando (a análise só lê documentos locais e devolve um rascunho)."""
+        from .intent import _INTENCAO_LABEL
+        anterior, conversa_anterior = self.working, self._conversa_ativa
+        self.usar_working(WorkingMemory())
+        self._conversa_ativa = None          # sem conversa: nada se vincula a este turno
+        try:
+            modulo = "job_hunter"
+            intencao = _INTENCAO_LABEL[modulo]
+            sol = Solicitacao(
+                intencao=intencao,
+                contexto_autorizado=self.memoria.contexto_para(intencao, modulo, texto_usuario),
+                modulo=modulo, restricoes=self._montar_restricoes(modulo, False),
+                nivel_risco="baixo", necessidade_aprovacao=False)
+            assistente = getattr(self.especialistas.get(modulo), "assistente", None)
+            if assistente is None:
+                resposta = self._resposta_indisponivel(sol, self.registro.get(modulo))
+                decisao = NEGADO
+            else:
+                try:
+                    resposta = assistente.preparar(sol, texto_usuario)
+                except Exception as exc:   # noqa: BLE001 — falha do pipeline não derruba o Core
+                    self.history.registrar(
+                        CORE_ERRO, sol.id, modulo,
+                        f"falha do especialista {modulo}: {type(exc).__name__}")
+                    resposta = self._resposta_falha_especialista(sol, exc)
+                    decisao = NEGADO
+                else:
+                    self._registrar_eventos_estudo(sol, resposta)
+                    decisao = PERMITIDO
+            self._auditar(sol, decisao, resposta.status)
+            return Interacao(sol, resposta)
+        except Exception as e:   # noqa: BLE001 — como em `processar`: resposta segura
+            self.history.registrar(CORE_ERRO, None, "core", f"erro interno: {e}")
+            return self._interacao_erro_core(e)
+        finally:
+            self.usar_working(anterior)          # o contexto descartável some aqui
+            self._conversa_ativa = conversa_anterior
+
     def _auditar(self, sol: Solicitacao, decision: str, status: str,
                  error: Optional[str] = None) -> bool:
         """Registra um AuditEvent (correlation_id = Solicitacao.id). Devolve False se a
