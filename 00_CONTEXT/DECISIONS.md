@@ -3813,6 +3813,224 @@ palavras da vaga ("para", "pode", "ok") recusavam ou aprovavam a aprovação de 
 - tornar descartável todo pedido sem conversa (mudaria o n8n e o contrato genérico);
 - endpoint novo.
 
+## JARVIS-DEC-076 — Chat Attachments v1: HTTP, limites e erros públicos
+
+**Status:** Aceita · **Data:** 09/10/2026 — decisão humana depois da M1C.1 PASS; base
+`main @ bd1856f`; somente documentação, sem código nem schema. **Complementa a DEC-067**, que
+deixou para a implementação da M1C os nomes das rotas, o tamanho e a quantidade máximos e a lista
+de `error_code`. Nenhum invariante da DEC-067 nem da DEC-068 muda.
+
+**Contexto:** **M1C.1 = PASS** (`bd1856f`): schema v11 (tabela `attachments`), `AttachmentStore`
+com ownership por conversa no próprio banco (FK, dono imutável, `storage_ref` derivado do id),
+arquivo plano por `attachment_id` na raiz de anexos, lifecycle, reconciliação no start do Runtime e
+vínculo banco × raiz de anexos (banco customizado só com `JARVIS_ATTACHMENTS_DIR` explícita). Ainda
+sem rota HTTP. Esta decisão congela o contrato da M1C.2.
+
+**Decisão — limites (congelados):**
+- **15 MiB por arquivo** — o limite físico que a M1A já aplica (o mesmo `max_bytes_arquivo` dos
+  ZIP da DEC-074);
+- **10 attachments por conversa** — contam os registros `uploading`, `ready` e `error` (tudo o que
+  a listagem mostra); `deleted` não conta. Um chip em erro sai com o `DELETE`;
+- **64 MiB acumulados por conversa** — contam os attachments `ready` (tamanho gravado) e os
+  `uploading` em curso (tamanho declarado, reservado). `error` e `deleted` não consomem;
+- verificação ao registrar o upload, antes de ler o corpo: recusado, nenhum registro é criado.
+  Nova verificação, sob o mesmo lock, antes de o attachment virar `ready`; se ela falhar, registro
+  e arquivo saem (nunca `ready`) e a resposta é `413 limite_total`;
+- concorrência: estes três passos acontecem atomicamente, sob o mesmo mecanismo de
+  exclusão/transação:
+  1. verificar os limites;
+  2. reservar o `Content-Length`;
+  3. criar o registro `uploading`.
+
+  Uploads simultâneos na mesma conversa nunca passam juntos dos limites. Um `uploading` reserva o
+  tamanho declarado enquanto estiver ativo, isto é, enquanto continuar em `uploading`. A segunda
+  verificação antes de `ready` permanece como defesa adicional;
+- sem cota global nesta versão.
+
+**Decisão — formatos:** só os da DEC-067: PDF, DOCX, TXT, MD, CSV e XLSX. O servidor decide o tipo
+pela extensão da allowlist e confere a assinatura do que foi gravado, pelas regras da M1A:
+- PDF pela assinatura;
+- DOCX e XLSX pela validação ZIP com os limites da DEC-074;
+- TXT, MD e CSV como texto sem assinatura binária conhecida.
+
+Fora: imagem, OCR, áudio, vídeo, executável e ZIP genérico. O `media_type` nunca vem do cliente.
+
+**Decisão — rotas públicas** (no Runtime; o Dashboard só faz proxy das mesmas três):
+- `POST /conversations/{conversation_id}/attachments`;
+- `GET /conversations/{conversation_id}/attachments`;
+- `DELETE /conversations/{conversation_id}/attachments/{attachment_id}`.
+
+Entram na allowlist exata de rotas da M1A (Runtime e Dashboard), com o mesmo segmento de id das
+rotas atuais. Método fora do contrato → `404 nao_encontrado`, como em toda rota. Sem rota de
+download ou preview; nenhuma resposta traz caminho. `attachment_ids` no `/process` é da M1C.3.
+
+**Decisão — upload (`POST`):**
+- `Content-Type: application/octet-stream`, sem parâmetros;
+- `X-Filename`: o nome original em UTF-8 com percent-encoding (o `encodeURIComponent` que a página
+  já usa no `/upload`), decodificado uma vez pelo Runtime e então validado pelo modo estrito da
+  File Boundary;
+- `Content-Length` obrigatório;
+- a borda da M1A recusa, com os códigos dela: multipart, `application/x-www-form-urlencoded` e
+  qualquer outro tipo; `Transfer-Encoding`/chunked; corpo sem `Content-Length`;
+- o cliente nunca fornece `attachment_id`, `storage_ref`, `sha256`, dono nem caminho. O dono é a
+  conversa da rota;
+- o corpo é lido em blocos e contado de verdade (M1C.1);
+- ordem das recusas: borda da M1A → conversa → nome → tipo → corpo vazio → quantidade → total →
+  gravação → conteúdo;
+- sucesso → `201` com o objeto público em `ready`;
+- se a falha vem depois que o registro existe (`arquivo_incompleto`, `conteudo_invalido`,
+  `falha_ao_salvar`), a resposta traz também `attachment`, o objeto público em `error`. Esse
+  registro continua na listagem até ser removido.
+
+**Decisão — objeto público:** somente estes campos:
+- `attachment_id`, `conversation_id`, `filename` (sanitizado, só para exibição), `media_type`,
+  `size`, `created_at`, `processing_state` e `error_code`;
+- `size` é exato em `ready`; fora de `ready`, pode ser o declarado ou nulo;
+- `error_code` usa o conjunto fechado persistido da M1C.1: `conteudo_invalido`,
+  `arquivo_incompleto`, `falha_ao_salvar`, `arquivo_inexistente` e `arquivo_trocado`.
+
+Nunca aparecem: `storage_ref`, caminho absoluto, `sha256`, conteúdo ou texto extraído, detalhe de
+filesystem.
+
+**Decisão — ownership:** toda rota pertence à conversa da rota; vale
+`attachment.conversation_id == conversation_id da rota`. Um attachment de outra conversa se
+comporta como inexistente: mesma resposta (`404 anexo_nao_encontrado`) de um id que nunca existiu,
+sem revelar que ele existe em outra conversa.
+
+**Decisão — envelopes e códigos públicos:** o padrão do Runtime, sem traceback nem caminho.
+- **Erro:** `{"status": "erro", "erro": "<código>"}`.
+- **Listagem:** `{"attachments": [...]}`, como `{"plans": [...]}`.
+- **Criação:** `201` com o próprio objeto, como `POST /conversations`.
+- **Remoção:** o envelope do `DELETE /conversations/{id}`.
+
+Equivalências com os nomes pedidos: onde o Runtime já tem código canônico, ele é usado e nenhum
+sinônimo é criado.
+- `conversa_inexistente` → `conversa_nao_encontrada` (já existente);
+- `anexo_inexistente` → `anexo_nao_encontrado` (novo, no padrão `*_nao_encontrado` do Runtime);
+- `tamanho_ausente` → `content_length_ausente` (borda da M1A);
+- `arquivo_muito_grande` → `corpo_muito_grande`: é o código que a borda já emite antes do handler,
+  também no `/upload` legado.
+
+Recusas da borda da M1A, reaproveitadas sem mudança:
+
+| Condição | HTTP | `erro` |
+|---|---|---|
+| `Content-Length` ausente | 411 | `content_length_ausente` |
+| `Content-Length` mal formado ou duplicado | 400 | `content_length_invalido` |
+| `Content-Length` acima de 15 MiB | 413 | `corpo_muito_grande` |
+| `Transfer-Encoding` (inclusive chunked) | 400 | `transfer_encoding_recusado` |
+| `Content-Type` ausente | 415 | `content_type_ausente` |
+| `Content-Type` diferente de `application/octet-stream` (multipart, formulário, JSON…) | 415 | `content_type_invalido` |
+| `X-Filename` ausente, vazio ou duplicado | 400 | `x_filename_ausente` |
+| rota ou método fora do contrato | 404 | `nao_encontrado` |
+| `Host`, `Origin` ou sinal de navegador no Runtime | 403 | códigos da DEC-068 |
+
+Códigos das rotas de anexos:
+
+| Condição | HTTP | `erro` |
+|---|---|---|
+| conversa inexistente | 404 | `conversa_nao_encontrada` |
+| attachment inexistente, já removido ou de outra conversa | 404 | `anexo_nao_encontrado` |
+| nome inválido: percent-encoding ou UTF-8 inválidos, ou, depois de decodificado, vazio, com separador, controle ou NUL | 400 | `nome_invalido` |
+| extensão fora da v1 | 415 | `tipo_nao_suportado` |
+| corpo vazio (`Content-Length: 0`) | 400 | `arquivo_vazio` |
+| corpo menor que o anunciado | 400 | `arquivo_incompleto` |
+| 11º attachment da conversa | 409 | `limite_quantidade` |
+| total da conversa acima de 64 MiB | 413 | `limite_total` |
+| assinatura ou ZIP recusados | 422 | `conteudo_invalido` |
+| falha ao gravar | 500 | `falha_ao_salvar` |
+| falha do banco | 500 | `persistencia_falhou` |
+| anexos desligados porque a reconciliação do start falhou | 503 | `anexos_indisponiveis` |
+| erro inesperado | 500 | `erro_interno` |
+
+Os códigos novos são só `anexo_nao_encontrado`, `nome_invalido` (até aqui só interno, na File
+Boundary), `limite_quantidade`, `limite_total` e `anexos_indisponiveis` (no padrão
+`briefing_indisponivel`, 503). Os demais já existiam no Runtime, na borda ou no `/upload` legado.
+Lá, `tipo_nao_suportado` e `conteudo_invalido` respondem 400, por compatibilidade (DEC-074); nas
+rotas de anexos valem os HTTP acima.
+
+**Decisão — namespaces de erro:** são dois, distintos.
+- **Erro público da requisição HTTP:** o campo `erro` do envelope, com os códigos das tabelas
+  acima. Pertence à requisição e não é gravado.
+- **`attachment.error_code`:** o estado persistido do attachment. Usa somente o conjunto fechado
+  da M1C.1: `conteudo_invalido`, `arquivo_incompleto`, `falha_ao_salvar`, `arquivo_inexistente`
+  e `arquivo_trocado`.
+
+Códigos HTTP como `persistencia_falhou`, `erro_interno` e `anexos_indisponiveis` — e qualquer
+outro fora do conjunto da M1C.1 — nunca são gravados automaticamente em `attachment.error_code`.
+Quando já existe um attachment que terminou em erro, a resposta pode trazer o objeto com
+`processing_state="error"` e o seu `error_code` canônico, além do envelope HTTP apropriado.
+
+**Decisão — estados:** continuam `uploading`, `ready`, `error` e `deleted` (M1C.1). Só um
+attachment `ready` poderá ir ao `/process`, na M1C.3. A M1C.2 não envia attachment ao chat.
+
+**Decisão — `DELETE`:** remove pelo lifecycle seguro da M1C.1: `deleted`, depois o arquivo,
+depois o registro. Segue o padrão REST do `DELETE /conversations/{id}`:
+- removido → `200 {"ok": true, "conversation_id": …, "attachment_id": …, "erro": null}`;
+- inexistente, já removido ou de outra conversa → `404 {"ok": false, …, "erro":
+  "anexo_nao_encontrado"}`;
+- conversa inexistente → `404 conversa_nao_encontrada`.
+
+É idempotente para o usuário: repetir não muda nada e o estado final é o mesmo; a UI trata `404`
+no `DELETE` como "já não existe". `DELETE` de um attachment em `uploading` cancela: a gravação em
+curso é descartada sem deixar arquivo e o `POST` responde `404 anexo_nao_encontrado`. Nunca remove
+attachment de outra conversa.
+
+**Decisão — `GET` (listagem):**
+- devolve só os attachments da conversa da rota;
+- ordem determinística por `created_at` ASC, com desempate pela ordem de inserção;
+- sem `deleted`. `uploading` e `error` aparecem, inclusive os fechados pela reconciliação do
+  start, para a UI mostrar o estado honesto;
+- conversa inexistente → `404 conversa_nao_encontrada`.
+
+**Decisão — streaming:** o Dashboard encaminha o upload ao Runtime em blocos:
+- lê do corpo recebido só até o `Content-Length`;
+- preserva `Content-Length`, `X-Filename` e `application/octet-stream`;
+- nada de multipart;
+- não grava o arquivo nem o acumula inteiro em memória.
+
+A stdlib atual permite isso: `http.client`/`urllib` aceitam corpo file-like com `Content-Length`
+explícito, e o `AttachmentStore` da M1C.1 já lê o corpo em blocos. Se a M1C.2 provar o contrário, para e reporta como
+risco, sem infraestrutura nova.
+
+**Decisão — local-only (inalterado, DEC-067):** continuam proibidos:
+- upload para a cloud;
+- Claude ou outro provider com attachment;
+- ingestão automática na MKB;
+- memória automática;
+- compartilhamento entre conversas.
+
+**Sequência da M1C:**
+1. M1C.1 — persistência e lifecycle (PASS, `bd1856f`).
+2. **M1C.2 — upload, listagem e remoção por HTTP** (esta decisão).
+3. M1C.3 — `attachment_ids` no `/process`, mais extração e leitura.
+4. M1C.4 — 📎 e chips no Dashboard atual.
+5. M1C.5 — build e QA real.
+
+**Consequências:**
+- A M1C.2 estende as tabelas de rotas da M1A, no Runtime e no Dashboard, com estas três rotas e o
+  contrato de corpo de upload de anexo (a DEC-068 já previa `application/octet-stream`).
+- `/upload`, `/uploads`, slots e Biblioteca da Candidatura seguem iguais, com seus códigos.
+- Os textos fixos de erro na UI ficam para a M1C.4.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho e seção 10.2) e
+`ROADMAP_CANONICO.md` (UX Bridge) — só ponteiros para esta decisão.
+
+**Alternativas rejeitadas:**
+- multipart ou base64 em JSON;
+- rota de download ou preview;
+- cota global;
+- contar só `ready` na quantidade (registros em erro ficariam sem limite);
+- sinônimos novos para códigos que o Runtime já tem;
+- 405 para método errado;
+- `200` em `DELETE` repetido (divergiria do `DELETE` de conversa);
+- expor `sha256` ou `storage_ref`.
+
+**Riscos residuais:**
+- P3 — um chip em erro ocupa vaga até ser removido;
+- P3 — o tempo limite do proxy de upload fica para a M1C.2;
+- P2 — continua o da DEC-068: outros usuários locais do Mac alcançam as portas.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
