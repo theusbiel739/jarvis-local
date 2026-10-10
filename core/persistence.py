@@ -776,6 +776,55 @@ class PersistenceStore:
             return cur.rowcount == 1
         return self._transacao(_op)
 
+    @staticmethod
+    def _uso_anexos(conn, conversation_id):
+        """(quantidade, bytes) da conversa pela DEC-076: a quantidade conta tudo que não é
+        `deleted`; os bytes contam `ready` (gravado) e `uploading` (declarado, reservado)."""
+        row = conn.execute(
+            """SELECT COUNT(*) AS n,
+                      COALESCE(SUM(CASE WHEN processing_state IN (?, ?) THEN COALESCE(size, 0)
+                                        ELSE 0 END), 0) AS b
+                 FROM attachments WHERE conversation_id = ? AND processing_state <> ?""",
+            (READY, UPLOADING, conversation_id, DELETED)).fetchone()
+        return row["n"], row["b"]
+
+    def anexo_reservar(self, attachment_id, conversation_id, filename, media_type, storage_ref,
+                       tamanho, max_quantidade, max_total) -> str:
+        """DEC-076 — verificar as cotas da conversa, reservar o `tamanho` declarado e criar o
+        registro `uploading` numa transação só, aberta com BEGIN IMMEDIATE (o lock de escrita vem
+        antes das leituras): uploads simultâneos nunca passam juntos dos limites. Devolve "" se
+        reservou; senão `conversa_nao_encontrada`, `limite_quantidade` ou `limite_total`, e
+        nada é gravado."""
+        def _op(conn):
+            if not conn.execute("SELECT 1 FROM conversations WHERE conversation_id = ?",
+                                (conversation_id,)).fetchone():
+                return "conversa_nao_encontrada"
+            quantidade, total = self._uso_anexos(conn, conversation_id)
+            if quantidade >= max_quantidade:
+                return "limite_quantidade"
+            if total + tamanho > max_total:
+                return "limite_total"
+            conn.execute(
+                """INSERT INTO attachments
+                     (attachment_id, conversation_id, filename, media_type, size, storage_ref,
+                      created_at, processing_state)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (attachment_id, conversation_id, filename, media_type, tamanho, storage_ref,
+                 _agora(), UPLOADING))
+            return ""
+        return self._transacao_imediata(_op)
+
+    def anexo_uso(self, conversation_id) -> tuple:
+        """(quantidade, bytes) atuais da conversa, pelas mesmas regras da reserva."""
+        try:
+            conn = self._conectar()
+            try:
+                return self._uso_anexos(conn, conversation_id)
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            raise PersistenceError(f"falha na consulta: {e}") from e
+
     def anexo_concluir(self, attachment_id, size, sha256) -> bool:
         """`uploading` → `ready`, com tamanho e hash do que foi gravado. False se o registro já
         não está em `uploading` (removido ou conversa excluída durante a gravação)."""

@@ -14,6 +14,20 @@ from __future__ import annotations
 
 import re
 import uuid
+from typing import Optional
+from urllib.parse import unquote_to_bytes
+
+from .file_boundary import MAX_UPLOAD_BYTES_LEGADO
+
+# Limites congelados da DEC-076, sem configuração alternativa: o arquivo usa o limite físico da
+# M1A; quantidade e total valem por conversa (não há cota global).
+MAX_BYTES_POR_ARQUIVO = MAX_UPLOAD_BYTES_LEGADO              # 15 MiB
+MAX_ANEXOS_POR_CONVERSA = 10
+MAX_BYTES_POR_CONVERSA = 64 * 1024 * 1024                    # 64 MiB
+
+# Objeto público da DEC-076: só estes campos saem pela API. Nunca `storage_ref` nem `sha256`.
+CAMPOS_PUBLICOS = ("attachment_id", "conversation_id", "filename", "media_type", "size",
+                   "created_at", "processing_state", "error_code")
 
 # Formatos da v1 (DEC-067): extensão → media_type. O media_type sai da extensão já validada
 # pela File Boundary e da assinatura conferida no conteúdo; nunca do que o cliente declara.
@@ -71,3 +85,23 @@ def storage_ref_valido(ref, attachment_id: str = None) -> bool:
     `attachment_id`, também confere que o nome físico é o do próprio registro."""
     m = _STORAGE_REF.fullmatch(ref) if isinstance(ref, str) else None
     return m is not None and (attachment_id is None or m.group(1) == attachment_id)
+
+
+def objeto_publico(registro: dict) -> dict:
+    """A projeção pública de um registro (DEC-076): só `CAMPOS_PUBLICOS`."""
+    return {campo: registro.get(campo) for campo in CAMPOS_PUBLICOS}
+
+
+_PERCENT = re.compile(r"(?:[^%]|%[0-9A-Fa-f]{2})*")
+
+
+def nome_do_cabecalho(valor) -> Optional[str]:
+    """`X-Filename` da DEC-076: UTF-8 com percent-encoding (o `encodeURIComponent` da página),
+    decodificado EXATAMENTE uma vez. None se o cabeçalho não for ASCII, tiver `%` mal formado ou
+    não for UTF-8 válido. A sanitização estrita da File Boundary vem depois, sobre o resultado."""
+    if not isinstance(valor, str) or not valor.isascii() or not _PERCENT.fullmatch(valor):
+        return None
+    try:
+        return unquote_to_bytes(valor).decode("utf-8")
+    except UnicodeDecodeError:
+        return None

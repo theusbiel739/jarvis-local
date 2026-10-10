@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from time import perf_counter
 
+from .attachment_contract import nome_do_cabecalho, objeto_publico
 from .contract import novo_id, Solicitacao
 # Sprint 9.4 — o Runtime fala SÓ com o MemoryEngine (única interface de memória).
 # ConversationMemory e StudyMemory continuam existindo, mas agora são coordenadas
@@ -553,6 +554,59 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
 
 
 # ---------------------------------------------------------------------------
+# M1C.2 (DEC-076) — anexos da Conversa por HTTP: upload, listagem e remoção.
+# ---------------------------------------------------------------------------
+_ROTA_ANEXOS = re.compile(r"/conversations/([^/]+)/attachments")
+_ROTA_ANEXO = re.compile(r"/conversations/([^/]+)/attachments/([^/]+)")
+_BLOCO_CORPO = 64 * 1024
+# Motivo do AttachmentStore → (HTTP, `erro` público da requisição). O erro da requisição não é
+# o `attachment.error_code`: o registro só guarda o conjunto fechado da M1C.1.
+_ERRO_ANEXO = {
+    "conversa_nao_encontrada": (404, "conversa_nao_encontrada"),
+    "arquivo_inexistente": (404, "anexo_nao_encontrado"),     # removido durante a gravação
+    "nome_invalido": (400, "nome_invalido"),
+    "nome_vazio": (400, "nome_invalido"),
+    "nome_com_separador": (400, "nome_invalido"),
+    "extensao_nao_permitida": (415, "tipo_nao_suportado"),
+    "arquivo_vazio": (400, "arquivo_vazio"),
+    "arquivo_muito_grande": (413, "corpo_muito_grande"),     # a borda recusa antes
+    "tamanho_invalido": (400, "content_length_invalido"),    # idem
+    "arquivo_incompleto": (400, "arquivo_incompleto"),
+    "limite_quantidade": (409, "limite_quantidade"),
+    "limite_total": (413, "limite_total"),
+    "conteudo_invalido": (422, "conteudo_invalido"),
+    "falha_ao_salvar": (500, "falha_ao_salvar"),
+}
+
+
+class CorpoLimitado:
+    """Corpo da requisição lido em blocos de até 64 KiB e nunca além do `Content-Length`: é o
+    leitor que o `AttachmentStore` recebe, então nada acumula o arquivo em memória. Também serve
+    ao proxy do Dashboard. `descartar()` consome o que sobrou depois da resposta (recusa antes
+    de ler, gravação interrompida): fechar a conexão com bytes não lidos viraria RST, e quem
+    ainda estivesse enviando perderia a resposta."""
+
+    def __init__(self, rfile, tamanho: int) -> None:
+        self._rfile = rfile
+        self.restante = tamanho
+
+    def read(self, n: int = -1) -> bytes:
+        if self.restante <= 0 or n == 0:
+            return b""
+        teto = _BLOCO_CORPO if n is None or n < 0 else min(n, _BLOCO_CORPO)
+        bloco = self._rfile.read(min(teto, self.restante))
+        self.restante = self.restante - len(bloco) if bloco else 0   # vazio: o cliente parou
+        return bloco
+
+    def descartar(self) -> None:
+        try:
+            while self.read(_BLOCO_CORPO):
+                pass
+        except OSError:
+            self.restante = 0
+
+
+# ---------------------------------------------------------------------------
 # Restauração do estado operacional após reinício (apenas o necessário/seguro)
 # ---------------------------------------------------------------------------
 def _solicitacao_de_dict(d: dict):
@@ -729,6 +783,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._responder(200, {"events": store.listar_eventos()})
             elif caminho == "/conversations" and store is not None:
                 self._responder(200, {"conversations": store.listar_conversas()})
+            elif _ROTA_ANEXOS.fullmatch(caminho) and store is not None:
+                self._anexos_get(_ROTA_ANEXOS.fullmatch(caminho).group(1), store)
             elif caminho.startswith("/conversations/") and store is not None:
                 conv = store.buscar_conversa(caminho[len("/conversations/"):])
                 if conv:
@@ -830,6 +886,9 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho == "/conversations":
                 self._criar_conversa()
                 return
+            if _ROTA_ANEXOS.fullmatch(caminho):
+                self._anexos_post(_ROTA_ANEXOS.fullmatch(caminho).group(1))
+                return
             if caminho == "/memory/proposals" or caminho.startswith("/memory/proposals/"):
                 self._memoria_post(caminho)
                 return
@@ -906,6 +965,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             caminho = self.path.split("?", 1)[0]
             store = getattr(self.server, "jarvis_store", None)
+            if _ROTA_ANEXO.fullmatch(caminho) and store is not None:
+                self._anexo_delete(*_ROTA_ANEXO.fullmatch(caminho).groups(), store)
+                return
             if caminho.startswith("/conversations/") and store is not None:
                 cid = caminho[len("/conversations/"):].strip("/")
                 if not cid:
@@ -1437,6 +1499,70 @@ class _Handler(BaseHTTPRequestHandler):
                                   "mensagem": "Já existe um briefing em execução."})
             return
         self._responder(200, {"status": estado, "briefing": briefing})
+
+    # -- M1C.2 (DEC-076): anexos da Conversa --------------------------------------------
+    # Toda rota é da conversa da rota: o anexo de outra conversa responde como inexistente.
+    # Só o objeto público sai (nunca `storage_ref`, `sha256`, caminho ou conteúdo).
+    def _anexos_indisponiveis(self) -> bool:
+        if getattr(self.server, "jarvis_anexos", None) is not None:
+            return False
+        self._responder(503, {"status": "erro", "erro": "anexos_indisponiveis"})
+        return True
+
+    def _anexos_get(self, cid: str, store) -> None:
+        """GET /conversations/{id}/attachments: só os da conversa, `created_at` ASC, sem
+        `deleted`; `uploading` e `error` aparecem."""
+        if self._anexos_indisponiveis():
+            return
+        if store.buscar_conversa(cid, com_mensagens=False) is None:
+            self._responder(404, {"status": "erro", "erro": "conversa_nao_encontrada"})
+            return
+        self._responder(200, {"attachments": [objeto_publico(r) for r in
+                                              self.server.jarvis_anexos.listar(cid)]})
+
+    def _anexos_post(self, cid: str) -> None:
+        """POST /conversations/{id}/attachments. A borda já exigiu octet-stream,
+        `Content-Length` até 15 MiB e `X-Filename`; o resto, na ordem da DEC-076, é do
+        `AttachmentStore`, que recebe o corpo em blocos. Recusa ou falha → resposta e, depois,
+        o descarte do corpo que sobrou."""
+        corpo = CorpoLimitado(self.rfile, int(self.headers.get("Content-Length")))
+        try:
+            if self._anexos_indisponiveis():
+                return
+            nome = nome_do_cabecalho(self.headers.get("X-Filename"))   # None → nome_invalido
+            decisao = self.server.jarvis_anexos.criar(cid, nome, corpo, corpo.restante)
+            if decisao and decisao.valor is not None:
+                self._responder(201, objeto_publico(decisao.valor))
+                return
+            status, erro = (_ERRO_ANEXO.get(decisao.motivo, (500, "erro_interno"))
+                            if not decisao else (404, "anexo_nao_encontrado"))
+            resposta = {"status": "erro", "erro": erro}
+            if not decisao and decisao.valor is not None:          # o registro ficou em `error`
+                resposta["attachment"] = objeto_publico(decisao.valor)
+            self._responder(status, resposta)
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+        except Exception:   # noqa: BLE001 — sem traceback nem caminho
+            self._responder(500, {"status": "erro", "erro": "erro_interno"})
+        finally:
+            corpo.descartar()
+
+    def _anexo_delete(self, cid: str, aid: str, store) -> None:
+        """DELETE /conversations/{id}/attachments/{attachment_id}: o envelope do DELETE de
+        conversa. Inexistente, já removido ou de outra conversa → o mesmo 404."""
+        if self._anexos_indisponiveis():
+            return
+        try:
+            if store.buscar_conversa(cid, com_mensagens=False) is None:
+                removido, erro = False, "conversa_nao_encontrada"
+            else:
+                removido = self.server.jarvis_anexos.remover(cid, aid)
+                erro = None if removido else "anexo_nao_encontrado"
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+            return
+        self._responder(200 if removido else 404, {"ok": removido, "conversation_id": cid,
+                                                   "attachment_id": aid, "erro": erro})
 
     def _criar_conversa(self):
         """POST /conversations (Sprint 9.1) — cria uma conversa vazia e a devolve."""

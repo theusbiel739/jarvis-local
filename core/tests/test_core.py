@@ -17123,7 +17123,8 @@ class TestSprint11Dashboard(unittest.TestCase):
                     mods.add((node.module or "").split(".")[0])
         externas = mods - {"__future__", "json", "os", "re", "socketserver", "http", "urllib", "argparse",
                            "html", "mimetypes", "pathlib", "time", "threading", "sys",
-                           "functools", "contextlib", "core"}
+                           "functools", "contextlib", "core",
+                           "socket"}       # stdlib: o proxy de anexo sinaliza corpo curto (M1C.2)
         self.assertEqual(externas, set(), "dependência externa nova: %s" % externas)
 
 
@@ -33058,11 +33059,14 @@ class TestWebBoundaryContratoM1A1(unittest.TestCase):
                         self.assertEqual(corpo, w.CORPO_NENHUM, (sup, r.padrao, m))
                     elif r.padrao == "/upload":
                         self.assertEqual(corpo, w.CORPO_UPLOAD_LEGADO)
+                    elif r.padrao == r"/conversations/[^/]+/attachments":     # DEC-076
+                        self.assertEqual((m, corpo), ("POST", w.CORPO_ANEXO))
                     else:
                         self.assertEqual(corpo, w.CORPO_JSON, (sup, r.padrao, m))
-            # DELETE segue exatamente o contrato existente: só a conversa.
+            # DELETE segue exatamente o contrato: a conversa e, pela DEC-076, o anexo dela.
             self.assertEqual([r.padrao for r in tabela if "DELETE" in r.metodos],
-                             [r"/conversations/[^/]+"], sup)
+                             [r"/conversations/[^/]+",
+                              r"/conversations/[^/]+/attachments/[^/]+"], sup)
             with self.assertRaises(TypeError):
                 tabela[0].metodos["PUT"] = w.CORPO_NENHUM          # imutável
         self.assertEqual([r.padrao for r in w.ROTAS_RUNTIME if r.padrao == "/upload"], [])
@@ -39182,9 +39186,11 @@ class TestAnexoContratoM1C1(_AnexosM1C1):
 
     def test_ids_unicos_e_gerados_pelo_servidor(self):
         from core.persistence import PersistenceError
-        ids = {self._criar("n.txt").valor["attachment_id"] for _ in range(20)}
+        criados = [(c, self._criar("n.txt", conversa=c).valor["attachment_id"])   # 10 por
+                   for c in ("conv-a", "conv-b") for _ in range(10)]               # conversa
+        ids = {aid for _c, aid in criados}                                          # (DEC-076)
         self.assertEqual(len(ids), 20)
-        aid = sorted(ids)[0]
+        aid = sorted(a for c, a in criados if c == "conv-a")[0]
         with self.assertRaises(PersistenceError):                       # PK: nunca duplica
             self.st.anexo_criar(aid, "conv-b", "x.txt", "text/plain", aid + ".txt")
         self.assertEqual(self.an.obter("conv-a", aid)["conversation_id"], "conv-a")
@@ -39500,8 +39506,9 @@ class TestAnexoLifecycleM1C1(_AnexosM1C1):
         for nome, dados, tamanho, motivo in casos:
             self.assertEqual(self._criar(nome, dados, tamanho=tamanho).motivo, motivo, nome)
         self.assertEqual([(r["processing_state"], r["error_code"], r["size"], r["sha256"])
-                          for r in self._linhas()],
-                         [("error", m, None, None) for _n, _d, _t, m in casos])
+                          for r in self._linhas()],              # `size` = o declarado (DEC-076)
+                         [("error", m, len(d) if t is None else t, None)
+                          for _n, d, t, m in casos])
         self.assertEqual(self._arquivos(), [])                # nem arquivo nem `.part`
 
     def test_ready_so_depois_do_arquivo(self):
@@ -40090,3 +40097,815 @@ class TestVinculoBancoRaizM1C1(unittest.TestCase):
         self.assertEqual([an_a.reconciliar()["orfaos"] for _ in range(2)], [1, 0])   # só o de A
         self.assertIn(pronto_b["storage_ref"], os.listdir(raiz_b))
         self.assertTrue(os.path.isfile(os.path.join(raiz_b, pronto_b["storage_ref"])))
+
+
+# ===========================================================================
+# M1C.2 — Chat Attachments v1: API upload/list/delete (DEC-076)
+# ===========================================================================
+_M1C2_MIB = 1024 * 1024
+_M1C2_PROIBIDOS = ("storage_ref", "sha256", "/Users/", "Application Support", "Traceback")
+
+
+class TestAnexoBordaM1C2(unittest.TestCase):
+    """M1C.2 — contrato puro: as três rotas da DEC-076 nas duas tabelas da M1A, o corpo de anexo
+    mais estrito que o `/upload` legado, os limites congelados, o objeto público e o
+    `X-Filename` em percent-encoding UTF-8 decodificado uma vez."""
+
+    def _avaliar(self, superficie, metodo, caminho, **cab):
+        from core import web_boundary as w
+        headers = {"Host": "127.0.0.1:8765"}
+        headers.update({k.replace("_", "-"): v for k, v in cab.items() if v is not None})
+        return w.avaliar_requisicao(superficie, metodo, caminho, headers, 8765)
+
+    def test_rotas_nas_duas_tabelas(self):
+        from core import web_boundary as w
+        for sup in (w.SUPERFICIE_RUNTIME, w.SUPERFICIE_DASHBOARD):
+            for metodo, caminho, corpo in (("POST", "/conversations/c/attachments", w.CORPO_ANEXO),
+                                           ("GET", "/conversations/c/attachments", w.CORPO_NENHUM),
+                                           ("DELETE", "/conversations/c/attachments/a",
+                                            w.CORPO_NENHUM)):
+                self.assertEqual(w.validar_rota_metodo(sup, metodo, caminho), (w.PERMITIDO, corpo))
+            for metodo, caminho in (("GET", "/conversations/c/attachments/a"),         # sem download
+                                    ("PATCH", "/conversations/c/attachments/a"),
+                                    ("PUT", "/conversations/c/attachments"),
+                                    ("DELETE", "/conversations/c/attachments"),
+                                    ("POST", "/conversations/c/attachments/a"),
+                                    ("GET", "/conversations/c/attachments/a/preview"),
+                                    ("POST", "/conversations/c/attachments/"),
+                                    ("POST", "/conversations/%2e%2e/attachments")):
+                self.assertEqual(w.validar_rota_metodo(sup, metodo, caminho)[0].motivo,
+                                 "nao_encontrado", (sup, metodo, caminho))
+
+    def test_corpo_de_anexo_estrito(self):
+        from core import web_boundary as w
+        ok = {"Content_Type": "application/octet-stream", "Content_Length": "10",
+              "X_Filename": "a.pdf"}
+        for sup in (w.SUPERFICIE_RUNTIME, w.SUPERFICIE_DASHBOARD):
+            self.assertTrue(self._avaliar(sup, "POST", "/conversations/c/attachments", **ok))
+            casos = ((dict(ok, Content_Type=None), 415, "content_type_ausente"),
+                     (dict(ok, Content_Type="  "), 415, "content_type_ausente"),
+                     (dict(ok, Content_Type="text/plain"), 415, "content_type_invalido"),
+                     (dict(ok, Content_Type="application/json"), 415, "content_type_invalido"),
+                     (dict(ok, Content_Type="multipart/form-data; boundary=a"), 415,
+                      "content_type_invalido"),
+                     (dict(ok, Content_Type="application/x-www-form-urlencoded"), 415,
+                      "content_type_invalido"),
+                     (dict(ok, Content_Type="application/octet-stream; charset=utf-8"), 415,
+                      "content_type_invalido"),
+                     (dict(ok, Transfer_Encoding="chunked"), 400, "transfer_encoding_recusado"),
+                     (dict(ok, Content_Length=None), 411, "content_length_ausente"),
+                     (dict(ok, Content_Length="1e3"), 400, "content_length_invalido"),
+                     (dict(ok, Content_Length=str(15 * _M1C2_MIB + 1)), 413, "corpo_muito_grande"),
+                     (dict(ok, X_Filename=None), 400, "x_filename_ausente"),
+                     (dict(ok, X_Filename="   "), 400, "x_filename_ausente"))
+            for cab, status, motivo in casos:
+                d = self._avaliar(sup, "POST", "/conversations/c/attachments", **cab)
+                self.assertEqual((d.ok, d.status, d.motivo), (False, status, motivo), (sup, cab))
+            self.assertTrue(self._avaliar(sup, "POST", "/conversations/c/attachments",
+                                          **dict(ok, Content_Type="Application/Octet-Stream",
+                                                 Content_Length=str(15 * _M1C2_MIB))))
+        duplicados = {"Host": "127.0.0.1:8765", "Content-Type": "application/octet-stream",
+                      "Content-Length": "10"}
+        from email.message import Message
+        for nome in ("Content-Type", "Content-Length", "X-Filename", "Transfer-Encoding"):
+            m = Message()
+            for k, v in duplicados.items():
+                m[k] = v
+            m["X-Filename"] = "a.pdf"
+            m[nome] = "x"                                       # repetido → recusa, nunca o 1º
+            d = w.avaliar_requisicao(w.SUPERFICIE_RUNTIME, "POST", "/conversations/c/attachments",
+                                     m, 8765)
+            self.assertFalse(d.ok, nome)
+
+    def test_limites_congelados_e_objeto_publico(self):
+        from core import attachment_contract as c
+        from core.attachments import MAX_BYTES_ANEXO
+        from core.file_boundary import MAX_UPLOAD_BYTES_LEGADO
+        self.assertEqual((c.MAX_BYTES_POR_ARQUIVO, c.MAX_ANEXOS_POR_CONVERSA,
+                          c.MAX_BYTES_POR_CONVERSA), (15 * _M1C2_MIB, 10, 64 * _M1C2_MIB))
+        self.assertEqual({MAX_BYTES_ANEXO, MAX_UPLOAD_BYTES_LEGADO}, {c.MAX_BYTES_POR_ARQUIVO})
+        self.assertEqual(c.CAMPOS_PUBLICOS, ("attachment_id", "conversation_id", "filename",
+                                             "media_type", "size", "created_at",
+                                             "processing_state", "error_code"))
+        reg = dict.fromkeys(_M1C1_CHAVES, "x")
+        self.assertEqual(set(c.objeto_publico(reg)), set(c.CAMPOS_PUBLICOS))
+        self.assertNotIn("storage_ref", c.objeto_publico(reg))
+        self.assertNotIn("sha256", c.objeto_publico(reg))
+
+    def test_x_filename_decodificado_uma_vez(self):
+        from core.attachment_contract import nome_do_cabecalho as n
+        self.assertEqual(n("Relat%C3%B3rio%20final.pdf"), "Relatório final.pdf")
+        self.assertEqual(n("a.pdf"), "a.pdf")
+        self.assertEqual(n("%252e%252e.pdf"), "%2e%2e.pdf")              # uma vez só
+        self.assertEqual(n("..%2Fx.pdf"), "../x.pdf")                    # a sanitização recusa
+        for ruim in ("%E9.pdf", "%C3.pdf", "%ZZ.pdf", "a%2.pdf", "a%", "é.pdf", None, 1):
+            self.assertIsNone(n(ruim), repr(ruim))
+
+
+def _m1c2_resposta(dados: bytes):
+    cab, _, corpo = dados.partition(b"\r\n\r\n")
+    linhas = cab.decode("latin-1").split("\r\n")
+    status = int(linhas[0].split(" ")[1])
+    headers = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip()
+               for l in linhas[1:] if ":" in l}
+    return status, headers, corpo
+
+
+class _M1C2Parcial:
+    """POST cru em duas partes: cabeçalhos + começo do corpo agora, o resto depois."""
+
+    def __init__(self, porta, caminho, nome, corpo, primeiro, extra=()):
+        import socket
+        self.sock = socket.create_connection(("127.0.0.1", porta), timeout=30)
+        linhas = [f"POST {caminho} HTTP/1.1", f"Host: 127.0.0.1:{porta}",
+                  "Content-Type: application/octet-stream", f"Content-Length: {len(corpo)}",
+                  f"X-Filename: {nome}"] + list(extra)
+        self.corpo, self.enviados = corpo, primeiro
+        self.sock.sendall(("\r\n".join(linhas) + "\r\n\r\n").encode("latin-1") + corpo[:primeiro])
+
+    def terminar(self, fechar_escrita=False, ate=None):
+        import socket
+        fim = len(self.corpo) if ate is None else ate
+        try:
+            self.sock.sendall(self.corpo[self.enviados:fim])
+            if fechar_escrita:
+                self.sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        dados = b""
+        while True:
+            try:
+                bloco = self.sock.recv(65536)
+            except OSError:
+                break
+            if not bloco:
+                break
+            dados += bloco
+        self.sock.close()
+        status, headers, corpo = _m1c2_resposta(dados)
+        return status, json.loads(corpo.decode("utf-8")), headers
+
+
+class _AnexosHttpM1C2(unittest.TestCase):
+    """Runtime e Dashboard reais em 127.0.0.1:0, banco e raiz de anexos temporários, conversas
+    sintéticas `conv-a` e `conv-b`. Toda resposta passa por `_seguro`."""
+
+    def setUp(self):
+        import threading
+        from core import dashboard, runtime
+        self.pasta = _m1a4_pasta(self, "m1c2-")
+        self.raiz = os.path.join(self.pasta, "data", "attachments")
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": self.raiz}):
+            self.rt = runtime.criar_servidor("127.0.0.1", 0,
+                                             db_path=os.path.join(self.pasta, "m1c2.db"))
+        threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.addCleanup(self._parar, self.rt)
+        self.ds = dashboard.criar_servidor(
+            "127.0.0.1", 0, runtime_url=f"http://127.0.0.1:{self.rt.server_address[1]}",
+            uploads_dir=os.path.join(self.pasta, "uploads"))
+        threading.Thread(target=self.ds.serve_forever, daemon=True).start()
+        self.addCleanup(self._parar, self.ds)
+        self.st, self.an = self.rt.jarvis_store, self.rt.jarvis_anexos
+        self.st.criar_conversa("conv-a")
+        self.st.criar_conversa("conv-b")
+        self.prt, self.pds = self.rt.server_address[1], self.ds.server_address[1]
+
+    @staticmethod
+    def _parar(srv):
+        srv.shutdown()
+        srv.server_close()
+        if getattr(srv, "jarvis_store", None) is not None:
+            srv.jarvis_store.fechar()
+
+    def _sql(self, sql, params=()):
+        import sqlite3
+        con = sqlite3.connect(self.st.caminho)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        try:
+            with con:
+                return [dict(r) for r in con.execute(sql, params).fetchall()]
+        finally:
+            con.close()
+
+    def _linhas(self, conversa=None):
+        if conversa:
+            return self._sql("SELECT * FROM attachments WHERE conversation_id = ? ORDER BY rowid",
+                             (conversa,))
+        return self._sql("SELECT * FROM attachments ORDER BY rowid")
+
+    def _arquivos(self):
+        return sorted(os.listdir(self.raiz)) if os.path.isdir(self.raiz) else []
+
+    def _seguro(self, bruto):
+        texto = bruto.decode("utf-8", "replace") if isinstance(bruto, bytes) else json.dumps(bruto)
+        proibidos = list(_M1C2_PROIBIDOS) + [self.raiz, self.pasta, os.path.dirname(self.raiz)]
+        for r in self._linhas():
+            proibidos += [r["storage_ref"]] + ([r["sha256"]] if r["sha256"] else [])
+        for p in proibidos:
+            self.assertNotIn(p, texto)
+
+    def _req(self, metodo, caminho, porta=None, headers=None, corpo=None):
+        """Requisição de cliente local (http.client); `Content-Length` só se houver corpo."""
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", porta or self.prt, timeout=30)
+        try:
+            c.putrequest(metodo, caminho, skip_accept_encoding=True)
+            for k, v in (headers or {}).items():
+                c.putheader(k, v)
+            if corpo is not None and "Content-Length" not in (headers or {}):
+                c.putheader("Content-Length", str(len(corpo)))
+            c.endheaders()
+            if corpo:
+                c.send(corpo)
+            r = c.getresponse()
+            bruto = r.read()
+            cab = {k.lower(): v for k, v in r.getheaders()}
+        finally:
+            c.close()
+        self._seguro(bruto)
+        return r.status, json.loads(bruto.decode("utf-8")), cab
+
+    def _post(self, nome, dados=None, conversa="conv-a", porta=None, **extra):
+        dados = _m1c1_conteudo(nome) if dados is None else dados
+        headers = {"Content-Type": "application/octet-stream", "X-Filename": nome}
+        headers.update({k.replace("_", "-"): v for k, v in extra.items()})
+        headers = {k: v for k, v in headers.items() if v is not None}
+        return self._req("POST", f"/conversations/{conversa}/attachments", porta, headers, dados)
+
+    def _ocupar(self, conversa, quantidade=1, tamanho=1):
+        """Registros `ready` só no banco, para encher a cota sem gravar dezenas de MiB."""
+        from core.attachment_contract import novo_attachment_id
+        for _ in range(quantidade):
+            aid = novo_attachment_id()
+            self._sql("INSERT INTO attachments (attachment_id, conversation_id, filename, "
+                      "media_type, size, storage_ref, sha256, created_at, processing_state) "
+                      "VALUES (?, ?, 'f.txt', 'text/plain', ?, ?, ?, ?, 'ready')",
+                      (aid, conversa, tamanho, aid + ".txt", "0" * 64,
+                       "2026-10-09T00:00:00+00:00"))
+
+
+class TestAnexoHttpM1C2(_AnexosHttpM1C2):
+    """M1C.2 — upload, listagem e remoção reais pelo Runtime e pelo proxy do Dashboard, nos seis
+    formatos; só o objeto público sai; ownership por conversa sem vazar a existência."""
+
+    def test_seis_formatos_pelo_runtime_e_pelo_dashboard(self):
+        from core.attachment_contract import CAMPOS_PUBLICOS, MEDIA_TYPES
+        nomes = ("a.pdf", "b.docx", "c.txt", "d.md", "e.csv", "f.xlsx")
+        for porta, conversa in ((self.prt, "conv-a"), (self.pds, "conv-b")):
+            criados, enviados = [], {}
+            for nome in nomes:
+                dados = enviados[nome] = _m1c1_conteudo(nome)
+                status, obj, _cab = self._post(nome, dados, conversa, porta)
+                self.assertEqual(status, 201, (porta, nome, obj))
+                self.assertEqual(tuple(obj), CAMPOS_PUBLICOS)
+                self.assertEqual((obj["conversation_id"], obj["filename"], obj["size"],
+                                  obj["media_type"], obj["processing_state"], obj["error_code"]),
+                                 (conversa, nome, len(dados),
+                                  MEDIA_TYPES[os.path.splitext(nome)[1]], "ready", None))
+                criados.append(obj)
+            status, lista, _cab = self._req("GET", f"/conversations/{conversa}/attachments", porta)
+            self.assertEqual((status, lista), (200, {"attachments": criados}))
+            for obj in criados:
+                self.assertEqual(self.an.ler(conversa, obj["attachment_id"]).valor,
+                                 enviados[obj["filename"]])
+                caminho = f"/conversations/{conversa}/attachments/{obj['attachment_id']}"
+                self.assertEqual(self._req("DELETE", caminho, porta)[:2],
+                                 (200, {"ok": True, "conversation_id": conversa,
+                                        "attachment_id": obj["attachment_id"], "erro": None}))
+            self.assertEqual(self._req("GET", f"/conversations/{conversa}/attachments", porta)[1],
+                             {"attachments": []})
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_cabecalhos_de_seguranca_e_sem_cors(self):
+        for porta in (self.prt, self.pds):
+            for metodo, caminho, corpo in (("GET", "/conversations/conv-a/attachments", None),
+                                           ("POST", "/conversations/conv-a/attachments",
+                                            _M1A4_PDF)):
+                h = ({"Content-Type": "application/octet-stream", "X-Filename": "a.pdf"}
+                     if corpo else {})
+                _s, _o, cab = self._req(metodo, caminho, porta, h, corpo)
+                self.assertEqual((cab.get("x-content-type-options"), cab.get("cache-control")),
+                                 ("nosniff", "no-store"), (porta, metodo))
+                self.assertFalse([k for k in cab if k.startswith("access-control-")])
+        self.assertEqual(self._req("GET", "/conversations/conv-a/attachments", self.pds)[2]
+                         .get("x-frame-options"), "DENY")
+
+    def test_outra_conversa_parece_inexistente(self):
+        from core.attachment_contract import novo_attachment_id
+        aid = self._post("a.pdf")[1]["attachment_id"]
+        self.assertEqual(self._req("GET", "/conversations/conv-b/attachments")[1],
+                         {"attachments": []})
+        for porta in (self.prt, self.pds):
+            outro = self._req("DELETE", f"/conversations/conv-b/attachments/{aid}", porta)
+            nunca = novo_attachment_id()
+            inexistente = self._req("DELETE", f"/conversations/conv-b/attachments/{nunca}", porta)
+            self.assertEqual(outro[0], inexistente[0])
+            self.assertEqual(dict(outro[1], attachment_id=None),
+                             dict(inexistente[1], attachment_id=None))     # só o id ecoado difere
+            self.assertEqual(outro[:2], (404, {"ok": False, "conversation_id": "conv-b",
+                                               "attachment_id": aid,
+                                               "erro": "anexo_nao_encontrado"}))
+        self.assertEqual(self._req("DELETE", "/conversations/conv-a/attachments/x")[1]["erro"],
+                         "anexo_nao_encontrado")
+        self.assertEqual(self.an.ler("conv-a", aid).valor, _M1A4_PDF)          # intacto em A
+
+    def test_listagem_ordem_estados_e_conversa_inexistente(self):
+        from core.attachment_contract import novo_attachment_id
+        for porta in (self.prt, self.pds):
+            self.assertEqual(self._req("GET", "/conversations/nao-existe/attachments", porta)[:2],
+                             (404, {"status": "erro", "erro": "conversa_nao_encontrada"}))
+        a = self._post("a.txt", b"um sintetico")[1]
+        erro = self._post("b.pdf", b"<html>nao e pdf</html>")[1]["attachment"]
+        pendente = novo_attachment_id()                          # gravação em curso
+        self.st.anexo_reservar(pendente, "conv-a", "p.md", "text/markdown", pendente + ".md", 7,
+                               10, 64 * _M1C2_MIB)
+        sai = self._post("c.csv", b"x,y\n")[1]
+        self.st.anexo_marcar_removido("conv-a", sai["attachment_id"])     # `deleted` não aparece
+        lista = self._req("GET", "/conversations/conv-a/attachments")[1]["attachments"]
+        self.assertEqual([(o["attachment_id"], o["processing_state"], o["error_code"])
+                          for o in lista],
+                         [(a["attachment_id"], "ready", None),
+                          (erro["attachment_id"], "error", "conteudo_invalido"),
+                          (pendente, "uploading", None)])
+        self.assertEqual([o["created_at"] for o in lista], sorted(o["created_at"] for o in lista))
+
+    def test_delete_primeira_200_depois_404(self):
+        for porta, conversa in ((self.prt, "conv-a"), (self.pds, "conv-b")):
+            aid = self._post("a.pdf", conversa=conversa)[1]["attachment_id"]
+            caminho = f"/conversations/{conversa}/attachments/{aid}"
+            self.assertEqual(self._req("DELETE", caminho, porta)[0], 200)
+            for _ in range(2):
+                self.assertEqual(self._req("DELETE", caminho, porta)[:2],
+                                 (404, {"ok": False, "conversation_id": conversa,
+                                        "attachment_id": aid, "erro": "anexo_nao_encontrado"}))
+            self.assertEqual(self._req("DELETE", f"/conversations/nao-existe/attachments/{aid}",
+                                       porta)[:2],
+                             (404, {"ok": False, "conversation_id": "nao-existe",
+                                    "attachment_id": aid, "erro": "conversa_nao_encontrada"}))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_nada_vai_para_log(self):
+        import contextlib
+        import io
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(saida):
+            for porta in (self.prt, self.pds):
+                aid = self._post("Exame Maria Silva.pdf", porta=porta)[1]["attachment_id"]
+                self._post("Exame Maria Silva.pdf", b"<html>", porta=porta)
+                self._post("x.png", porta=porta)
+                self._req("GET", "/conversations/conv-a/attachments", porta)
+                self._req("DELETE", f"/conversations/conv-a/attachments/{aid}", porta)
+        self.assertEqual(saida.getvalue(), "")
+
+
+class TestAnexoHttpErrosM1C2(_AnexosHttpM1C2):
+    """M1C.2 — os códigos e HTTP exatos da DEC-076, pela borda e pela rota, na ordem dela; o erro
+    da requisição nunca vira `attachment.error_code`."""
+
+    def _sem_efeito(self):
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_recusas_da_borda(self):
+        ok = {"Content-Type": "application/octet-stream", "X-Filename": "a.pdf"}
+        casos = ((dict(ok, **{"Content-Type": None}), _M1A4_PDF, 415, "content_type_ausente"),
+                 (dict(ok, **{"Content-Type": "text/plain"}), _M1A4_PDF, 415,
+                  "content_type_invalido"),
+                 (dict(ok, **{"Content-Type": "application/json"}), b"{}", 415,
+                  "content_type_invalido"),
+                 (dict(ok, **{"Content-Type": "multipart/form-data; boundary=x"}), b"--x--", 415,
+                  "content_type_invalido"),
+                 (dict(ok, **{"Content-Type": "application/x-www-form-urlencoded"}), b"a=1", 415,
+                  "content_type_invalido"),
+                 (dict(ok, **{"X-Filename": None}), _M1A4_PDF, 400, "x_filename_ausente"),
+                 (dict(ok, **{"Content-Length": str(15 * _M1C2_MIB + 1)}), b"", 413,
+                  "corpo_muito_grande"),
+                 (dict(ok, **{"Content-Length": "dez"}), b"", 400, "content_length_invalido"))
+        for porta in (self.prt, self.pds):
+            for cab, corpo, status, erro in casos:
+                cab = {k: v for k, v in cab.items() if v is not None}
+                resp = self._req("POST", "/conversations/conv-a/attachments", porta, cab, corpo)
+                self.assertEqual(resp[:2], (status, {"status": "erro", "erro": erro}),
+                                 (porta, cab))
+            sem_tamanho = self._req("POST", "/conversations/conv-a/attachments", porta, ok)
+            self.assertEqual(sem_tamanho[:2],
+                             (411, {"status": "erro", "erro": "content_length_ausente"}))
+            cru = _M1C2Parcial(porta, "/conversations/conv-a/attachments", "a.pdf", b"", 0,
+                               extra=("Transfer-Encoding: chunked",))
+            self.assertEqual(cru.terminar(fechar_escrita=True)[:2],
+                             (400, {"status": "erro", "erro": "transfer_encoding_recusado"}))
+        self._sem_efeito()
+
+    def test_recusas_da_rota_sem_registro(self):
+        casos = (("..%2Fx.pdf", _M1A4_PDF, 400, "nome_invalido"),
+                 ("%2Fetc%2Fx.pdf", _M1A4_PDF, 400, "nome_invalido"),
+                 ("a%5Cb.pdf", _M1A4_PDF, 400, "nome_invalido"),
+                 ("a%00.pdf", _M1A4_PDF, 400, "nome_invalido"),
+                 ("a%0A.pdf", _M1A4_PDF, 400, "nome_invalido"),
+                 ("%2e%2e", _M1A4_PDF, 400, "nome_invalido"),
+                 ("%ZZ.pdf", _M1A4_PDF, 400, "nome_invalido"),                # % mal formado
+                 ("%E9.pdf", _M1A4_PDF, 400, "nome_invalido"),                # UTF-8 inválido
+                 ("é.pdf", _M1A4_PDF, 400, "nome_invalido"),                  # sem percent
+                 ("foto.png", _M1A4_PDF, 415, "tipo_nao_suportado"),
+                 ("a.pdf.exe", _M1A4_PDF, 415, "tipo_nao_suportado"),
+                 ("pacote.zip", _M1A4_PDF, 415, "tipo_nao_suportado"),
+                 ("audio.mp3", _M1A4_PDF, 415, "tipo_nao_suportado"),
+                 ("vazio.pdf", b"", 400, "arquivo_vazio"),
+                 ("foto.png", b"", 415, "tipo_nao_suportado"))                # tipo antes do vazio
+        for porta in (self.prt, self.pds):
+            for nome, corpo, status, erro in casos:
+                resp = self._post(nome, corpo, porta=porta)
+                self.assertEqual(resp[:2], (status, {"status": "erro", "erro": erro}),
+                                 (porta, nome))
+            for conversa, nome in (("nao-existe", "a.pdf"), ("nao-existe", "%E9.png")):
+                self.assertEqual(self._post(nome, _M1A4_PDF, conversa, porta)[:2],
+                                 (404, {"status": "erro", "erro": "conversa_nao_encontrada"}))
+        self._sem_efeito()
+
+    def test_conteudo_invalido_traz_o_registro_em_erro(self):
+        for porta in (self.prt, self.pds):
+            for nome, corpo in (("a.pdf", b"<html>"), ("a.xlsx", _M1A4_PDF),
+                                ("a.docx", _m1a4_bomba_razao()), ("a.csv", b"PK\x03\x04zip")):
+                status, resp, _c = self._post(nome, corpo, porta=porta)
+                self.assertEqual((status, resp["status"], resp["erro"]),
+                                 (422, "erro", "conteudo_invalido"), nome)
+                obj = resp["attachment"]
+                self.assertEqual((obj["processing_state"], obj["error_code"], obj["size"]),
+                                 ("error", "conteudo_invalido", len(corpo)))
+        self.assertEqual(self._arquivos(), [])
+        self.assertEqual({r["error_code"] for r in self._linhas()}, {"conteudo_invalido"})
+
+    def test_corpo_menor_que_o_declarado(self):
+        for porta in (self.prt, self.pds):
+            parcial = _M1C2Parcial(porta, "/conversations/conv-a/attachments", "a.txt",
+                                   b"x" * 4000, 1000)
+            status, resp, _c = parcial.terminar(fechar_escrita=True, ate=1000)
+            self._seguro(json.dumps(resp).encode())
+            self.assertEqual((status, resp["erro"], resp["attachment"]["error_code"]),
+                             (400, "arquivo_incompleto", "arquivo_incompleto"), porta)
+        self.assertEqual(self._arquivos(), [])
+        self.assertEqual({r["processing_state"] for r in self._linhas()}, {"error"})
+
+    def test_erro_http_nunca_vira_error_code(self):
+        from core.attachment_contract import ERROS
+        from core.persistence import PersistenceError
+        falha = PersistenceError("falha em /Users/x/Application Support/j.db")
+        with mock.patch.object(self.st, "anexo_reservar", side_effect=falha):
+            self.assertEqual(self._post("a.pdf")[:2],
+                             (500, {"status": "erro", "erro": "persistencia_falhou"}))
+        with mock.patch.object(self.an, "criar", side_effect=RuntimeError("boom /Users/x")):
+            self.assertEqual(self._post("a.pdf")[:2],
+                             (500, {"status": "erro", "erro": "erro_interno"}))
+        with mock.patch.object(self.st, "buscar_conversa", side_effect=falha):
+            self.assertEqual(self._req("GET", "/conversations/conv-a/attachments")[:2],
+                             (500, {"status": "erro", "erro": "persistencia_falhou"}))
+        aid = self._post("a.pdf")[1]["attachment_id"]
+        with mock.patch.object(self.an, "remover", side_effect=falha):
+            self.assertEqual(self._req("DELETE", f"/conversations/conv-a/attachments/{aid}")[:2],
+                             (500, {"status": "erro", "erro": "persistencia_falhou"}))
+        with mock.patch("core.attachments.os.replace", side_effect=OSError(28, "disco cheio")):
+            status, resp, _c = self._post("b.pdf")
+        self.assertEqual((status, resp["erro"], resp["attachment"]["error_code"]),
+                         (500, "falha_ao_salvar", "falha_ao_salvar"))
+        codigos = {r["error_code"] for r in self._linhas()} - {None}
+        self.assertLessEqual(codigos, set(ERROS))
+        self.assertFalse(codigos & {"persistencia_falhou", "erro_interno",
+                                    "anexos_indisponiveis"})
+        self.assertNotIn("uploading", {r["processing_state"] for r in self._linhas()})
+
+    def test_anexos_indisponiveis_nas_tres_rotas(self):
+        import threading
+        from core import dashboard, runtime
+        pasta = _m1a4_pasta(self, "m1c2-off-")
+        raiz = _m1a4_gravar(os.path.join(pasta, "attachments"), b"arquivo no lugar da pasta")
+        with mock.patch.dict(os.environ, {"JARVIS_ATTACHMENTS_DIR": raiz}):
+            rt = runtime.criar_servidor("127.0.0.1", 0, db_path=os.path.join(pasta, "off.db"))
+        threading.Thread(target=rt.serve_forever, daemon=True).start()
+        self.addCleanup(self._parar, rt)
+        ds = dashboard.criar_servidor("127.0.0.1", 0,
+                                      runtime_url=f"http://127.0.0.1:{rt.server_address[1]}",
+                                      uploads_dir=os.path.join(pasta, "uploads"))
+        threading.Thread(target=ds.serve_forever, daemon=True).start()
+        self.addCleanup(self._parar, ds)
+        self.assertIsNone(rt.jarvis_anexos)
+        rt.jarvis_store.criar_conversa("conv-a")
+        esperado = (503, {"status": "erro", "erro": "anexos_indisponiveis"})
+        for porta in (rt.server_address[1], ds.server_address[1]):
+            self.assertEqual(self._post("a.pdf", b"x" * _M1C2_MIB, porta=porta)[:2], esperado)
+            self.assertEqual(self._req("GET", "/conversations/conv-a/attachments", porta)[:2],
+                             esperado)
+            self.assertEqual(self._req("DELETE", "/conversations/conv-a/attachments/att-x",
+                                       porta)[:2], esperado)
+            self.assertEqual(self._post("a.pdf", porta=porta, conversa="nao-existe")[:2],
+                             esperado)
+        with open(raiz, "rb") as f:
+            self.assertEqual(f.read(), b"arquivo no lugar da pasta")
+
+
+class TestAnexoCotasM1C2(_AnexosHttpM1C2):
+    """M1C.2 — cotas da DEC-076: 10 por conversa (`uploading`, `ready` e `error` contam;
+    `deleted` não), 64 MiB por conversa (`ready` pelo gravado, `uploading` pelo declarado),
+    verificadas antes de ler o corpo e de novo antes do `ready`."""
+
+    def test_dez_por_conversa_error_ocupa_deleted_libera(self):
+        for i in range(9):
+            self.assertEqual(self._post(f"n{i}.txt", b"sintetico")[0], 201)
+        erro = self._post("ruim.pdf", b"<html>")[1]["attachment"]                 # 10º: em erro
+        for porta in (self.prt, self.pds):
+            self.assertEqual(self._post("11.txt", b"x", porta=porta)[:2],
+                             (409, {"status": "erro", "erro": "limite_quantidade"}))
+        self.assertEqual(len(self._linhas()), 10)
+        self.assertEqual(self._post("outra.txt", b"x", conversa="conv-b")[0], 201)  # por conversa
+        self._req("DELETE", f"/conversations/conv-a/attachments/{erro['attachment_id']}")
+        self.assertEqual(self._post("11.txt", b"x")[0], 201)
+        self.assertEqual(self._post("12.txt", b"x")[0], 409)
+        self.assertEqual(self._post("13.txt", b"x" * (60 * _M1C2_MIB // 4))[0], 409)  # antes do total
+
+    def test_64_mib_reais(self):
+        quinze = b"a" * (15 * _M1C2_MIB)
+        for i in range(4):
+            self.assertEqual(self._post(f"q{i}.txt", quinze)[0], 201)                # 60 MiB
+        self.assertEqual(self._post("cinco.txt", b"b" * (5 * _M1C2_MIB))[:2],
+                         (413, {"status": "erro", "erro": "limite_total"}))
+        self.assertEqual(len(self._linhas()), 4)
+        self.assertEqual(self._post("quatro.txt", b"c" * (4 * _M1C2_MIB), porta=self.pds)[0], 201)
+        self.assertEqual(self._post("um.txt", b"d")[:2],
+                         (413, {"status": "erro", "erro": "limite_total"}))
+        self.assertEqual(sum(r["size"] for r in self._linhas()), 64 * _M1C2_MIB)
+        self.assertEqual(self._post("outra.txt", b"e", conversa="conv-b")[0], 201)   # sem cota global
+
+    def test_uploading_reserva_o_declarado_error_nao_consome(self):
+        from core.attachment_contract import novo_attachment_id
+        aid = novo_attachment_id()
+        self.assertEqual(self.st.anexo_reservar(aid, "conv-a", "g.txt", "text/plain",
+                                                aid + ".txt", 60 * _M1C2_MIB, 10,
+                                                64 * _M1C2_MIB), "")
+        self.assertEqual(self._post("cinco.txt", b"b" * (5 * _M1C2_MIB))[1]["erro"], "limite_total")
+        self.st.anexo_falhar(aid, "arquivo_incompleto")
+        self.assertEqual(self._post("cinco.txt", b"b" * (5 * _M1C2_MIB))[0], 201)
+
+    def test_recusas_de_cota_acontecem_antes_de_ler_o_corpo(self):
+        import select
+        self.st.criar_conversa("conv-cheia")
+        self._ocupar("conv-cheia", 1, 60 * _M1C2_MIB)
+        self.st.criar_conversa("conv-dez")
+        self._ocupar("conv-dez", 10)
+        for conversa, status, erro in (("conv-cheia", 413, "limite_total"),
+                                       ("conv-dez", 409, "limite_quantidade"),
+                                       ("nao-existe", 404, "conversa_nao_encontrada")):
+            parcial = _M1C2Parcial(self.prt, f"/conversations/{conversa}/attachments", "a.txt",
+                                   b"x" * (5 * _M1C2_MIB), 0)          # só os cabeçalhos
+            pronto, _w, _x = select.select([parcial.sock], [], [], 10)
+            self.assertTrue(pronto, conversa)                # a resposta veio sem o corpo
+            dados = b""
+            while b"\r\n\r\n" not in dados:
+                dados += parcial.sock.recv(65536)
+            cab = _m1c2_resposta(dados)[1]
+            while len(dados.partition(b"\r\n\r\n")[2]) < int(cab["content-length"]):
+                dados += parcial.sock.recv(65536)
+            st_resp, _h, corpo = _m1c2_resposta(dados)
+            self.assertEqual((st_resp, json.loads(corpo)), (status, {"status": "erro", "erro": erro}))
+            parcial.sock.sendall(parcial.corpo)              # o resto é descartado no servidor
+            parcial.sock.close()
+        self.assertEqual([r["filename"] for r in self._linhas() if r["filename"] != "f.txt"], [])
+
+    def test_lapide_deleted_nao_consome_vaga_nem_bytes(self):
+        self._ocupar("conv-a", 9)
+        self._ocupar("conv-a", 1, 60 * _M1C2_MIB)
+        grande = self._linhas("conv-a")[-1]["attachment_id"]
+        self.st.anexo_marcar_removido("conv-a", grande)      # lápide: o arquivo ainda não saiu
+        status, obj, _c = self._post("dez.txt", b"y" * (5 * _M1C2_MIB))
+        self.assertEqual((status, obj["processing_state"]), (201, "ready"))
+        self.assertEqual(len([r for r in self._linhas("conv-a")
+                              if r["processing_state"] != "deleted"]), 10)
+
+    def test_segunda_verificacao_antes_de_ready(self):
+        parcial = _M1C2Parcial(self.prt, "/conversations/conv-a/attachments", "a.txt",
+                               b"x" * (2 * _M1C2_MIB), _M1C2_MIB)
+        _m1c2_esperar(lambda: self._linhas("conv-a"))
+        self._ocupar("conv-a", 1, 63 * _M1C2_MIB)          # alteração externa durante a gravação
+        status, resp, _c = parcial.terminar()
+        self.assertEqual((status, resp), (413, {"status": "erro", "erro": "limite_total"}))
+        self.assertEqual([r["filename"] for r in self._linhas()], ["f.txt"])        # só o externo
+        self.assertEqual(self._arquivos(), [])                                       # nem `.part`
+
+
+def _m1c2_esperar(condicao, prazo=10.0):
+    import time
+    fim = time.monotonic() + prazo
+    while time.monotonic() < fim:
+        if condicao():
+            return True
+        time.sleep(0.02)
+    raise AssertionError("condição não ocorreu no prazo")
+
+
+class TestAnexoConcorrenciaM1C2(_AnexosHttpM1C2):
+    """M1C.2 — a reserva (verificar cotas + reservar o declarado + criar `uploading`) é atômica:
+    uploads simultâneos nunca furam 10 nem 64 MiB, e nenhuma corrida comum deixa `uploading`."""
+
+    def _disputar(self, porta, conversa, corpos):
+        import threading
+        barreira = threading.Barrier(len(corpos))
+        resultados = [None] * len(corpos)
+
+        def _um(i, corpo):
+            parcial = _M1C2Parcial(porta, f"/conversations/{conversa}/attachments", f"d{i}.txt",
+                                   corpo, len(corpo) // 2)
+            barreira.wait(timeout=20)
+            resultados[i] = parcial.terminar()[:2]
+        fios = [threading.Thread(target=_um, args=(i, c)) for i, c in enumerate(corpos)]
+        for f in fios:
+            f.start()
+        for f in fios:
+            f.join(60)
+        return resultados
+
+    def test_duas_disputam_a_ultima_vaga(self):
+        for rodada in range(5):
+            conversa = f"conv-vaga-{rodada}"
+            self.st.criar_conversa(conversa)
+            self._ocupar(conversa, 9)
+            porta = (self.prt, self.pds)[rodada % 2]
+            res = self._disputar(porta, conversa, [b"a" * 200000, b"b" * 200000])
+            self.assertEqual(sorted(s for s, _r in res), [201, 409], res)
+            self.assertIn({"status": "erro", "erro": "limite_quantidade"}, [r for _s, r in res])
+            self.assertEqual(len(self._linhas(conversa)), 10)
+        self.assertNotIn("uploading", {r["processing_state"] for r in self._linhas()})
+
+    def test_quota_quase_cheia_vista_por_duas(self):
+        for rodada in range(5):
+            conversa = f"conv-cheia-{rodada}"
+            self.st.criar_conversa(conversa)
+            self._ocupar(conversa, 1, 60 * _M1C2_MIB)
+            porta = (self.prt, self.pds)[rodada % 2]
+            res = self._disputar(porta, conversa, [b"a" * (3 * _M1C2_MIB)] * 2)
+            self.assertEqual(sorted(s for s, _r in res), [201, 413], res)
+            self.assertEqual(sum(r["size"] for r in self._linhas(conversa)), 63 * _M1C2_MIB)
+        self.assertNotIn("uploading", {r["processing_state"] for r in self._linhas()})
+
+    def test_muitas_threads_no_store(self):
+        import io
+        import threading
+        self.st.criar_conversa("conv-q")
+        self.st.criar_conversa("conv-t")
+        self._ocupar("conv-t", 1, 56 * _M1C2_MIB)
+        for conversa, n, corpo, ok_esperado, motivo in (
+                ("conv-q", 20, b"sintetico", 10, "limite_quantidade"),
+                ("conv-t", 6, b"x" * (3 * _M1C2_MIB), 2, "limite_total")):
+            barreira = threading.Barrier(n)
+            saidas = []
+
+            def _um(i, conversa=conversa, corpo=corpo, barreira=barreira, saidas=saidas):
+                barreira.wait(timeout=20)
+                d = self.an.criar(conversa, f"t{i}.txt", io.BytesIO(corpo), len(corpo))
+                saidas.append(d.motivo)
+            fios = [threading.Thread(target=_um, args=(i,)) for i in range(n)]
+            for f in fios:
+                f.start()
+            for f in fios:
+                f.join(60)
+            self.assertEqual(sorted(saidas), sorted([""] * ok_esperado
+                                                    + [motivo] * (n - ok_esperado)), conversa)
+        self.assertNotIn("uploading", {r["processing_state"] for r in self._linhas()})
+
+    def test_reserva_atomica_no_proprio_banco(self):
+        """Sem o lock do processo: conexões separadas disputando a mesma conversa."""
+        import threading
+        from core.attachment_contract import novo_attachment_id
+        from core.persistence import PersistenceStore
+        self.st.criar_conversa("conv-db")
+        barreira = threading.Barrier(16)
+        saidas = []
+
+        def _um():
+            st = PersistenceStore(self.st.caminho, timeout=30)
+            aid = novo_attachment_id()
+            barreira.wait(timeout=20)
+            saidas.append(st.anexo_reservar(aid, "conv-db", "r.txt", "text/plain", aid + ".txt",
+                                            _M1C2_MIB, 10, 64 * _M1C2_MIB))
+        fios = [threading.Thread(target=_um) for _ in range(16)]
+        for f in fios:
+            f.start()
+        for f in fios:
+            f.join(60)
+        self.assertEqual(sorted(saidas), [""] * 10 + ["limite_quantidade"] * 6)
+        self.assertEqual(len(self._linhas("conv-db")), 10)
+
+
+class TestAnexoStreamingM1C2(_AnexosHttpM1C2):
+    """M1C.2 — o corpo vai em blocos de até 64 KiB, nunca além do `Content-Length`: o Runtime
+    grava antes de o corpo terminar e o Dashboard encaminha antes de recebê-lo inteiro, só com
+    `Content-Type`, `Content-Length` e `X-Filename`."""
+
+    def test_runtime_grava_antes_do_fim_do_corpo_em_blocos(self):
+        from core import runtime
+        tamanhos = []
+        ler = runtime.CorpoLimitado.read
+
+        def _espia(corpo, n=-1):
+            bloco = ler(corpo, n)
+            tamanhos.append(len(bloco))
+            return bloco
+        dados = b"y" * (4 * _M1C2_MIB)
+        with mock.patch.object(runtime.CorpoLimitado, "read", _espia):
+            for porta in (self.prt, self.pds):
+                parcial = _M1C2Parcial(porta, "/conversations/conv-a/attachments", "s.txt",
+                                       dados, 2 * _M1C2_MIB)
+
+                def _parte_crescendo():
+                    partes = [n for n in self._arquivos() if n.endswith(".part")]
+                    return partes and os.path.getsize(os.path.join(self.raiz, partes[0])) \
+                        >= _M1C2_MIB
+                _m1c2_esperar(_parte_crescendo)            # gravando com o corpo pela metade
+                self.assertEqual(parcial.terminar()[0], 201)
+        self.assertLessEqual(max(tamanhos), 64 * 1024)
+        self.assertEqual(sum(tamanhos), 3 * len(dados))     # Runtime; depois proxy + Runtime
+
+    def test_dashboard_encaminha_em_blocos_so_o_contrato(self):
+        import socket
+        import threading
+        from core import dashboard
+        servidor = socket.socket()
+        servidor.bind(("127.0.0.1", 0))
+        servidor.listen(1)
+        estado = {"recebidos": 0, "cabecalhos": None}
+        metade = threading.Event()
+        total = 3 * _M1C2_MIB
+
+        def _runtime_falso():
+            c, _ = servidor.accept()
+            c.settimeout(30)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += c.recv(65536)
+            cab, _, resto = buf.partition(b"\r\n\r\n")
+            estado["cabecalhos"] = cab.decode("latin-1").split("\r\n")
+            estado["recebidos"] = len(resto)
+            while estado["recebidos"] < total:
+                if estado["recebidos"] >= _M1C2_MIB // 2:
+                    metade.set()
+                bloco = c.recv(65536)
+                if not bloco:
+                    break
+                estado["recebidos"] += len(bloco)
+            corpo = b'{"attachment_id": "att-falso"}'
+            c.sendall(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(corpo), corpo))
+            c.close()
+        threading.Thread(target=_runtime_falso, daemon=True).start()
+        self.addCleanup(servidor.close)
+        ds = dashboard.criar_servidor("127.0.0.1", 0,
+                                      runtime_url=f"http://127.0.0.1:{servidor.getsockname()[1]}",
+                                      uploads_dir=os.path.join(self.pasta, "uploads2"))
+        threading.Thread(target=ds.serve_forever, daemon=True).start()
+        self.addCleanup(self._parar, ds)
+        porta = ds.server_address[1]
+        parcial = _M1C2Parcial(porta, "/conversations/conv-a/attachments", "Relat%C3%B3rio.pdf",
+                               b"z" * total, _M1C2_MIB,
+                               extra=(f"Origin: http://127.0.0.1:{porta}",
+                                      f"Referer: http://127.0.0.1:{porta}/",
+                                      "Cookie: sessao=segredo", "Authorization: Bearer segredo",
+                                      "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors"))
+        self.assertTrue(metade.wait(10))                       # chegou antes do resto ser enviado
+        self.assertLess(estado["recebidos"], total)
+        status, resp, _c = parcial.terminar()
+        self.assertEqual((status, resp), (201, {"attachment_id": "att-falso"}))
+        self.assertEqual(estado["recebidos"], total)
+        linhas = estado["cabecalhos"]
+        self.assertEqual(linhas[0], "POST /conversations/conv-a/attachments HTTP/1.1")
+        nomes = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip()
+                 for l in linhas[1:]}
+        self.assertEqual(set(nomes), {"host", "content-type", "content-length", "x-filename"})
+        self.assertEqual((nomes["content-type"], nomes["content-length"], nomes["x-filename"]),
+                         ("application/octet-stream", str(total), "Relat%C3%B3rio.pdf"))
+
+
+class TestAnexoDeleteUploadingM1C2(_AnexosHttpM1C2):
+    """M1C.2 — DELETE de um anexo em `uploading` cancela a gravação: nada fica no disco, o
+    `POST` responde `404 anexo_nao_encontrado` (DEC-076) e a lista fica vazia."""
+
+    def test_delete_cancela_upload_em_curso(self):
+        for porta in (self.prt, self.pds):
+            parcial = _M1C2Parcial(porta, "/conversations/conv-a/attachments", "a.txt",
+                                   b"x" * (2 * _M1C2_MIB), _M1C2_MIB)
+            _m1c2_esperar(lambda: [r for r in self._linhas("conv-a")
+                                   if r["processing_state"] == "uploading"])
+            aid = self._linhas("conv-a")[0]["attachment_id"]
+            self.assertEqual(self._req("DELETE", f"/conversations/conv-a/attachments/{aid}",
+                                       porta)[0], 200)
+            status, resp, _c = parcial.terminar()
+            self.assertEqual((status, resp), (404, {"status": "erro",
+                                                    "erro": "anexo_nao_encontrado"}))
+            self.assertEqual(self._req("GET", "/conversations/conv-a/attachments", porta)[1],
+                             {"attachments": []})
+            self.assertEqual((self._linhas(), self._arquivos()), ([], []))
+
+    def test_excluir_a_conversa_durante_o_upload(self):
+        parcial = _M1C2Parcial(self.prt, "/conversations/conv-b/attachments", "a.txt",
+                               b"x" * (2 * _M1C2_MIB), _M1C2_MIB)
+        _m1c2_esperar(lambda: self._linhas("conv-b"))
+        self.assertEqual(self._req("DELETE", "/conversations/conv-b")[0], 200)
+        self.assertEqual(parcial.terminar()[:2],
+                         (404, {"status": "erro", "erro": "conversa_nao_encontrada"}))
+        self.assertEqual((self._linhas(), self._arquivos()), ([], []))

@@ -1,8 +1,8 @@
 """Chat Attachments v1 — arquivo físico e lifecycle (M1C.1, DEC-067/DEC-068).
 
-O Runtime é o dono do registro (`core.persistence`, tabela `attachments`) e do arquivo. Este
-módulo não tem rota HTTP: a API, o upload pela Conversa e o `/process` com `attachment_ids`
-vêm nas próximas subfases e usam só os métodos daqui.
+O Runtime é o dono do registro (`core.persistence`, tabela `attachments`) e do arquivo. As
+rotas HTTP (M1C.2, DEC-076) ficam no Runtime e usam só os métodos daqui; o `/process` com
+`attachment_ids` é da M1C.3.
 
 Layout: `<raiz de anexos>/<attachment_id><ext>` — plano, nomeado só pelo id. Nenhum caminho é
 montado a partir de `conversation_id`, que pode vir do cliente (DEC-068). A raiz não está em
@@ -12,9 +12,10 @@ Ownership: todo método pedido em nome de uma conversa exige o `conversation_id`
 de outra conversa é indistinguível de inexistente. Não existe mover nem reaproveitar.
 
 Ordem banco × disco (nunca `ready` sem arquivo):
-  - criar: registro `uploading` (só se a conversa existe) → `.part` exclusivo 0600 com os bytes
-    REAIS e o sha256 → assinatura conferida → fsync → rename atômico → `ready`. Qualquer falha →
-    `error` + código fechado, sem arquivo.
+  - criar: conversa → nome → tipo → corpo vazio → reserva atômica das cotas da DEC-076 (10 por
+    conversa, 64 MiB por conversa) com o registro `uploading` → `.part` exclusivo 0600 com os
+    bytes REAIS e o sha256 → assinatura conferida → fsync → segunda verificação das cotas →
+    rename atômico → `ready`. Qualquer falha → `error` + código fechado, sem arquivo.
   - remover: `deleted` (inutilizável na hora) → unlink → registro apagado.
   - excluir conversa: registros, mensagens e conversa numa transação só (tudo ou nada) → unlink
     depois do commit. O que sobrar no disco vira órfão e sai na reconciliação.
@@ -37,12 +38,12 @@ import stat
 import threading
 import uuid
 
-from .attachment_contract import (DELETED, ERROR, EXTENSOES, MEDIA_TYPES, READY, UPLOADING,
-                                  id_valido, novo_attachment_id, storage_ref_de,
-                                  storage_ref_valido)
-from .file_boundary import (LIMITES_XLSX, MAX_UPLOAD_BYTES_LEGADO, DecisaoArquivo,
-                            LimitesUpload, ler_arquivo_regular, normalizar_raiz,
-                            resolver_relativo, sanitizar_nome_arquivo,
+from .attachment_contract import (DELETED, ERROR, ERROS, EXTENSOES, MAX_ANEXOS_POR_CONVERSA,
+                                  MAX_BYTES_POR_ARQUIVO, MAX_BYTES_POR_CONVERSA, MEDIA_TYPES,
+                                  READY, UPLOADING, id_valido, novo_attachment_id,
+                                  storage_ref_de, storage_ref_valido)
+from .file_boundary import (LIMITES_XLSX, DecisaoArquivo, LimitesUpload, ler_arquivo_regular,
+                            normalizar_raiz, resolver_relativo, sanitizar_nome_arquivo,
                             tamanho_upload_permitido, validar_zip_bytes)
 from .persistence import PersistenceError
 # Helpers do `/upload` legado (M1A.4), reutilizados sem alteração.
@@ -50,8 +51,8 @@ from .upload_seguro import (_PARTE, _abrir_dir_privado, _assinatura_confere, _es
                             _ler_tudo)
 
 # Limite físico por arquivo que a M1A já aplica (15 MiB; o mesmo `max_bytes_arquivo` dos ZIP da
-# DEC-074). Quantidade e total por conversa ainda não foram decididos: ficam para a M1C.2.
-MAX_BYTES_ANEXO = MAX_UPLOAD_BYTES_LEGADO
+# DEC-074). Quantidade e total por conversa: DEC-076 (`attachment_contract`).
+MAX_BYTES_ANEXO = MAX_BYTES_POR_ARQUIVO
 
 _BLOCO = 64 * 1024
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -121,9 +122,13 @@ class AttachmentStore:
     # -- criação ------------------------------------------------------------
     def criar(self, conversation_id, filename, leitor, tamanho) -> DecisaoArquivo:
         """Grava `tamanho` bytes de `leitor` como attachment da conversa. `valor` = registro.
-        Nome, extensão e tamanho são recusados antes de qualquer registro ou escrita."""
+        Na ordem da DEC-076, conversa, nome, extensão, tamanho e cotas são recusados antes de
+        qualquer escrita, sem registro. Se a falha vem depois de o registro existir, `valor` é
+        o registro em `error` (ou None, se ele já saiu: removido ou conversa excluída)."""
         if not isinstance(conversation_id, str) or not conversation_id:
             return _recusa("conversation_id_invalido")
+        if self.store.buscar_conversa(conversation_id, com_mensagens=False) is None:
+            return _recusa("conversa_nao_encontrada")
         nome = sanitizar_nome_arquivo(filename, EXTENSOES)
         if not nome:
             return nome
@@ -134,12 +139,20 @@ class AttachmentStore:
         attachment_id = novo_attachment_id()
         ref = storage_ref_de(attachment_id, ext)
         with self._lock:
-            if not self.store.anexo_criar(attachment_id, conversation_id, nome.valor,
-                                          MEDIA_TYPES[ext], ref):
-                return _recusa("conversa_nao_encontrada")
-        gravado = self._gravar(attachment_id, conversation_id, ref, ext, leitor, tamanho)
+            motivo = self.store.anexo_reservar(attachment_id, conversation_id, nome.valor,
+                                               MEDIA_TYPES[ext], ref, tamanho,
+                                               MAX_ANEXOS_POR_CONVERSA, MAX_BYTES_POR_CONVERSA)
+        if motivo:
+            return _recusa(motivo)
+        try:
+            gravado = self._gravar(attachment_id, conversation_id, ref, ext, leitor, tamanho)
+        except Exception:   # noqa: BLE001 — nunca deixa `uploading` abandonado
+            self._apagar_refs([ref])
+            gravado = self._falhar(attachment_id, "falha_ao_salvar")
         if not gravado:
-            return gravado
+            reg = (self.store.anexo_obter(conversation_id, attachment_id)
+                   if gravado.motivo in ERROS else None)
+            return DecisaoArquivo(False, gravado.motivo, reg)
         return DecisaoArquivo(True, "", self.store.anexo_obter(conversation_id, attachment_id))
 
     def _gravar(self, attachment_id, conversation_id, ref, ext, leitor, tamanho):
@@ -179,6 +192,13 @@ class AttachmentStore:
                 return self._falhar(attachment_id, "falha_ao_salvar")
             with self._lock:
                 try:
+                    estourou = self._cota_estourada(conversation_id)
+                except PersistenceError:
+                    return self._falhar(attachment_id, "falha_ao_salvar")
+                if estourou:                    # 2ª verificação da DEC-076: nunca `ready`
+                    self._descartar(conversation_id, attachment_id)
+                    return _recusa("limite_total")
+                try:
                     os.replace(parte, ref, src_dir_fd=rfd, dst_dir_fd=rfd)
                 except OSError:
                     return self._falhar(attachment_id, "falha_ao_salvar")
@@ -202,6 +222,20 @@ class AttachmentStore:
             if rfd is not None:
                 self._apagar(rfd, parte)
                 os.close(rfd)
+
+    def _cota_estourada(self, conversation_id) -> bool:
+        """Segunda verificação das cotas (DEC-076), sob o mesmo lock da reserva: com este
+        attachment ainda `uploading` (pelo tamanho declarado), a conversa cabe nos limites?"""
+        quantidade, total = self.store.anexo_uso(conversation_id)
+        return quantidade > MAX_ANEXOS_POR_CONVERSA or total > MAX_BYTES_POR_CONVERSA
+
+    def _descartar(self, conversation_id, attachment_id) -> None:
+        """Registro sai antes de existir arquivo (o `.part` sai no `finally` da gravação)."""
+        try:
+            if self.store.anexo_marcar_removido(conversation_id, attachment_id) is not None:
+                self.store.anexo_apagar(attachment_id)
+        except PersistenceError:
+            pass                       # fica `uploading`/`deleted`: a reconciliação do start fecha
 
     def _falhar(self, attachment_id, codigo) -> DecisaoArquivo:
         try:

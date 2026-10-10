@@ -32,16 +32,19 @@ Uso:
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-from .runtime import RUNTIME_VERSION
+from .runtime import RUNTIME_VERSION, CorpoLimitado
 from .file_boundary import EXTENSOES_UPLOAD_LEGADO, normalizar_raiz, sanitizar_nome_legado
 from .raizes_locais import raiz_uploads
 from .upload_seguro import gravar_upload, preparar_raiz_uploads
@@ -61,6 +64,9 @@ _TIMEOUT_PROCESS = 180
 # Sprint 2.1 — o briefing consulta até 6 fontes em sequência, cada uma com prazo de 5 s
 # (BriefingRequest padrão): o proxy espera mais que esse pior caso.
 _TIMEOUT_BRIEFING = 45
+# M1C.2 (DEC-076): prazo por operação de socket do upload de anexo (até 15 MiB, só loopback).
+_TIMEOUT_ANEXO = 60
+_ROTA_ANEXOS = re.compile(r"/conversations/[^/]+/attachments")
 _SLOTS = ("curriculo", "vaga", "fonte")   # 'fonte': ingestão genérica pela UI (Sprint 11)
 _EXT_OK = (".pdf", ".docx", ".txt", ".md")
 
@@ -2146,6 +2152,9 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho == "/upload":
                 self._upload()
                 return
+            if _ROTA_ANEXOS.fullmatch(caminho):                  # anexo da Conversa (M1C.2)
+                self._proxy_anexo(caminho)
+                return
             if caminho == "/conversations":                     # criar conversa (proxy)
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
@@ -2267,6 +2276,43 @@ class _Handler(BaseHTTPRequestHandler):
         self._responder(200, {"ok": True, "nome": nome, "tipo": ext.lstrip("."), "slot": slot,
                               "caminho": os.path.abspath(os.path.join(
                                   self.server.jarvis_uploads, slot, nome))})
+
+    def _proxy_anexo(self, caminho: str) -> None:
+        """M1C.2 (DEC-076) — upload de anexo em streaming até o Runtime, que é o dono do arquivo:
+        o corpo do navegador segue em blocos, limitado ao `Content-Length`, sem ser gravado nem
+        acumulado aqui. Só `Content-Type`, `Content-Length` e `X-Filename` vão adiante — nunca
+        Origin, Referer, Sec-Fetch-*, Cookie ou Authorization do navegador. Se o navegador parar
+        antes, o Runtime vê o fim do corpo e responde `arquivo_incompleto`."""
+        corpo = CorpoLimitado(self.rfile, int(self.headers.get("Content-Length")))
+        declarado = corpo.restante
+        destino = urllib.parse.urlsplit(self.server.jarvis_runtime)
+        conn = http.client.HTTPConnection(destino.hostname, destino.port, timeout=_TIMEOUT_ANEXO)
+        try:
+            try:
+                conn.putrequest("POST", caminho, skip_accept_encoding=True)
+                conn.putheader("Content-Type", "application/octet-stream")
+                conn.putheader("Content-Length", str(declarado))
+                conn.putheader("X-Filename", self.headers.get("X-Filename"))
+            except ValueError:                  # CR/LF no nome: nem chega ao Runtime
+                self._responder(400, {"status": "erro", "erro": "nome_invalido"})
+                return
+            conn.endheaders()
+            enviados = 0
+            while True:
+                bloco = corpo.read()
+                if not bloco:
+                    break
+                conn.send(bloco)
+                enviados += len(bloco)
+            if enviados < declarado:
+                conn.sock.shutdown(socket.SHUT_WR)      # corpo curto: o Runtime vê o fim
+            resposta = conn.getresponse()
+            self._responder(resposta.status, resposta.read())
+        except (OSError, http.client.HTTPException):
+            self._responder(502, {"erro": "runtime_indisponivel"})
+        finally:
+            conn.close()
+            corpo.descartar()
 
     def _proxy_post(self, caminho: str, body: bytes, timeout: float = _TIMEOUT_HEALTH):
         """Encaminha um POST genérico ao Runtime (ex.: /conversations)."""

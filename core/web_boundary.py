@@ -14,7 +14,9 @@ ausente.
     é evidência de navegador → 403. `Referer` nunca é usado como autoridade.
   - Métodos: allowlist explícita por rota, com casamento EXATO do caminho (nunca prefixo).
   - Content-Type: POST/PATCH JSON exigem `application/json` (só o parâmetro `charset=utf-8`);
-    ausente, `text/plain`, formulário e multipart → 415.
+    ausente, `text/plain`, formulário e multipart → 415. Upload de anexo (M1C.2, DEC-076):
+    exatamente `application/octet-stream`, `X-Filename` e `Content-Length` (até 15 MiB),
+    sem `Transfer-Encoding`.
   - Nenhum CORS: nada aqui produz `Access-Control-*` nem aceita `OPTIONS`.
 
 Somente biblioteca padrão; compatível com Python 3.9 (bundle py2app).
@@ -232,6 +234,7 @@ def validar_transfer_encoding(transfer_encoding: Optional[str]) -> DecisaoWeb:
 CORPO_NENHUM = "nenhum"                 # GET/DELETE: sem exigência de Content-Type
 CORPO_JSON = "json"                     # POST/PATCH: `application/json` estrito
 CORPO_UPLOAD_LEGADO = "upload_legado"   # `/upload`: X-Filename + Content-Length, sem chunked
+CORPO_ANEXO = "anexo"                   # anexo da Conversa (DEC-076): octet-stream estrito
 
 _SEGMENTO = r"[^/]+"                    # um único segmento (IDs atuais e legados)
 
@@ -269,6 +272,8 @@ ROTAS_RUNTIME: Tuple[Rota, ...] = (
     _r(r"/history", **_GET),
     _r(r"/conversations", GET=CORPO_NENHUM, POST=CORPO_JSON),
     _r(rf"/conversations/{_ID}", GET=CORPO_NENHUM, PATCH=CORPO_JSON, DELETE=CORPO_NENHUM),
+    _r(rf"/conversations/{_ID}/attachments", GET=CORPO_NENHUM, POST=CORPO_ANEXO),
+    _r(rf"/conversations/{_ID}/attachments/{_ID}", DELETE=CORPO_NENHUM),
     _r(r"/study/plans", **_GET),
     _r(rf"/study/plans/{_ID}", **_GET),
     _r(r"/memory", **_GET),
@@ -310,6 +315,8 @@ ROTAS_DASHBOARD: Tuple[Rota, ...] = (
     _r(rf"/executions/{_ID}", **_GET),
     _r(r"/conversations", GET=CORPO_NENHUM, POST=CORPO_JSON),
     _r(rf"/conversations/{_ID}", GET=CORPO_NENHUM, PATCH=CORPO_JSON, DELETE=CORPO_NENHUM),
+    _r(rf"/conversations/{_ID}/attachments", GET=CORPO_NENHUM, POST=CORPO_ANEXO),
+    _r(rf"/conversations/{_ID}/attachments/{_ID}", DELETE=CORPO_NENHUM),
     _r(r"/study/plans", **_GET),
     _r(rf"/study/plans/{_ID}", **_GET),
     _r(r"/memory", **_GET),
@@ -408,6 +415,37 @@ def _validar_upload_legado(headers) -> DecisaoWeb:
     return PERMITIDO
 
 
+def _validar_upload_anexo(headers) -> DecisaoWeb:
+    """Upload de anexo da Conversa (DEC-076), mais estrito que o `/upload` legado: o tipo vem
+    primeiro e é exatamente `application/octet-stream`, sem parâmetros (ausente → 415
+    `content_type_ausente`; qualquer outro, multipart e formulário inclusive → 415
+    `content_type_invalido`); sem `Transfer-Encoding`; `Content-Length` obrigatório e até
+    15 MiB (o limite físico da M1A); `X-Filename` presente, único e não vazio."""
+    unico, ct = cabecalho_unico(headers, "Content-Type")
+    if not unico:
+        return _recusa(415, "content_type_invalido")
+    if ct is None or not ct.strip(_OWS):
+        return _recusa(415, "content_type_ausente")
+    if ct.strip(_OWS).lower() != "application/octet-stream":
+        return _recusa(415, "content_type_invalido")
+    unico, te = cabecalho_unico(headers, "Transfer-Encoding")
+    if not unico:
+        return _recusa(400, "transfer_encoding_recusado")
+    decisao = validar_transfer_encoding(te)
+    if not decisao:
+        return decisao
+    unico, cl = cabecalho_unico(headers, "Content-Length")
+    if not unico:
+        return _recusa(400, "content_length_invalido")
+    decisao = validar_content_length(cl, MAX_UPLOAD_BYTES_LEGADO)
+    if not decisao:
+        return decisao
+    unico, nome = cabecalho_unico(headers, "X-Filename")
+    if not unico or nome is None or not nome.strip(_OWS):
+        return _recusa(400, "x_filename_ausente")
+    return PERMITIDO
+
+
 def avaliar_requisicao(superficie: str, metodo: str, alvo: str, headers,
                        porta_real: int) -> DecisaoWeb:
     """Avaliação completa da borda, na ordem: Host (403) → Origin/sinais de navegador
@@ -439,4 +477,6 @@ def avaliar_requisicao(superficie: str, metodo: str, alvo: str, headers,
         return validar_content_type_json(ct) if unico else _recusa(415, "content_type_invalido")
     if corpo == CORPO_UPLOAD_LEGADO:
         return _validar_upload_legado(headers)
+    if corpo == CORPO_ANEXO:
+        return _validar_upload_anexo(headers)
     return PERMITIDO

@@ -180,6 +180,10 @@ INTEGRACAO_LOCAL = frozenset({
     # × raiz de anexos com o Runtime real (porta 0, cwd e pastas temporários).
     "TestAnexoRuntimeM1C1",
     "TestVinculoBancoRaizM1C1",
+    # M1C.2 (DEC-076) — rotas de anexos com Runtime e Dashboard reais em 127.0.0.1:0 (banco e
+    # raiz temporários; um Runtime falso local só no teste de streaming do proxy).
+    "TestAnexoHttpM1C2", "TestAnexoHttpErrosM1C2", "TestAnexoCotasM1C2",
+    "TestAnexoConcorrenciaM1C2", "TestAnexoStreamingM1C2", "TestAnexoDeleteUploadingM1C2",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
