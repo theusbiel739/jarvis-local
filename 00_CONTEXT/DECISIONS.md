@@ -4227,6 +4227,187 @@ e revisados antes do PASS.
   M1C.4 precisa apresentar isso com honestidade;
 - P3 — comparar dois attachments cabe só dentro dos 8.000 caracteres agregados.
 
+## JARVIS-DEC-078 — Chat Attachments v1: conversas com histórico derivado de attachments
+
+**Status:** Aceita · **Data:** 10/10/2026 — decisão humana no fechamento da M1C.3 (implementada
+sobre `main @ ff9b509`, ainda sem PASS nem commit), depois de uma investigação somente leitura;
+somente documentação, sem código nem schema. **Complementa a DEC-077** e a ajusta em dois pontos:
+passa a existir schema novo (v12), só para a marca descrita aqui; e a restrição local-only deixa
+de valer só no pedido com `attachment_ids` e passa a valer para a conversa marcada.
+
+**Contexto — o que a M1C.3 e a investigação mostraram:**
+- **Lacuna da DEC-077:** a execução do turno com attachments nasce reduzida, mas a mensagem do
+  usuário e a resposta derivada ficam na conversa. Um turno seguinte **sem** `attachment_ids`
+  pode usá-las como contexto e, hoje, grava a execução completa, pode atualizar o perfil e pode
+  ir à web ou ao Claude. Era o P2 "turnos posteriores" da M1C.3.
+- **Schema v11:** `conversations` tem só `conversation_id`, `titulo`, `origem`, `status`,
+  `criado_em`, `atualizado_em` e `mode`. Não há campo de metadata por conversa. As outras
+  estruturas da conversa são `messages`, `study_plans` e `attachments`.
+- **Objetos públicos da conversa:** hoje saem de `SELECT *`. Uma coluna nova apareceria neles
+  sozinha se a leitura não for projetada.
+- **Cloud:** o único chamador com `allow_cloud=True` é o `@claude` do Estudos (DEC-051).
+- **Web:** um único `WebSearcher`, compartilhado por Pesquisa e Job Hunter.
+- **Memória escrita por um turno do `/process`:** `study_plans` (plano e progresso) e
+  `user_profile` (`ultimo_tema`, `ultima_pesquisa`), pelo MemoryEngine e pela Pesquisa.
+- **Outros registros de um turno comum:** `operational_events` (alguns levam nome de documento
+  ou texto de exceção no detalhe), `approvals` (guarda a solicitação) e, pelo Developer, o
+  catálogo de projetos, `orchestration_tasks` e arquivos do workspace.
+- **Concorrência:** o `/process` roda sob o lock do Core; uploads, remoções e outro processo
+  sobre o mesmo banco, não.
+
+**Decisão — schema v12:** coluna nova em `conversations`:
+
+```
+attachment_derived INTEGER NOT NULL DEFAULT 0 CHECK (attachment_derived IN (0, 1))
+```
+
+- É a única mudança de schema. `executions` continua sem `conversation_id` (DEC-077).
+- O campo é **interno**: não entra automaticamente nos objetos públicos da conversa (listagem,
+  detalhe, criação, troca de modo) nem no envelope do `/process`. Expor a marca é decisão futura.
+
+**Decisão — quando marcar:** um pedido com `attachment_ids` que passou por estrutura, estado
+pendente, modo, subsistema e validação tudo ou nada (passos 1 a 5 da ordem canônica da DEC-077)
+grava `attachment_derived = 1` **antes** da extração, do modelo e da persistência da resposta.
+A ordem canônica passa a ser:
+1. estrutura básica do request;
+2. conversa e estado pendente;
+3. modo suportado;
+4. subsistema de attachments disponível;
+5. validação tudo ou nada e leitura pelo `AttachmentStore`;
+6. **marca da conversa**;
+7. extração;
+8. fluxo local de documentos.
+
+A marca vale mesmo que o turno termine sem conteúdo derivado (attachment ilegível, operação não
+suportada, IA local indisponível): é conservadora. Marcar de novo uma conversa já marcada não
+muda nada.
+
+**Decisão — falha ao marcar (fail-closed):** se a gravação da marca falhar, o pedido para ali:
+- nada é extraído;
+- o modelo não é chamado;
+- nenhuma resposta derivada é persistida, nem execução, nem mensagem;
+- a resposta é o erro de persistência que o `/process` já usa: `500 persistencia_falhou`.
+
+**Decisão — quando NÃO marcar:**
+- erro estrutural (`400 anexo_invalido`, inclusive `attachment_ids: null`);
+- modo não suportado (`400 anexos_nao_suportados_no_modo`);
+- attachments indisponíveis (`503 anexos_indisponiveis`);
+- qualquer attachment inválido na validação tudo ou nada (`400 anexo_invalido`);
+- mensagem consumida por aprovação, clarificação ou outro estado pendente (`anexos_nao_usados`).
+
+**Decisão — vida da marca:**
+- sobrevive a restart;
+- sobrevive ao `DELETE` individual de qualquer attachment, inclusive de todos;
+- não depende da tabela `attachments` nem de `request_id`;
+- some com a conversa, na exclusão;
+- não há como desmarcar na v1.
+
+**Decisão — turnos posteriores sem `attachment_ids`:** enquanto `attachment_derived = 1`, a
+conversa é **protegida** e todo turno dela segue as restrições abaixo. O chat continua usando
+normalmente as mensagens locais da conversa e a memória de trabalho como contexto; o modo não
+muda.
+- **`executions`:** continuam sanitizadas — o mesmo envelope mínimo da DEC-077, com
+  `attachment_context = true`, `attachment_count = 0`, `truncated_any = false`,
+  `cloud_used = false` e a duração. Nunca texto do usuário, resposta, prompt, `fontes`,
+  `metadados` do cliente ou origem. Vale para todo turno da conversa protegida, inclusive o
+  consumido por um estado pendente. A execução sanitizada é a exceção operacional
+  explicitamente permitida fora da conversa.
+- **`operational_events`:** continuam só quando são estritamente operacionais e não contêm
+  texto do usuário, filename, texto extraído, resposta, prompt, ação derivada nem conteúdo de
+  attachment. `ollama_chamada` e `ollama_erro` são exemplos aceitáveis, desde que sigam sem
+  conteúdo pessoal ou derivado. Um evento que hoje leva detalhe variável (nome de documento,
+  texto de exceção) é gravado só com detalhe fixo, ou não é gravado.
+- **Aprovações:** nenhuma aprovação nova é criada na conversa protegida na v1, nem a partir de
+  contexto posterior à marca. Um pedido que normalmente abriria aprovação recebe resposta local
+  honesta de que aquela operação não está disponível nessa conversa, com a lacuna
+  `anexos_operacao_nao_suportada`. Aprovações que já estavam pendentes antes da marca seguem a
+  precedência já definida (DEC-077) e são resolvidas normalmente.
+- **Persistência fora da conversa:** leituras locais podem continuar, mas nenhuma escrita
+  persistente fora da conversa é permitida na v1. Isso inclui:
+  - MemoryEngine;
+  - perfil, preferências e projetos;
+  - propostas de memória;
+  - MKB;
+  - Fontes/Grafo;
+  - criação de `study_plan`;
+  - atualização ou progresso de `study_plan` já existente.
+
+  As mensagens da própria conversa continuam permitidas. Fora dela, só os registros
+  operacionais descritos acima. A regra é geral: vale para qualquer outro caminho que grave
+  fora da conversa, como os do Developer (catálogo de projetos, tarefas orquestradas, arquivos
+  do workspace). Um pedido que dependa de escrita bloqueada (por exemplo, criar plano de
+  estudos ou registrar progresso) recebe resposta explícita com a lacuna
+  `anexos_operacao_nao_suportada`; nunca é atendido pela metade em silêncio.
+- **Claude, cloud e web:** bloqueados na v1.
+  - `@claude`: o Claude não é chamado; o pedido segue local e a resposta diz por quê, com o
+    estado `claude_bloqueado_privacidade` (DEC-051), como na DEC-077.
+  - Pesquisa na web, busca de vagas e qualquer capacidade que saia da máquina: nenhuma
+    chamada é feita; a resposta diz que a conversa é somente local, com a lacuna
+    `web_bloqueada_conversa_com_anexos`.
+  - Quem quiser Claude, cloud ou web usa outra conversa nesta versão. A resposta diz isso.
+
+**Decisão — concorrência:** a escolha entre execução completa e sanitizada **não** usa o valor
+lido no começo do turno. Para todo pedido com `conversation_id`, a releitura de
+`attachment_derived` imediatamente antes da persistência e a gravação da execução acontecem
+dentro da **mesma transação de escrita**, com o mecanismo de exclusão do projeto:
+`BEGIN IMMEDIATE`, se compatível com a implementação atual (o projeto já o usa na reserva de
+cota da DEC-076 e na remoção e exclusão da M1C.1). Assim um turno concorrente não consegue
+persistir conteúdo normal depois que outra transação marcou a conversa.
+
+**Decisão — migração v11 → v12:**
+- aditiva: banco novo já nasce com a coluna; banco v11 a recebe por `ALTER TABLE … ADD COLUMN`,
+  como a `mode` da v9;
+- dados existentes preservados; toda conversa existente fica com `0`;
+- rollback no padrão do projeto (o da v11, M1C.1): o binário anterior abre o banco v12 sem erro
+  e sem perda, novas conversas nascem com `0`, as marcas ficam guardadas e migrar de novo é
+  idempotente. Isso é só compatibilidade estrutural: o binário v11 não aplica as restrições
+  (risco P2 abaixo). A estratégia operacional de rollback compatível será validada na M1C.5;
+- nos testes, os pins de "schema atual" passam a 12; a fixture histórica v11 continua 11;
+- a M1C.3 só é liberada junto com a v12: nenhum binário v11 processa `attachment_ids`.
+
+**Identificadores desta decisão:** a coluna `attachment_derived` e a lacuna
+`web_bloqueada_conversa_com_anexos`. Reusados: `claude_bloqueado_privacidade`,
+`anexos_operacao_nao_suportada` e `persistencia_falhou`. Os textos fixos são definidos na
+implementação e revisados antes do PASS.
+
+**Implementação:** no fechamento da M1C.3, antes do PASS, só depois da aprovação desta decisão.
+Sem UI. A M1C.4 precisa mostrar com honestidade que a conversa ficou somente local.
+
+**Decisão de implementação — WorkingMemory:** a memória de trabalho local pode receber o turno
+com attachment somente se a M1C.3 provar que ela é isolada por `conversation_id` e não produz
+persistência, estado global nem cloud. Caso contrário, o comportamento atual é preservado (o
+turno com attachments fica fora dela) e o fato é reportado.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho e seção 10.2) e
+`ROADMAP_CANONICO.md` (UX Bridge) — só ponteiros para esta decisão.
+
+**Alternativas rejeitadas:**
+- reaproveitar `conversations.status` (hoje sempre `ativa`, sem leitor): cumpre os requisitos,
+  mas sobrecarrega um campo público de ciclo de vida;
+- derivar a marca das linhas de `attachments`: somem no `DELETE` individual; manter lápide
+  reteria nome e sha256 depois da remoção;
+- derivar de `messages`: o único elo é `request_id`; uma linha-marcador alteraria as mensagens;
+- `preferences` ou `user_profile`: globais, são memória e não somem com a conversa;
+- arquivo-marcador ou estado em memória: sem transação com o banco, ou perdido no restart;
+- marcar só ao gravar a execução: deixaria conteúdo derivado existir antes da marca;
+- liberar Claude ou web em turnos posteriores para pergunta pública independente;
+- desmarcar ao remover o último attachment.
+
+**Riscos residuais:**
+- P2 — bug conhecido da FK de `study_plans` (fora desta decisão): conversa com plano persistido
+  não é excluída. Se ela for marcada, mensagens e marca permanecem até o bug ser corrigido;
+- P2 — a conversa marcada fica somente local para sempre, sem indicador visual até a M1C.4;
+- P2 — rollback: um binário v11 não conhece `attachment_derived` e não é considerado
+  privacy-safe para continuar operando sobre um banco v12 que já contém conversas marcadas. A
+  estratégia operacional de rollback compatível será validada na M1C.5;
+- P3 — Histórico, Biblioteca e Fila mostram todos os turnos da conversa marcada sem texto nem
+  detalhes; o reuso de resultados a partir de `executions` deixa de funcionar nela;
+- P3 — na conversa protegida ficam indisponíveis as operações que dependem de aprovação nova
+  (ações de risco, alterações do Developer) e as que gravam fora dela;
+- P3 — Claude, web e memória são decididos no começo do turno, sob o lock do Core; só a
+  persistência da execução é reconferida na transação. Dois processos no mesmo banco não são
+  cobertos além disso.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
