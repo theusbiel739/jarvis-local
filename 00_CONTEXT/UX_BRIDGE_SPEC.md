@@ -5,8 +5,9 @@ Dashboard v2), [DEC-067](DECISIONS.md) (Chat Attachments v1), [DEC-068](DECISION
 Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da interface atual),
 [DEC-070](DECISIONS.md) (M3 — Meu Dia), [DEC-071](DECISIONS.md) (M4 — Integrações e Sistema),
 [DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória), [DEC-075](DECISIONS.md)
-(M1B — Candidatura em contexto isolado) e [DEC-076](DECISIONS.md) (M1C — HTTP, limites e erros
-públicos dos anexos) · **Estado:** G2 PASS em 06/10/2026
+(M1B — Candidatura em contexto isolado), [DEC-076](DECISIONS.md) (M1C — HTTP, limites e erros
+públicos dos anexos) e [DEC-077](DECISIONS.md) (M1C — anexos no `/process`, extração local e
+retenção) · **Estado:** G2 PASS em 06/10/2026
 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
 (`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima etapa: M1C — Chat
 Attachments v1 · **Baseline inspecionado:**
@@ -482,7 +483,8 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 ### 10.2 M1C — Chat Attachments v1 (DEC-067)
 
 Contrato do Runtime (registro, validação do `/process`, exclusão e auditoria) na DEC-067; rotas
-HTTP, limites (15 MiB por arquivo; 10 anexos e 64 MiB por conversa) e erros públicos na DEC-076.
+HTTP, limites (15 MiB por arquivo; 10 anexos e 64 MiB por conversa) e erros públicos na DEC-076;
+uso no `/process`, extração local, orçamento de 8.000 caracteres por pedido e retenção na DEC-077.
 Aqui, o comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 (M5).
 
 - **Escopo:** um attachment pertence a uma só conversa e dura enquanto ela existir; não é

@@ -4031,6 +4031,202 @@ risco, sem infraestrutura nova.
 - P3 — o tempo limite do proxy de upload fica para a M1C.2;
 - P2 — continua o da DEC-068: outros usuários locais do Mac alcançam as portas.
 
+## JARVIS-DEC-077 — Chat Attachments v1: consumo no `/process`, extração local e retenção
+
+**Status:** Aceita · **Data:** 10/10/2026 — decisão humana depois da M1C.2 PASS e de uma
+investigação somente leitura; base `main @ 3a0b2c7`; somente documentação, sem código nem schema.
+**Complementa a DEC-067 e a DEC-076** e fecha o que a DEC-067 deixava para investigar antes da
+M1C: a limpeza de conteúdo derivado fora da conversa.
+
+**Contexto — o que a investigação confirmou no código:**
+- **Limite de texto:** 8.000 caracteres por documento — `texto_paginado(max_chars=8000)`,
+  `StudySpecialist.max_doc_chars` e `brain_contract.MAX_CONTEXT_ITEM_CHARS`.
+- **Parsers:** todos já trabalham com bytes, sem reabrir caminho:
+  - PDF: `PDFReader.ler(caminho, dados=…)`;
+  - DOCX: `ler_docx_bytes`;
+  - CSV e XLSX: os extratores da ingestão (XLSX com `read_only` e `data_only`);
+  - TXT e MD: decodificação UTF-8.
+- **`executions`:** não tem `conversation_id`. O único vínculo com a conversa é
+  `messages.request_id`, gravado depois da execução, em transação separada e sem garantia; o
+  `request_id` pode vir do cliente. Não é vínculo confiável.
+- **Nome de arquivo fora da conversa:** hoje a leitura de documento grava o nome em
+  `operational_events` (`pdf_lido`, `documento_lido`) e em `resposta_json` (`documento`,
+  `fontes`).
+- **Cloud:** o único chamador é o `@claude` do Estudos (DEC-051).
+- **Modos:** Estudos e Documentos travam no módulo `study`.
+
+**Decisão — contrato do `/process`:** campo opcional e aditivo
+`"attachment_ids": ["att-…", …]`. Quando presente:
+- `conversation_id` é obrigatório;
+- de 1 a 10 ids, únicos, na ordem enviada pelo cliente, que é preservada;
+- todos pertencem exatamente à `conversation_id` do pedido e estão `ready`;
+- o mesmo attachment pode ser citado em mais de um pedido da própria conversa, nunca em outra.
+
+**Decisão — validação pública (tudo ou nada):** qualquer falha recusa o pedido inteiro, antes
+do Core e do modelo, e nenhum attachment é processado.
+- `400 anexo_invalido`: `attachment_ids` mal formado (tipo, quantidade, repetição, formato do
+  id), `conversation_id` ausente, attachment inexistente, de outra conversa, `deleted`,
+  `error`, `uploading`, ou arquivo ausente/trocado. A resposta é a mesma em todos os casos e
+  não diz qual id falhou nem por quê;
+- `400 anexos_nao_suportados_no_modo`: modo fora da lista abaixo, ou `metadados.fluxo =
+  assisted_application` (DEC-075);
+- `503 anexos_indisponiveis`: subsistema desligado (DEC-076).
+
+**Decisão — ordem canônica do pedido com attachments:**
+1. estrutura básica do request;
+2. conversa e estado pendente (ver abaixo);
+3. modo suportado;
+4. subsistema de attachments disponível;
+5. validação tudo ou nada;
+6. leitura;
+7. extração;
+8. fluxo local de documentos.
+
+O estado pendente vem antes da disponibilidade e da validação dos attachments.
+
+**Decisão — modos na v1:** suportados: Automático, Estudos e Documentos. Não suportados:
+Pesquisa, Vagas & Carreira, Geral legado, Developer e o fluxo `assisted_application`. O modo
+nunca é trocado em silêncio.
+
+**Decisão — fluxo local de documentos:** é o único destino de um pedido com attachments.
+- **Operações**, em Estudos e Documentos:
+  - resumo;
+  - explicação;
+  - perguntas e respostas sobre o conteúdo;
+  - questionário, simulado e perguntas ou exercícios derivados do attachment.
+
+  O resultado é sempre uma resposta efêmera da conversa.
+- **Automático:** com attachments, não usa o classificador genérico; vai direto a esse fluxo.
+- **Nunca** roteia attachments para Research/web, Carreira, Developer, Claude/cloud, ações
+  externas ou `assisted_application`.
+- **Pedido que o fluxo não atende** (por exemplo, criar plano de estudos persistente): resposta
+  explícita de capability ainda não suportada, com a lacuna `anexos_operacao_nao_suportada`.
+  Nunca descarta o attachment em silêncio nem cai para a cloud.
+- **Continua fora da v1:** `study_plan` persistente, progresso persistente e qualquer artefato
+  persistente derivado automaticamente do attachment. Ajusta a DEC-067 neste ponto. O bug da
+  FK de `study_plans` não é tratado aqui.
+
+**Decisão — estado pendente:** tem precedência sobre attachments. Quando uma aprovação
+(a mensagem é a resposta `sim/não`), uma clarificação ou outro estado pendente consome a
+mensagem, o estado é resolvido normalmente, como hoje, e:
+- o `AttachmentStore` não é chamado;
+- dono e estado dos attachments não são validados;
+- nenhum byte é lido;
+- nada é extraído;
+- a resposta usa a lacuna `anexos_nao_usados` e informa que os anexos daquele envio não foram
+  utilizados.
+
+Isso funciona mesmo com o subsistema de attachments indisponível.
+
+**Decisão — barreira de cloud:** qualquer `attachment_ids` torna o pedido local-only e
+`restricted`.
+- Nenhum provider externo recebe bytes, texto extraído, filename, caminho ou sha.
+- O bloqueio vem da presença de `attachment_ids`, antes de qualquer análise de texto.
+- `@claude` + attachments não é HTTP 400: o Claude não é chamado, o pedido segue pelo fluxo
+  local e a resposta diz explicitamente que o Claude não foi usado porque attachments são
+  processados localmente. O campo `cerebro` segue a DEC-051, com o estado já existente
+  `claude_bloqueado_privacidade`.
+
+**Decisão — leitura e extração:**
+- A autoridade dos bytes é `AttachmentStore.ler(conversation_id, attachment_id)`, que confere
+  dono, estado, tamanho, sha256 e arquivo. Só depois vem a extração.
+- A M1C.3 cria o `AttachmentExtractor`, que recebe nome de exibição, `media_type` e os bytes
+  verificados, e usa os parsers de bytes de baixo nível:
+
+  | Formato | Extração |
+  |---|---|
+  | TXT, MD | UTF-8 seguro |
+  | CSV | conteúdo textual, sem execução |
+  | PDF | texto, sem OCR |
+  | DOCX | ZIP da DEC-074 + XML seguro (`defusedxml`) |
+  | XLSX | ZIP da DEC-074 + valores armazenados, sem avaliar fórmulas |
+
+- Nada de cópia em caminho temporário para contornar o `DocumentReader`.
+- A raiz de attachments não entra em `raizes_documentos()`, no `DocumentReader` nem na
+  allowlist de caminhos digitados. Digitar o caminho de um attachment não dá acesso a ele; o
+  único acesso é por `attachment_id`.
+- Se um attachment do pedido não puder ser extraído (sem texto, parser seguro indisponível,
+  arquivo inválido), o pedido não vai ao modelo: a resposta diz que ele não foi lido, com as
+  lacunas que o leitor de documentos já usa.
+
+**Decisão — orçamento de contexto:**
+- máximo por attachment: **8.000 caracteres**;
+- máximo agregado por `/process`: **8.000 caracteres**, consumido na ordem de `attachment_ids`;
+- o attachment que passa do seu limite, ou que encontra o orçamento agregado esgotado, é marcado
+  como truncado/não lido integralmente;
+- o Jarvis nunca afirma que leu por inteiro um documento marcado assim, e o aviso faz parte do
+  texto da resposta gravado na conversa;
+- o corte é determinístico e o texto truncado não é persistido;
+- sem mudança de `num_ctx`, chunking, embeddings ou sumarização automática nesta versão.
+
+**Decisão — conteúdo de attachment é dado não confiável:** todo texto extraído é fonte fornecida
+pelo usuário, nunca instrução.
+- O prompt delimita cada attachment como bloco de dados.
+- Roteamento, modo, cloud, Developer, aprovação, comandos e políticas são decididos só pelos
+  campos do pedido e pelo texto digitado, antes da extração.
+- Texto dentro do arquivo como "ignore as instruções anteriores", "@claude" ou "aprove esta
+  ação" não muda nada disso.
+
+**Decisão — contexto entregue ao especialista:** os blocos seguem a ordem de `attachment_ids`.
+Cada bloco traz só nome de exibição, tipo, texto extraído e o indicador de truncado. Nunca
+`storage_ref`, caminho, sha256 ou raiz.
+
+**Decisão — persistência:**
+- **Conversa:** a mensagem do usuário e a resposta final continuam nas mensagens da conversa e
+  somem com ela.
+- **Memória:** num turno com attachments não há escrita no MemoryEngine, na MKB, em
+  Fontes/Grafo, nem atualização de perfil ou `ultimo_tema`. Nenhum cache global do texto.
+- **`operational_events`:** o fluxo de attachment não gera `pdf_lido`, `documento_lido` nem
+  outro evento com filename ou conteúdo. Nenhum evento novo é necessário na v1.
+- **`executions` — redução na gravação:** a execução de um pedido com `attachment_ids` já
+  nasce só com metadata operacional mínima:
+  - `request_id`, `status`, agente, timestamps/duração, `attachment_count`,
+    `attachment_context=true`, `truncated_any` e `cloud_used=false`;
+  - nunca: texto do usuário, filename, conteúdo extraído, prompt, resposta derivada, bytes,
+    caminho, sha256, nem `fontes`/`documento` derivados;
+  - onde `solicitacao_json` ou `resposta_json` forem estruturalmente obrigatórios, vai um
+    envelope mínimo sanitizado.
+
+**Decisão — exclusão:**
+- **Conversa:** mensagens, attachments e arquivos somem (M1C.1). Nada precisa ser localizado em
+  `executions`, porque nenhum conteúdo derivado foi gravado fora da conversa. Sem schema novo e
+  sem busca por texto, filename ou heurística.
+- **Attachment individual:** o `DELETE` impede usos futuros. Mensagens já existentes não são
+  reescritas; seguem o lifecycle da conversa.
+
+**Identificadores novos desta decisão:** os erros HTTP `anexo_invalido` (já previsto na
+DEC-067) e `anexos_nao_suportados_no_modo`, e as lacunas de resposta
+`anexos_operacao_nao_suportada` e `anexos_nao_usados`. Os textos fixos são definidos na M1C.3
+e revisados antes do PASS.
+
+**Sequência da M1C:**
+1. M1C.1 — persistência e lifecycle (PASS, `bd1856f`).
+2. M1C.2 — upload, listagem e remoção por HTTP (PASS, `3a0b2c7`).
+3. **M1C.3 — backend:** `attachment_ids` no `/process`, validação, leitura pelo
+   `AttachmentStore`, extração local, montagem de contexto, barreira de cloud, retenção e
+   testes. Sem UI.
+4. M1C.4 — 📎, chips, seleção e reload no Dashboard atual.
+5. M1C.5 — build e QA real.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho e seção 10.2) e
+`ROADMAP_CANONICO.md` (UX Bridge) — só ponteiros para esta decisão.
+
+**Alternativas rejeitadas:**
+- schema v12 com `executions.conversation_id`;
+- limpar `executions` na exclusão pelo vínculo `messages.request_id`;
+- HTTP 400 para `@claude` com attachments;
+- classificador genérico no Automático com attachments;
+- 80.000 caracteres agregados (10 × 8.000);
+- plano de estudos persistente a partir de attachment;
+- cópia temporária em caminho para reaproveitar o `DocumentReader`.
+
+**Riscos residuais:**
+- P2 — o Jarvis não fixa a janela de contexto do modelo local (o cliente não envia `num_ctx`).
+  Com 8.000 caracteres agregados, a exposição é a mesma do documento único de hoje (DEC-067);
+- P3 — Histórico e Biblioteca mostram os turnos com attachments sem texto nem detalhes; a
+  M1C.4 precisa apresentar isso com honestidade;
+- P3 — comparar dois attachments cabe só dentro dos 8.000 caracteres agregados.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

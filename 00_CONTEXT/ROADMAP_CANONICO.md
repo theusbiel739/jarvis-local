@@ -160,7 +160,8 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 Chat Attachments v1.** Especificação canônica em
 [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
-Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076).
+Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076; uso no `/process`,
+extração local e retenção na DEC-077).
 
 Não é sprint de produto: não cria capability, dado novo nem autoridade; muda a superfície de uso.
 Única exceção, por decisão própria: **Chat Attachments v1 (M1C, DEC-067)** — anexos locais na
