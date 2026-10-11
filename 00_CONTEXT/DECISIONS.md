@@ -4408,6 +4408,246 @@ turno com attachments fica fora dela) e o fato é reportado.
   persistência da execução é reconferida na transação. Dois processos no mesmo banco não são
   cobertos além disso.
 
+## JARVIS-DEC-079 — Chat Attachments v1: composer, seleção, reuso e estado local protegido
+
+**Status:** Aceita · **Data:** 10/10/2026 — decisão humana depois da M1C.3 PASS (`main @ a606c0e`,
+schema v12) e de uma investigação somente leitura do Dashboard atual; somente documentação, sem
+código nem schema. **Complementa a DEC-067, a DEC-076, a DEC-077 e a DEC-078** e é o contrato da
+M1C.4. Ajusta a DEC-067 em três pontos, listados no fim.
+
+**Contexto — o que a investigação confirmou no Dashboard atual:**
+- **Composer:** `textarea` + "Enviar" no rodapé; Enter envia; um envio por vez (o botão fica
+  desabilitado enquanto o Jarvis processa). Enviar exige texto digitado.
+- **`/process` da página:** `{texto, origem: "dashboard", conversation_id}`. A resposta é lida
+  como JSON em qualquer status HTTP, então os erros 400/503/500 chegam com `resposta.mensagem`.
+- **Conversa:** ao carregar, a página abre a conversa mais recente ou cria uma vazia; "+ Nova
+  conversa", a troca de modo e o primeiro envio também criam (`POST /conversations`). Medido na
+  pilha real: criar a conversa vazia grava só a linha dela — sem modelo, mensagem, execução,
+  evento ou memória; o upload seguinte grava só o attachment.
+- **Reload:** a página não usa `localStorage` nem rota por URL. Reabre a conversa mais recente e
+  as mensagens voltam só com o texto gravado.
+- **Modos:** Automático, Pesquisa, Estudos, Vagas & Carreira e Documentos (Geral só em conversa
+  antiga), com `PATCH /conversations/{id}` e um texto de ajuda por modo. O de Documentos ainda diz
+  que anexos pela conversa não estão disponíveis.
+- **Renderização:** a bolha do Jarvis mostra `resultado.conteudo` ou `resultado.mensagem` (nos
+  erros HTTP, `resposta.mensagem`). A página não lê `proxima_acao_sugerida.aviso_anexos`. O Runtime
+  grava no histórico esse mesmo texto **mais** o aviso: hoje a tela ao vivo e a conversa reaberta
+  diferem nesses casos.
+- **Payloads reais da M1C.3 (medidos):**
+
+  | Caso | Onde o texto chega |
+  |---|---|
+  | truncamento | no fim de `resultado.conteudo`; `resultado.anexos.truncado = true` |
+  | `@claude` (com anexo ou em conversa protegida) | no fim de `resultado.conteudo`; `resultado.cerebro.estado = claude_bloqueado_privacidade` |
+  | `anexos_operacao_nao_suportada` (plano, progresso, Developer, aprovação nova) | `resultado.mensagem`, com `status = erro` |
+  | anexo não lido | `resultado.mensagem`, com `status = erro` e o nome do arquivo |
+  | `web_bloqueada_conversa_com_anexos`, pedido direto | `resultado.mensagem`, com `status = erro` |
+  | `web_bloqueada_conversa_com_anexos`, tentada por outro especialista | **só** em `proxima_acao_sugerida.aviso_anexos`; a resposta principal é a do especialista |
+  | `anexos_nao_usados` (mensagem consumida por pendência) | **só** em `proxima_acao_sugerida.aviso_anexos` |
+  | `anexo_invalido`, `anexos_nao_suportados_no_modo`, `anexos_indisponiveis` | `resposta.mensagem` (HTTP 400/503) |
+
+- **Sucesso com anexos:** só a resposta que realmente usou os attachments traz `resultado.anexos`.
+- **Binário hoje:** só o `/upload` da Candidatura, com o `File` no corpo do `fetch` e
+  `X-Filename: encodeURIComponent(nome)`. Esse formato de nome é aceito como está pela DEC-076. As
+  três rotas de attachments já passam pelo Dashboard (proxy da M1C.2).
+- **Nome exibido:** o backend devolve `filename` já sanitizado pela File Boundary
+  (`relatório (1).txt` volta como `relat_rio_1_.txt`).
+- **Erro de upload:** recusa antes do registro devolve só o código; falha depois do registro
+  devolve também o attachment em `error`, que fica na conversa e conta no limite de 10 até ser
+  removido.
+- **Modo discreto:** não existe no Dashboard atual. É do Dashboard v2 (Home, DEC-070), e a DEC-072
+  o restringe à Home.
+- **Objeto público da conversa:** sete campos; `attachment_derived` é interno (DEC-078).
+
+**Decisão — 📎 no composer:** botão "📎 Anexar arquivo" ao lado da entrada. Abre o seletor de
+arquivos do sistema, limitado a PDF, DOCX, TXT, MD, CSV e XLSX.
+- Ativo só em Automático, Estudos e Documentos.
+- Nos demais modos fica visível e desabilitado, com a explicação "Anexos estão disponíveis em
+  Automático, Estudos e Documentos.". O modo nunca é trocado automaticamente.
+- Sem arrastar e soltar, preview, download, OCR, imagem, áudio ou vídeo.
+
+**Decisão — conversa ainda não criada:** se não houver conversa ativa, o 📎 primeiro cria uma
+conversa vazia pelo caminho que a página já usa (`POST /conversations`) e só então envia o
+arquivo. Sem modelo, sem mensagem e sem memória. Se a criação falhar, nada é enviado e o erro
+genérico aparece.
+
+**Decisão — upload:** começa logo depois da seleção. O seletor aceita mais de um arquivo; eles
+sobem um por vez, na ordem escolhida, e o 📎 só aceita outro lote quando esse terminar.
+- Navegador → Dashboard: `POST /conversations/{id}/attachments`, `Content-Type:
+  application/octet-stream`, `X-Filename` com o nome em UTF-8 percent-encoded
+  (`encodeURIComponent`) e o corpo com os bytes do `File`. Nunca multipart.
+- O servidor continua a autoridade de formato, 15 MiB por arquivo, 10 attachments e 64 MiB por
+  conversa e conteúdo válido. O que a página conferir antes (extensão, tamanho) é só conforto e
+  nunca substitui a resposta do backend.
+- Nada sobe sem chip visível.
+
+**Decisão — prateleira de chips:** acima do composer ficam os attachments da conversa, na ordem
+da listagem do servidor: `created_at ASC`, com `attachment_id ASC` apenas como desempate
+determinístico (mais antigo primeiro; o novo entra no fim). Hoje o desempate é a ordem de
+inserção; a M1C.4 o troca por `attachment_id`.
+- Estados, sempre com texto: "Enviando…", "Pronto", "Erro".
+- O nome mostrado é o `filename` devolvido pelo backend; durante o envio, o nome local do arquivo.
+- Chip em erro que tem registro no servidor continua na conversa até ser removido. Erro sem
+  registro é só da tela e pode ser dispensado.
+- A lista é relida do servidor ao abrir a conversa, depois de cada upload, de cada remoção e de
+  cada `/process` enviado com attachments. Sem polling.
+- A mensagem enviada não leva chip e o histórico mostra só o texto: o backend não guarda quais
+  attachments acompanharam cada mensagem (DEC-077).
+
+**Decisão — seleção:** um chip "Pronto" está selecionado ou não; a seleção vale para a próxima
+mensagem e existe só na página.
+- Attachment recém-enviado que fica pronto entra **selecionado**.
+- Clicar no chip alterna a seleção; o estado selecionado tem texto próprio ("Selecionado"), não só
+  cor.
+- Só attachments `ready` podem ser selecionados.
+
+**Decisão — envio:** o `/process` leva `attachment_ids` só com os selecionados, na ordem da
+prateleira. Sem seleção, o campo não é enviado.
+- Enquanto um arquivo recém-escolhido estiver em "Enviando…", o envio fica desabilitado (botão e
+  Enter), com o aviso "Aguarde o envio dos anexos terminar.". A página nunca trata como anexado
+  o que ainda não está pronto.
+- **Depois de um `/process` bem-sucedido** — HTTP 200, `status = sucesso` e `resultado.anexos`
+  presente —, a seleção enviada é limpa. O attachment **não** é removido: continua na conversa,
+  pronto e não selecionado, e pode ser selecionado de novo.
+- **Em qualquer outro resultado** (erro HTTP, falha de rede, anexo não lido, operação não
+  suportada, IA local indisponível, mensagem consumida por pendência), a seleção fica para nova
+  tentativa. Depois de `anexo_invalido`, a página relê a lista e mantém selecionados só os que
+  continuam prontos.
+- O acompanhamento ("agora explique melhor a parte 2") não precisa de seleção: a memória de
+  trabalho local da conversa cuida disso (DEC-078).
+
+**Decisão — reload:** ao abrir ou reabrir uma conversa, `GET /conversations/{id}/attachments`
+repovoa os chips. Todos os prontos voltam **não selecionados**: um reload nunca faz o próximo
+envio reutilizar arquivos antigos em silêncio. Nada de attachment vai para `localStorage`, URL
+ou log da página.
+
+**Decisão — remoção:** todo chip tem um botão próprio de remover, disponível antes e depois do
+uso. O `DELETE` tira o attachment da conversa e da seleção e não reescreve mensagens antigas
+(DEC-077). Sem desfazer na v1.
+
+**Decisão — troca de modo:** se a conversa tem attachments e passa para um modo sem suporte:
+- os attachments continuam armazenados e os chips continuam visíveis;
+- ficam indisponíveis para seleção ("Indisponível neste modo") e a seleção atual é limpa;
+- remover continua possível.
+
+Voltando a Automático, Estudos ou Documentos, podem ser selecionados de novo.
+
+**Decisão — erros:** a página usa o código estruturado do backend e um texto fixo e curto por
+código. Nunca traceback, caminho, `storage_ref`, sha256 ou detalhe interno.
+
+| Código do backend | Texto |
+|---|---|
+| `corpo_muito_grande` | Arquivo grande demais. O limite é 15 MB por arquivo. |
+| `tipo_nao_suportado` | Formato não suportado. Use PDF, DOCX, TXT, MD, CSV ou XLSX. |
+| `arquivo_vazio` | O arquivo está vazio. |
+| `conteudo_invalido` | O conteúdo do arquivo não corresponde ao formato. |
+| `limite_quantidade` | Esta conversa já tem 10 anexos. Remova um para anexar outro. |
+| `limite_total` | Os anexos desta conversa passariam de 64 MB. Remova um para anexar outro. |
+| `anexos_indisponiveis` | Os anexos estão indisponíveis no momento. |
+| `nome_invalido` | O nome do arquivo não é aceito. Renomeie e tente de novo. |
+| `arquivo_incompleto` | O envio não foi concluído. Tente de novo. |
+| `conversa_nao_encontrada` | Esta conversa não existe mais. |
+| `arquivo_inexistente`, `arquivo_trocado` (chip já gravado) | O arquivo deste anexo não está mais disponível. Remova e anexe de novo. |
+| qualquer outro código, ou falha de rede | Não foi possível anexar o arquivo agora. Tente de novo. |
+
+Nos erros do `/process`, o texto exibido é o `resposta.mensagem` do backend.
+
+**Decisão — estado público da conversa:** existe **uma única** projeção/serialização pública
+da conversa, e todo endpoint que devolve o objeto público da conversa a reutiliza (hoje:
+listagem, detalhe e criação). Ela ganha um campo aditivo:
+
+```
+"privacy_state": "standard" | "local_protected"
+```
+
+- `attachment_derived = 0` → `standard`; `attachment_derived = 1` → `local_protected`. O valor
+  deriva **exclusivamente** desse campo.
+- `attachment_derived` não é exposto: nem o nome, nem a coluna, nem outro detalhe.
+- O `/process` não inclui `privacy_state`, e o objeto do attachment também não: a página
+  atualiza fazendo `GET` da conversa depois do processamento.
+- Mudanças de backend da M1C.4: esta projeção e o desempate da listagem de attachments. Nenhuma
+  outra.
+
+**Decisão — indicador 🔒 Local:** quando `privacy_state = local_protected`, a conversa mostra
+perto do modo o indicador "🔒 Local", com a explicação em texto visível:
+
+> Esta conversa contém histórico derivado de anexos e permanece protegida/local nesta versão.
+> Web, Claude e Developer ficam indisponíveis aqui.
+
+- Aparece só quando o backend confirma a marca. Ter um attachment armazenado, ou ter clicado em
+  enviar arquivo, não acende o indicador.
+- Depois de todo `/process` enviado com attachments — inclusive com resposta de anexo não lido ou
+  de operação não suportada —, a página faz `GET /conversations/{id}` e atualiza o indicador
+  pelo que o backend devolver. Campo ausente ou desconhecido vale `standard`.
+
+**Decisão — avisos estruturados:** o backend é a autoridade do texto e do estado; a página não
+inventa sucesso, proteção nem aviso.
+- A bolha do Jarvis mostra o texto principal como hoje e, quando existir
+  `proxima_acao_sugerida.aviso_anexos`, acrescenta esse texto depois de uma linha em branco — a
+  mesma composição que o Runtime grava no histórico. Tela ao vivo e conversa reaberta ficam
+  iguais.
+- A página não traduz lacuna em frase. Truncamento, `@claude` bloqueado, operação não suportada,
+  anexo não lido e web bloqueada em pedido direto já vêm no texto principal e não são repetidos.
+- Se o texto de `aviso_anexos` já estiver contido no texto principal, não é mostrado de novo.
+
+**Decisão — modo discreto e privacidade de relance:** o modo discreto **não existe** no
+Dashboard atual e **não será criado** pela M1C.4. Nenhum mecanismo novo de ocultação é
+inventado.
+- O nome do arquivo fica somente na conversa aberta: nos chips e nos textos que o backend
+  devolve.
+- Não aparece em: título da conversa, lista/sidebar, URL, `localStorage`, logs e Home.
+- No Dashboard v2 o modo discreto vale na Home (DEC-070, DEC-072), onde anexos não aparecem.
+  Estendê-lo à Conversa continua exigindo decisão própria; se vier, o nome do arquivo entra nele.
+
+**Decisão — acessibilidade:**
+- 📎 é um botão com nome acessível "Anexar arquivo"; desabilitado, usa `aria-disabled` e continua
+  alcançável por teclado, com a explicação ligada a ele.
+- Mudança de estado do chip anunciada em região `aria-live="polite"`; erro com `role="alert"`.
+- O chip pronto é um botão de alternância (`aria-pressed`) navegável por teclado; o botão de
+  remover é um controle separado, com nome "Remover <arquivo>".
+- O foco não é roubado quando um upload termina. Depois de remover, vai para o chip seguinte ou,
+  se não houver, para o 📎.
+- Pronto, erro e selecionado nunca são comunicados só por cor.
+- Nome do arquivo sempre por `textContent` (regra DOM/XSS da Design Bible).
+
+**Decisão — textos que mudam com a entrega:** a ajuda do modo Documentos deixa de dizer que
+anexos não estão disponíveis ("Trabalha com documentos das pastas autorizadas do Jarvis e com os
+anexos desta conversa."), e a confirmação de exclusão da conversa passa a dizer que os anexos
+também são removidos.
+
+**Fora da M1C.4:** arrastar e soltar, preview, download, renomear, OCR, imagens, áudio e vídeo,
+attachments no Claude, persistência da seleção, miniaturas, MKB e Dashboard v2.
+
+**Ajusta a DEC-067** (e o que a seção 10.2 da UX Bridge repete dela; a linha do AttachmentChip
+da Design Bible foi alinhada):
+1. o chip não some depois do envio: o attachment fica na conversa para reuso, e remover vale
+   antes e depois;
+2. não há chip informativo no histórico;
+3. o attachment só entra numa mensagem se estiver selecionado.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho e seção 10.2) e
+`ROADMAP_CANONICO.md` (UX Bridge) — só ponteiros para esta decisão; e a linha do AttachmentChip
+da [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md), só na regra que conflitava.
+
+**Alternativas rejeitadas:**
+- reenviar todos os attachments da conversa em cada mensagem;
+- limpar a seleção em qualquer resposta HTTP 200;
+- guardar a seleção no navegador ou no servidor;
+- chip por mensagem só ao vivo, que sumiria no reload;
+- acender o indicador pelo clique em enviar arquivo ou pela existência de attachment;
+- expor `attachment_derived` ou incluir o estado no envelope do `/process`;
+- frases de aviso montadas pela página a partir das lacunas;
+- modo discreto próprio para a Conversa;
+- trocar o modo automaticamente quando há attachment;
+- multipart ou `FormData` no upload.
+
+**Riscos residuais:**
+- P3 — o nome exibido é o sanitizado pelo backend, sem acentos nem parênteses;
+- P3 — um upload interrompido pode aparecer como "Enviando…" ao reabrir a conversa até a próxima
+  releitura da lista; só pode ser removido, nunca selecionado;
+- P3 — a página reabre a conversa mais recente por mensagem; uma conversa que só recebeu upload
+  não sobe na lista.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

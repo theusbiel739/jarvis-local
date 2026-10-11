@@ -162,7 +162,7 @@ Chat Attachments v1.** Especificação canônica em
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076; uso no `/process`,
 extração local e retenção na DEC-077; conversa com histórico derivado de anexos e schema v12 na
-DEC-078).
+DEC-078; composer, seleção, reuso e estado local protegido — o contrato da M1C.4 — na DEC-079).
 
 Não é sprint de produto: não cria capability, dado novo nem autoridade; muda a superfície de uso.
 Única exceção, por decisão própria: **Chat Attachments v1 (M1C, DEC-067)** — anexos locais na

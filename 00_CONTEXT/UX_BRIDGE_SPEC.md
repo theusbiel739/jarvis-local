@@ -7,7 +7,8 @@ Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da inter
 [DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória), [DEC-075](DECISIONS.md)
 (M1B — Candidatura em contexto isolado), [DEC-076](DECISIONS.md) (M1C — HTTP, limites e erros
 públicos dos anexos), [DEC-077](DECISIONS.md) (M1C — anexos no `/process`, extração local e
-retenção) e [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado de anexos) ·
+retenção), [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado de anexos) e
+[DEC-079](DECISIONS.md) (M1C — composer, seleção, reuso e estado local protegido) ·
 **Estado:** G2 PASS em 06/10/2026
 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
 (`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima etapa: M1C — Chat
@@ -486,7 +487,11 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
 Contrato do Runtime (registro, validação do `/process`, exclusão e auditoria) na DEC-067; rotas
 HTTP, limites (15 MiB por arquivo; 10 anexos e 64 MiB por conversa) e erros públicos na DEC-076;
 uso no `/process`, extração local, orçamento de 8.000 caracteres por pedido e retenção na DEC-077;
-conversa marcada como somente local depois do primeiro uso de anexo (schema v12) na DEC-078.
+conversa marcada como somente local depois do primeiro uso de anexo (schema v12) na DEC-078;
+composer, prateleira de chips, seleção para a próxima mensagem, reuso, textos de erro, estado
+público `privacy_state` e indicador "🔒 Local" na DEC-079, que prevalece sobre o fluxo abaixo onde
+diferir (o anexo fica na conversa depois do envio, não há chip no histórico e só o anexo
+selecionado entra na mensagem).
 Aqui, o comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 (M5).
 
 - **Escopo:** um attachment pertence a uma só conversa e dura enquanto ela existir; não é

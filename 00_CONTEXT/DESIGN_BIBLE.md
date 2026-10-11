@@ -145,7 +145,7 @@ peso 600.
 | Dialog | foco preso, Esc fecha, foco volta ao gatilho |
 | Toast | efêmero, dentro da página, `role="status"` (ou `alert` para erro) |
 | AttachButton | 📎 com nome acessível "Anexar arquivo"; abre o seletor limitado aos formatos da v1 (PDF, DOCX, TXT, MD, CSV, XLSX); só existe a partir da M1C |
-| AttachmentChip | nome do arquivo sempre por `textContent`, tipo e tamanho; estado com texto — Enviando… · Pronto · Erro (mensagem fixa do contrato, `role="alert"`); mudança de estado anunciada com `aria-live="polite"`; ✕ com nome acessível "Remover <arquivo>" até o envio; no histórico, só informativo; sem preview, miniatura ou download |
+| AttachmentChip | nome do arquivo sempre por `textContent`, tipo e tamanho; estado com texto — Enviando… · Pronto · Erro (mensagem fixa do contrato, `role="alert"`); mudança de estado anunciada com `aria-live="polite"`; ✕ com nome acessível "Remover <arquivo>", antes e depois do envio; o chip pertence à prateleira da conversa: envio bem-sucedido limpa a seleção e não remove o chip, e o attachment pode ser selecionado de novo; a v1 não cria chip por mensagem no histórico (DEC-079); sem preview, miniatura ou download |
 
 AttachButton e AttachmentChip nascem na M1C, no Dashboard atual, e migram para o v2 na M5 com as
 mesmas regras (DEC-067).
