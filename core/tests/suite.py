@@ -197,6 +197,9 @@ INTEGRACAO_LOCAL = frozenset({
     # por banco com processos reais (`python -m core.runtime`, porta 0, banco temporário).
     "TestSerializacaoDoTurnoDEC078", "TestUmRuntimePorBancoDEC078",
     "TestUmRuntimePorBancoProcessosDEC078", "TestFechamentoDoRuntimeDEC078",
+    # M1C.4 (DEC-079) — `privacy_state` e o fluxo da página pela pilha real (Dashboard → Runtime →
+    # Core); a página inteira no node é alimentada pelos corpos que essa pilha devolve.
+    "TestConversaPublicaM1C4", "TestPaginaAnexosJSM1C4", "TestAnexosNavegadorM1C4",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

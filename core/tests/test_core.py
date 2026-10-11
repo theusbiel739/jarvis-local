@@ -36776,6 +36776,8 @@ function checarStatus() {}
 function trocarView() {}
 function reconciliarConversa() {}
 async function atualizarPainelPlano() {}
+function anexosAoMudarModo() {}     // M1C.4: os anexos da conversa têm harness próprio (página
+function prepararAnexos() {}        // inteira no node); aqui a prateleira não existe
 function abrirCandidatura() { throw new Error("candidatura inesperada"); }
 function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
                     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
@@ -36942,8 +36944,8 @@ class TestTruthfulnessJSM1B1(unittest.TestCase):
               "AVISO_RASCUNHO", "elementosDaAprovacao", "travarAprovacao", "destravarAprovacao",
               "finalizarAprovacao", "desfechoDaResposta", "concluirCardPeloCore",
               "decidirAprovacao", "rolar", "addMsg", "ERRO_EXIBIDO", "textoDaResposta", "res_erro",
-              "ehErroTecnico", "causaDoErro", "bolhaErro", "mostrarResposta", "cardAprovacao",
-              "criarLoader",
+              "ehErroTecnico", "causaDoErro", "avisoDeAnexos", "bolhaErro", "mostrarResposta",
+              "cardAprovacao", "criarLoader",
               "removerLoader", "enviar", "emojiStatus", "emojiAprovacao", "ehDoDeveloper",
               "labelAprovacao", "horaDe", "grupoDe", "renderSidebar", "abrirExecucao",
               "ehDecisao", "dedupAprovacoes", "carregarFila", "secaoFila", "ul", "_val",
@@ -37213,8 +37215,9 @@ _M1B2_ROTULO_AUTOMATICO = "✨ Automático (escolhe pela mensagem)"
 _M1B2_ROTULO_DOCUMENTOS = "📚 Documentos (leitura local)"
 _M1B2_AJUDA_AUTOMATICO = ("Automático só decide como responder cada mensagem. O Jarvis não age "
                           "sozinho, não agenda nada e não usa a nuvem por conta própria.")
-_M1B2_AJUDA_DOCUMENTOS = ("Trabalha com documentos que já estejam disponíveis nas pastas "
-                          "autorizadas do Jarvis. Anexos pela conversa ainda não estão disponíveis.")
+# DEC-079 (M1C.4): os anexos pela conversa passaram a existir — a ajuda deixa de negá-los.
+_M1B2_AJUDA_DOCUMENTOS = ("Trabalha com documentos das pastas autorizadas do Jarvis e com os "
+                          "anexos desta conversa.")
 _M1B2_GERAL = ("Conversa livre ainda não está disponível. Use Automático, Estudos, Pesquisa ou "
                "Vagas & Carreira.")
 _M1B2_DESCONHECIDA = "Reescreva mencionando o domínio: estudo, pesquisa, vaga/currículo ou carreira."
@@ -37266,9 +37269,10 @@ class TestTruthfulnessM1B2(unittest.TestCase):
         ajudas = _m1b1_trechos(self.html, "AJUDA_MODO")
         for texto in (_M1B2_AJUDA_AUTOMATICO, _M1B2_AJUDA_DOCUMENTOS, _M1B2_GERAL):
             self.assertIn(texto, ajudas)
-        for promessa in ("📎", "Anexar", "anexar", "proativ", "qualquer arquivo"):
+        for promessa in ("proativ", "qualquer arquivo", "ainda não estão disponíveis"):
             self.assertNotIn(promessa, self.html)
-        self.assertEqual(self.html.count("Anexos"), 1)     # só na ajuda canônica de Documentos
+        # DEC-079 (M1C.4): o 📎 agora existe de verdade — um só controle, no composer
+        self.assertEqual(self.html.count("📎 Anexar arquivo"), 1)
 
     # -- Core: exceção A (texto) — status, lacunas e campos iguais -------------------------
     def test_geral_e_desconhecida_com_texto_fiel(self):
@@ -38018,7 +38022,7 @@ class TestTruthfulnessE2EM1B4(unittest.TestCase):
               "elementosDaAprovacao", "travarAprovacao", "destravarAprovacao", "finalizarAprovacao",
               "desfechoDaResposta", "concluirCardPeloCore", "decidirAprovacao", "rolar", "addMsg",
               "ERRO_EXIBIDO", "textoDaResposta", "res_erro", "ehErroTecnico", "causaDoErro",
-              "bolhaErro", "mostrarResposta",
+              "avisoDeAnexos", "bolhaErro", "mostrarResposta",
               "cardAprovacao", "processarTexto", "criarLoader", "removerLoader", "enviar",
               "setModoSelect", "novaConversa", "abrirConversa", "abrirExecucao", "emojiStatus",
               "emojiAprovacao", "ehDoDeveloper", "labelAprovacao", "horaDe", "grupoDe",
@@ -38886,7 +38890,8 @@ class TestCausaDoErroM1B4(unittest.TestCase):
             _M1B1_DOM_JS, "const HTTP = {};\n",
             f"const ENVS = {json.dumps(self.envs, ensure_ascii=False)};\n",
             _m1b1_trechos(INDEX_HTML, "rolar", "addMsg", "ERRO_EXIBIDO", "textoDaResposta",
-                          "res_erro", "ehErroTecnico", "causaDoErro", "bolhaErro", "mostrarResposta"),
+                          "res_erro", "ehErroTecnico", "causaDoErro", "avisoDeAnexos", "bolhaErro",
+                          "mostrarResposta"),
             _M1B4_LINHAS_JS,
             "const saida = {};\n"
             "for (const [nome, env] of Object.entries(ENVS)) {\n"
@@ -42262,7 +42267,7 @@ class TestConversaProtegidaPersistenciaDEC078(_ConversaProtegidaDEC078):
 
     def test_campo_interno_fora_da_api_publica(self):
         publicos = {"conversation_id", "titulo", "origem", "status", "criado_em", "atualizado_em",
-                    "mode"}
+                    "mode", "privacy_state"}       # DEC-079: o único reflexo público da marca
         self._conversa("conv-b", "automatic")
         aid = self._proteger("conv-a")
         for porta in (self.p.prt, self.p.pds):
@@ -43783,3 +43788,1766 @@ class TestFechamentoDoRuntimeDEC078(_ConversaProtegidaDEC078):
         rt.jarvis_requisicoes.aguardar = aguardar
         rt.server_close()                                         # o fechamento normal a solta
         runtime_lock.adquirir(self.p.db).liberar()
+
+
+# ===========================================================================
+# M1C.4 (DEC-079) — Chat Attachments v1 na página: 📎, prateleira de chips, seleção, reuso e
+# estado 🔒 Local. No backend, só a projeção pública única da conversa (`privacy_state`) e o
+# desempate da listagem de anexos. A PÁGINA INTEIRA (markup e script reais do INDEX_HTML) roda
+# num node com DOM mínimo, contra um servidor falso que devolve os corpos REAIS da pilha.
+# ===========================================================================
+_M1C4_PUBLICOS = {"conversation_id", "titulo", "origem", "status", "criado_em", "atualizado_em",
+                  "mode", "privacy_state"}
+_M1C4_LOCAL = ("Esta conversa contém histórico derivado de anexos e permanece protegida/local "
+               "nesta versão. Web, Claude e Developer ficam indisponíveis aqui.")
+_M1C4_MODO = "Anexos estão disponíveis em Automático, Estudos e Documentos."
+_M1C4_AGUARDE = "Aguarde o envio dos anexos terminar."
+_M1C4_GENERICO = "Não foi possível anexar o arquivo agora. Tente de novo."
+_M1C4_REMOCAO = "Não foi possível remover o anexo agora. Tente de novo."
+_M1C4_SUMIU = "O arquivo deste anexo não está mais disponível. Remova e anexe de novo."
+_M1C4_ERROS = {                                        # a tabela da DEC-079, texto por código
+    "corpo_muito_grande": "Arquivo grande demais. O limite é 15 MB por arquivo.",
+    "tipo_nao_suportado": "Formato não suportado. Use PDF, DOCX, TXT, MD, CSV ou XLSX.",
+    "arquivo_vazio": "O arquivo está vazio.",
+    "conteudo_invalido": "O conteúdo do arquivo não corresponde ao formato.",
+    "limite_quantidade": "Esta conversa já tem 10 anexos. Remova um para anexar outro.",
+    "limite_total": "Os anexos desta conversa passariam de 64 MB. Remova um para anexar outro.",
+    "anexos_indisponiveis": "Os anexos estão indisponíveis no momento.",
+    "nome_invalido": "O nome do arquivo não é aceito. Renomeie e tente de novo.",
+    "arquivo_incompleto": "O envio não foi concluído. Tente de novo.",
+    "conversa_nao_encontrada": "Esta conversa não existe mais.",
+    "arquivo_inexistente": _M1C4_SUMIU,
+    "arquivo_trocado": _M1C4_SUMIU,
+}
+_M1C4_TEXTOS = {"modo": _M1C4_MODO, "aguarde": _M1C4_AGUARDE, "local": _M1C4_LOCAL,
+                "enviando": "Enviando…", "pronto": "Pronto", "erro": "Erro",
+                "selecionado": "Selecionado", "indisponivel": "Indisponível neste modo",
+                "generico": _M1C4_GENERICO, "remocao": _M1C4_REMOCAO}
+# Recusas ANTES de existir registro (o chip é só da tela) e desfechos do `/process` com anexos.
+_M1C4_RECUSAS = ("tipo_nao_suportado", "arquivo_vazio", "nome_invalido", "limite_quantidade",
+                 "limite_total", "corpo_muito_grande", "anexos_indisponiveis",
+                 "conversa_nao_encontrada")
+_M1C4_CONSUMIU = ("sucesso", "truncado", "claude")
+_M1C4_NAO_CONSUMIU = ("operacao", "nao_lido", "ia_fora", "pendencia", "invalido_400", "modo_400",
+                      "indisponivel_503", "sem_evidencia", "http_500", "parcial_com_anexos",
+                      "rede")
+_M1C4_AVISOS = ("sucesso", "truncado", "claude", "operacao", "nao_lido", "web_direta",
+                "web_aninhada", "pendencia")
+_M1C4_HOSTIL = {"detalhe": "/Users/alguem/Jarvis/data/attachments/ab/cdef.bin",
+                "storage_ref": "ab/STORAGEREF-M1C4", "sha256": "SHA256-M1C4-deadbeef",
+                "traceback": "Traceback (most recent call last): PersistenceError M1C4"}
+_M1C4_NOME = "relatório (1).txt"                       # o backend devolve `relat_rio_1_.txt`
+
+
+def _m1c4_arvore(html):
+    """O <body> real do INDEX_HTML (sem <script>/<style>) como árvore, para o DOM do node."""
+    from html.parser import HTMLParser
+    vazios = {"input", "br", "img", "hr"}
+
+    class _Arvore(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.raiz = {"tag": "body", "attrs": {}, "filhos": []}
+            self.pilha, self.mudo = [self.raiz], 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("script", "style"):
+                self.mudo += 1
+            elif not self.mudo and tag not in ("html", "head", "body", "title", "meta"):
+                no = {"tag": tag, "attrs": dict(attrs), "filhos": []}
+                self.pilha[-1]["filhos"].append(no)
+                if tag not in vazios:
+                    self.pilha.append(no)
+
+        def handle_endtag(self, tag):
+            if tag in ("script", "style"):
+                self.mudo -= 1
+            elif not self.mudo and tag not in vazios:
+                for i in range(len(self.pilha) - 1, 0, -1):
+                    if self.pilha[i]["tag"] == tag:
+                        del self.pilha[i:]
+                        break
+
+        def handle_data(self, data):
+            if not self.mudo and data.strip() and len(self.pilha) > 1:
+                self.pilha[-1]["filhos"].append(data)
+
+    arvore = _Arvore()
+    arvore.feed(html)
+    return arvore.raiz
+
+
+def _m1c4_script(html):
+    """O script principal da página (o primeiro <script>), inteiro."""
+    return html.split("<script>", 1)[1].split("</script>", 1)[0]
+
+
+_M1C4_REAL = {}
+
+
+def _m1c4_real():
+    """Corpos REAIS da pilha (Dashboard → Runtime → Core) para o servidor falso do node: conversa,
+    anexo, recusas de upload, DELETE e um `/process` por desfecho — cada desfecho numa conversa
+    nova, com o `privacy_state` e o texto de histórico que o backend gravou depois dele."""
+    if _M1C4_REAL:
+        return _M1C4_REAL
+    import http.client
+    import shutil
+    from urllib.parse import quote
+    from core.ollama import OllamaError
+    pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1c4-real-"))
+    p = _M1C3Pilha(pasta).iniciar()
+
+    def req(metodo, caminho, corpo=None, headers=None, bruto=None, ler=True):
+        c = http.client.HTTPConnection("127.0.0.1", p.pds, timeout=60)     # sempre pelo Dashboard
+        try:
+            h = dict(headers or {})
+            if corpo is not None:
+                bruto, h["Content-Type"] = json.dumps(corpo), "application/json"
+            if ler:
+                c.request(metodo, caminho, body=bruto, headers=h)
+            else:                                        # só os cabeçalhos: a borda recusa antes
+                c.putrequest(metodo, caminho)
+                for k, v in h.items():
+                    c.putheader(k, v)
+                c.endheaders()
+            r = c.getresponse()
+            return r.status, json.loads(r.read().decode("utf-8"))
+        finally:
+            c.close()
+
+    def upload(conversa, nome, dados, **cabecalhos):
+        h = {"Content-Type": "application/octet-stream",
+             "X-Filename": quote(nome, safe="-_.!~*'()")}           # = encodeURIComponent
+        h.update(cabecalhos)
+        return req("POST", "/conversations/%s/attachments" % conversa, bruto=dados, headers=h)
+
+    def nova(modo="automatic"):
+        cid = req("POST", "/conversations", {"origem": "dashboard"})[1]["conversation_id"]
+        if modo != "automatic":
+            req("PATCH", "/conversations/" + cid, {"mode": modo})
+        return cid
+
+    def turno(cid, texto, ids=None):
+        corpo = {"texto": texto, "origem": "dashboard", "conversation_id": cid}
+        if ids:
+            corpo["attachment_ids"] = ids
+        status, env = req("POST", "/process", corpo)
+        return {"status": status, "env": env}
+
+    def fecho(cid, caso):
+        conv = req("GET", "/conversations/" + cid)[1]
+        ultima = (conv["mensagens"] or [{}])[-1]
+        caso["privacy"] = conv["privacy_state"]
+        caso["historico"] = ultima.get("texto") if ultima.get("role") not in (None, "user") else None
+        return caso
+
+    def caso(texto, modo="automatic", arquivo=(_M1C4_NOME, None), antes=(), ids=None,
+             preparar=None, desfazer=None):
+        cid = nova(modo)
+        dados = arquivo[1]
+        if dados is None:
+            dados = (_M1C3_MARCA + " texto do anexo sintetico").encode()
+        status, anexo = upload(cid, arquivo[0], dados)
+        assert status == 201, (arquivo[0], status, anexo)
+        for t in antes:
+            turno(cid, t)
+        if preparar:
+            preparar(cid)
+        try:
+            return fecho(cid, turno(cid, texto, ids or [anexo["attachment_id"]]))
+        finally:
+            if desfazer:
+                desfazer()
+
+    def protegida(texto, preparar=None):
+        cid = nova()
+        aid = upload(cid, "a.txt", b"conteudo sintetico a")[1]["attachment_id"]
+        turno(cid, "resuma", [aid])
+        if preparar:
+            preparar(cid)
+        return fecho(cid, turno(cid, texto))
+
+    def carreira(cid):
+        p.core.especialistas["career"].ollama = p.local
+        req("PATCH", "/conversations/" + cid, {"mode": "career"})
+
+    def ia_fora(_cid):
+        p.local.erro = OllamaError("Ollama indisponível ou timeout (<urlopen error x>)")
+
+    def ia_volta():
+        p.local.erro = None
+    guardado = {}
+
+    def sem_anexos(_cid):
+        guardado["an"], p.rt.jarvis_anexos = p.rt.jarvis_anexos, None
+
+    def com_anexos():
+        p.rt.jarvis_anexos = guardado["an"]
+    try:
+        real = {"health": req("GET", "/health")[1]}
+        status, real["conversa_nova"] = req("POST", "/conversations", {"origem": "dashboard"})
+        cid = real["conversa_nova"]["conversation_id"]
+        status, real["anexo_pronto"] = upload(cid, _M1C4_NOME, b"texto sintetico")
+        assert status == 201, status
+        recusas = {
+            "tipo_nao_suportado": upload(cid, "foto.png", b"x"),
+            "arquivo_vazio": upload(cid, "vazio.txt", b""),
+            "nome_invalido": upload(cid, "", b"x", **{"X-Filename": "%zz"}),
+            "conversa_nao_encontrada": upload("conv-nao-existe", "a.txt", b"x"),
+            "corpo_muito_grande": req(
+                "POST", "/conversations/%s/attachments" % cid, ler=False,
+                headers={"Content-Type": "application/octet-stream", "X-Filename": "g.txt",
+                         "Content-Length": str(15 * 1024 * 1024 + 1)}),
+        }
+        status, erro = upload(cid, "falso.pdf", b"<html>nao e pdf</html>")   # registra e falha
+        real["anexo_erro"] = {"status": status, "corpo": erro}
+        aid = real["anexo_pronto"]["attachment_id"]
+        real["lista"] = req("GET", "/conversations/%s/attachments" % cid)[1]
+        real["delete_ok"] = req("DELETE", "/conversations/%s/attachments/%s" % (cid, aid))[1]
+        real["delete_404"] = req("DELETE", "/conversations/%s/attachments/%s" % (cid, aid))[1]
+        cheia = nova()
+        for i in range(10):
+            assert upload(cheia, "n%d.txt" % i, b"x")[0] == 201
+        recusas["limite_quantidade"] = upload(cheia, "onze.txt", b"x")
+        sem_anexos(None)
+        try:
+            recusas["anexos_indisponiveis"] = upload(cid, "a.txt", b"x")
+        finally:
+            com_anexos()
+        real["recusas"] = {k: {"status": s, "corpo": c} for k, (s, c) in recusas.items()}
+        grande = ("linha sintetica\n" * 1000).encode()
+        real["process"] = {
+            "sucesso": caso("resuma o anexo"),
+            "truncado": caso("resuma o anexo", arquivo=("grande.txt", grande)),
+            "claude": caso("@claude explique o anexo", modo="study"),
+            "operacao": caso("crie um plano de estudos com o anexo", modo="study"),
+            "nao_lido": caso("resuma", arquivo=("ilegivel.pdf", _M1A4_PDF)),
+            "ia_fora": caso("resuma o anexo", preparar=ia_fora, desfazer=ia_volta),
+            "pendencia": caso("sim", antes=("envie minha candidatura para esta vaga",)),
+            "invalido_400": caso("resuma", ids=["att-" + "1" * 32]),
+            "modo_400": caso("resuma", preparar=carreira),
+            "indisponivel_503": caso("resuma", preparar=sem_anexos, desfazer=com_anexos),
+            "web_direta": protegida("pesquise na web novidades sobre python"),
+            "web_aninhada": protegida("simule uma entrevista https://exemplo.test/pagina", carreira),
+            "seguimento": protegida("explique melhor a parte 2"),
+        }
+        cid = nova()
+        real["process"]["sem_anexos"] = fecho(cid, turno(cid, "explique filas"))
+        # 200 + sucesso SEM `resultado.anexos` (o envelope real do acompanhamento) como resposta a
+        # um pedido que levou anexos: não há evidência estruturada de consumo.
+        real["process"]["sem_evidencia"] = dict(real["process"]["seguimento"], privacy="standard")
+        # …e o corpo de sucesso com anexos atrás de um HTTP 500: também não é evidência.
+        real["process"]["http_500"] = dict(real["process"]["sucesso"], status=500, privacy="standard")
+        # …nem `resultado.anexos` num envelope que não é `sucesso` (sintético: só o status muda).
+        parcial = json.loads(json.dumps(real["process"]["sucesso"]))
+        parcial["env"]["status"] = parcial["env"]["resposta"]["status"] = "parcial"
+        real["process"]["parcial_com_anexos"] = dict(parcial, privacy="standard")
+    finally:
+        p.encerrar()
+        shutil.rmtree(pasta, True)
+    _M1C4_REAL.update(real)
+    return _M1C4_REAL
+
+
+_M1C4_DOM_JS = r"""
+// DOM mínimo para a PÁGINA INTEIRA (M1C.4): a árvore vem do markup real do INDEX_HTML e o script
+// principal roda como no navegador. Tudo do harness mora em `T` — nenhum nome colide com a página.
+const T = { foco: null, corpo: null };
+{
+  const camel = (s) => s.replace(/-([a-z])/g, (_m, c) => c.toUpperCase());
+  class El {
+    constructor(tag, attrs) {
+      this.tagName = String(tag).toUpperCase(); this.children = []; this.parentNode = null;
+      this.attrs = {}; this.dataset = {}; this.style = {}; this.className = ""; this.id = "";
+      this._texto = ""; this._html = ""; this.disabled = false; this.hidden = false;
+      this.value = ""; this.title = ""; this.onclick = null; this.ouvintes = {}; this.aberturas = 0;
+      Object.entries(attrs || {}).forEach(([k, v]) => this.setAttribute(k, v === null ? "" : v));
+    }
+    get classList() {
+      const el = this, lista = () => el.className.split(/\s+/).filter(Boolean);
+      return {
+        add: (c) => { if (!lista().includes(c)) el.className = lista().concat([c]).join(" "); },
+        remove: (c) => { el.className = lista().filter((x) => x !== c).join(" "); },
+        contains: (c) => lista().includes(c),
+        toggle: (c, on) => { const v = on === undefined ? !lista().includes(c) : !!on;
+                             if (v) el.classList.add(c); else el.classList.remove(c); return v; },
+      };
+    }
+    esvaziar() { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; }
+    set textContent(v) { this.esvaziar(); this._texto = String(v); this._html = ""; }
+    get textContent() { return this._texto + this.children.map((c) => c.textContent).join(""); }
+    set innerHTML(v) { this.esvaziar(); this._html = String(v); this._texto = ""; }
+    get innerHTML() { return this._html; }
+    appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this;
+                     this.children.push(c); return c; }
+    insertBefore(c, ref) { c.parentNode = this; const i = this.children.indexOf(ref);
+                           this.children.splice(i < 0 ? this.children.length : i, 0, c); return c; }
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    setAttribute(k, v) {
+      v = String(v); this.attrs[k] = v;
+      if (k === "id") this.id = v; else if (k === "class") this.className = v;
+      else if (k === "value") this.value = v; else if (k === "title") this.title = v;
+      else if (k === "disabled") this.disabled = true; else if (k === "hidden") this.hidden = true;
+      else if (k.startsWith("data-")) this.dataset[camel(k.slice(5))] = v;
+    }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(tipo, fn) { (this.ouvintes[tipo] = this.ouvintes[tipo] || []).push(fn); }
+    dispatch(tipo, extra) {
+      const ev = Object.assign({ type: tipo, target: this, defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }, extra || {});
+      const retornos = [];
+      if (typeof this["on" + tipo] === "function") retornos.push(this["on" + tipo](ev));
+      (this.ouvintes[tipo] || []).forEach((fn) => retornos.push(fn(ev)));
+      ev.pronto = Promise.all(retornos);
+      return ev;
+    }
+    click() {                                     // botão `disabled` de verdade não recebe clique
+      if (this.disabled) return null;
+      if (this.tagName === "INPUT" && this.attrs.type === "file") this.aberturas += 1;
+      return this.dispatch("click");
+    }
+    focus() { T.foco = this; }
+    conectado() { for (let e = this; e; e = e.parentNode) if (e === T.corpo) return true; return false; }
+    descendentes() { const out = []; const ir = (e) => e.children.forEach((c) => { out.push(c); ir(c); });
+                     ir(this); return out; }
+    querySelectorAll(sel) { return T.buscar(this, sel); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  function simples(e, s) {                       // tag, #id, .classe, [attr], [attr="v"] combinados
+    const m = /^([a-zA-Z0-9]+)?((?:[#.][\w-]+|\[[\w-]+(?:="[^"]*")?\])*)$/.exec(s);
+    if (!m) throw new Error("seletor fora do DOM mínimo: " + s);
+    if (m[1] && e.tagName !== m[1].toUpperCase()) return false;
+    return (m[2].match(/[#.][\w-]+|\[[\w-]+(?:="[^"]*")?\]/g) || []).every((p) => {
+      if (p[0] === "#") return e.id === p.slice(1);
+      if (p[0] === ".") return e.classList.contains(p.slice(1));
+      const a = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(p);
+      const v = a[1] === "value" ? e.value : e.getAttribute(a[1]);
+      return a[2] === undefined ? v !== null : v === a[2];
+    });
+  }
+  function buscar(raiz, sel) {
+    const partes = sel.trim().split(/\s+/);
+    return raiz.descendentes().filter((e) => {
+      if (e.tagName === "#TEXT" || !simples(e, partes[partes.length - 1])) return false;
+      let i = partes.length - 2;
+      for (let p = e.parentNode; p && i >= 0; p = p.parentNode) if (simples(p, partes[i])) i -= 1;
+      return i < 0;
+    });
+  }
+  function montar(no) {
+    if (typeof no === "string") { const t = new El("#text"); t._texto = no; return t; }
+    const el = new El(no.tag, no.attrs);
+    (no.filhos || []).forEach((f) => el.appendChild(montar(f)));
+    if (el.tagName === "SELECT") { const o = el.querySelector("option"); el.value = o ? o.value : ""; }
+    return el;
+  }
+  T.El = El; T.buscar = buscar;
+  // Tecla num controle: Enter/Espaço num <button> nativo viram clique (se ninguém cancelar).
+  T.teclar = (el, key) => {
+    const ev = el.dispatch("keydown", { key, shiftKey: false });
+    if (!ev.defaultPrevented && el.tagName === "BUTTON" && (key === "Enter" || key === " ")) el.click();
+    return ev;
+  };
+  T.corpo = montar(ARVORE);
+  globalThis.document = {
+    createElement: (t) => new El(t),
+    getElementById: (id) => T.corpo.descendentes().find((e) => e.id === id) || null,
+    querySelectorAll: (sel) => buscar(T.corpo, sel),
+    querySelector: (sel) => buscar(T.corpo, sel)[0] || null,
+    addEventListener() {},
+    get activeElement() { return T.foco && T.foco.conectado() ? T.foco : T.corpo; },
+    title: "Jarvis Local",
+  };
+}
+"""
+
+_M1C4_SERVIDOR_JS = r"""
+// Servidor falso com o CONTRATO real (corpos tirados da pilha real em `REAL`): conversas,
+// anexos na ordem canônica, upload/DELETE/process com resposta por cenário. Registra todo pedido.
+T.adiado = () => { let ok, falha; const p = new Promise((a, b) => { ok = a; falha = b; });
+                   return { p, ok, falha }; };
+T.copia = (v) => JSON.parse(JSON.stringify(v));
+T.zerar = () => {
+  T.srv = { conversas: [], mensagens: {}, anexos: {}, pedidos: [], uploads: [], process: [],
+            falhas: {}, portao: null, emCurso: 0, maxEmCurso: 0, seq: 0, relogio: 0 };
+  T.alertas = []; T.confirmacoes = []; T.confirmar = true; T.armazenamento = [];
+};
+T.zerar();
+T.novaConversa = (campos) => {
+  const c = Object.assign(T.copia(REAL.conversa_nova),
+                          { conversation_id: "conv-m1c4-" + (++T.srv.seq) }, campos || {});
+  T.srv.conversas.unshift(c); T.srv.mensagens[c.conversation_id] = [];
+  T.srv.anexos[c.conversation_id] = [];
+  return c;
+};
+T.novoAnexo = (cid, campos) => {
+  const n = ++T.srv.seq;
+  const a = Object.assign(T.copia(REAL.anexo_pronto), { conversation_id: cid,
+    attachment_id: "att-" + String(n).padStart(32, "0"),
+    created_at: "2026-10-10T12:00:" + String(++T.srv.relogio).padStart(2, "0") + "+00:00" },
+    campos || {});
+  T.srv.anexos[cid].push(a);
+  // a ordem canônica do backend: created_at ASC, attachment_id ASC
+  T.srv.anexos[cid].sort((x, y) => x.created_at < y.created_at ? -1 : x.created_at > y.created_at ? 1
+                                 : x.attachment_id < y.attachment_id ? -1 : 1);
+  return a;
+};
+T.resposta = (status, corpo) => ({ ok: status >= 200 && status < 300, status,
+                                   json: async () => T.copia(corpo) });
+T.rota = async (metodo, url, opts) => {
+  const s = T.srv, falha = s.falhas[metodo + " " + url.split("?")[0].replace(/(conv|att)-[\w-]+/g, "$1")];
+  if (falha === "rede") throw new TypeError("Failed to fetch");
+  if (falha) return T.resposta(falha.status, falha.corpo);
+  let m;
+  if (url === "/health") return T.resposta(200, REAL.health);
+  if (url === "/conversations" && metodo === "GET")
+    return T.resposta(200, { conversations: s.conversas });
+  if (url === "/conversations" && metodo === "POST") return T.resposta(201, T.novaConversa());
+  if (url.startsWith("/study/plans?")) return T.resposta(200, { plans: [] });
+  if ((m = /^\/conversations\/([^/]+)\/attachments$/.exec(url))) {
+    const cid = decodeURIComponent(m[1]);
+    if (!s.anexos[cid]) return T.resposta(404, REAL.recusas.conversa_nao_encontrada.corpo);
+    if (metodo === "GET") return T.resposta(200, { attachments: s.anexos[cid] });
+    s.emCurso += 1; s.maxEmCurso = Math.max(s.maxEmCurso, s.emCurso);
+    try {
+      const como = s.uploads.length ? s.uploads.shift() : {};
+      if (s.portao) await s.portao.p;
+      if (como.rede) throw new TypeError("Failed to fetch");
+      if (como.recusa) {                                      // recusado ANTES de existir registro
+        const real = REAL.recusas[como.recusa] ||
+          { status: como.status, corpo: { status: "erro", erro: como.recusa } };
+        return T.resposta(real.status, Object.assign(T.copia(real.corpo), como.extra || {}));
+      }
+      const nome = NOMES[opts.body.name] || opts.body.name;   // o nome que o backend devolve
+      if (como.erro) {                                        // registro criado, terminou em `error`
+        const a = T.novoAnexo(cid, { filename: nome, processing_state: "error", error_code: como.erro });
+        return T.resposta(REAL.anexo_erro.status, { status: "erro", erro: como.erro, attachment: a });
+      }
+      return T.resposta(201, T.novoAnexo(cid, { filename: nome, size: opts.body.size }));
+    } finally { s.emCurso -= 1; }
+  }
+  if ((m = /^\/conversations\/([^/]+)\/attachments\/([^/]+)$/.exec(url)) && metodo === "DELETE") {
+    const cid = decodeURIComponent(m[1]), aid = decodeURIComponent(m[2]);
+    const antes = (s.anexos[cid] || []).length;
+    s.anexos[cid] = (s.anexos[cid] || []).filter((a) => a.attachment_id !== aid);
+    const saiu = s.anexos[cid].length < antes;
+    return T.resposta(saiu ? 200 : 404, Object.assign(T.copia(saiu ? REAL.delete_ok : REAL.delete_404),
+                                                      { conversation_id: cid, attachment_id: aid }));
+  }
+  if ((m = /^\/conversations\/([^/]+)$/.exec(url))) {
+    const cid = decodeURIComponent(m[1]), c = s.conversas.find((x) => x.conversation_id === cid);
+    if (!c) return T.resposta(404, { status: "erro", erro: "conversa_nao_encontrada" });
+    if (metodo === "GET") return T.resposta(200, Object.assign({}, c, { mensagens: s.mensagens[cid] }));
+    if (metodo === "PATCH") { c.mode = JSON.parse(opts.body).mode;
+      return T.resposta(200, { ok: true, conversation_id: cid, mode: c.mode, erro: null }); }
+    if (metodo === "DELETE") { s.conversas = s.conversas.filter((x) => x !== c);
+      delete s.anexos[cid]; delete s.mensagens[cid];
+      return T.resposta(200, { ok: true, conversation_id: cid, erro: null }); }
+  }
+  if (url === "/process" && metodo === "POST") {
+    const pedido = JSON.parse(opts.body);
+    const como = s.process.length ? s.process.shift() : REAL.process.sem_anexos;
+    if (como.portao) await como.portao.p;                    // a resposta espera o cenário
+    if (como.rede) throw new TypeError("Failed to fetch");
+    const cid = pedido.conversation_id, c = s.conversas.find((x) => x.conversation_id === cid);
+    if (c && como.privacy) c.privacy_state = como.privacy;   // o que o backend real gravou neste caso
+    if (cid && s.mensagens[cid] && typeof como.historico === "string")
+      s.mensagens[cid].push({ role: "user", texto: pedido.texto }, { role: "jarvis", texto: como.historico });
+    return T.resposta(como.status, como.env);
+  }
+  return T.resposta(200, {});
+};
+globalThis.fetch = async (url, opts) => {
+  opts = opts || {};
+  const metodo = opts.method || "GET";
+  T.srv.pedidos.push({ metodo, url: String(url), headers: opts.headers || null, corpo: opts.body });
+  return T.rota(metodo, String(url), opts);
+};
+globalThis.alert = (m) => { T.alertas.push(String(m)); };
+globalThis.confirm = (m) => { T.confirmacoes.push(String(m)); return T.confirmar; };
+globalThis.navigator = { clipboard: { writeText() {} } };
+// Qualquer toque no armazenamento do navegador fica registrado (e não guarda nada).
+for (const nome of ["localStorage", "sessionStorage", "indexedDB"])
+  Object.defineProperty(globalThis, nome, { configurable: true, get() {
+    return new Proxy({}, { get: (_o, k) => { T.armazenamento.push(nome + "." + String(k));
+                                              return () => null; },
+                           set: (_o, k) => { T.armazenamento.push(nome + "." + String(k) + "=");
+                                             return true; } });
+  } });
+T.assentar = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r)); };
+T.arquivo = (nome, tamanho) => ({ name: nome, size: tamanho === undefined ? 20 : tamanho, type: "" });
+T.pedidos = (filtro) => T.srv.pedidos.filter((p) => !filtro || filtro(p))
+  .map((p) => p.metodo + " " + p.url);
+T.chips = () => document.getElementById("anexos-lista").children.map((li) => li.children[0].textContent);
+"""
+
+_M1C4_CENARIOS_JS = r"""
+(async () => {
+  const saida = {};
+  const conv = () => estado.conversationId;
+  const sel = () => Array.from(anexosUI.selecionados);
+  const chip = (i) => anexosLista.children[i].children[0];
+  const botao = (i) => anexosLista.children[i].children[1];
+  const textos = () => anexosLista.children.map((li) => li.children[0].textContent);
+  const chips = () => anexosLista.children.map((li) => {
+    const c = li.children[0], r = li.children[1];
+    return { tag: c.tagName, texto: c.textContent, pressed: c.getAttribute("aria-pressed"),
+             desabilitado: c.getAttribute("aria-disabled"), classes: c.className,
+             botao: r ? { tag: r.tagName, texto: r.textContent, nome: r.getAttribute("aria-label") } : null };
+  });
+  const local = () => ({ visivel: !privacidadeLocal.classList.contains("oculto"),
+                         rotulo: privacidadeLocal.textContent, ajuda: privacidadeAjuda.textContent });
+  const bolhas = () => conversa.children.map((c) => c.textContent);
+  const pedidos = (f) => T.srv.pedidos.filter(f || (() => true)).map((p) => p.metodo + " " + p.url);
+  const uploads = () => T.srv.pedidos.filter((p) => p.metodo === "POST" && /\/attachments$/.test(p.url));
+  const enviados = () => T.srv.pedidos.filter((p) => p.url === "/process").map((p) => JSON.parse(p.corpo));
+  const anexar = () => btnAnexar.getAttribute("aria-disabled");
+  const foco = () => {
+    const e = document.activeElement;
+    return e.id || (e.dataset.anexo ? e.dataset.papel + ":" + e.dataset.anexo : e.tagName);
+  };
+  const escolher = async (...arquivos) => { fileAnexos.files = arquivos; fileAnexos.dispatch("change");
+                                            await T.assentar(); };
+  const digitar = async (texto) => { entrada.value = texto;
+    entrada.dispatch("keydown", { key: "Enter", shiftKey: false }); await T.assentar(); };
+  const mudarModo = async (modo) => { modoSelect.value = modo;
+    await modoSelect.dispatch("change").pronto; await T.assentar(); };
+  // Anexos que JÁ estão no servidor: a conversa é reaberta, como num reload.
+  const semear = async (...campos) => {
+    const criados = campos.map((c) => T.novoAnexo(conv(), c));
+    await abrirConversa(conv()); await T.assentar(); T.srv.pedidos = [];
+    return criados.map((a) => a.attachment_id);
+  };
+  const recarregar = async () => {                  // F5: nada do estado da página sobrevive
+    estado.conversationId = null; estado.conversas = []; estado.aba = "conversas";
+    conversa.innerHTML = ""; entrada.value = ""; ocupado = false; btnEnviar.disabled = false;
+    anexosUI.lote = false;
+    prepararAnexos(null, false); setModoSelect("automatic"); trocarView("conversa"); entrada.focus();
+    await iniciarChat(); await T.assentar();
+  };
+  async function cenario(nome, fn) {
+    T.zerar();
+    await recarregar();
+    T.srv.pedidos = [];
+    try { saida[nome] = await fn(); }
+    catch (e) { saida[nome] = { excecao: String((e && e.stack) || e) }; }
+    await T.assentar();
+  }
+
+  await cenario("textos", async () => ({ ERRO_ANEXO, TEXTO_ANEXOS, MODOS_COM_ANEXOS, MAX_ANEXO_BYTES,
+    documentos: AJUDA_MODO.documents, armazenamentoNoCarregamento: T.armazenamento.slice() }));
+
+  await cenario("clipe_por_modo", async () => {
+    const out = { inicial: { desabilitado: anexar(), rotulo: btnAnexar.textContent,
+                             ajuda: anexarAjuda.textContent } };
+    for (const modo of ["automatic", "research", "study", "career", "documents", "general"]) {
+      setModoSelect(modo);
+      const antes = fileAnexos.aberturas;
+      btnAnexar.click(); T.teclar(btnAnexar, "Enter"); T.teclar(btnAnexar, " ");
+      await T.assentar();
+      out[modo] = { desabilitado: anexar(), disabled: btnAnexar.disabled,
+                    tabindex: btnAnexar.getAttribute("tabindex"), ajuda: anexarAjuda.textContent,
+                    abriu: fileAnexos.aberturas - antes, modo: modoSelect.value };
+    }
+    setModoSelect("automatic");
+    await mudarModo("career");                       // a troca REAL (PATCH): o modo não volta sozinho
+    const antes = fileAnexos.aberturas;
+    btnAnexar.click();
+    out.troca = { patch: T.srv.pedidos.filter((p) => p.metodo === "PATCH").map((p) => p.corpo),
+                  desabilitado: anexar(), modo: modoSelect.value, abriu: fileAnexos.aberturas - antes,
+                  modoNoServidor: T.srv.conversas[0].mode, uploads: uploads().length };
+    return out;
+  });
+
+  await cenario("conversa_vazia", async () => {
+    const antiga = conv();
+    await excluirConversa(antiga, "Nova conversa"); await T.assentar();
+    const semConversa = conv();
+    T.srv.pedidos = [];
+    await escolher(T.arquivo("a.txt"), T.arquivo("b.txt"));
+    const lista = pedidos();
+    const criacao = T.srv.pedidos.find((p) => p.metodo === "POST" && p.url === "/conversations");
+    const primeiroUpload = lista.findIndex((p) => /^POST .*\/attachments$/.test(p));
+    const out = { semConversa, confirmacao: T.confirmacoes.slice(), pedidos: lista,
+      criacoes: lista.filter((p) => p === "POST /conversations").length,
+      corpoDaCriacao: criacao && criacao.corpo,
+      criouAntesDoUpload: lista.indexOf("POST /conversations") < primeiroUpload,
+      conv: conv(), destinos: uploads().map((p) => p.url), chips: textos(), sel: sel().length,
+      mensagens: T.srv.mensagens[conv()], bolhas: bolhas(), process: enviados().length,
+      modo: modoSelect.value };
+    // a criação falha: nada sobe e o erro é o genérico
+    await excluirConversa(conv(), "x"); await T.assentar();
+    T.srv.pedidos = []; T.srv.falhas["POST /conversations"] = "rede";
+    await escolher(T.arquivo("c.txt"));
+    out.falha = { conv: conv(), uploads: uploads().length, aviso: anexosAviso.textContent, chips: textos(),
+                  lote: anexosUI.lote, anexar: anexar(), enviar: btnEnviar.disabled };
+    return out;
+  });
+
+  await cenario("upload_unico", async () => {
+    const f = T.arquivo("relatório (1).txt", 15);
+    entrada.focus();
+    T.srv.portao = T.adiado();
+    fileAnexos.files = [f]; fileAnexos.dispatch("change"); await T.assentar();
+    const durante = { chips: chips(), anuncio: anexosAnuncio.textContent, sel: sel(),
+                      valorDoSeletor: fileAnexos.value };
+    const g = T.srv.portao; T.srv.portao = null; g.ok(); await T.assentar();
+    const p = uploads()[0];
+    return { durante, quantos: uploads().length, metodo: p.metodo,
+             url: p.url === "/conversations/" + encodeURIComponent(conv()) + "/attachments",
+             headers: p.headers, corpoEhOArquivo: p.corpo === f, chips: chips(), sel: sel(),
+             ids: T.srv.anexos[conv()].map((a) => a.attachment_id), foco: foco(),
+             anuncio: anexosAnuncio.textContent, alerta: anexosErro.textContent, local: local().visivel,
+             pedidos: pedidos(), process: enviados().length };
+  });
+
+  await cenario("lote_sequencial", async () => {
+    const g1 = T.srv.portao = T.adiado();
+    entrada.value = "mensagem no meio";
+    fileAnexos.files = [T.arquivo("c.txt"), T.arquivo("a.txt"), T.arquivo("b.txt")];
+    fileAnexos.dispatch("change"); await T.assentar();
+    const inicio = { uploads: uploads().length, chips: textos(), lote: anexosUI.lote, anexar: anexar(),
+                     enviar: btnEnviar.disabled, aviso: anexosAviso.textContent,
+                     botoes: anexosLista.querySelectorAll("button").length };
+    const aberturas = fileAnexos.aberturas;
+    btnAnexar.click();                                          // 📎 no meio do lote
+    await enviarLote([T.arquivo("intruso.txt")]);               // outro lote, direto
+    entrada.dispatch("keydown", { key: "Enter", shiftKey: false });
+    btnEnviar.click(); await T.assentar();
+    const meio = { abriu: fileAnexos.aberturas - aberturas, uploads: uploads().length,
+                   process: enviados().length, texto: entrada.value, chips: textos().length,
+                   aviso: anexosAviso.textContent };
+    const passos = [];
+    const g2 = T.srv.portao = T.adiado(); g1.ok(); await T.assentar();
+    passos.push({ uploads: uploads().length, chips: textos(), sel: sel().length });
+    const g3 = T.srv.portao = T.adiado(); g2.ok(); await T.assentar();
+    passos.push({ uploads: uploads().length, chips: textos(), sel: sel().length });
+    T.srv.portao = null; g3.ok(); await T.assentar();
+    const fim = { chips: textos(), sel: sel(), ids: T.srv.anexos[conv()].map((a) => a.attachment_id),
+                  lote: anexosUI.lote, anexar: anexar(), enviar: btnEnviar.disabled,
+                  aviso: anexosAviso.textContent, texto: entrada.value };
+    await digitar("agora sim");
+    return { inicio, meio, passos, fim, maxEmCurso: T.srv.maxEmCurso,
+             ordem: uploads().map((p) => decodeURIComponent(p.headers["X-Filename"])),
+             depois: enviados().map((e) => e.attachment_ids) };
+  });
+
+  await cenario("selecao_e_ordem", async () => {
+    const quebrado = { filename: "quebrado.pdf", processing_state: "error",
+                       error_code: "conteudo_invalido" };
+    const ids = await semear({ filename: "um.txt" }, { filename: "dois.txt" }, { filename: "tres.txt" },
+                             quebrado, { filename: "subindo.txt", processing_state: "uploading" });
+    const out = { ids, aoAbrir: { chips: chips(), sel: sel() } };
+    await digitar("sem seleção");
+    out.semSelecao = { corpo: enviados()[0], chaves: Object.keys(enviados()[0]), pedidos: pedidos() };
+    chip(2).click(); chip(0).click();                 // clica no 3º e depois no 1º
+    out.selecionados = { sel: sel(), chips: chips().map((c) => [c.texto, c.pressed]) };
+    anexosUI.selecionados.add(ids[3]); anexosUI.selecionados.add(ids[4]);   // forçados: erro e subindo
+    out.paraEnvio = anexosParaEnvio();
+    T.srv.pedidos = [];
+    T.srv.process.push(REAL.process.sucesso);
+    await digitar("com seleção");
+    out.comSelecao = { corpo: enviados()[0], chaves: Object.keys(enviados()[0]), uploads: uploads().length };
+    chip(1).focus(); T.teclar(chip(1), " ");           // teclado: Espaço alterna
+    out.teclado = { sel: sel(), foco: foco(), pressed: chip(1).getAttribute("aria-pressed") };
+    T.teclar(chip(1), "Enter");
+    out.teclado2 = { sel: sel(), foco: foco(), pressed: chip(1).getAttribute("aria-pressed") };
+    return out;
+  });
+
+  await cenario("consumo", async () => {
+    const out = {};
+    const casos = Object.assign({}, REAL.process, { rede: { rede: true, privacy: null } });
+    for (const nome of CASOS_DE_CONSUMO) {
+      await novaConversa(true); await T.assentar();
+      const cid = conv(), ids = await semear({ filename: "a.txt" }, { filename: "b.txt" });
+      chip(1).click(); chip(0).click();
+      const caso = casos[nome];
+      T.srv.process.push(caso);
+      await digitar("pergunta " + nome);
+      const corpo = enviados()[0], lista = pedidos();
+      const iProcess = lista.indexOf("POST /process");
+      out[nome] = { ids, enviados: corpo.attachment_ids, sel: sel(), chips: textos(), local: local(),
+        releuAnexos: lista.indexOf("GET /conversations/" + cid + "/attachments", iProcess) > iProcess,
+        releuConversa: lista.indexOf("GET /conversations/" + cid, iProcess) > iProcess,
+        privacyReal: caso.privacy, bolha: bolhas().slice(-1)[0], enviar: btnEnviar.disabled,
+        anexar: anexar() };
+      if (nome === "nao_lido") {                         // nova tentativa: a MESMA seleção vai de novo
+        T.srv.pedidos = []; T.srv.process.push(REAL.process.sucesso);
+        await digitar("de novo");
+        out.nova_tentativa = { enviados: enviados()[0].attachment_ids, sel: sel(), chips: textos() };
+      }
+    }
+    return out;
+  });
+
+  await cenario("sem_anexos_nada_muda", async () => {
+    await semear({ filename: "guardado.txt" });          // há anexo na conversa, mas nenhum selecionado
+    await digitar("explique filas");
+    const semSelecao = { corpo: enviados()[0], pedidos: pedidos(), local: local().visivel };
+    T.srv.pedidos = [];
+    await novaConversa(true); await T.assentar(); T.srv.pedidos = [];
+    await digitar("explique pilhas");
+    return { semSelecao, semAnexo: { corpo: enviados()[0], pedidos: pedidos() } };
+  });
+
+  await cenario("anexo_invalido_relista", async () => {
+    const ids = await semear({ filename: "fica.txt" }, { filename: "some.txt" });
+    chip(0).click(); chip(1).click();
+    T.srv.anexos[conv()] = T.srv.anexos[conv()].filter((a) => a.attachment_id !== ids[1]);  // saiu por fora
+    T.srv.process.push(REAL.process.invalido_400);
+    await digitar("resuma");
+    return { ids, enviados: enviados()[0].attachment_ids, sel: sel(), chips: textos(),
+             bolha: bolhas().slice(-1)[0] };
+  });
+
+  await cenario("reload_e_reuso", async () => {
+    await escolher(T.arquivo("novo.txt"));
+    const antes = { sel: sel().length, chips: textos() };
+    const antigos = [T.novoAnexo(conv(), { filename: "quebrado.pdf", processing_state: "error",
+                                           error_code: "arquivo_trocado" })];
+    await recarregar(); T.srv.pedidos = [];
+    const depois = { chips: chips(), sel: sel(), armazenamento: T.armazenamento.slice(),
+                     local: local().visivel };
+    await digitar("depois do reload");
+    depois.corpo = enviados()[0];
+    T.srv.pedidos = [];
+    chip(0).click();                                      // reuso do anexo antigo, sem reenviar o arquivo
+    T.srv.process.push(REAL.process.sucesso);
+    await digitar("use o anexo antigo");
+    return { antes, depois, reuso: { corpo: enviados()[0], uploads: uploads().length, sel: sel(),
+             ids: T.srv.anexos[conv()].map((a) => a.attachment_id), chips: textos() },
+             armazenamento: T.armazenamento.slice(), antigos: antigos.length };
+  });
+
+  await cenario("modo_incompativel", async () => {
+    const ids = await semear({ filename: "a.txt" }, { filename: "b.txt" });
+    chip(0).click(); chip(1).click();
+    const antes = sel();
+    await mudarModo("research");
+    const fora = { sel: sel(), chips: chips(), anexar: anexar(), ajuda: anexarAjuda.textContent };
+    chip(0).click(); T.teclar(chip(1), "Enter");
+    fora.aposClique = sel();
+    anexosUI.selecionados.add(ids[1]);                    // forçada: nem assim sai no pedido
+    fora.forcada = anexosParaEnvio(); anexosUI.selecionados.clear();
+    T.srv.pedidos = [];
+    await digitar("pesquise algo");
+    fora.corpo = enviados()[0];
+    botao(0).click(); await T.assentar();                 // remover continua possível
+    fora.aposRemover = { chips: textos(), deletes: pedidos((p) => p.metodo === "DELETE") };
+    await mudarModo("study");
+    const volta = { sel: sel(), chips: chips(), anexar: anexar(), ajuda: anexarAjuda.textContent };
+    chip(0).click();
+    volta.aposClique = sel();
+    return { ids, antes, fora, volta };
+  });
+
+  await cenario("remover", async () => {
+    const ruim = { filename: "ruim.pdf", processing_state: "error", error_code: "conteudo_invalido" };
+    const ids = await semear({ filename: "a.txt" }, { filename: "b.txt" }, { filename: "c.txt" }, ruim);
+    addMsg("mensagem antiga do usuário", "user"); addMsg("resposta antiga", "jarvis");
+    chip(0).click(); chip(1).click();
+    const out = { ids, bolhasAntes: bolhas() };
+    botao(0).focus(); botao(0).click(); await T.assentar();
+    const lista = "GET /conversations/" + conv() + "/attachments";
+    out.primeiro = { deletes: pedidos((p) => p.metodo === "DELETE"), chips: textos(), sel: sel(),
+                     foco: foco(), noServidor: T.srv.anexos[conv()].map((a) => a.attachment_id),
+                     bolhas: bolhas(), releu: pedidos().filter((p) => p === lista).length };
+    T.srv.pedidos = [];
+    botao(2).focus(); botao(2).click(); await T.assentar();   // o chip em erro (o último): DELETE também
+    out.erro = { deletes: pedidos((p) => p.metodo === "DELETE"), chips: textos(), foco: foco() };
+    T.srv.pedidos = [];
+    T.srv.falhas["DELETE /conversations/conv/attachments/att"] = "rede";
+    botao(0).focus(); botao(0).click(); await T.assentar();
+    out.falha = { chips: textos(), sel: sel(), aviso: anexosAviso.textContent };
+    delete T.srv.falhas["DELETE /conversations/conv/attachments/att"];
+    botao(1).click(); await T.assentar(); botao(0).click(); await T.assentar();
+    out.vazio = { chips: textos(), sel: sel(), foco: foco(), aviso: anexosAviso.textContent,
+                  pagina: /desfazer/i.test(T.corpo.textContent) };
+    return out;
+  });
+
+  await cenario("erros_de_upload", async () => {
+    const out = { recusas: {} };
+    for (const codigo of RECUSAS) {                       // recusa ANTES de existir registro
+      T.srv.uploads.push({ recusa: codigo, status: 400 });
+      await escolher(T.arquivo("arquivo-" + codigo + ".txt"));
+      const c = chips().slice(-1)[0];
+      out.recusas[codigo] = { texto: c.texto, tag: c.tag, botao: c.botao, alerta: anexosErro.textContent,
+                              noServidor: T.srv.anexos[conv()].length, sel: sel().length };
+    }
+    out.locais = textos().length;
+    T.srv.uploads.push({ recusa: "falha_interna_xyz", status: 500, extra: HOSTIL });
+    await escolher(T.arquivo("hostil.txt"));
+    out.desconhecido = { texto: textos().slice(-1)[0], alerta: anexosErro.textContent };
+    T.srv.uploads.push({ rede: true });
+    await escolher(T.arquivo("sem-rede.txt"));
+    out.rede = { texto: textos().slice(-1)[0], lote: anexosUI.lote, anexar: anexar(),
+                 enviar: btnEnviar.disabled };
+    const antes = uploads().length;
+    await escolher(T.arquivo("gigante.pdf", MAX_ANEXO_BYTES + 1),
+                   T.arquivo("no-limite.txt", MAX_ANEXO_BYTES));
+    out.grande = { gigante: textos().find((t) => t.includes("gigante.pdf")),
+                   noLimite: textos().find((t) => t.includes("no-limite.txt")),
+                   primeiro: textos()[0], uploads: uploads().length - antes };
+    out.pagina = HOSTIL_TEXTOS.filter((t) => T.corpo.textContent.includes(t));
+    // dispensar um erro só da tela: nenhum pedido ao servidor
+    T.srv.pedidos = [];
+    const quantos = textos().length;
+    botao(quantos - 1).click(); await T.assentar();       // o último é um erro só da tela
+    out.dispensar = { pedidos: pedidos(), chips: quantos - textos().length,
+                      sobrou: textos().some((t) => t.includes("gigante.pdf")) };
+    // registro criado que terminou em erro: o servidor lista → chip persistente
+    T.srv.uploads.push({ erro: "conteudo_invalido" });
+    await escolher(T.arquivo("falso.pdf"));
+    out.persistente = { chips: chips().filter((c) => c.texto.includes("falso.pdf")),
+                        alerta: anexosErro.textContent, sel: sel(),
+                        noServidor: T.srv.anexos[conv()].map((a) => [a.filename, a.processing_state]) };
+    await abrirConversa(conv()); await T.assentar();     // reabrir: o da tela some, o do servidor fica
+    out.reaberta = { chips: chips() };
+    T.srv.pedidos = [];
+    botao(1).click(); await T.assentar();
+    out.removido = { deletes: pedidos((p) => p.metodo === "DELETE").length, chips: textos() };
+    return out;
+  });
+
+  await cenario("avisos", async () => {
+    const out = {};
+    for (const nome of CASOS_DE_AVISO) {
+      await novaConversa(true); await T.assentar();
+      const caso = REAL.process[nome];
+      T.srv.process.push(caso);
+      await digitar("pergunta " + nome);
+      const aoVivo = bolhas().slice(-1)[0];
+      await abrirConversa(conv()); await T.assentar();
+      const aviso = ((caso.env.resposta || {}).proxima_acao_sugerida || {}).aviso_anexos || "";
+      out[nome] = { aoVivo, reaberta: bolhas().slice(-1)[0], aviso,
+                    vezes: aviso ? aoVivo.split(aviso).length - 1 : null };
+    }
+    const env = (texto, aviso) => ({ status: "sucesso", resposta: { status: "sucesso",
+      resultado: { conteudo: texto }, lacunas: [], proxima_acao_sugerida: { aviso_anexos: aviso } } });
+    conversa.innerHTML = "";
+    mostrarResposta(env("Resposta.\n\nAVISO-JA-NO-TEXTO", "AVISO-JA-NO-TEXTO"));
+    mostrarResposta(env("Resposta.", "AVISO-NOVO"));
+    mostrarResposta(env("Resposta.", ""));
+    mostrarResposta(env("Resposta.", { texto: "não é string" }));
+    out.sinteticos = bolhas();
+    conversa.innerHTML = "";
+    mostrarResposta({ status: "erro", request_id: "req-x", resposta: { status: "erro",
+      resultado: { mensagem: "falhou: <urlopen error [Errno 61] Connection refused>" },
+      lacunas: ["ia_local_indisponivel"],
+      proxima_acao_sugerida: { aviso_anexos: "AVISO-NA-BOLHA-DE-ERRO" } } });
+    const bolha = conversa.children[0];
+    out.bolhaDeErro = { role: bolha.getAttribute("role"),
+                        avisos: bolha.querySelectorAll(".aviso-anexos").map((a) => a.textContent) };
+    return out;
+  });
+
+  await cenario("nome_do_arquivo", async () => {
+    T.srv.portao = T.adiado();
+    fileAnexos.files = [T.arquivo("relatório (1).txt")]; fileAnexos.dispatch("change"); await T.assentar();
+    const subindo = textos();
+    const g = T.srv.portao; T.srv.portao = null; g.ok(); await T.assentar();
+    T.srv.process.push(REAL.process.sucesso);
+    await digitar("resuma o anexo");
+    await carregarConversas(); await T.assentar();
+    const tudo = JSON.stringify(T.srv.pedidos.map(
+      (p) => [p.url, typeof p.corpo === "string" ? p.corpo : ""]));
+    const nomes = ["relatório (1).txt", "relat_rio_1_.txt", encodeURIComponent("relatório (1).txt")];
+    const out = { subindo, chips: textos(),
+      sidebar: nomes.filter((n) => sidebarConteudo.textContent.includes(n)),
+      pedidos: nomes.filter((n) => tudo.includes(n)),
+      titulo: nomes.filter((n) => document.title.includes(n)),
+      cabecalho: uploads().map((p) => p.headers["X-Filename"]), armazenamento: T.armazenamento.slice(),
+      foraDaPrateleira: [] };
+    const area = document.getElementById("anexos-area");
+    const semAPrateleira = T.corpo.textContent.split(area.textContent).join("");
+    out.foraDaPrateleira = nomes.filter((n) => semAPrateleira.includes(n));
+    out.naPrateleira = nomes.filter((n) => area.textContent.includes(n));
+    out.visivelNaConversa = !area.classList.contains("oculto");
+    trocarView("candidatura"); out.naCandidatura = area.classList.contains("oculto");
+    trocarView("grafo"); out.noGrafo = area.classList.contains("oculto");
+    trocarView("conversa"); out.deVolta = !area.classList.contains("oculto");
+    return out;
+  });
+
+  await cenario("privacidade", async () => {
+    const out = { nova: local() };
+    await semear({ filename: "guardado.txt" });           // anexo guardado não acende nada
+    out.comAnexoGuardado = local();
+    const cid = conv();
+    T.srv.conversas[0].privacy_state = "local_protected";
+    await abrirConversa(cid); await T.assentar();
+    out.protegida = local();
+    for (const valor of ["LOCAL_PROTECTED", "protegida", 1, true, null]) {
+      T.srv.conversas[0].privacy_state = valor;
+      await abrirConversa(cid); await T.assentar();
+      out["valor_" + String(valor)] = local().visivel;
+    }
+    delete T.srv.conversas[0].privacy_state;
+    await abrirConversa(cid); await T.assentar();
+    out.semCampo = local().visivel;
+    T.srv.conversas[0].privacy_state = "local_protected";
+    await abrirConversa(cid); await T.assentar();
+    const outra = T.novaConversa().conversation_id;
+    await abrirConversa(outra); await T.assentar();
+    out.outraConversa = local();
+    await abrirConversa(cid); await T.assentar();
+    await novaConversa(true); await T.assentar();
+    out.novaDepois = local();
+    await abrirConversa(cid); await T.assentar();
+    await excluirConversa(cid, "x"); await T.assentar();
+    out.aposExcluir = local();
+    return out;
+  });
+
+  await cenario("troca_no_meio", async () => {
+    const a = conv(), b = T.novaConversa().conversation_id;
+    T.srv.portao = T.adiado();
+    fileAnexos.files = [T.arquivo("segredo-da-a.txt"), T.arquivo("segundo-da-a.txt")];
+    fileAnexos.dispatch("change"); await T.assentar();
+    await abrirConversa(b); await T.assentar();
+    const durante = { chips: textos(), anexar: anexar() };
+    const g = T.srv.portao; T.srv.portao = null; g.ok(); await T.assentar();
+    return { durante, chipsDeB: textos(), sel: sel(), naA: T.srv.anexos[a].map((x) => x.filename),
+             naB: T.srv.anexos[b].length, lote: anexosUI.lote, anexar: anexar(), enviar: btnEnviar.disabled,
+             pagina: T.corpo.textContent.includes("-da-a") };
+  });
+
+  await cenario("lista_indisponivel", async () => {
+    await semear({ filename: "a.txt" }, { filename: "b.txt" });
+    const rota = "GET /conversations/conv/attachments";
+    T.srv.falhas[rota] = REAL.recusas.anexos_indisponiveis;     // o 503 real
+    await abrirConversa(conv()); await T.assentar();
+    const aoAbrir = { chips: textos(), aviso: anexosAviso.textContent, anexar: anexar() };
+    delete T.srv.falhas[rota];
+    await abrirConversa(conv()); await T.assentar();
+    chip(0).click();
+    T.srv.falhas[rota] = "rede";                          // a releitura depois do envio falha
+    T.srv.process.push(REAL.process.sucesso);
+    await digitar("resuma");
+    const semLista = { chips: textos(), sel: sel(), aviso: anexosAviso.textContent };
+    delete T.srv.falhas[rota];
+    chip(1).click();
+    T.srv.process.push(REAL.process.sucesso);
+    await digitar("resuma o outro");
+    return { aoAbrir, semLista, voltou: { chips: textos(), sel: sel(), aviso: anexosAviso.textContent } };
+  });
+
+  await cenario("anexar_fora_da_conversa", async () => {
+    const area = document.getElementById("anexos-area"), aberturas = fileAnexos.aberturas;
+    trocarView("candidatura");
+    const escondida = area.classList.contains("oculto");
+    btnAnexar.click();
+    await escolher(T.arquivo("a.txt"));
+    return { escondida, abriu: fileAnexos.aberturas - aberturas, visivel: !area.classList.contains("oculto"),
+             naConversa: document.getElementById("view-conversa").classList.contains("ativa"),
+             chips: textos(), titulo: chip(0).title };
+  });
+
+  await cenario("upload_durante_o_envio", async () => {
+    const ids = await semear({ filename: "antigo.txt" }, { filename: "outro.txt" });
+    chip(0).click();
+    const resposta = T.adiado();
+    T.srv.process.push(Object.assign({}, REAL.process.sucesso, { portao: resposta }));
+    entrada.value = "resuma o antigo"; entrada.dispatch("keydown", { key: "Enter", shiftKey: false });
+    await T.assentar();
+    chip(1).click();                                      // selecionado com a mensagem no ar: fica
+    const g = T.srv.portao = T.adiado();                  // a mensagem ainda está no ar: sobe um lote
+    fileAnexos.files = [T.arquivo("chegando.txt")]; fileAnexos.dispatch("change"); await T.assentar();
+    // o registro `uploading` do servidor é o MESMO arquivo do chip local: uma releitura não duplica
+    T.novoAnexo(conv(), { filename: "chegando.txt", processing_state: "uploading" });
+    const noAr = { chips: textos(), enviar: btnEnviar.disabled, anexar: anexar(), uploads: uploads().length };
+    resposta.ok(); await T.assentar();                    // a resposta chega com o lote em curso
+    const respondeu = { chips: textos(), sel: sel(), enviar: btnEnviar.disabled, ocupado };
+    entrada.value = "outra mensagem"; entrada.dispatch("keydown", { key: "Enter", shiftKey: false });
+    await T.assentar();
+    respondeu.process = enviados().length; respondeu.texto = entrada.value;
+    T.srv.anexos[conv()] = T.srv.anexos[conv()].filter((a) => a.processing_state !== "uploading");
+    T.srv.portao = null; g.ok(); await T.assentar();
+    return { ids, noAr, respondeu, fim: { chips: textos(), sel: sel().length, enviar: btnEnviar.disabled,
+             anexar: anexar(), enviados: enviados().map((e) => e.attachment_ids || null) } };
+  });
+
+  await cenario("aprovacao_nao_leva_anexos", async () => {
+    const ids = await semear({ filename: "a.txt" });
+    chip(0).click();
+    const card = cardAprovacao("req-m1c4-aprovacao");
+    T.srv.process.push(REAL.process.pendencia);           // o Core registra a decisão
+    card.querySelectorAll("button")[0].click(); await T.assentar();
+    return { ids, corpo: enviados()[0], sel: sel(), chips: textos(),
+             releu: pedidos().filter((p) => /attachments$/.test(p)).length };
+  });
+
+  await cenario("acessibilidade", async () => {
+    const out = { clipe: { tag: btnAnexar.tagName, nome: btnAnexar.getAttribute("aria-label"),
+        controla: btnAnexar.getAttribute("aria-controls"),
+        descrito: btnAnexar.getAttribute("aria-describedby"), tipo: btnAnexar.getAttribute("type") },
+      seletor: { id: fileAnexos.id, tipo: fileAnexos.getAttribute("type"),
+        accept: fileAnexos.getAttribute("accept"),
+        multiplo: fileAnexos.getAttribute("multiple") !== null, oculto: fileAnexos.hidden,
+        nome: fileAnexos.getAttribute("aria-label") },
+      regioes: [anexosAviso, anexosAnuncio, anexosErro, privacidadeAjuda].map((e) =>
+        [e.id, e.getAttribute("role"), e.getAttribute("aria-live")]),
+      lista: [anexosLista.tagName, anexosLista.getAttribute("aria-label")] };
+    out.descricoesExistem = out.clipe.descrito.split(" ").every((id) => !!document.getElementById(id));
+    entrada.focus();
+    T.srv.uploads.push({}, { recusa: "tipo_nao_suportado", status: 415 });
+    await escolher(T.arquivo("a.txt"), T.arquivo("b.exe"));
+    out.aposUpload = { foco: foco(), chips: chips(), anuncio: anexosAnuncio.textContent,
+                       alerta: anexosErro.textContent };
+    chip(0).focus();
+    const antes = foco();
+    T.teclar(chip(0), "Enter");
+    out.alternar = { antes, depois: foco(), pressed: chip(0).getAttribute("aria-pressed"),
+                     texto: chip(0).textContent };
+    return out;
+  });
+
+  process.stdout.write(JSON.stringify(saida));
+})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });
+"""
+
+
+def _m1c4_node(cenarios, dados):
+    """Roda a página inteira no node (DOM mínimo + servidor falso) e devolve a saída dos cenários."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                "(os invariantes estáticos seguem em TestPaginaAnexosM1C4)")
+    from core.dashboard import INDEX_HTML
+    js = "\n".join([
+        "const ARVORE = %s;" % json.dumps(_m1c4_arvore(INDEX_HTML), ensure_ascii=False),
+        "".join("const %s = %s;\n" % (k, json.dumps(v, ensure_ascii=False)) for k, v in dados.items()),
+        _M1C4_DOM_JS, _M1C4_SERVIDOR_JS,
+        'document.getElementById("entrada").focus();        // autofocus do markup',
+        _m1c4_script(INDEX_HTML),
+        cenarios])
+    with tempfile.TemporaryDirectory() as tmp:
+        arquivo = os.path.join(tmp, "m1c4.js")
+        with open(arquivo, "w", encoding="utf-8") as f:
+            f.write(js)
+        r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError("a página falhou no node:\n" + r.stderr[-4000:])
+    return json.loads(r.stdout)
+
+
+class TestConversaPublicaM1C4(_ConversaProtegidaDEC078):
+    """M1C.4 (DEC-079) — o objeto público da conversa sai de UMA projeção e traz `privacy_state`,
+    derivado só de `attachment_derived`; o nome e a coluna internos nunca saem pela API."""
+
+    def _objetos(self, conversa, porta):
+        """O objeto da conversa pelos dois GETs que o devolvem: listagem e detalhe."""
+        status, bruto = self._http("GET", "/conversations", porta=porta)
+        self.assertEqual(status, 200)
+        lista = [c for c in json.loads(bruto)["conversations"] if c["conversation_id"] == conversa]
+        status, detalhe = self._http("GET", "/conversations/" + conversa, porta=porta)
+        self.assertEqual((status, len(lista)), (200, 1))
+        detalhe = json.loads(detalhe)
+        self.assertIsInstance(detalhe.pop("mensagens"), list)
+        return lista[0], detalhe
+
+    def test_standard_e_local_protected_em_todos_os_endpoints(self):
+        self._conversa("conv-b", "automatic")
+        self._proteger("conv-a")
+        for porta in (self.p.prt, self.p.pds):                    # Runtime e proxy do Dashboard
+            for conversa, esperado in (("conv-a", "local_protected"), ("conv-b", "standard")):
+                for objeto in self._objetos(conversa, porta):
+                    self.assertEqual(set(objeto), _M1C4_PUBLICOS)
+                    self.assertEqual(objeto["privacy_state"], esperado, (conversa, porta))
+            status, nova = self._http("POST", "/conversations", {"origem": "dashboard"}, porta)
+            nova = json.loads(nova)
+            self.assertEqual((status, set(nova), nova["privacy_state"]),
+                             (201, _M1C4_PUBLICOS, "standard"))
+
+    def test_projecao_identica_entre_criacao_listagem_e_detalhe(self):
+        for porta in (self.p.prt, self.p.pds):
+            status, nova = self._http("POST", "/conversations", {"titulo": "Projeção"}, porta)
+            nova = json.loads(nova)
+            da_lista, do_detalhe = self._objetos(nova["conversation_id"], porta)
+            self.assertEqual((status, da_lista, do_detalhe), (201, nova, nova))
+        self._proteger("conv-a")
+        for porta in (self.p.prt, self.p.pds):
+            da_lista, do_detalhe = self._objetos("conv-a", porta)
+            self.assertEqual(da_lista, do_detalhe)
+            self.assertEqual(da_lista, self.st.buscar_conversa("conv-a", com_mensagens=False))
+        criada = self.st.criar_conversa("conv-c", titulo="C", mode="documents")
+        self.assertEqual(criada, self.st.buscar_conversa("conv-c", com_mensagens=False))
+        self.assertIn(criada, self.st.listar_conversas())
+        self.assertEqual((set(criada), criada["privacy_state"], criada["mode"]),
+                         (_M1C4_PUBLICOS, "standard", "documents"))
+
+    def test_uma_so_projecao_no_codigo(self):
+        import inspect
+        from core import persistence, runtime
+        fonte = inspect.getsource(persistence)
+        self.assertEqual(fonte.count("_conversa_publica("), 3)     # a definição, a listagem e o
+        self.assertIn("[_conversa_publica(r) for r in rows]", fonte)   # detalhe; a criação devolve o
+        self.assertIn("conv = _conversa_publica(row)", fonte)          # detalhe
+        self.assertIn("return self.buscar_conversa(conversation_id, com_mensagens=False)",
+                      inspect.getsource(persistence.PersistenceStore.criar_conversa))
+        self.assertEqual(fonte.count('conv["privacy_state"] ='), 1)
+        for interno in ("privacy_state", "attachment_derived", "PRIVACY_"):
+            self.assertNotIn(interno, inspect.getsource(runtime))  # o Runtime não monta outra
+
+    def test_estado_deriva_so_da_marca(self):
+        estado = lambda c: self.st.buscar_conversa(c, com_mensagens=False)["privacy_state"]  # noqa: E731
+        self._conversa("conv-a", "automatic")
+        aid = self._anexo("guardado.txt")                        # anexo guardado não protege
+        self.assertEqual(estado("conv-a"), "standard")
+        status, _env = self._process("resuma", ["att-" + "1" * 32])    # pedido recusado: idem
+        self.assertEqual((status, estado("conv-a")), (400, "standard"))
+        self._process("envie minha candidatura para esta vaga")         # pendência consome o "sim"
+        status, env = self._process("sim", [aid])
+        self.assertIn("anexos_nao_usados", env["resposta"]["lacunas"])
+        self.assertEqual((status, estado("conv-a")), (200, "standard"))
+        status, env = self._process("resuma o anexo", [aid])           # agora sim: a marca
+        self.assertEqual((status, env["status"], estado("conv-a")), (200, "sucesso", "local_protected"))
+        self.assertTrue(self.an.remover("conv-a", aid))                  # sem anexo nenhum: continua
+        self.assertEqual((self.an.listar("conv-a"), estado("conv-a")), ([], "local_protected"))
+        self._reiniciar()
+        self.assertEqual(estado("conv-a"), "local_protected")
+        self._conversa("conv-b", "study")                        # a coluna, e só ela
+        self.assertEqual(estado("conv-b"), "standard")
+        self.assertTrue(self.st.conversa_marcar_derivada("conv-b"))
+        self.assertEqual(estado("conv-b"), "local_protected")
+        self.assertEqual({c["conversation_id"]: c["privacy_state"] for c in self.st.listar_conversas()},
+                         {"conv-a": "local_protected", "conv-b": "local_protected"})
+
+    def test_attachment_derived_nunca_sai_e_o_estado_so_no_objeto_da_conversa(self):
+        aid = self._proteger("conv-a")
+        for porta in (self.p.prt, self.p.pds):
+            com_estado = [self._http("GET", "/conversations", porta=porta)[1],
+                          self._http("GET", "/conversations/conv-a", porta=porta)[1],
+                          self._http("POST", "/conversations", {"origem": "dashboard"}, porta)[1]]
+            sem_estado = [self._http("PATCH", "/conversations/conv-a", {"mode": "study"}, porta)[1],
+                          self._http("GET", "/conversations/conv-a/attachments", porta=porta)[1],
+                          json.dumps(self._process("explique melhor", porta=porta)[1]),
+                          json.dumps(self._process("resuma de novo", [aid], porta=porta)[1]),
+                          json.dumps(self._process("resuma", ["att-" + "2" * 32], porta=porta)[1]),
+                          self._http("DELETE", "/conversations/conv-a/attachments/att-" + "3" * 32,
+                                     porta=porta)[1]]
+            for bruto in com_estado:
+                self.assertIn('"privacy_state"', bruto)
+            for bruto in sem_estado:                            # nem `/process`, nem o attachment
+                self.assertNotIn("privacy_state", bruto)
+            for bruto in com_estado + sem_estado:
+                for interno in ("attachment_derived", "derived", "derivad"):
+                    self.assertNotIn(interno, bruto.replace(self._DERIVADO, ""))
+
+    # Os textos públicos da DEC-078 dizem "histórico derivado de anexos": é frase, não campo.
+    _DERIVADO = "histórico derivado de anexos"
+
+
+class TestAnexosOrdenacaoM1C4(_AnexosM1C1):
+    """M1C.4 (DEC-079) — a listagem de attachments é `created_at ASC` com `attachment_id ASC`
+    só como desempate determinístico; é a ordem da prateleira e do `attachment_ids`."""
+
+    def _registrar(self, aid, quando):
+        from core import persistence
+        with mock.patch.object(persistence, "_agora", lambda: quando):
+            self.assertTrue(self.st.anexo_criar(aid, "conv-a", aid + ".txt", "text/plain",
+                                                aid + ".txt"))
+
+    def test_created_at_primeiro_e_attachment_id_so_no_empate(self):
+        mesmo, antes = "2026-10-10T12:00:00+00:00", "2026-10-10T11:59:59+00:00"
+        for aid in ("att-c", "att-a", "att-b"):                  # inseridos fora da ordem do id
+            self._registrar(aid, mesmo)
+        self._registrar("att-z", antes)                          # id "maior", criado antes
+        self.assertEqual([a["attachment_id"] for a in self.st.anexos_listar("conv-a")],
+                         ["att-z", "att-a", "att-b", "att-c"])
+        self.assertEqual([a["attachment_id"] for a in self.an.listar("conv-a")],
+                         ["att-z", "att-a", "att-b", "att-c"])
+        self.assertEqual([r["attachment_id"] for r in self._sql(
+            "SELECT attachment_id FROM attachments ORDER BY rowid")],
+            ["att-c", "att-a", "att-b", "att-z"])                 # a ordem de inserção era outra
+
+    def test_ordem_estavel_com_remocao_e_outra_conversa(self):
+        mesmo = "2026-10-10T12:00:00+00:00"
+        for aid in ("att-3", "att-1", "att-2"):
+            self._registrar(aid, mesmo)
+        from core import persistence
+        with mock.patch.object(persistence, "_agora", lambda: mesmo):
+            self.assertTrue(self.st.anexo_criar("att-0", "conv-b", "b.txt", "text/plain",
+                                                "att-0.txt"))
+        self.assertIsNotNone(self.st.anexo_marcar_removido("conv-a", "att-1"))
+        self.assertEqual([a["attachment_id"] for a in self.st.anexos_listar("conv-a")],
+                         ["att-2", "att-3"])                       # sem `deleted`, sem a conversa B
+        self.assertEqual([a["attachment_id"] for a in self.st.anexos_listar("conv-b")], ["att-0"])
+
+
+class TestPaginaAnexosM1C4(unittest.TestCase):
+    """M1C.4 (DEC-079) — invariantes estáticos da página: o que existe no markup e o que NÃO
+    pode existir no script (armazenamento do navegador, URL, log, multipart, arrastar e soltar)."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+        self.script = _m1c4_script(INDEX_HTML)
+
+    def test_clipe_seletor_e_prateleira_no_composer(self):
+        from core.attachment_contract import EXTENSOES
+        rodape = self.html.split("<footer>")[1].split("</footer>")[0]
+        for trecho in ('<button id="btn-anexar" type="button" aria-label="Anexar arquivo"',
+                       'aria-disabled="false">📎 Anexar arquivo</button>',
+                       '<input type="file" id="file-anexos" multiple hidden',
+                       '<ul id="anexos-lista" class="anexos-lista" aria-label="Anexos desta conversa">',
+                       '<div id="anexos-aviso" class="anexos-aviso" role="status" aria-live="polite">',
+                       '<div id="anexos-erro" class="so-leitor" role="alert">'):
+            self.assertIn(trecho, rodape)
+        aceitos = rodape.split('accept="')[1].split('"')[0].split(",")
+        self.assertEqual(sorted(aceitos), sorted(EXTENSOES))      # o seletor oferece só a v1
+        self.assertEqual(aceitos, [".pdf", ".docx", ".txt", ".md", ".csv", ".xlsx"])
+        self.assertLess(rodape.index('id="anexos-lista"'), rodape.index('id="entrada"'))
+        self.assertEqual(self.html.count('id="file-anexos"'), 1)
+        barra = self.html.split('<div id="modo-bar">')[1].split('<div id="conversa"')[0]
+        self.assertIn('<span id="privacidade-local" class="oculto">🔒 Local</span>', barra)
+        self.assertIn('<span id="privacidade-ajuda" class="modo-ajuda" role="status"></span>', barra)
+        self.assertEqual(self.html.count(">🔒 Local<"), 1)        # um só indicador no markup
+
+    def test_ligacoes_do_clipe_e_textos_que_mudaram(self):
+        for ligacao in ('btnAnexar.addEventListener("click", aoClicarAnexar);',
+                        'fileAnexos.addEventListener("change", aoEscolherArquivos);'):
+            self.assertEqual(self.script.count(ligacao), 1)
+        self.assertIn(_M1B2_AJUDA_DOCUMENTOS, self.script)
+        self.assertNotIn("ainda não estão disponíveis", self.html)
+        excluir = _m1b1_trechos(self.html, "excluirConversa")
+        self.assertIn('As mensagens e os anexos dela " +', excluir)
+        self.assertIn('"são removidos. Esta ação não pode ser desfeita."', excluir)
+
+    def test_nada_de_anexo_no_armazenamento_na_url_ou_em_log(self):
+        for proibido in ("localStorage", "sessionStorage", "indexedDB", "document.cookie",
+                         "pushState", "replaceState", "location.hash", "location.search",
+                         "location.href", "console.", "window.name"):
+            self.assertNotIn(proibido, self.html)
+
+    def test_fora_do_escopo_continua_fora(self):
+        for fora in ("FormData", "multipart", "dragover", "ondrop", "dataTransfer", "FileReader",
+                     "createObjectURL", "download=", "capture=", "image/", "audio/", "video/",
+                     "Desfazer"):
+            self.assertNotIn(fora, self.html)
+        anexos = self.script.split("// ---- Anexos da conversa (M1C.4, DEC-079)")[1].split(
+            "// Conversation mode:")[0]
+        self.assertNotIn("innerHTML = \"<", anexos)                # nome de arquivo só por textContent
+        self.assertEqual(anexos.count("innerHTML"), 1)             # só o esvaziar da lista
+        self.assertIn('anexosLista.innerHTML = "";', anexos)
+        self.assertNotIn("setInterval", anexos)                    # sem polling
+        self.assertNotIn("setTimeout", anexos)
+
+
+class TestPaginaAnexosJSM1C4(unittest.TestCase):
+    """M1C.4 (DEC-079) — a PÁGINA REAL (markup + script inteiro do INDEX_HTML) num node com DOM
+    mínimo: 📎 por modo, criação da conversa vazia, upload sequencial, prateleira, seleção, envio,
+    limpeza só com consumo real, reload, reuso, remoção, erros, 🔒 Local e avisos. O servidor
+    falso devolve os corpos que a pilha real (Dashboard → Runtime → Core) devolveu."""
+
+    s = real = None
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        if not shutil.which("node"):
+            raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                    "(os invariantes estáticos seguem em TestPaginaAnexosM1C4)")
+        cls.real = _m1c4_real()
+        cls.s = _m1c4_node(_M1C4_CENARIOS_JS, {
+            "REAL": cls.real, "NOMES": {_M1C4_NOME: cls.real["anexo_pronto"]["filename"]},
+            "RECUSAS": list(_M1C4_RECUSAS), "CASOS_DE_AVISO": list(_M1C4_AVISOS),
+            "CASOS_DE_CONSUMO": list(_M1C4_CONSUMIU + _M1C4_NAO_CONSUMIU),
+            "HOSTIL": _M1C4_HOSTIL, "HOSTIL_TEXTOS": list(_M1C4_HOSTIL.values())})
+
+    def _c(self, nome):
+        c = self.s[nome]
+        self.assertNotIn("excecao", c, c.get("excecao"))
+        return c
+
+    @staticmethod
+    def _chip(nome, situacao, marca="📄"):
+        return "%s %s · %s" % (marca, nome, situacao)
+
+    # -- payloads reais: o que a página pode ler deles ------------------------------------
+    def test_resposta_real_permite_determinar_o_consumo(self):
+        for nome, caso in self.real["process"].items():
+            res = (caso["env"].get("resposta") or {}).get("resultado") or {}
+            evidencia = (caso["status"] == 200 and caso["env"].get("status") == "sucesso"
+                         and bool(res.get("anexos")))
+            self.assertEqual(evidencia, nome in _M1C4_CONSUMIU, nome)
+            self.assertNotIn("privacy_state", json.dumps(caso["env"]), nome)
+        self.assertEqual({n: c["privacy"] for n, c in self.real["process"].items()}, {
+            "sucesso": "local_protected", "truncado": "local_protected", "claude": "local_protected",
+            "operacao": "local_protected", "nao_lido": "local_protected",
+            "ia_fora": "local_protected", "pendencia": "standard", "invalido_400": "standard",
+            "modo_400": "standard", "indisponivel_503": "standard", "sem_anexos": "standard",
+            "web_direta": "local_protected", "web_aninhada": "local_protected",
+            "seguimento": "local_protected", "sem_evidencia": "standard", "http_500": "standard",
+            "parcial_com_anexos": "standard"})
+        self.assertEqual(set(self.real["conversa_nova"]), _M1C4_PUBLICOS)
+        self.assertEqual(self.real["anexo_pronto"]["filename"], "relat_rio_1_.txt")
+        self.assertEqual({k: v["status"] for k, v in self.real["recusas"].items()},
+                         {"tipo_nao_suportado": 415, "arquivo_vazio": 400, "nome_invalido": 400,
+                          "conversa_nao_encontrada": 404, "corpo_muito_grande": 413,
+                          "limite_quantidade": 409, "anexos_indisponiveis": 503})
+        for codigo, recusa in self.real["recusas"].items():       # recusa antes do registro
+            self.assertEqual(recusa["corpo"], {"status": "erro", "erro": codigo})
+        erro = self.real["anexo_erro"]                            # registro criado, em `error`
+        self.assertEqual((erro["status"], erro["corpo"]["erro"],
+                          erro["corpo"]["attachment"]["processing_state"],
+                          erro["corpo"]["attachment"]["error_code"]),
+                         (422, "conteudo_invalido", "error", "conteudo_invalido"))
+
+    # -- textos ---------------------------------------------------------------------------
+    def test_textos_congelados_da_dec079(self):
+        from core.attachment_contract import MAX_BYTES_POR_ARQUIVO, MODOS_COM_ANEXOS
+        t = self._c("textos")
+        self.assertEqual(t["ERRO_ANEXO"], _M1C4_ERROS)
+        self.assertEqual(t["TEXTO_ANEXOS"], _M1C4_TEXTOS)
+        self.assertEqual((t["MODOS_COM_ANEXOS"], t["MAX_ANEXO_BYTES"]),
+                         (list(MODOS_COM_ANEXOS), MAX_BYTES_POR_ARQUIVO))
+        self.assertEqual((t["documentos"], t["armazenamentoNoCarregamento"]),
+                         (_M1B2_AJUDA_DOCUMENTOS, []))
+
+    # -- 📎 -------------------------------------------------------------------------------
+    def test_clipe_ativo_so_em_automatico_estudos_e_documentos(self):
+        c = self._c("clipe_por_modo")
+        self.assertEqual(c["inicial"], {"desabilitado": "false", "rotulo": "📎 Anexar arquivo",
+                                        "ajuda": ""})
+        for modo in ("automatic", "study", "documents"):
+            self.assertEqual(c[modo], {"desabilitado": "false", "disabled": False, "tabindex": None,
+                                       "ajuda": "", "abriu": 3, "modo": modo}, modo)
+        for modo in ("research", "career", "general"):            # visível, focável, não abre nada
+            self.assertEqual(c[modo], {"desabilitado": "true", "disabled": False, "tabindex": None,
+                                       "ajuda": _M1C4_MODO, "abriu": 0, "modo": modo}, modo)
+        self.assertEqual(c["troca"], {"patch": ['{"mode":"career"}'], "desabilitado": "true",
+                                      "modo": "career", "abriu": 0, "modoNoServidor": "career",
+                                      "uploads": 0})                # o modo nunca volta sozinho
+
+    def test_sem_conversa_o_clipe_cria_uma_vazia_antes_do_upload(self):
+        c = self._c("conversa_vazia")
+        self.assertIsNone(c["semConversa"])
+        self.assertEqual(len(c["confirmacao"]), 1)
+        self.assertEqual(c["confirmacao"][0], 'Excluir a conversa "Nova conversa"? As mensagens e os '
+                         'anexos dela são removidos. Esta ação não pode ser desfeita.')
+        self.assertEqual((c["criacoes"], c["corpoDaCriacao"], c["criouAntesDoUpload"]),
+                         (1, '{"origem":"dashboard"}', True))        # uma só para o lote inteiro
+        self.assertEqual(c["destinos"], ["/conversations/%s/attachments" % c["conv"]] * 2)
+        self.assertEqual(c["chips"], [self._chip("a.txt", "Selecionado", "✓"),
+                                      self._chip("b.txt", "Selecionado", "✓")])
+        self.assertEqual((c["sel"], c["mensagens"], c["bolhas"], c["process"], c["modo"]),
+                         (2, [], [], 0, "automatic"))                # sem mensagem e sem modelo
+        self.assertEqual(c["falha"], {"conv": None, "uploads": 0, "aviso": _M1C4_GENERICO, "chips": [],
+                                      "lote": False, "anexar": "false", "enviar": False})
+
+    # -- upload ---------------------------------------------------------------------------
+    def test_upload_unico_no_formato_da_dec076(self):
+        from urllib.parse import quote
+        c = self._c("upload_unico")
+        self.assertEqual((c["quantos"], c["metodo"], c["url"], c["corpoEhOArquivo"]),
+                         (1, "POST", True, True))
+        self.assertEqual(c["headers"], {"Content-Type": "application/octet-stream",
+                                        "X-Filename": quote(_M1C4_NOME, safe="-_.!~*'()")})
+        self.assertEqual(c["durante"], {
+            "chips": [{"tag": "SPAN", "texto": self._chip(_M1C4_NOME, "Enviando…"), "pressed": None,
+                       "desabilitado": None, "classes": "anexo-chip so", "botao": None}],
+            "anuncio": _M1C4_NOME + ": Enviando…", "sel": [], "valorDoSeletor": ""})
+        self.assertEqual(c["chips"], [{                        # o nome agora é o do backend
+            "tag": "BUTTON", "texto": self._chip("relat_rio_1_.txt", "Selecionado", "✓"),
+            "pressed": "true", "desabilitado": None, "classes": "anexo-chip selecionado",
+            "botao": {"tag": "BUTTON", "texto": "Remover", "nome": "Remover relat_rio_1_.txt"}}])
+        self.assertEqual((c["sel"], len(c["ids"])), (c["ids"], 1))
+        self.assertEqual((c["foco"], c["anuncio"], c["alerta"], c["local"], c["process"]),
+                         ("entrada", "relat_rio_1_.txt: Pronto", "", False, 0))
+        self.assertEqual(len(c["pedidos"]), 2, c["pedidos"])        # o upload e a releitura da lista:
+        self.assertTrue(c["pedidos"][0].startswith("POST /conversations/"))   # a conversa que já
+        self.assertEqual(c["pedidos"][1], c["pedidos"][0].replace("POST", "GET"))  # existe é usada
+
+    def test_lote_sobe_um_por_vez_na_ordem_escolhida(self):
+        c = self._c("lote_sequencial")
+        subindo = [self._chip(n, "Enviando…") for n in ("c.txt", "a.txt", "b.txt")]
+        pronto = [self._chip(n, "Selecionado", "✓") for n in ("c.txt", "a.txt", "b.txt")]
+        self.assertEqual(c["inicio"], {"uploads": 1, "chips": subindo, "lote": True, "anexar": "true",
+                                       "enviar": True, "aviso": _M1C4_AGUARDE, "botoes": 0})
+        # no meio do lote: 📎 não abre, outro lote não entra, Enter e botão não enviam
+        self.assertEqual(c["meio"], {"abriu": 0, "uploads": 1, "process": 0,
+                                     "texto": "mensagem no meio", "chips": 3, "aviso": _M1C4_AGUARDE})
+        self.assertEqual(c["passos"], [
+            {"uploads": 2, "chips": pronto[:1] + subindo[1:], "sel": 1},
+            {"uploads": 3, "chips": pronto[:2] + subindo[2:], "sel": 2}])
+        self.assertEqual((c["maxEmCurso"], c["ordem"]), (1, ["c.txt", "a.txt", "b.txt"]))
+        ids = c["fim"]["ids"]
+        self.assertEqual(c["fim"], {"chips": pronto, "sel": ids, "ids": ids, "lote": False,
+                                    "anexar": "false", "enviar": False, "aviso": "",
+                                    "texto": "mensagem no meio"})
+        self.assertEqual((len(ids), c["depois"]), (3, [ids]))      # recém-prontos vão na próxima
+
+    # -- seleção e envio ------------------------------------------------------------------
+    def test_envio_leva_so_pronto_selecionado_na_ordem_da_prateleira(self):
+        c = self._c("selecao_e_ordem")
+        ids = c["ids"]
+        self.assertEqual(c["aoAbrir"]["sel"], [])                    # reabrir nunca seleciona
+        vistos = c["aoAbrir"]["chips"]
+        for chip, nome in zip(vistos[:3], ("um.txt", "dois.txt", "tres.txt")):
+            self.assertEqual((chip["tag"], chip["texto"], chip["pressed"], chip["botao"]["nome"]),
+                             ("BUTTON", self._chip(nome, "Pronto"), "false", "Remover " + nome))
+        self.assertEqual((vistos[3]["tag"], vistos[3]["texto"], vistos[3]["botao"]["texto"]),
+                         ("SPAN", self._chip("quebrado.pdf", "Erro — " + _M1C4_ERROS["conteudo_invalido"],
+                                             "⚠"), "Remover"))
+        self.assertEqual((vistos[4]["tag"], vistos[4]["texto"], vistos[4]["botao"]),
+                         ("SPAN", self._chip("subindo.txt", "Enviando…"), None))
+        self.assertEqual(c["semSelecao"]["chaves"], ["texto", "origem", "conversation_id"])
+        self.assertEqual(c["selecionados"]["sel"], [ids[2], ids[0]])   # a ordem dos cliques…
+        self.assertEqual(c["selecionados"]["chips"][:3],
+                         [[self._chip("um.txt", "Selecionado", "✓"), "true"],
+                          [self._chip("dois.txt", "Pronto"), "false"],
+                          [self._chip("tres.txt", "Selecionado", "✓"), "true"]])
+        self.assertEqual(c["paraEnvio"], [ids[0], ids[2]])            # …não é a ordem do pedido
+        self.assertEqual(c["comSelecao"]["chaves"],
+                         ["texto", "origem", "conversation_id", "attachment_ids"])
+        self.assertEqual(c["comSelecao"]["corpo"], {
+            "texto": "com seleção", "origem": "dashboard",
+            "conversation_id": c["semSelecao"]["corpo"]["conversation_id"],
+            "attachment_ids": [ids[0], ids[2]]})                      # só ids: sem nome, sha ou caminho
+        self.assertEqual(c["comSelecao"]["uploads"], 0)
+        self.assertEqual(c["teclado"], {"sel": [ids[1]], "foco": "chip:" + ids[1], "pressed": "true"})
+        self.assertEqual(c["teclado2"], {"sel": [], "foco": "chip:" + ids[1], "pressed": "false"})
+
+    def test_selecao_so_e_limpa_com_consumo_real(self):
+        c = self._c("consumo")
+        selecionados = [self._chip(n, "Selecionado", "✓") for n in ("a.txt", "b.txt")]
+        prontos = [self._chip(n, "Pronto") for n in ("a.txt", "b.txt")]
+        for nome in _M1C4_CONSUMIU + _M1C4_NAO_CONSUMIU:
+            caso = c[nome]
+            self.assertEqual(caso["enviados"], caso["ids"], nome)      # ordem da prateleira
+            self.assertEqual((caso["releuAnexos"], caso["releuConversa"]), (True, True), nome)
+            self.assertEqual((caso["enviar"], caso["anexar"]), (False, "false"), nome)
+            if nome in _M1C4_CONSUMIU:                                 # o anexo fica; a seleção sai
+                self.assertEqual((caso["sel"], caso["chips"]), ([], prontos), nome)
+            else:                                                      # fica para nova tentativa
+                self.assertEqual((sorted(caso["sel"]), caso["chips"]),
+                                 (sorted(caso["ids"]), selecionados), nome)
+        nova = c["nova_tentativa"]
+        self.assertEqual((nova["enviados"], nova["sel"], nova["chips"]),
+                         (c["nao_lido"]["ids"], [], prontos))
+
+    def test_indicador_local_vem_do_backend_depois_de_todo_envio_com_anexos(self):
+        c = self._c("consumo")
+        aceso = {"visivel": True, "rotulo": "🔒 Local", "ajuda": _M1C4_LOCAL}
+        apagado = {"visivel": False, "rotulo": "🔒 Local", "ajuda": ""}
+        for nome in _M1C4_CONSUMIU + _M1C4_NAO_CONSUMIU:
+            protegida = c[nome]["privacyReal"] == "local_protected"
+            self.assertEqual(c[nome]["local"], aceso if protegida else apagado, nome)
+        # erro com conversa protegida, e pedido com anexos sem proteção: a página não deduz nada
+        for nome in ("operacao", "nao_lido", "ia_fora"):
+            self.assertTrue(c[nome]["local"]["visivel"], nome)
+        for nome in ("pendencia", "invalido_400", "modo_400", "indisponivel_503", "sem_evidencia",
+                     "http_500", "parcial_com_anexos", "rede"):
+            self.assertFalse(c[nome]["local"]["visivel"], nome)
+
+    def test_sem_selecao_o_pedido_e_o_de_sempre(self):
+        c = self._c("sem_anexos_nada_muda")
+        for parte, texto in (("semSelecao", "explique filas"), ("semAnexo", "explique pilhas")):
+            corpo = c[parte]["corpo"]
+            self.assertEqual(corpo, {"texto": texto, "origem": "dashboard",
+                                     "conversation_id": corpo["conversation_id"]})
+            self.assertEqual(c[parte]["pedidos"], [
+                "POST /process", "GET /conversations",
+                "GET /study/plans?conversation_id=" + corpo["conversation_id"]])
+        self.assertFalse(c["semSelecao"]["local"])
+
+    def test_anexo_invalido_mantem_so_os_que_continuam_prontos(self):
+        c = self._c("anexo_invalido_relista")
+        self.assertEqual(c["enviados"], c["ids"])
+        self.assertEqual((c["sel"], c["chips"]),
+                         ([c["ids"][0]], [self._chip("fica.txt", "Selecionado", "✓")]))
+        self.assertEqual(c["bolha"], self.real["process"]["invalido_400"]["env"]["resposta"]["mensagem"])
+
+    # -- reload, reuso, modo, remoção -----------------------------------------------------
+    def test_reload_volta_sem_selecao_e_reuso_nao_reenvia_o_arquivo(self):
+        c = self._c("reload_e_reuso")
+        self.assertEqual(c["antes"], {"sel": 1, "chips": [self._chip("novo.txt", "Selecionado", "✓")]})
+        depois = c["depois"]
+        self.assertEqual([(x["texto"], x["pressed"]) for x in depois["chips"]],
+                         [(self._chip("novo.txt", "Pronto"), "false"),
+                          (self._chip("quebrado.pdf", "Erro — " + _M1C4_SUMIU, "⚠"), None)])
+        self.assertEqual((depois["sel"], depois["armazenamento"], depois["local"]), ([], [], False))
+        self.assertNotIn("attachment_ids", depois["corpo"])        # nada vai em silêncio
+        reuso = c["reuso"]
+        self.assertEqual((reuso["corpo"]["attachment_ids"], reuso["uploads"], reuso["sel"]),
+                         ([reuso["ids"][0]], 0, []))
+        self.assertEqual(reuso["chips"][0], self._chip("novo.txt", "Pronto"))
+        self.assertEqual(c["armazenamento"], [])
+
+    def test_modo_sem_suporte_limpa_a_selecao_e_nao_a_devolve(self):
+        c = self._c("modo_incompativel")
+        ids = c["ids"]
+        self.assertEqual(sorted(c["antes"]), sorted(ids))
+        fora = c["fora"]
+        self.assertEqual((fora["sel"], fora["aposClique"], fora["forcada"], fora["anexar"],
+                          fora["ajuda"]), ([], [], [], "true", _M1C4_MODO))
+        for chip, nome in zip(fora["chips"], ("a.txt", "b.txt")):
+            self.assertEqual(chip, {"tag": "BUTTON", "texto": self._chip(nome, "Indisponível neste modo"),
+                                    "pressed": "false", "desabilitado": "true", "classes": "anexo-chip",
+                                    "botao": {"tag": "BUTTON", "texto": "Remover",
+                                              "nome": "Remover " + nome}})
+        self.assertNotIn("attachment_ids", fora["corpo"])
+        self.assertEqual(fora["aposRemover"]["chips"], [self._chip("b.txt", "Indisponível neste modo")])
+        self.assertEqual(len(fora["aposRemover"]["deletes"]), 1)   # remover continua possível
+        volta = c["volta"]
+        self.assertEqual((volta["sel"], volta["anexar"], volta["ajuda"]), ([], "false", ""))
+        self.assertEqual([(x["texto"], x["pressed"], x["desabilitado"]) for x in volta["chips"]],
+                         [(self._chip("b.txt", "Pronto"), "false", None)])
+        self.assertEqual(volta["aposClique"], [ids[1]])            # pode ser selecionado de novo
+
+    def test_remover_tira_do_backend_da_prateleira_e_da_selecao(self):
+        c = self._c("remover")
+        ids = c["ids"]
+        primeiro = c["primeiro"]
+        self.assertEqual(len(primeiro["deletes"]), 1)
+        self.assertTrue(primeiro["deletes"][0].startswith("DELETE /conversations/"))
+        self.assertTrue(primeiro["deletes"][0].endswith("/attachments/" + ids[0]))
+        self.assertEqual(primeiro["chips"], [
+            self._chip("b.txt", "Selecionado", "✓"), self._chip("c.txt", "Pronto"),
+            self._chip("ruim.pdf", "Erro — " + _M1C4_ERROS["conteudo_invalido"], "⚠")])
+        self.assertEqual((primeiro["sel"], primeiro["noServidor"], primeiro["releu"]),
+                         ([ids[1]], ids[1:], 1))
+        self.assertEqual(primeiro["foco"], "chip:" + ids[1])        # vai para o chip seguinte
+        self.assertEqual(primeiro["bolhas"], c["bolhasAntes"])       # mensagens antigas intactas
+        self.assertEqual(c["bolhasAntes"][-2:], ["mensagem antiga do usuário", "resposta antiga"])
+        self.assertEqual(len(c["erro"]["deletes"]), 1)               # o chip em erro também sai
+        self.assertTrue(c["erro"]["deletes"][0].endswith("/attachments/" + ids[3]))
+        self.assertEqual((len(c["erro"]["chips"]), c["erro"]["foco"]), (2, "btn-anexar"))
+        self.assertEqual(c["falha"], {"chips": [self._chip("b.txt", "Selecionado", "✓"),
+                                                self._chip("c.txt", "Pronto")],
+                                      "sel": [ids[1]], "aviso": _M1C4_REMOCAO})
+        self.assertEqual(c["vazio"], {"chips": [], "sel": [], "foco": "btn-anexar", "aviso": "",
+                                      "pagina": False})              # sem "desfazer"
+
+    # -- erros ----------------------------------------------------------------------------
+    def test_erros_de_upload_usam_a_tabela_da_dec079(self):
+        c = self._c("erros_de_upload")
+        for codigo in _M1C4_RECUSAS:                          # recusa antes do registro: só da tela
+            nome = "arquivo-%s.txt" % codigo
+            self.assertEqual(c["recusas"][codigo], {
+                "texto": self._chip(nome, "Erro — " + _M1C4_ERROS[codigo], "⚠"), "tag": "SPAN",
+                "botao": {"tag": "BUTTON", "texto": "Dispensar", "nome": "Dispensar erro de " + nome},
+                "alerta": nome + ": " + _M1C4_ERROS[codigo], "noServidor": 0, "sel": 0}, codigo)
+        self.assertEqual(c["locais"], len(_M1C4_RECUSAS))
+        self.assertEqual(c["desconhecido"], {
+            "texto": self._chip("hostil.txt", "Erro — " + _M1C4_GENERICO, "⚠"),
+            "alerta": "hostil.txt: " + _M1C4_GENERICO})
+        self.assertEqual(c["rede"], {"texto": self._chip("sem-rede.txt", "Erro — " + _M1C4_GENERICO, "⚠"),
+                                     "lote": False, "anexar": "false", "enviar": False})
+        limite = self._chip("no-limite.txt", "Selecionado", "✓")
+        self.assertEqual(c["grande"], {                        # o grande nem sobe; o do limite sobe
+            "gigante": self._chip("gigante.pdf", "Erro — " + _M1C4_ERROS["corpo_muito_grande"], "⚠"),
+            "noLimite": limite, "primeiro": limite, "uploads": 1})   # os do servidor vêm primeiro
+        self.assertEqual(c["pagina"], [])                      # nada de caminho, sha, ref ou traceback
+        self.assertEqual(c["dispensar"], {"pedidos": [], "chips": 1, "sobrou": False})
+
+    def test_erro_registrado_no_servidor_e_chip_persistente(self):
+        c = self._c("erros_de_upload")
+        texto = self._chip("falso.pdf", "Erro — " + _M1C4_ERROS["conteudo_invalido"], "⚠")
+        self.assertEqual(c["persistente"]["chips"], [{
+            "tag": "SPAN", "texto": texto, "pressed": None, "desabilitado": None,
+            "classes": "anexo-chip erro",
+            "botao": {"tag": "BUTTON", "texto": "Remover", "nome": "Remover falso.pdf"}}])
+        self.assertEqual(c["persistente"]["alerta"], "falso.pdf: " + _M1C4_ERROS["conteudo_invalido"])
+        self.assertIn(["falso.pdf", "error"], c["persistente"]["noServidor"])
+        self.assertEqual(len(c["persistente"]["sel"]), 1)       # só o `no-limite.txt`, que está pronto
+        # reaberta: os erros só da tela somem; o do servidor continua até o DELETE
+        self.assertEqual([(x["texto"], x["botao"]["texto"]) for x in c["reaberta"]["chips"]],
+                         [(self._chip("no-limite.txt", "Pronto"), "Remover"), (texto, "Remover")])
+        self.assertEqual(c["removido"], {"deletes": 1, "chips": [self._chip("no-limite.txt", "Pronto")]})
+
+    # -- avisos ---------------------------------------------------------------------------
+    def test_avisos_iguais_na_tela_e_na_conversa_reaberta(self):
+        c = self._c("avisos")
+        for nome in _M1C4_AVISOS:
+            caso, historico = c[nome], self.real["process"][nome]["historico"]
+            self.assertEqual((caso["aoVivo"], caso["reaberta"]), (historico, historico), nome)
+        for nome in ("web_aninhada", "pendencia"):               # só em `aviso_anexos`: mesma bolha
+            caso = c[nome]
+            self.assertTrue(caso["aviso"], nome)
+            self.assertTrue(caso["aoVivo"].endswith("\n\n" + caso["aviso"]), nome)
+            self.assertEqual(caso["vezes"], 1, nome)
+        for nome in ("sucesso", "truncado", "claude", "operacao", "nao_lido", "web_direta"):
+            self.assertEqual(c[nome]["aviso"], "", nome)          # já vem no texto principal
+        self.assertEqual(c["truncado"]["aoVivo"].count("limitada ao contexto local"), 1)
+        self.assertEqual(c["claude"]["aoVivo"].count("Claude não foi usado"), 1)
+        self.assertEqual(c["sinteticos"], ["Resposta.\n\nAVISO-JA-NO-TEXTO", "Resposta.\n\nAVISO-NOVO",
+                                           "Resposta.", "Resposta."])
+        self.assertEqual(c["bolhaDeErro"], {"role": "alert", "avisos": ["AVISO-NA-BOLHA-DE-ERRO"]})
+
+    # -- filename, privacidade, acessibilidade ---------------------------------------------
+    def test_nome_do_arquivo_so_na_prateleira_da_conversa_aberta(self):
+        from urllib.parse import quote
+        c = self._c("nome_do_arquivo")
+        self.assertEqual(c["subindo"], [self._chip(_M1C4_NOME, "Enviando…")])
+        self.assertEqual(c["chips"], [self._chip("relat_rio_1_.txt", "Pronto")])
+        self.assertEqual((c["sidebar"], c["pedidos"], c["titulo"], c["foraDaPrateleira"],
+                          c["armazenamento"]), ([], [], [], [], []))
+        self.assertEqual(c["naPrateleira"], ["relat_rio_1_.txt"])   # só o nome que o backend devolveu
+        self.assertEqual(c["cabecalho"], [quote(_M1C4_NOME, safe="-_.!~*'()")])
+        self.assertEqual((c["visivelNaConversa"], c["naCandidatura"], c["noGrafo"], c["deVolta"]),
+                         (True, True, True, True))
+
+    def test_indicador_local_so_com_o_estado_do_backend(self):
+        c = self._c("privacidade")
+        apagado = {"visivel": False, "rotulo": "🔒 Local", "ajuda": ""}
+        self.assertEqual((c["nova"], c["comAnexoGuardado"]), (apagado, apagado))
+        self.assertEqual(c["protegida"], {"visivel": True, "rotulo": "🔒 Local", "ajuda": _M1C4_LOCAL})
+        for chave in ("valor_LOCAL_PROTECTED", "valor_protegida", "valor_1", "valor_true",
+                      "valor_null", "semCampo"):                  # ausente ou desconhecido = standard
+            self.assertIs(c[chave], False, chave)
+        self.assertEqual((c["outraConversa"], c["novaDepois"], c["aposExcluir"]),
+                         (apagado, apagado, apagado))
+
+    def test_troca_de_conversa_no_meio_do_lote_nao_vaza(self):
+        c = self._c("troca_no_meio")
+        self.assertEqual(c["durante"], {"chips": [], "anexar": "true"})
+        self.assertEqual(c, {"durante": c["durante"], "chipsDeB": [], "sel": [],
+                             "naA": ["segredo-da-a.txt"], "naB": 0, "lote": False, "anexar": "false",
+                             "enviar": False, "pagina": False})
+
+    def test_lote_iniciado_com_mensagem_no_ar_segura_o_proximo_envio(self):
+        c = self._c("upload_durante_o_envio")
+        antigo = self._chip("antigo.txt", "Selecionado", "✓")
+        outro = self._chip("outro.txt", "Selecionado", "✓")
+        chegando = self._chip("chegando.txt", "Enviando…")
+        self.assertEqual(c["noAr"], {"chips": [antigo, outro, chegando], "enviar": True,
+                                     "anexar": "true", "uploads": 1})
+        # a resposta chegou: só a seleção que FOI no pedido sai (a feita depois fica), o chip que
+        # sobe continua (sem duplicata) e o envio segue bloqueado até o lote terminar
+        self.assertEqual(c["respondeu"], {
+            "chips": [self._chip("antigo.txt", "Pronto"), outro, chegando], "sel": [c["ids"][1]],
+            "enviar": True, "ocupado": False, "process": 1, "texto": "outra mensagem"})
+        self.assertEqual(c["fim"], {
+            "chips": [self._chip("antigo.txt", "Pronto"), outro,
+                      self._chip("chegando.txt", "Selecionado", "✓")],
+            "sel": 2, "enviar": False, "anexar": "false", "enviados": [[c["ids"][0]]]})
+
+    def test_lista_indisponivel_nao_inventa_nem_fica_presa(self):
+        c = self._c("lista_indisponivel")
+        prontos = [self._chip("a.txt", "Pronto"), self._chip("b.txt", "Pronto")]
+        indisponivel = _M1C4_ERROS["anexos_indisponiveis"]
+        self.assertEqual(c["aoAbrir"], {"chips": [], "aviso": indisponivel, "anexar": "false"})
+        # sem a releitura, a seleção consumida sai e os chips ficam como estavam
+        self.assertEqual(c["semLista"], {"chips": prontos, "sel": [], "aviso": indisponivel})
+        self.assertEqual(c["voltou"], {"chips": prontos, "sel": [], "aviso": ""})
+
+    def test_anexar_de_outra_aba_volta_para_a_conversa(self):
+        c = self._c("anexar_fora_da_conversa")
+        self.assertEqual(c, {"escondida": True, "abriu": 1, "visivel": True, "naConversa": True,
+                             "chips": [self._chip("a.txt", "Selecionado", "✓")], "titulo": "a.txt"})
+
+    def test_decisao_de_aprovacao_nao_leva_anexos(self):
+        c = self._c("aprovacao_nao_leva_anexos")
+        self.assertEqual(set(c["corpo"]), {"texto", "origem", "conversation_id"})
+        self.assertEqual((c["corpo"]["texto"], c["sel"], c["releu"]), ("sim", c["ids"], 0))
+        self.assertEqual(c["chips"], [self._chip("a.txt", "Selecionado", "✓")])
+
+    def test_acessibilidade_basica(self):
+        c = self._c("acessibilidade")
+        self.assertEqual(c["clipe"], {"tag": "BUTTON", "nome": "Anexar arquivo",
+                                      "controla": "file-anexos",
+                                      "descrito": "anexar-ajuda anexos-aviso", "tipo": "button"})
+        self.assertEqual(c["seletor"], {"id": "file-anexos", "tipo": "file",
+                                        "accept": ".pdf,.docx,.txt,.md,.csv,.xlsx", "multiplo": True,
+                                        "oculto": True, "nome": "Anexar arquivo"})
+        self.assertEqual(c["regioes"], [["anexos-aviso", "status", "polite"],
+                                        ["anexos-anuncio", "status", "polite"],
+                                        ["anexos-erro", "alert", None],
+                                        ["privacidade-ajuda", "status", None]])
+        self.assertEqual((c["lista"], c["descricoesExistem"]), (["UL", "Anexos desta conversa"], True))
+        apos = c["aposUpload"]
+        self.assertEqual(apos["foco"], "entrada")                # o upload não rouba o foco
+        self.assertEqual(apos["chips"], [
+            {"tag": "BUTTON", "texto": self._chip("a.txt", "Selecionado", "✓"), "pressed": "true",
+             "desabilitado": None, "classes": "anexo-chip selecionado",
+             "botao": {"tag": "BUTTON", "texto": "Remover", "nome": "Remover a.txt"}},
+            {"tag": "SPAN",
+             "texto": self._chip("b.exe", "Erro — " + _M1C4_ERROS["tipo_nao_suportado"], "⚠"),
+             "pressed": None, "desabilitado": None, "classes": "anexo-chip erro",
+             "botao": {"tag": "BUTTON", "texto": "Dispensar", "nome": "Dispensar erro de b.exe"}}])
+        self.assertEqual((apos["anuncio"], apos["alerta"]),
+                         ("", "b.exe: " + _M1C4_ERROS["tipo_nao_suportado"]))
+        alternar = c["alternar"]
+        self.assertEqual((alternar["antes"], alternar["pressed"], alternar["texto"]),
+                         (alternar["depois"], "false", self._chip("a.txt", "Pronto")))
+        self.assertTrue(alternar["depois"].startswith("chip:att-"))
+
+
+class TestAnexosNavegadorM1C4(_ConversaProtegidaDEC078):
+    """M1C.4 — HTTP local REAL, com os pedidos exatamente como a página os faz (pelo Dashboard):
+    conversa vazia → upload octet-stream com `X-Filename` percent-encoded → listagem → `/process`
+    só com ids → GET da conversa para o `privacy_state` → exclusão da conversa com os anexos."""
+
+    def _pagina(self, metodo, caminho, corpo=None, arquivo=None, nome=None):
+        import http.client
+        from urllib.parse import quote
+        headers, dados = {}, None
+        if corpo is not None:
+            headers, dados = {"Content-Type": "application/json"}, json.dumps(corpo)
+        if arquivo is not None:
+            headers = {"Content-Type": "application/octet-stream",
+                       "X-Filename": quote(nome, safe="-_.!~*'()")}      # encodeURIComponent
+            dados = arquivo
+        c = http.client.HTTPConnection("127.0.0.1", self.p.pds, timeout=60)
+        try:
+            c.request(metodo, caminho, body=dados, headers=headers)
+            r = c.getresponse()
+            return r.status, json.loads(r.read().decode("utf-8"))
+        finally:
+            c.close()
+
+    def test_fluxo_da_pagina_ponta_a_ponta(self):
+        antes = self._despejo(fora=())
+        status, conv = self._pagina("POST", "/conversations", {"origem": "dashboard"})
+        cid = conv["conversation_id"]
+        self.assertEqual((status, conv["privacy_state"], conv["mode"]), (201, "standard", "automatic"))
+        depois = self._despejo(fora=())
+        self.assertEqual({t for t in depois if depois[t] != antes[t]}, {"conversations"})
+        self.assertEqual(self.p.local.prompts, [])                 # conversa vazia: sem modelo
+        anexos = []
+        for nome in (_M1C4_NOME, "dados sintéticos.csv"):
+            status, a = self._pagina("POST", "/conversations/%s/attachments" % cid,
+                                     arquivo=_m1c3_arquivo(nome, self.pasta), nome=nome)
+            self.assertEqual((status, a["processing_state"]), (201, "ready"), nome)
+            anexos.append(a)
+        self.assertEqual([a["filename"] for a in anexos], ["relat_rio_1_.txt", "dados_sint_ticos.csv"])
+        self.assertEqual(self._pagina("GET", "/conversations/" + cid)[1]["privacy_state"], "standard")
+        status, lista = self._pagina("GET", "/conversations/%s/attachments" % cid)
+        self.assertEqual((status, lista["attachments"]), (200, anexos))    # ordem da prateleira
+        ids = [a["attachment_id"] for a in anexos]
+        status, env = self._pagina("POST", "/process", {
+            "texto": "resuma os anexos", "origem": "dashboard", "conversation_id": cid,
+            "attachment_ids": ids})
+        self.assertEqual((status, env["status"], env["resposta"]["resultado"]["anexos"]),
+                         (200, "sucesso", {"quantidade": 2, "truncado": False}))
+        self.assertEqual(self.p.extracoes, [["relat_rio_1_.txt", "dados_sint_ticos.csv"]])
+        self.assertNotIn("privacy_state", json.dumps(env))
+        status, conv = self._pagina("GET", "/conversations/" + cid)
+        self.assertEqual((status, conv["privacy_state"]), (200, "local_protected"))
+        status, convs = self._pagina("GET", "/conversations")
+        for c in convs["conversations"]:                            # sidebar: nunca o nome do arquivo
+            for nome in (_M1C4_NOME, "relat_rio_1_.txt", "dados_sint_ticos.csv"):
+                self.assertNotIn(nome, json.dumps(c, ensure_ascii=False))
+        status, lista = self._pagina("GET", "/conversations/%s/attachments" % cid)
+        self.assertEqual(lista["attachments"], anexos)              # reuso: continuam lá, prontos
+        self._sem_externo()
+
+    def test_excluir_a_conversa_remove_os_anexos_como_a_confirmacao_diz(self):
+        aid = self._proteger("conv-a")
+        guardados = [os.path.join(raiz, f) for raiz, _d, fs in os.walk(self.p.raiz) for f in fs]
+        self.assertEqual(len(guardados), 1)
+        status, corpo = self._pagina("DELETE", "/conversations/conv-a")
+        self.assertEqual((status, corpo["ok"]), (200, True))
+        self.assertEqual(self._sql("SELECT * FROM attachments"), [])
+        self.assertEqual([f for _r, _d, fs in os.walk(self.p.raiz) for f in fs], [])
+        self.assertEqual(self._pagina("GET", "/conversations/conv-a/attachments")[0], 404)
+        self.assertEqual(self._pagina("GET", "/conversations/conv-a")[0], 404)
+        self.assertIsNone(self.an.obter("conv-a", aid))

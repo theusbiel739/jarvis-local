@@ -222,7 +222,39 @@ INDEX_HTML = """<!DOCTYPE html>
             border: 1px solid #23262d; border-radius: 8px; padding: 12px; font-size: 13px;
             max-height: 340px; overflow-y: auto; }
   footer { border-top: 1px solid #23262d; background: #12141a; padding: 10px 16px;
-           display: flex; gap: 8px; align-items: flex-end; }
+           display: flex; flex-direction: column; gap: 6px; }
+  .composer { display: flex; gap: 8px; align-items: flex-end; }
+  /* M1C.4 (DEC-079) — anexos da conversa: 📎, prateleira de chips e indicador 🔒 Local. */
+  #btn-anexar { border: 1px solid #2b2f38; border-radius: 10px; padding: 0 12px; height: 44px;
+                font-size: 13px; background: #1a1d24; color: #e6e6e6; cursor: pointer;
+                white-space: nowrap; }
+  #btn-anexar[aria-disabled="true"] { opacity: .5; cursor: default; }
+  #btn-anexar:focus-visible, .anexo-chip:focus-visible, .anexo-remover:focus-visible {
+    outline: 2px solid #1f6feb; outline-offset: 2px; }
+  .anexar-ajuda, .anexos-aviso { font-size: 12px; color: #8a9099; }
+  .anexar-ajuda:empty, .anexos-aviso:empty { display: none; }
+  .anexos-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .anexos-lista:empty { display: none; }
+  .anexo { display: inline-flex; align-items: stretch; max-width: 100%; }
+  .anexo-chip { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px 0 0 999px;
+                border: 1px solid #2b2f38; background: #1a1d24; color: #c9ced6; min-height: 26px;
+                max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.anexo-chip { cursor: pointer; }
+  .anexo-chip.selecionado { border-color: #1f6feb; background: #10233f; color: #e6e6e6;
+                            font-weight: 600; }
+  .anexo-chip.erro { border-color: #5c2020; background: #3a1414; color: #ff9d9d;
+                     white-space: normal; }
+  .anexo-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
+  .anexo-chip.so { border-radius: 999px; }
+  .anexo-remover { font: inherit; font-size: 12px; min-width: 26px; min-height: 26px;
+                   border: 1px solid #2b2f38; border-left: 0; border-radius: 0 999px 999px 0;
+                   background: #1a1d24; color: #c9ced6; cursor: pointer; }
+  .anexo-remover:hover { background: #3a1d1d; color: #ff8a8a; }
+  .aviso-anexos { margin-top: 10px; }
+  .so-leitor { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+               overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  #privacidade-local { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+                       border: 1px solid #5a4a1c; background: #2a2412; color: #f2cc60; }
   #entrada { flex: 1; resize: none; min-height: 44px; max-height: 160px; padding: 10px 12px;
              border-radius: 10px; border: 1px solid #2b2f38; background: #0b0d11; color: #e6e6e6;
              font: inherit; }
@@ -262,7 +294,9 @@ INDEX_HTML = """<!DOCTYPE html>
             <option value="career">💼 Vagas &amp; Carreira</option>
             <option value="documents">📚 Documentos (leitura local)</option>
           </select>
+          <span id="privacidade-local" class="oculto">🔒 Local</span>
           <span id="modo-ajuda" class="modo-ajuda"></span>
+          <span id="privacidade-ajuda" class="modo-ajuda" role="status"></span>
           <button id="btn-briefing" class="botao secundario" type="button"
                   title="Morning Briefing manual (somente leitura)">☀️ Gerar briefing</button>
         </div>
@@ -304,8 +338,21 @@ INDEX_HTML = """<!DOCTYPE html>
         <div id="grafo-detalhe" class="painel oculto"></div>
       </div>
       <footer>
-        <textarea id="entrada" placeholder="Escreva sua mensagem…  (Enter envia, Shift+Enter quebra linha)" autofocus></textarea>
-        <button id="enviar">Enviar</button>
+        <div id="anexos-area">
+          <ul id="anexos-lista" class="anexos-lista" aria-label="Anexos desta conversa"></ul>
+          <div id="anexos-aviso" class="anexos-aviso" role="status" aria-live="polite"></div>
+          <div id="anexos-anuncio" class="so-leitor" role="status" aria-live="polite"></div>
+          <div id="anexos-erro" class="so-leitor" role="alert"></div>
+        </div>
+        <div class="composer">
+          <button id="btn-anexar" type="button" aria-label="Anexar arquivo" aria-controls="file-anexos"
+                  aria-describedby="anexar-ajuda anexos-aviso" aria-disabled="false">📎 Anexar arquivo</button>
+          <input type="file" id="file-anexos" multiple hidden tabindex="-1" aria-label="Anexar arquivo"
+                 accept=".pdf,.docx,.txt,.md,.csv,.xlsx">
+          <textarea id="entrada" placeholder="Escreva sua mensagem…  (Enter envia, Shift+Enter quebra linha)" autofocus></textarea>
+          <button id="enviar">Enviar</button>
+        </div>
+        <span id="anexar-ajuda" class="anexar-ajuda"></span>
       </footer>
     </section>
   </div>
@@ -316,6 +363,346 @@ const entrada = document.getElementById("entrada");
 const btnEnviar = document.getElementById("enviar");
 const modoSelect = document.getElementById("modo-conversa");
 
+// ---- Anexos da conversa (M1C.4, DEC-079) -------------------------------
+// A prateleira mostra os attachments da CONVERSA, na ordem em que o servidor os lista. A seleção
+// vale para a próxima mensagem e vive só nesta página: não vai para o banco, para a URL nem
+// para o armazenamento do navegador, e não sobrevive ao reload. Formato, limite, estado do
+// anexo e proteção da conversa são do backend — a página só mostra o que ele devolve.
+const btnAnexar = document.getElementById("btn-anexar");
+const fileAnexos = document.getElementById("file-anexos");
+const anexosLista = document.getElementById("anexos-lista");
+const anexosAviso = document.getElementById("anexos-aviso");
+const anexosAnuncio = document.getElementById("anexos-anuncio");
+const anexosErro = document.getElementById("anexos-erro");
+const anexarAjuda = document.getElementById("anexar-ajuda");
+const privacidadeLocal = document.getElementById("privacidade-local");
+const privacidadeAjuda = document.getElementById("privacidade-ajuda");
+const MODOS_COM_ANEXOS = ["automatic", "study", "documents"];
+const MAX_ANEXO_BYTES = 15 * 1024 * 1024;    // só conforto: quem recusa de verdade é o servidor
+const TEXTO_ANEXOS = {
+  modo: "Anexos estão disponíveis em Automático, Estudos e Documentos.",
+  aguarde: "Aguarde o envio dos anexos terminar.",
+  local: "Esta conversa contém histórico derivado de anexos e permanece protegida/local nesta versão. Web, Claude e Developer ficam indisponíveis aqui.",
+  enviando: "Enviando…", pronto: "Pronto", erro: "Erro", selecionado: "Selecionado",
+  indisponivel: "Indisponível neste modo",
+  generico: "Não foi possível anexar o arquivo agora. Tente de novo.",
+  remocao: "Não foi possível remover o anexo agora. Tente de novo."
+};
+const ERRO_ANEXO = {
+  corpo_muito_grande: "Arquivo grande demais. O limite é 15 MB por arquivo.",
+  tipo_nao_suportado: "Formato não suportado. Use PDF, DOCX, TXT, MD, CSV ou XLSX.",
+  arquivo_vazio: "O arquivo está vazio.",
+  conteudo_invalido: "O conteúdo do arquivo não corresponde ao formato.",
+  limite_quantidade: "Esta conversa já tem 10 anexos. Remova um para anexar outro.",
+  limite_total: "Os anexos desta conversa passariam de 64 MB. Remova um para anexar outro.",
+  anexos_indisponiveis: "Os anexos estão indisponíveis no momento.",
+  nome_invalido: "O nome do arquivo não é aceito. Renomeie e tente de novo.",
+  arquivo_incompleto: "O envio não foi concluído. Tente de novo.",
+  conversa_nao_encontrada: "Esta conversa não existe mais.",
+  arquivo_inexistente: "O arquivo deste anexo não está mais disponível. Remova e anexe de novo.",
+  arquivo_trocado: "O arquivo deste anexo não está mais disponível. Remova e anexe de novo."
+};
+// itens: os chips, na ordem da prateleira (os do servidor primeiro, na ordem dele; os que ainda
+// estão subindo, no fim). selecionados: attachment_ids marcados para a próxima mensagem.
+const anexosUI = { itens: [], selecionados: new Set(), lote: false, seq: 0 };
+
+function modoAceitaAnexos() { return MODOS_COM_ANEXOS.includes(modoSelect ? modoSelect.value : ""); }
+// Código desconhecido cai no texto genérico: nunca caminho, traceback, sha ou detalhe interno.
+function textoDoErroDeAnexo(codigo) {
+  return Object.prototype.hasOwnProperty.call(ERRO_ANEXO, codigo) ? ERRO_ANEXO[codigo]
+                                                                   : TEXTO_ANEXOS.generico;
+}
+function anunciarAnexos(texto) { anexosAviso.textContent = texto || ""; }
+// Mudança de estado de um chip: região polida; erro: região com role="alert". Só o último
+// acontecimento fica escrito — a outra região é esvaziada.
+function narrarAnexo(texto, erro) {
+  anexosAnuncio.textContent = erro ? "" : (texto || "");
+  anexosErro.textContent = erro ? (texto || "") : "";
+}
+
+function atualizarAnexar() {
+  const aceita = modoAceitaAnexos();
+  // `aria-disabled` em vez de `disabled`: o botão continua alcançável pelo teclado e a
+  // explicação fica ligada a ele. Fora dos três modos, ou com um lote subindo, não abre nada.
+  btnAnexar.setAttribute("aria-disabled", aceita && !anexosUI.lote ? "false" : "true");
+  anexarAjuda.textContent = aceita ? "" : TEXTO_ANEXOS.modo;
+}
+// Com um lote subindo o envio fica desabilitado (botão e Enter): nada é tratado como anexado
+// antes de estar pronto.
+function atualizarEnvio() { btnEnviar.disabled = ocupado || anexosUI.lote; }
+
+function anexosAoMudarModo() {
+  // Modo sem suporte: os anexos continuam na conversa e visíveis, mas a seleção é limpa — e
+  // não volta sozinha quando o modo voltar a aceitar anexos.
+  if (!modoAceitaAnexos()) anexosUI.selecionados.clear();
+  atualizarAnexar();
+  renderAnexos();
+}
+
+function mostrarPrivacidade(conv) {
+  // Só o backend acende o indicador (DEC-078/079): `privacy_state` ausente ou desconhecido vale
+  // `standard`. Ter anexo guardado, ou ter clicado em anexar, não acende nada.
+  const local = !!conv && conv.privacy_state === "local_protected";
+  privacidadeLocal.classList.toggle("oculto", !local);
+  privacidadeAjuda.textContent = local ? TEXTO_ANEXOS.local : "";
+}
+
+async function atualizarPrivacidade() {
+  const id = estado.conversationId;
+  if (!id) return;
+  try {
+    const r = await fetch("/conversations/" + encodeURIComponent(id));
+    if (!r.ok) return;
+    const conv = await r.json();
+    if (estado.conversationId === id) mostrarPrivacidade(conv);
+  } catch (e) { /* sem resposta: o indicador fica como o backend disse por último */ }
+}
+
+// Conversa aberta, criada ou apagada: a prateleira recomeça vazia e SEM seleção — um reload ou
+// uma reabertura nunca faz o próximo envio reutilizar arquivos antigos em silêncio.
+function prepararAnexos(conv, carregar) {
+  anexosUI.itens = [];
+  anexosUI.selecionados.clear();
+  anunciarAnexos(""); narrarAnexo("");
+  mostrarPrivacidade(conv);
+  renderAnexos();
+  if (conv && carregar) carregarAnexos();
+}
+
+function anexoDoServidor(a) {
+  const estadoDoAnexo = a.processing_state === "ready" ? "ready"
+                      : a.processing_state === "error" ? "error" : "uploading";
+  return { chave: a.attachment_id, id: a.attachment_id, nome: a.filename || "arquivo",
+           estado: estadoDoAnexo, erro: a.error_code || "", local: false };
+}
+
+// Relê a lista do servidor: ao abrir a conversa e depois de cada upload, remoção e `/process`
+// com anexos. Sem polling. Só continua selecionado o que continua pronto.
+async function carregarAnexos() {
+  const id = estado.conversationId;
+  if (!id) return;
+  let lista = null;
+  try {
+    const r = await fetch("/conversations/" + encodeURIComponent(id) + "/attachments");
+    if (r.ok) lista = (await r.json()).attachments;
+  } catch (e) { lista = null; }
+  if (estado.conversationId !== id) return;         // a conversa mudou enquanto a lista vinha
+  if (!Array.isArray(lista)) {                      // sem lista: nada é inventado nem apagado
+    anunciarAnexos(ERRO_ANEXO.anexos_indisponiveis);
+    renderAnexos();
+    return;
+  }
+  if (anexosAviso.textContent === ERRO_ANEXO.anexos_indisponiveis) anunciarAnexos("");  // voltou
+  // Com um lote desta página subindo, o registro `uploading` do servidor já é o chip local.
+  const doServidor = lista
+    .filter((a) => a && a.attachment_id && !(anexosUI.lote && a.processing_state === "uploading"))
+    .map(anexoDoServidor);
+  const prontos = new Set(doServidor.filter((a) => a.estado === "ready").map((a) => a.id));
+  Array.from(anexosUI.selecionados).forEach((x) => {
+    if (!prontos.has(x)) anexosUI.selecionados.delete(x);
+  });
+  anexosUI.itens = doServidor.concat(anexosUI.itens.filter((a) => a.local));
+  renderAnexos();
+}
+
+function renderAnexos() {
+  const aceita = modoAceitaAnexos();
+  const foco = document.activeElement;              // refazer a lista não pode perder o foco
+  const focado = foco && foco.dataset && foco.dataset.anexo
+    ? foco.dataset.papel + ":" + foco.dataset.anexo : "";
+  anexosLista.innerHTML = "";
+  anexosUI.itens.forEach((a) => {
+    const pronto = a.estado === "ready", erro = a.estado === "error";
+    const selecionado = pronto && aceita && anexosUI.selecionados.has(a.id);
+    const li = document.createElement("li");
+    li.className = "anexo";
+    const chip = document.createElement(pronto ? "button" : "span");
+    chip.className = "anexo-chip" + (selecionado ? " selecionado" : "") + (erro ? " erro" : "") +
+                     (pronto || erro ? "" : " so");
+    // Estado sempre em texto, nunca só em cor. O nome vem do backend (já sanitizado) e entra
+    // por textContent.
+    let situacao = TEXTO_ANEXOS.enviando;
+    if (erro) situacao = TEXTO_ANEXOS.erro + " — " + textoDoErroDeAnexo(a.erro);
+    else if (pronto && !aceita) situacao = TEXTO_ANEXOS.indisponivel;
+    else if (pronto) situacao = selecionado ? TEXTO_ANEXOS.selecionado : TEXTO_ANEXOS.pronto;
+    chip.textContent = (erro ? "⚠ " : selecionado ? "✓ " : "📄 ") + a.nome + " · " + situacao;
+    chip.title = a.nome;                            // nome inteiro quando o chip o corta
+    if (pronto) {                                   // só o pronto é selecionável (alternância)
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", selecionado ? "true" : "false");
+      if (!aceita) chip.setAttribute("aria-disabled", "true");
+      chip.dataset.anexo = a.chave; chip.dataset.papel = "chip";
+      chip.onclick = () => alternarAnexo(a.id);
+    }
+    li.appendChild(chip);
+    if (pronto || erro) {                           // remover é um controle separado do chip
+      const rm = document.createElement("button");
+      rm.type = "button"; rm.className = "anexo-remover";
+      // Erro sem registro no servidor é só desta tela: dispensa-se, não há o que remover lá.
+      rm.textContent = a.local ? "Dispensar" : "Remover";
+      rm.title = a.local ? "Dispensar aviso" : "Remover anexo";
+      rm.setAttribute("aria-label", (a.local ? "Dispensar erro de " : "Remover ") + a.nome);
+      rm.dataset.anexo = a.chave; rm.dataset.papel = "remover";
+      rm.onclick = () => removerAnexo(a.chave);
+      li.appendChild(rm);
+    }
+    anexosLista.appendChild(li);
+  });
+  if (focado) {
+    const alvo = Array.from(anexosLista.querySelectorAll("button"))
+      .find((b) => b.dataset.papel + ":" + b.dataset.anexo === focado);
+    if (alvo) alvo.focus();
+  }
+}
+
+function alternarAnexo(id) {
+  const a = anexosUI.itens.find((x) => x.id === id);
+  if (!a || a.estado !== "ready" || !modoAceitaAnexos()) return;
+  if (anexosUI.selecionados.has(id)) anexosUI.selecionados.delete(id);
+  else anexosUI.selecionados.add(id);
+  renderAnexos();
+}
+
+// O que vai no `/process`: só pronto + selecionado + modo compatível, na ordem da prateleira
+// (a da listagem do servidor) — nunca na ordem dos cliques.
+function anexosParaEnvio() {
+  if (!modoAceitaAnexos()) return [];
+  return anexosUI.itens.filter((a) => a.estado === "ready" && anexosUI.selecionados.has(a.id))
+                       .map((a) => a.id);
+}
+
+async function depoisDoEnvioComAnexos(env, ids) {
+  // A seleção que foi no pedido só é limpa com evidência estruturada de consumo: HTTP 200,
+  // `sucesso` e `resultado.anexos`. Anexo não lido, operação não suportada, IA local fora,
+  // mensagem consumida por pendência, erro HTTP ou de rede: ela fica para nova tentativa.
+  const res = env && env.resposta && env.resposta.resultado;
+  if (env && env.httpStatus === 200 && env.status === "sucesso" && res && res.anexos)
+    ids.forEach((id) => anexosUI.selecionados.delete(id));
+  await carregarAnexos();            // os anexos continuam na conversa, para reuso
+  await atualizarPrivacidade();      // 🔒 Local: o backend decide, depois de todo envio assim
+}
+
+function focarAnexo(chave) {
+  const alvo = chave && Array.from(anexosLista.querySelectorAll("button"))
+    .find((b) => b.dataset.anexo === chave);
+  (alvo || btnAnexar).focus();                      // sem chip seguinte: o foco vai para o 📎
+}
+
+async function removerAnexo(chave) {
+  const i = anexosUI.itens.findIndex((a) => a.chave === chave);
+  if (i < 0) return;
+  const a = anexosUI.itens[i], convId = estado.conversationId;
+  const seguinte = anexosUI.itens[i + 1] ? anexosUI.itens[i + 1].chave : "";
+  if (a.local) {                                    // erro só da tela: some sem ir ao servidor
+    anexosUI.itens.splice(i, 1);
+    renderAnexos();
+    focarAnexo(seguinte);
+    return;
+  }
+  try {
+    await fetch("/conversations/" + encodeURIComponent(convId) + "/attachments/" +
+                encodeURIComponent(a.id), { method: "DELETE" });
+  } catch (e) { /* a lista relida abaixo diz se saiu */ }
+  if (estado.conversationId !== convId) return;
+  anunciarAnexos(anexosUI.lote ? TEXTO_ANEXOS.aguarde : "");
+  await carregarAnexos();                           // o servidor diz o que continua na conversa
+  if (estado.conversationId !== convId) return;
+  if (anexosUI.itens.some((x) => x.id === a.id)) {  // continua lá: não removeu
+    if (!anexosAviso.textContent || anexosUI.lote) anunciarAnexos(TEXTO_ANEXOS.remocao);
+    return;
+  }
+  narrarAnexo(a.nome + ": removido");                  // a releitura já o tirou da seleção
+  focarAnexo(seguinte);
+}
+
+async function enviarUmAnexo(convId, arquivo, item) {
+  let resp = null, dados = null;
+  narrarAnexo(item.nome + ": " + TEXTO_ANEXOS.enviando);
+  if (arquivo.size > MAX_ANEXO_BYTES) {
+    dados = { erro: "corpo_muito_grande" };         // conforto: nem sobe; o limite é do servidor
+  } else {
+    try {
+      // Bytes do arquivo no corpo, nome percent-encoded no cabeçalho. Nunca um formulário.
+      resp = await fetch("/conversations/" + encodeURIComponent(convId) + "/attachments", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream",
+                   "X-Filename": encodeURIComponent(arquivo.name) },
+        body: arquivo
+      });
+      dados = await resp.json();
+    } catch (e) { resp = null; dados = null; }
+  }
+  if (estado.conversationId !== convId) return;     // conversa trocada: a prateleira já é outra
+  const pos = anexosUI.itens.indexOf(item);
+  const criado = !!(resp && resp.status === 201 && dados && dados.attachment_id);
+  const registrado = criado ? dados : (dados && dados.attachment) || null;
+  if (registrado) {
+    // O servidor tem o registro (pronto ou em erro): o chip local sai e a lista relida o traz,
+    // com o nome sanitizado e o estado que o backend gravou.
+    if (pos >= 0) anexosUI.itens.splice(pos, 1);
+    // O que acabou de subir e ficou pronto entra selecionado para a próxima mensagem.
+    if (criado && dados.processing_state === "ready" && modoAceitaAnexos())
+      anexosUI.selecionados.add(dados.attachment_id);
+    if (registrado.processing_state === "error")
+      narrarAnexo((registrado.filename || item.nome) + ": " +
+                  textoDoErroDeAnexo(registrado.error_code || (dados && dados.erro)), true);
+    else narrarAnexo((registrado.filename || item.nome) + ": " + TEXTO_ANEXOS.pronto);
+    await carregarAnexos();
+    return;
+  }
+  // Recusado antes de existir no servidor (ou sem resposta): erro só desta tela.
+  item.estado = "error";
+  item.erro = (dados && typeof dados.erro === "string") ? dados.erro : "";
+  narrarAnexo(item.nome + ": " + textoDoErroDeAnexo(item.erro), true);
+  renderAnexos();
+}
+
+// Um lote por vez; os arquivos sobem um a um, na ordem em que o usuário escolheu.
+async function enviarLote(arquivos) {
+  if (anexosUI.lote || !arquivos.length || !modoAceitaAnexos()) return;
+  let aviso = "";
+  trocarView("conversa");                           // nada sobe sem chip visível
+  anexosUI.lote = true;
+  atualizarAnexar(); atualizarEnvio();
+  try {
+    // Sem conversa ativa: cria a conversa vazia pelo caminho de sempre (sem mensagem, sem
+    // modelo, sem memória) — uma só para o lote inteiro.
+    if (!estado.conversationId) await novaConversa(false);
+    const convId = estado.conversationId;
+    if (!convId) { aviso = TEXTO_ANEXOS.generico; return; }   // não criou: nada sobe
+    anunciarAnexos(TEXTO_ANEXOS.aguarde);
+    const fila = arquivos.map((arquivo) => {        // nada sobe sem chip visível
+      const item = { chave: "local-" + (++anexosUI.seq), id: "", nome: arquivo.name,
+                     estado: "uploading", erro: "", local: true };
+      anexosUI.itens.push(item);
+      return { arquivo, item };
+    });
+    renderAnexos();
+    for (const { arquivo, item } of fila) {
+      if (estado.conversationId !== convId) break;  // conversa trocada: o resto do lote não sobe
+      await enviarUmAnexo(convId, arquivo, item);
+    }
+  } finally {
+    anexosUI.lote = false;
+    atualizarAnexar(); atualizarEnvio();
+    anunciarAnexos(aviso);
+  }
+}
+
+function aoClicarAnexar(ev) {
+  // Com `aria-disabled` o botão ainda recebe o clique (e Enter/Espaço), mas não abre o seletor.
+  if (btnAnexar.getAttribute("aria-disabled") === "true") { if (ev) ev.preventDefault(); return; }
+  fileAnexos.value = "";                            // o mesmo arquivo de novo dispara `change`
+  fileAnexos.click();
+}
+function aoEscolherArquivos() {
+  const arquivos = Array.from(fileAnexos.files || []);
+  fileAnexos.value = "";
+  enviarLote(arquivos);
+}
+btnAnexar.addEventListener("click", aoClicarAnexar);
+fileAnexos.addEventListener("change", aoEscolherArquivos);
+
 // Conversation mode: reflete o modo da conversa ATIVA e persiste a troca (PATCH).
 // M1B.2 (DEC-069): a ajuda ligada ao seletor diz o que o modo faz de verdade. "Geral"
 // (conversa livre) não existe como capability: some das escolhas novas, mas a conversa
@@ -323,7 +710,7 @@ const modoSelect = document.getElementById("modo-conversa");
 const modoAjuda = document.getElementById("modo-ajuda");
 const AJUDA_MODO = {
   automatic: "Automático só decide como responder cada mensagem. O Jarvis não age sozinho, não agenda nada e não usa a nuvem por conta própria.",
-  documents: "Trabalha com documentos que já estejam disponíveis nas pastas autorizadas do Jarvis. Anexos pela conversa ainda não estão disponíveis.",
+  documents: "Trabalha com documentos das pastas autorizadas do Jarvis e com os anexos desta conversa.",
   general: "Conversa livre ainda não está disponível. Use Automático, Estudos, Pesquisa ou Vagas & Carreira.",
 };
 function setModoSelect(mode){
@@ -339,6 +726,7 @@ function setModoSelect(mode){
   }
   modoSelect.value = mode;
   if (modoAjuda) modoAjuda.textContent = AJUDA_MODO[mode] || "";
+  anexosAoMudarModo();                                   // DEC-079: 📎 e chips seguem o modo
 }
 setModoSelect(modoSelect && modoSelect.value);   // ajuda visível desde o carregamento
 if (modoSelect) modoSelect.addEventListener("change", async () => {
@@ -549,7 +937,21 @@ function bolhaErro(env, causa, tecnico){
   if (id) html += "<div style='font-size:12px'>ID: <code>" + esc(id) + "</code> " +
     "<button onclick=\\"copiarId('" + esc(id) + "')\\">Copiar ID</button></div>";
   html += "<details><summary>Detalhes técnicos</summary><code>" + esc(tecnico) + "</code></details>";
-  div.innerHTML = html; conversa.appendChild(div); rolar(); return div;
+  div.innerHTML = html;
+  const aviso = avisoDeAnexos(env, tecnico);     // M1C.4: o aviso de anexos acompanha a bolha
+  if (aviso) {
+    const extra = document.createElement("div");
+    extra.className = "aviso-anexos"; extra.textContent = aviso;
+    div.appendChild(extra);
+  }
+  conversa.appendChild(div); rolar(); return div;
+}
+// M1C.4 (DEC-079): o aviso estruturado do backend (`proxima_acao_sugerida.aviso_anexos`) vai na
+// MESMA bolha, depois de uma linha em branco — a composição que o Runtime grava no histórico.
+// Nunca repetido se já estiver no texto; a página não monta aviso a partir de lacuna.
+function avisoDeAnexos(env, txt) {
+  const aviso = (((env || {}).resposta || {}).proxima_acao_sugerida || {}).aviso_anexos;
+  return (typeof aviso === "string" && aviso && !String(txt).includes(aviso)) ? aviso : "";
 }
 function mostrarResposta(env){
   const txt = textoDaResposta(env);
@@ -557,7 +959,8 @@ function mostrarResposta(env){
   // OFF); a causa exibida é a das lacunas, nunca deduzida do texto técnico.
   const causa = causaDoErro(env, txt);
   if (causa) { bolhaErro(env, causa, txt); return; }
-  addMsg(txt, "jarvis");
+  const aviso = avisoDeAnexos(env, txt);
+  addMsg(aviso ? txt + "\\n\\n" + aviso : txt, "jarvis");
 }
 
 function cardAprovacao(sid) {
@@ -584,15 +987,21 @@ function cardAprovacao(sid) {
 }
 
 // ---- Chamada única ao Runtime -----------------------------------------
-async function processarTexto(texto) {
+async function processarTexto(texto, anexoIds) {
   // Sprint 9.1: toda mensagem pertence à conversa ativa (garante uma se faltar).
   if (!estado.conversationId) await novaConversa(false);
+  const corpo = { texto: texto, origem: "dashboard", conversation_id: estado.conversationId };
+  // M1C.4 (DEC-079): só os ids dos anexos selecionados, na ordem da prateleira. Sem seleção o
+  // campo nem existe; nome, caminho, conteúdo ou sha nunca vão no pedido.
+  if (anexoIds && anexoIds.length) corpo.attachment_ids = anexoIds;
   const resp = await fetch("/process", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ texto: texto, origem: "dashboard",
-                           conversation_id: estado.conversationId })
+    body: JSON.stringify(corpo)
   });
-  return await resp.json();
+  const env = await resp.json();
+  // O status HTTP acompanha o envelope sem mudar o que ele é (não enumerável).
+  Object.defineProperty(env, "httpStatus", { value: resp.status, enumerable: false });
+  return env;
 }
 
 // DEC-075: a Candidatura NÃO é turno de chat. Vai sem conversation_id e com o marcador fechado
@@ -621,15 +1030,16 @@ function criarLoader(texto){
 }
 function removerLoader(el){ if (el && el.parentNode) el.parentNode.removeChild(el); }
 
-async function enviar(texto) {
+async function enviar(texto, anexoIds) {
   if (ocupado || !texto.trim()) return;
   ocupado = true; btnEnviar.disabled = true;
   conversa.setAttribute("aria-busy", "true");
   trocarView("conversa");
   addMsg(texto, "user");
   const loader = criarLoader(texto);            // indicador enquanto o Jarvis trabalha
+  let recebido = null;
   try {
-    const env = await processarTexto(texto);
+    const env = recebido = await processarTexto(texto, anexoIds);
     removerLoader(loader);                       // some ao concluir
     mostrarResposta(env);                        // render automático + scroll (via rolar())
     if (env.status === "pendente_aprovacao")
@@ -648,6 +1058,8 @@ async function enviar(texto) {
     entrada.focus();
     atualizarSidebar();   // atualiza a aba ativa sem recarregar a página
     atualizarPainelPlano(estado.conversationId);   // 9.3: cria/atualiza o painel do plano
+    // M1C.4: pedido com anexos → seleção, prateleira e 🔒 Local voltam do backend.
+    if (anexoIds && anexoIds.length) await depoisDoEnvioComAnexos(recebido, anexoIds);
   }
 }
 
@@ -672,8 +1084,11 @@ async function reconciliarConversa(){
 function enviarDaEntrada() {
   const t = entrada.value;
   if (!t.trim()) return;
+  // M1C.4 (DEC-079): com upload em curso a mensagem não sai — nada é tratado como anexado
+  // antes de estar pronto. O texto digitado fica onde está.
+  if (anexosUI.lote) { anunciarAnexos(TEXTO_ANEXOS.aguarde); return; }
   entrada.value = "";
-  enviar(t);
+  enviar(t, anexosParaEnvio()).then(atualizarEnvio);
 }
 
 btnEnviar.addEventListener("click", enviarDaEntrada);
@@ -791,6 +1206,8 @@ function trocarView(nome) {
   document.querySelectorAll("#main .view").forEach(v => v.classList.remove("ativa"));
   const el = document.getElementById("view-" + nome);
   if (el) el.classList.add("ativa");
+  // M1C.4: nome de anexo só aparece com a Conversa aberta — fora dela a prateleira some.
+  document.getElementById("anexos-area").classList.toggle("oculto", nome !== "conversa");
 }
 document.querySelectorAll("#main-abas .maba").forEach(b => { b.onclick = () => trocarView(b.dataset.view); });
 
@@ -921,7 +1338,8 @@ function renderConversas(convs) {
 }
 
 async function excluirConversa(id, titulo) {
-  if (!confirm("Excluir a conversa \\"" + (titulo || "") + "\\"? Esta ação não pode ser desfeita."))
+  if (!confirm("Excluir a conversa \\"" + (titulo || "") + "\\"? As mensagens e os anexos dela " +
+               "são removidos. Esta ação não pode ser desfeita."))
     return;                                        // cancelar não apaga nada
   try {
     const r = await fetch("/conversations/" + encodeURIComponent(id), { method: "DELETE" });
@@ -932,6 +1350,7 @@ async function excluirConversa(id, titulo) {
   if (estado.conversationId === id) {              // apagou a conversa ATIVA → estado limpo
     estado.conversationId = null;
     conversa.innerHTML = "";
+    prepararAnexos(null, false);                   // sem conversa: sem chips e sem 🔒 Local
     trocarView("conversa");
   }
   renderConversas(estado.conversas);
@@ -945,6 +1364,7 @@ async function novaConversa(focar) {
     });
     const c = await r.json();
     estado.conversationId = c.conversation_id;
+    prepararAnexos(c, false);                            // conversa nova: prateleira vazia
   } catch (e) { return; }
   setModoSelect("automatic");                            // Nova conversa começa em Automático
   conversa.innerHTML = "";
@@ -1025,6 +1445,7 @@ async function abrirConversa(id) {
     if (!r.ok) { addMsg("Conversa não encontrada.", "sistema"); return; }
     const conv = await r.json();
     estado.conversationId = conv.conversation_id;
+    prepararAnexos(conv, true);                         // chips do servidor, nenhum selecionado
     setModoSelect(conv.mode || "automatic");            // seletor reflete o modo da conversa
     trocarView("conversa");
     conversa.innerHTML = "";

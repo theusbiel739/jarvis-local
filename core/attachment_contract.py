@@ -56,6 +56,10 @@ TEXTO_PLANO_COM_ANEXOS = ("Ainda não consigo criar um plano de estudos persiste
 # reduzida, nenhuma escrita persistente fora da conversa, nenhuma aprovação nova, sem Developer,
 # sem Claude/cloud e sem web. A restrição abaixo viaja na Solicitação do turno.
 RESTRICAO_CONVERSA_PROTEGIDA = "conversa_protegida"
+# Estado PÚBLICO da conversa (DEC-079): o único reflexo externo de `attachment_derived`. A coluna
+# e o nome interno nunca saem pela API; a página só mostra "🔒 Local" quando o backend diz isto.
+PRIVACY_STANDARD = "standard"
+PRIVACY_LOCAL_PROTECTED = "local_protected"
 LACUNA_WEB_BLOQUEADA = "web_bloqueada_conversa_com_anexos"
 _MOTIVO_PROTEGIDA = ("porque ela contém histórico derivado de anexos e permanece "
                      "protegida/local nesta versão.")

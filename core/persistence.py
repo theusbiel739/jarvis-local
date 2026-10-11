@@ -20,7 +20,8 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-from .attachment_contract import DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES, READY, UPLOADING
+from .attachment_contract import (DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES,
+                                  PRIVACY_LOCAL_PROTECTED, PRIVACY_STANDARD, READY, UPLOADING)
 
 SCHEMA_VERSION = 12  # v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
@@ -53,8 +54,24 @@ def _lista_sql(valores) -> str:
 # attachments (conversa protegida). A mesma definição serve ao CREATE e ao ALTER das bases v11-.
 _COL_ATTACHMENT_DERIVED = ("attachment_derived INTEGER NOT NULL DEFAULT 0 "
                            "CHECK (attachment_derived IN (0, 1))")
-# Campos PÚBLICOS da conversa: a projeção de leitura nunca usa `SELECT *`.
-_COLS_CONVERSA = ("conversation_id, titulo, origem, status, criado_em, atualizado_em, mode")
+# Campos PÚBLICOS da conversa que são colunas: a leitura nunca usa `SELECT *`. O objeto público
+# sai sempre de `_conversa_publica` (DEC-079), que acrescenta `privacy_state`.
+_CAMPOS_CONVERSA = ("conversation_id", "titulo", "origem", "status", "criado_em", "atualizado_em",
+                    "mode")
+_COLS_CONVERSA = ", ".join(_CAMPOS_CONVERSA) + ", attachment_derived"
+
+
+def _conversa_publica(row) -> dict:
+    """A ÚNICA projeção pública da conversa (DEC-079): os sete campos de sempre e
+    `privacy_state`, derivado só de `attachment_derived` (0 → `standard`, 1 →
+    `local_protected`). A coluna interna nunca entra no objeto. Todo método que devolve a
+    conversa passa por aqui — listagem, detalhe e criação dizem exatamente o mesmo."""
+    from .conversation_mode import normalizar
+    conv = {campo: row[campo] for campo in _CAMPOS_CONVERSA}
+    conv["mode"] = normalizar(conv.get("mode"))       # NULL (base antiga) → 'automatic'
+    conv["privacy_state"] = (PRIVACY_LOCAL_PROTECTED if row["attachment_derived"]
+                             else PRIVACY_STANDARD)
+    return conv
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS schema_info (versao INTEGER NOT NULL)",
@@ -759,26 +776,18 @@ class PersistenceStore:
         return True
 
     def listar_conversas(self, limite: int = 100) -> list:
-        from .conversation_mode import normalizar
         rows = self._consultar(
             "SELECT %s FROM conversations ORDER BY atualizado_em DESC, rowid DESC LIMIT ?"
             % _COLS_CONVERSA, (int(limite),))
-        out = []
-        for r in rows:
-            c = dict(r)
-            c["mode"] = normalizar(c.get("mode"))     # NULL (base antiga) → 'automatic'
-            out.append(c)
-        return out
+        return [_conversa_publica(r) for r in rows]
 
     def buscar_conversa(self, conversation_id, com_mensagens: bool = True) -> dict:
-        from .conversation_mode import normalizar
         row = self._consultar_um(
             "SELECT %s FROM conversations WHERE conversation_id = ?" % _COLS_CONVERSA,
             (conversation_id,))
         if not row:
             return None
-        conv = dict(row)
-        conv["mode"] = normalizar(conv.get("mode"))   # NULL (base antiga) → 'automatic'
+        conv = _conversa_publica(row)
         if com_mensagens:
             msgs = self._consultar(
                 "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC",
@@ -918,7 +927,7 @@ class PersistenceStore:
     def anexos_listar(self, conversation_id) -> list:
         rows = self._consultar(
             "SELECT * FROM attachments WHERE conversation_id = ? AND processing_state <> ? "
-            "ORDER BY created_at ASC, rowid ASC", (conversation_id, DELETED))
+            "ORDER BY created_at ASC, attachment_id ASC", (conversation_id, DELETED))
         return [dict(r) for r in rows]
 
     def anexo_marcar_removido(self, conversation_id, attachment_id):
