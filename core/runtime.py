@@ -26,10 +26,15 @@ import sys
 import urllib.parse
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Condition, Lock
 from time import perf_counter
 
-from .attachment_contract import nome_do_cabecalho, objeto_publico
+from .attachment_contract import (ERRO_ANEXO_INVALIDO, ERRO_ANEXOS_INDISPONIVEIS,
+                                  ERRO_MODO_SEM_ANEXOS, LACUNA_ANEXOS_NAO_USADOS,
+                                  MODOS_COM_ANEXOS, TEXTO_ANEXOS_NAO_USADOS, nome_do_cabecalho,
+                                  objeto_publico, validar_attachment_ids)
+from .attachment_extractor import extrair_em_ordem
+from .runtime_lock import TravaDoBancoErro, adquirir as adquirir_trava_do_banco
 from .contract import novo_id, Solicitacao
 # Sprint 9.4 — o Runtime fala SÓ com o MemoryEngine (única interface de memória).
 # ConversationMemory e StudyMemory continuam existindo, mas agora são coordenadas
@@ -51,6 +56,13 @@ _ORIGEM_PADRAO = "api"
 # DEC-075 — marcador FECHADO da aba Candidatura em `metadados` (opcional e aditivo).
 CHAVE_FLUXO = "fluxo"
 FLUXO_CANDIDATURA = "assisted_application"
+# M1C.3 (DEC-077) — mensagens fixas dos erros HTTP de um `/process` com anexos. Uma só para
+# todo anexo inválido: a resposta não diz qual id falhou nem por quê.
+_MSG_ANEXOS = {
+    ERRO_ANEXO_INVALIDO: "Um ou mais anexos desta mensagem são inválidos ou não estão disponíveis.",
+    ERRO_MODO_SEM_ANEXOS: "Anexos não são suportados neste modo nesta versão.",
+    ERRO_ANEXOS_INDISPONIVEIS: "Os anexos estão indisponíveis no momento.",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -99,19 +111,29 @@ def validar_entrada(dados):
     if conversation_id is not None and (not isinstance(conversation_id, str) or not conversation_id.strip()):
         return False, {"erro": "conversation_id_invalido",
                        "mensagem": "'conversation_id' deve ser uma string não vazia quando presente."}
+    # M1C.3 (DEC-077) — campo ADITIVO opcional `attachment_ids`: de 1 a 10 ids `att-…`, únicos,
+    # na ordem do cliente, e sempre com `conversation_id`. Estrutura inválida → `anexo_invalido`.
+    # Só o campo AUSENTE é o fluxo normal: presente com `null` não é uma lista de 1 a 10.
+    attachment_ids = None
+    if "attachment_ids" in dados:
+        attachment_ids = validar_attachment_ids(dados["attachment_ids"])
+        if attachment_ids is None or conversation_id is None:
+            return False, {"erro": ERRO_ANEXO_INVALIDO, "mensagem": _MSG_ANEXOS[ERRO_ANEXO_INVALIDO]}
     # DEC-075 — `metadados.fluxo` só aceita a Candidatura, e nunca junto de uma conversa: o
     # contrato isolado e o da conversa não se misturam (falha fechado, sem escolher um).
     fluxo = metadados.get(CHAVE_FLUXO)
     if fluxo is not None and fluxo != FLUXO_CANDIDATURA:
         return False, {"erro": "fluxo_invalido",
                        "mensagem": f"'metadados.{CHAVE_FLUXO}' só aceita '{FLUXO_CANDIDATURA}'."}
+    if fluxo is not None and attachment_ids is not None:      # Candidatura não recebe anexos
+        return False, {"erro": ERRO_MODO_SEM_ANEXOS, "mensagem": _MSG_ANEXOS[ERRO_MODO_SEM_ANEXOS]}
     if fluxo is not None and conversation_id is not None:
         return False, {"erro": "fluxo_com_conversa",
                        "mensagem": f"O fluxo '{FLUXO_CANDIDATURA}' não aceita 'conversation_id'."}
     return True, {"texto": texto, "request_id": _rid_de(dados),
                   "origem": origem.strip(), "metadados": metadados,
                   "conversation_id": conversation_id.strip() if conversation_id else None,
-                  "fluxo": fluxo}
+                  "fluxo": fluxo, "attachment_ids": attachment_ids}
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +202,14 @@ def _causa_do_erro(status, resposta: dict, texto: str):
 
 def _resumo_resposta(status, resposta: dict) -> str:
     """Texto EXIBIDO da resposta do Jarvis (curto), para o histórico da conversa —
-    espelha o `textoDaResposta` do Dashboard. Nunca guarda o pacote completo."""
+    espelha o `textoDaResposta` do Dashboard. Nunca guarda o pacote completo. DEC-077: o aviso
+    de anexos não usados (`proxima_acao_sugerida.aviso_anexos`) faz parte do texto gravado."""
+    texto = _texto_exibido(status, resposta)
+    aviso = ((resposta or {}).get("proxima_acao_sugerida") or {}).get("aviso_anexos")
+    return f"{texto}\n\n{aviso}" if aviso else texto
+
+
+def _texto_exibido(status, resposta: dict) -> str:
     resp = resposta or {}
     res = resp.get("resultado") or {}
     prox = resp.get("proxima_acao_sugerida") or {}
@@ -257,6 +286,35 @@ def _evento_dict(ev) -> dict:
             "modulo": getattr(ev, "modulo", None),
             "evento": getattr(ev, "tipo", None),
             "detalhe": getattr(ev, "descricao", "")}
+
+
+# DEC-078 — eventos que uma conversa protegida pode persistir: só os estritamente operacionais,
+# sempre com este detalhe FIXO. Qualquer outro evento, e qualquer detalhe variável (nome de
+# arquivo, texto de exceção, tipo de ação), não é gravado.
+_EVENTOS_PROTEGIDOS = {
+    "ollama_chamada": "chamada ao modelo local",
+    "ollama_erro": "erro do ollama",
+    "core_erro": "erro interno",
+    "aprovacao_concedida": "aprovacao concedida",
+    "aprovacao_recusada": "aprovacao recusada",
+}
+
+
+def _registro_protegido(inter, eventos, attachment_count: int, truncated_any: bool,
+                        dur_ms: float) -> dict:
+    """O que uma conversa protegida deixa em `executions` e `operational_events` (DEC-077 e
+    DEC-078): só metadata operacional mínima. Nunca texto do usuário, resposta, histórico,
+    prompt, nome de arquivo, origem ou `metadados` do cliente."""
+    return {
+        "solicitacao": {"id": inter.solicitacao.id, "modulo": inter.solicitacao.modulo},
+        "resposta": {"id": inter.resposta.id, "status": inter.resposta.status,
+                     "attachment_context": True},
+        "metadados": {"attachment_context": True, "attachment_count": attachment_count,
+                      "truncated_any": truncated_any, "cloud_used": False,
+                      "duracao_ms": dur_ms},
+        "eventos": [dict(e, detalhe=_EVENTOS_PROTEGIDOS[e.get("evento")])
+                    for e in eventos if e.get("evento") in _EVENTOS_PROTEGIDOS],
+    }
 
 
 def _bookkeeping_aprovacao(core, inter, request_id, pend_antes_id):
@@ -357,13 +415,19 @@ def _hybrid_shadow_passivo(core, snapshot, inter) -> None:
 _CAPS_ORQUESTRADAS = {"job_hunter"}
 
 
-def _executar_turno(core: JarvisCore, texto: str, store=None, mode: str = "automatic"):
+def _executar_turno(core: JarvisCore, texto: str, store=None, mode: str = "automatic",
+                    protegida: bool = False):
     """Fiação viva da Sprint 9 (menor possível): quando o turno é uma EXECUÇÃO de ferramenta
     read-only (EXECUTE_TOOL → capability orquestrada), roteia-o por um `Supervisor` como
     Task/DAG cujo EXECUTOR é o próprio `core.processar` — reusando o MESMO router, o MESMO
     especialista, o MESMO Approval Gate e as MESMAS `executions`. Nenhum segundo router/
     executor/persistência/memória. Demais turnos (conversa, aprovação sim/não) seguem diretos.
-    Fail-safe: qualquer falha de orquestração cai no caminho direto sem derrubar o turno."""
+    Fail-safe: qualquer falha de orquestração cai no caminho direto sem derrubar o turno.
+
+    DEC-078 — conversa protegida: o turno vai direto ao Core, que o trata como somente local.
+    Nada de Supervisor: nenhuma `orchestration_task` é criada."""
+    if protegida:
+        return core.processar(texto, mode, protegida=True)
     if store is None:
         return core.processar(texto, mode)
     try:
@@ -423,7 +487,76 @@ def _processar_candidatura(core: JarvisCore, campos: dict, store, lock, t0: floa
                      inter.resposta.to_dict(), dur_ms, origem), 200
 
 
-def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
+def _estado_pendente(wm) -> bool:
+    """A conversa tem um estado que CONSOME a próxima mensagem antes do roteamento normal:
+    aprovação, clarificação de pesquisa ou autorização Developer aguardando o caminho."""
+    return bool(wm) and any(getattr(wm, nome, lambda: False)() for nome in (
+        "tem_pendencia", "tem_clarificacao", "tem_autorizacao_pendente"))
+
+
+def _turno_com_anexos(core: JarvisCore, campos: dict, store, anexos, t0: float):
+    """M1C.3 (DEC-077/DEC-078) — pedido com `attachment_ids`, DEPOIS da estrutura do request e do
+    estado pendente (passos 1 e 2 da ordem canônica) e sob o lock do Core. Aqui, na ordem:
+    3. modo → 4. subsistema → 5. validação tudo ou nada e leitura → 6. MARCA da conversa →
+    7. extração → 8. fluxo local.
+
+    Só `AttachmentStore.obter`/`ler` (dono, estado, tamanho, sha256 e arquivo conferidos) dão
+    acesso a um anexo. Nada do MemoryEngine, dos observadores em shadow ou do classificador
+    roda neste turno. A execução já NASCE reduzida à metadata operacional mínima: sem texto do
+    usuário, nome de arquivo, conteúdo, prompt ou resposta — por isso excluir a conversa não
+    precisa localizar execuções. Mensagem do usuário e resposta final ficam só na conversa."""
+    rid, conv_id, ids = campos["request_id"], campos["conversation_id"], campos["attachment_ids"]
+
+    def _recusa(codigo: str, http: int):
+        dur = round((perf_counter() - t0) * 1000, 3)
+        return _envelope_erro(rid, codigo, _MSG_ANEXOS[codigo], dur), http
+
+    modo = store.conversa_modo(conv_id) if store is not None else "automatic"
+    if modo not in MODOS_COM_ANEXOS:
+        return _recusa(ERRO_MODO_SEM_ANEXOS, 400)
+    if anexos is None:
+        return _recusa(ERRO_ANEXOS_INDISPONIVEIS, 503)
+    # Validação TUDO OU NADA de TODOS os ids, antes de qualquer extração e sem olhar o orçamento
+    # de contexto: cada um passa pelo AttachmentStore (dono, `ready`, arquivo presente, tamanho
+    # e sha256). O orçamento só limita o texto extraído depois; nunca dispensa esta conferência.
+    lidos = []
+    for aid in ids:
+        registro = anexos.obter(conv_id, aid)
+        lido = anexos.ler(conv_id, aid) if registro is not None else None
+        if not lido:                       # um inválido: nenhum anexo do pedido é processado
+            return _recusa(ERRO_ANEXO_INVALIDO, 400)
+        lidos.append((registro["filename"], registro["media_type"], lido.valor))
+    # DEC-078 — todos os anexos são válidos: a conversa passa a ser PROTEGIDA agora, antes de
+    # qualquer extração, modelo, evento ou resposta derivada. Se a marca não for gravada, o
+    # pedido para aqui (fail-closed): `500 persistencia_falhou`, nada extraído nem persistido.
+    if store is None or not store.conversa_marcar_derivada(conv_id):
+        raise PersistenceError("a conversa não pôde ser marcada como protegida")
+    extraidos = extrair_em_ordem(lidos)
+    del lidos
+    hist = getattr(core, "history", None)
+    ev_antes = len(hist) if hist is not None else 0
+    inter = core.processar_com_anexos(campos["texto"], extraidos)
+    status, resposta = inter.resposta.status, inter.resposta.to_dict()
+    dur_ms = round((perf_counter() - t0) * 1000, 3)
+    if store is not None:
+        novos = hist.eventos[ev_antes:] if hist is not None else []
+        reduzido = _registro_protegido(inter, [_evento_dict(e) for e in novos], len(ids),
+                                       any(a.truncado for a in extraidos), dur_ms)
+        store.registrar_processamento(
+            rid, reduzido["solicitacao"], reduzido["resposta"], None, None,
+            reduzido["metadados"], reduzido["eventos"], conversation_id=conv_id,
+            protegido=reduzido)
+        try:
+            store.adicionar_mensagem(conv_id, "user", campos["texto"], rid)
+            store.adicionar_mensagem(conv_id, "jarvis", _resumo_resposta(status, resposta),
+                                     rid, status)
+        except PersistenceError:
+            pass
+    return _envelope(rid, status, inter.solicitacao.to_dict(), resposta, dur_ms,
+                     campos["origem"]), 200
+
+
+def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, anexos=None):
     """Núcleo do runtime, independente de HTTP. Devolve (envelope, http_status).
 
     Persiste automaticamente (quando `store` é fornecido) a execução, os eventos
@@ -465,9 +598,24 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
             hist = getattr(core, "history", None)
             ev_antes = len(hist) if hist is not None else 0
 
+            # M1C.3 (DEC-077) — pedido com anexos. Estado pendente tem PRECEDÊNCIA: a mensagem
+            # segue o fluxo de sempre e os anexos não são tocados (nem o AttachmentStore é
+            # chamado, mesmo indisponível). Sem pendência, o turno é o dos anexos.
+            anexos_nao_usados = False
+            if campos["attachment_ids"]:
+                if not _estado_pendente(wm):
+                    return _turno_com_anexos(core, campos, store, anexos, t0)
+                anexos_nao_usados = True
+
+            # DEC-078 — conversa PROTEGIDA (já teve um pedido com anexos validado): este turno
+            # é somente local. Sem observadores em shadow, sem Developer, sem orquestração, sem
+            # escrita de memória; a execução sai reduzida (decidido de novo na gravação).
+            protegida = bool(store is not None and conv_id and store.conversa_derivada(conv_id))
+
             # Contextual Intelligence v1 / Fase A: observador PASSIVO. O resultado não é
             # fornecido ao MemoryEngine, Core, roteador ou especialistas.
-            context_snapshot = _contexto_passivo(core, rid, conv_id, campos["texto"], store)
+            context_snapshot = (None if protegida else
+                                _contexto_passivo(core, rid, conv_id, campos["texto"], store))
 
             # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
             # interface. O engine encapsula, sem mudar o comportamento, a memória
@@ -493,13 +641,21 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                         and (bool(wm and wm.debug_sessao is not None)
                              or (store.conversa_modo(conv_id) if (store is not None and conv_id)
                                  else "automatic") == "automatic"))
-            eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente
-                                   or eh_debug))
+            if protegida:        # só pelo texto: o catálogo de projetos não é consultado
+                parece = getattr(dev, "parece_pedido_developer", None)
+                eh_dev = bool(dev_pendente or eh_debug
+                              or (parece is not None and parece(campos["texto"])))
+            else:
+                eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente
+                                       or eh_debug))
             usou_engine = (engine is not None and bool(conv_id) and not tem_pendencia
                            and not eh_dev)
             texto_para_core = campos["texto"]
             inter = None
-            if usou_engine:
+            if usou_engine and protegida:      # só leitura: nenhum plano ou perfil é gravado
+                inter, texto_para_core = engine.preparar(conv_id, campos["texto"],
+                                                         somente_leitura=True)
+            elif usou_engine:
                 inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
 
             if inter is None:
@@ -507,22 +663,36 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None):
                 # que trava o roteamento (precedência sobre palavras ambíguas da mensagem).
                 modo_conv = (store.conversa_modo(conv_id)
                              if (store is not None and conv_id) else "automatic")
-                inter = _executar_turno(core, texto_para_core, store, modo_conv)
-                if usou_engine:
+                inter = _executar_turno(core, texto_para_core, store, modo_conv, protegida)
+                if usou_engine and not protegida:
                     engine.registrar_apos_core(conv_id, inter, origem)
+
+            if anexos_nao_usados:           # dito às claras, na resposta e na conversa
+                inter.resposta.lacunas.append(LACUNA_ANEXOS_NAO_USADOS)
+                prox = inter.resposta.proxima_acao_sugerida
+                prox["aviso_anexos"] = "\n\n".join(
+                    t for t in (prox.get("aviso_anexos"), TEXTO_ANEXOS_NAO_USADOS) if t)
 
             # Fase B — SEMANTIC INTERPRETER EM SHADOW MODE. Só agora, com a decisão
             # legada já concluída, enfileiramos a comparação observacional assíncrona.
-            _semantic_shadow_passivo(core, context_snapshot, inter)
-            # Fase D.3 — HYBRID SHADOW ao vivo: mesmo ponto, mesma garantia (só observa).
-            _hybrid_shadow_passivo(core, context_snapshot, inter)
+            if not protegida:               # DEC-078: conversa protegida não é observada
+                _semantic_shadow_passivo(core, context_snapshot, inter)
+                # Fase D.3 — HYBRID SHADOW ao vivo: mesmo ponto, mesma garantia (só observa).
+                _hybrid_shadow_passivo(core, context_snapshot, inter)
             if store is not None:
                 novos = hist.eventos[ev_antes:] if hist is not None else []
                 aprovacao = _bookkeeping_aprovacao(core, inter, rid, pend_antes)
+                eventos = [_evento_dict(e) for e in novos]
+                # DEC-078 — a escolha entre o registro completo e o reduzido NÃO usa
+                # `protegida` (lida no começo do turno): com `conversation_id`, a marca é
+                # relida dentro da própria transação de escrita da execução.
                 store.registrar_processamento(
                     rid, inter.solicitacao.to_dict(), inter.resposta.to_dict(),
-                    origem, campos["texto"], campos["metadados"],
-                    [_evento_dict(e) for e in novos], aprovacao)
+                    origem, campos["texto"], campos["metadados"], eventos, aprovacao,
+                    conversation_id=conv_id,
+                    protegido=_registro_protegido(
+                        inter, eventos, 0, False,
+                        round((perf_counter() - t0) * 1000, 3)) if conv_id else None)
                 # Sprint 9.1 — chat contínuo: persiste o turno (usuário + Jarvis).
                 # Bloqueador 2 (9.1.1): a mensagem do Jarvis guarda só o TEXTO exibido
                 # (resumo curto), nunca o pacote completo — os detalhes vêm da
@@ -689,6 +859,29 @@ class _Handler(BaseHTTPRequestHandler):
     # CORS). CSP e X-Frame-Options são das páginas HTML do Dashboard (M1A.3).
     _CABECALHOS_SEGURANCA = (("X-Content-Type-Options", "nosniff"),
                              ("Cache-Control", "no-store"))
+
+    # DEC-078 — toda requisição passa pelo portão do Runtime antes de ser despachada e sai dele
+    # quando termina. Com o Runtime fechando, nada novo começa: a conexão só é encerrada.
+    _jarvis_em_curso = False
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        portao = getattr(self.server, "jarvis_requisicoes", None)
+        if portao is not None:
+            if not portao.entrar():
+                self.close_connection = True
+                return False
+            self._jarvis_em_curso = True
+        return True
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        finally:
+            if self._jarvis_em_curso:
+                self._jarvis_em_curso = False
+                self.server.jarvis_requisicoes.sair()
 
     def log_message(self, *args):   # silencia o log padrão (stderr)
         return
@@ -920,7 +1113,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length) if length > 0 else b""
             envelope, status = processar_requisicao(
                 self.server.jarvis_core, body, self.server.jarvis_lock,
-                getattr(self.server, "jarvis_store", None))
+                getattr(self.server, "jarvis_store", None),
+                getattr(self.server, "jarvis_anexos", None))
             self._responder(status, envelope)
         except Exception:   # noqa: BLE001 — resposta segura, sem traceback
             self._responder(500, _envelope_erro(
@@ -1617,10 +1811,104 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     # M1C.1: raiz de anexos inválida, ou banco customizado sem raiz explícita → erro antes do
     # socket, do banco e de qualquer reconciliação (vínculo banco × raiz, sem fallback).
     raiz_de_anexos = raiz_anexos_do_banco(store is not None or banco_customizado(db_path))
-    servidor = ThreadingHTTPServer((host, port), _Handler)
+    # DEC-078 — UM RUNTIME POR BANCO. A trava de processo é tomada aqui: antes da migração do
+    # schema, da reconciliação de anexos, do socket e de qualquer processamento. Com o
+    # `jarvis_lock` (um turno por vez dentro do Runtime), garante que a marca de conversa
+    # protegida nunca muda no meio de um turno. Se outro processo já a segura, nada acontece.
+    store = store or PersistenceStore(db_path)        # só o caminho: nenhum I/O ainda
+    caminho_do_banco = getattr(store, "caminho", None)
+    trava = adquirir_trava_do_banco(caminho_do_banco) if isinstance(caminho_do_banco, str) else None
+    servidor = None
+    try:
+        servidor = _ServidorRuntime((host, port), _Handler)
+        servidor.jarvis_trava_banco = trava
+        _configurar_servidor(servidor, host, core, store, memory, ingestion, graph,
+                             briefing_env, config_local, raiz_de_anexos)
+    except BaseException:                  # falha parcial de startup: solta socket e trava
+        try:
+            if servidor is not None:
+                servidor.server_close()
+        finally:
+            if trava is not None:
+                trava.liberar()            # idempotente: `server_close` já a solta
+        raise
+    return servidor
+
+
+class _RequisicoesEmCurso:
+    """Portão das requisições de UM Runtime (DEC-078). Conta as que estão em execução e, depois
+    de fechado, não deixa nenhuma outra começar. `aguardar` bloqueia até a última terminar —
+    numa `Condition`, sem timeout e sem busy-wait."""
+
+    def __init__(self) -> None:
+        self._cond = Condition()
+        self._em_curso = 0
+        self._fechado = False
+
+    @property
+    def em_curso(self) -> int:
+        return self._em_curso
+
+    @property
+    def fechado(self) -> bool:
+        return self._fechado
+
+    def entrar(self) -> bool:
+        with self._cond:
+            if self._fechado:
+                return False
+            self._em_curso += 1
+            return True
+
+    def sair(self) -> None:
+        with self._cond:
+            self._em_curso -= 1
+            if self._em_curso <= 0:
+                self._cond.notify_all()
+
+    def fechar(self) -> None:
+        with self._cond:
+            self._fechado = True
+
+    def aguardar(self) -> None:
+        with self._cond:
+            while self._em_curso > 0:
+                self._cond.wait()
+
+
+class _ServidorRuntime(ThreadingHTTPServer):
+    """O servidor HTTP do Runtime. Segura a trava do banco enquanto vive.
+
+    Os handlers do `ThreadingHTTPServer` são threads daemon (`daemon_threads = True`): o
+    `server_close()` da biblioteca fecha o socket e NÃO espera por eles. Por isso o fechamento
+    aqui é: (1) nenhuma requisição nova começa, nem em conexão já aberta; (2) o socket para de
+    escutar; (3) espera as requisições que já estavam em execução terminarem; (4) só então
+    solta a trava do banco. Enquanto um turno antigo ainda pode executar ou persistir, outro
+    Runtime não sobe sobre o mesmo banco. Se a espera for interrompida, a trava NÃO é solta:
+    fica com o processo até ele sair."""
+
+    jarvis_trava_banco = None
+
+    def __init__(self, *args, **kwargs):
+        self.jarvis_requisicoes = _RequisicoesEmCurso()    # antes do bind: a base pode fechar
+        super().__init__(*args, **kwargs)
+
+    def server_close(self):
+        self.jarvis_requisicoes.fechar()
+        try:
+            super().server_close()
+        finally:
+            self.jarvis_requisicoes.aguardar()
+            trava, self.jarvis_trava_banco = self.jarvis_trava_banco, None
+            if trava is not None:
+                trava.liberar()
+
+
+def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, briefing_env,
+                         config_local, raiz_de_anexos) -> None:
+    """O resto do startup, já com a trava do banco tomada e o socket aberto."""
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
-        servidor.server_close()
         raise ValueError(f"bind recusado: {host!r} resolveu para {endereco!r}, fora do "
                          f"loopback 127.0.0.1 (DEC-068)")
     servidor.jarvis_core = core or JarvisCore()
@@ -1645,7 +1933,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     if core is None and getattr(servidor.jarvis_core, "developer", None) is not None:
         from .project_catalog import ProjectCatalog, caminho_catalogo_padrao
         servidor.jarvis_core.developer.catalog = ProjectCatalog(caminho_catalogo_padrao())
-    servidor.jarvis_store = (store or PersistenceStore(db_path)).inicializar()
+    servidor.jarvis_store = store.inicializar()
     # Sprint 1.3 — Budget Gate do Brain Gateway sobre o ledger persistente. Limites padrão 0
     # e catálogo de preços vazio: cloud continua impossível; o local nunca passa por aqui.
     brain = getattr(servidor.jarvis_core, "brain", None)
@@ -1716,7 +2004,6 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
     restaurar_aprovacao_pendente(servidor.jarvis_core, servidor.jarvis_store)
     servidor.jarvis_anexos, servidor.jarvis_anexos_reconciliacao = _iniciar_anexos(
         servidor.jarvis_store, raiz_de_anexos)
-    return servidor
 
 
 def _iniciar_anexos(store, raiz):
@@ -1802,7 +2089,11 @@ def main(argv: list) -> int:
         print(f"raiz de anexos recusada ({raiz_anexos()!r}): {erro}. O Runtime não iniciou.",
               file=sys.stderr)
         return 2
-    return servir(host, port, db_path)
+    try:
+        return servir(host, port, db_path)
+    except TravaDoBancoErro as erro:       # DEC-078: um Runtime por banco (sem traceback)
+        print(f"banco recusado ({erro.codigo}): {erro}. O Runtime não iniciou.", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

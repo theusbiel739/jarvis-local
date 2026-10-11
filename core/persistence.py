@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 from .attachment_contract import DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES, READY, UPLOADING
 
-SCHEMA_VERSION = 11  # v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 12  # v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -48,6 +48,13 @@ def _dumps(obj) -> str:
 def _lista_sql(valores) -> str:
     return ", ".join("'%s'" % v for v in valores)
 
+
+# v12 (DEC-078) — coluna interna de `conversations`: 1 = a conversa tem histórico derivado de
+# attachments (conversa protegida). A mesma definição serve ao CREATE e ao ALTER das bases v11-.
+_COL_ATTACHMENT_DERIVED = ("attachment_derived INTEGER NOT NULL DEFAULT 0 "
+                           "CHECK (attachment_derived IN (0, 1))")
+# Campos PÚBLICOS da conversa: a projeção de leitura nunca usa `SELECT *`.
+_COLS_CONVERSA = ("conversation_id, titulo, origem, status, criado_em, atualizado_em, mode")
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS schema_info (versao INTEGER NOT NULL)",
@@ -92,8 +99,9 @@ _SCHEMA = (
         status           TEXT,
         criado_em        TEXT,
         atualizado_em    TEXT,
-        mode             TEXT DEFAULT 'automatic'
-    )""",
+        mode             TEXT DEFAULT 'automatic',
+        %s
+    )""" % _COL_ATTACHMENT_DERIVED,
     # 9.1.1 (Bloqueadores 1 e 2): FK real p/ conversations e SEM blobs — a mensagem
     # guarda só o histórico textual; os detalhes são reconstruídos pela execution
     # (via request_id → GET /executions/{request_id}).
@@ -453,6 +461,12 @@ class PersistenceStore:
                     with conn:
                         conn.execute("ALTER TABLE conversations ADD COLUMN mode TEXT "
                                      "DEFAULT 'automatic'")
+                # v12 (DEC-078) — marca INTERNA da conversa protegida. Bases v11- recebem a
+                # coluna via ALTER; toda conversa existente fica com 0. Idempotente e aditivo.
+                if "attachment_derived" not in cols_conv:
+                    with conn:
+                        conn.execute("ALTER TABLE conversations ADD COLUMN "
+                                     + _COL_ATTACHMENT_DERIVED)
                 # Sprint 5 — índice FTS5 do conteúdo ingerido. É OPCIONAL: se a build do
                 # SQLite não tiver FTS5, degradamos para busca LIKE (o app NUNCA deixa de
                 # iniciar por isso). Feito FORA da transação de schema para isolar a falha.
@@ -627,12 +641,33 @@ class PersistenceStore:
 
     # -- gravação atômica de um processamento (execução + eventos + aprovação) --
     def registrar_processamento(self, request_id, solicitacao, resposta, origem, texto,
-                                metadados, eventos, aprovacao=None) -> None:
-        """Grava tudo de UM request em uma única transação (all-or-nothing)."""
+                                metadados, eventos, aprovacao=None, *, conversation_id=None,
+                                protegido=None) -> bool:
+        """Grava tudo de UM request em uma única transação (all-or-nothing).
+
+        DEC-078 — com `conversation_id`, a transação é de ESCRITA (BEGIN IMMEDIATE) e a marca
+        `attachment_derived` é relida DENTRO dela, imediatamente antes de gravar: se a conversa
+        está marcada, o que vai para `executions` e `operational_events` é o registro reduzido
+        `protegido` ({solicitacao, resposta, metadados, eventos}; sem origem nem texto), nunca
+        o completo — mesmo que a marca tenha sido gravada por outra transação durante o turno.
+        Devolve True se gravou o reduzido. Conversa marcada sem `protegido` falha fechado."""
         def _op(conn):
-            self._upsert_execucao(conn, request_id, solicitacao.get("id"), origem, texto,
-                                  metadados, (resposta or {}).get("status"), solicitacao, resposta)
-            for ev in eventos or []:
+            sol, resp, org, txt, meta, evs = (solicitacao, resposta, origem, texto, metadados,
+                                              eventos)
+            reduzir = False
+            if conversation_id is not None:
+                row = conn.execute(
+                    "SELECT attachment_derived FROM conversations WHERE conversation_id = ?",
+                    (conversation_id,)).fetchone()
+                reduzir = bool(row and row["attachment_derived"])
+            if reduzir:
+                if protegido is None:
+                    raise PersistenceError("conversa protegida sem registro reduzido")
+                sol, resp, org, txt = protegido["solicitacao"], protegido["resposta"], None, None
+                meta, evs = protegido["metadados"], protegido["eventos"]
+            self._upsert_execucao(conn, request_id, sol.get("id"), org, txt, meta,
+                                  (resp or {}).get("status"), sol, resp)
+            for ev in evs or []:
                 self._insert_evento(conn, request_id, ev.get("solicitacao_id"),
                                     ev.get("modulo"), ev.get("evento"), ev.get("detalhe"))
             if aprovacao and aprovacao.get("acao") == "pendente":
@@ -641,7 +676,10 @@ class PersistenceStore:
                                                 aprovacao.get("motivos"))
             elif aprovacao and aprovacao.get("acao") == "resolver":
                 self._resolver(conn, aprovacao["solicitacao_id"], aprovacao["decisao"])
-        self._transacao(_op)
+            return reduzir
+        if conversation_id is not None:
+            return self._transacao_imediata(_op)
+        return self._transacao(_op)
 
     # -- conversas (Sprint 9.1) -------------------------------------------
     def criar_conversa(self, conversation_id, titulo="", origem="dashboard",
@@ -677,6 +715,27 @@ class PersistenceStore:
         self._transacao(_op)
         return True
 
+    # -- conversa protegida (DEC-078) --------------------------------------
+    # `attachment_derived` é INTERNO: só estes dois métodos e a gravação da execução o leem ou
+    # escrevem; nunca sai nos objetos públicos da conversa. Não há desmarcação na v1 — a marca
+    # só some com a própria conversa.
+    def conversa_derivada(self, conversation_id) -> bool:
+        """A conversa tem histórico derivado de attachments? Inexistente = False."""
+        row = self._consultar_um(
+            "SELECT attachment_derived FROM conversations WHERE conversation_id = ?",
+            (conversation_id,))
+        return bool(row and row["attachment_derived"])
+
+    def conversa_marcar_derivada(self, conversation_id) -> bool:
+        """Grava `attachment_derived = 1` (idempotente). True só se a conversa existe e a marca
+        está gravada; quem chama trata False e exceção como falha (fail-closed)."""
+        def _op(conn):
+            cur = conn.execute(
+                "UPDATE conversations SET attachment_derived = 1 WHERE conversation_id = ?",
+                (conversation_id,))
+            return cur.rowcount == 1
+        return self._transacao_imediata(_op)
+
     def conversa_modo(self, conversation_id) -> str:
         """Modo persistido da conversa, normalizado ('automatic' se ausente/NULL/inválido)."""
         from .conversation_mode import normalizar
@@ -702,8 +761,8 @@ class PersistenceStore:
     def listar_conversas(self, limite: int = 100) -> list:
         from .conversation_mode import normalizar
         rows = self._consultar(
-            "SELECT * FROM conversations ORDER BY atualizado_em DESC, rowid DESC LIMIT ?",
-            (int(limite),))
+            "SELECT %s FROM conversations ORDER BY atualizado_em DESC, rowid DESC LIMIT ?"
+            % _COLS_CONVERSA, (int(limite),))
         out = []
         for r in rows:
             c = dict(r)
@@ -714,7 +773,8 @@ class PersistenceStore:
     def buscar_conversa(self, conversation_id, com_mensagens: bool = True) -> dict:
         from .conversation_mode import normalizar
         row = self._consultar_um(
-            "SELECT * FROM conversations WHERE conversation_id = ?", (conversation_id,))
+            "SELECT %s FROM conversations WHERE conversation_id = ?" % _COLS_CONVERSA,
+            (conversation_id,))
         if not row:
             return None
         conv = dict(row)

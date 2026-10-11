@@ -175,6 +175,18 @@ class DeveloperRuntime:
         # Developer (ainda que 'ambiguo'/'indisponivel'): não pode ser sequestrado pela memória.
         return self.catalog.resolver_em_texto(texto).status != "desconhecido"
 
+    def parece_pedido_developer(self, texto: str) -> bool:
+        """DEC-078 — conversa protegida: o pedido É do Developer? Decide só pelo TEXTO e pelos
+        nomes autorizados nesta sessão (RAM). Não consulta o Project Catalog, não resolve nem
+        autoriza projeto e não toca em workspace: serve só para a recusa honesta."""
+        if self.detectar_autorizacao(texto) is not None:
+            return True
+        norm = _norm(texto)
+        if any(re.search(r"\b" + re.escape(n) + r"\b", norm) for n in self._nomes):
+            return True
+        return (any(c in norm for c in _CUES_ESTRUTURAIS)
+                and any(v in norm for v in _VERBOS_READONLY))
+
     def _cita_caminho_autorizado(self, texto: str) -> bool:
         """True se o texto cita o caminho canônico de um projeto já autorizado (evidência forte)."""
         for ident in self.registry.listar():

@@ -140,6 +140,9 @@ class BrainGateway:
         # Sprint 1.5.3 — cota diária da assinatura (`ClaudeDailyQuota`), injetada pelo runtime.
         # Ausente = sem limite, só em uso isolado/testes com provider injetado à mão.
         self.subscription_quota = None
+        # DEC-078 — o Core liga `somente_local` durante o turno de uma conversa protegida: todo
+        # pedido com `allow_cloud=True` é tratado como bloqueado por privacidade, sem provider.
+        self.somente_local = False
 
     @property
     def observations(self) -> list:
@@ -206,6 +209,8 @@ class BrainGateway:
 
     # -- caminho cloud (Sprint 1.4) ----------------------------------------------------
     def _cloud(self, request: BrainRequest, privacy: PrivacyAssessment) -> _CloudTrace:
+        if self.somente_local and request.allow_cloud:      # DEC-078: nunca sai da máquina
+            return _CloudTrace(GATE_PRIVACY_BLOCKED, REASON_PRIVACY_BLOCKED)
         provider = self.cloud_provider
         if provider is None:
             return _CloudTrace(gate=self._cloud_gate(request, privacy))     # igual à 1.3

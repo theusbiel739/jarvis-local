@@ -161,7 +161,28 @@ def _dedup(fontes: list) -> list:
     return out
 
 
+class WebBloqueada(WebSearchError):
+    """A busca web está bloqueada neste turno (conversa protegida, DEC-078)."""
+
+
+def busca_bloqueada(searcher) -> bool:
+    """True se o buscador está bloqueado neste turno; conta a tentativa em `bloqueios` (o Core
+    usa a contagem para dizer na resposta que a web não foi usada). Nunca abre conexão."""
+    if getattr(searcher, "bloqueado", False) is not True:    # só o `True` que o Core liga
+        return False
+    try:
+        searcher.bloqueios = getattr(searcher, "bloqueios", 0) + 1
+    except Exception:   # noqa: BLE001 — buscador injetado sem atributos: bloqueado do mesmo jeito
+        pass
+    return True
+
+
 class WebSearcher:
+    # DEC-078 — o Core liga `bloqueado` durante o turno de uma conversa protegida (e o de um
+    # pedido com anexos): nenhuma consulta sai da máquina, venha de qual especialista vier.
+    bloqueado = False
+    bloqueios = 0
+
     def __init__(self, host: str = None, timeout: float = 15.0, endpoints=None) -> None:
         # `host` mantém compatibilidade: se informado, vira o endpoint primário.
         if endpoints:
@@ -174,6 +195,8 @@ class WebSearcher:
         self.timeout = timeout
 
     def buscar(self, consulta: str, max_resultados: int = 5) -> list:
+        if busca_bloqueada(self):
+            raise WebBloqueada("busca web bloqueada nesta conversa")
         consulta = (consulta or "").strip()
         if not consulta:
             return []

@@ -32,7 +32,9 @@ from .study_memory import (
     StudyMemory, detectar_acao_estudo, enriquecer_consulta,
     _render_progresso, _plano_publico,
 )
+from .attachment_contract import LACUNA_OPERACAO_NAO_SUPORTADA, TEXTO_PLANO_PROTEGIDA
 from .candidate_facts import _sem_acento
+from .contract import Resposta, Solicitacao
 from .persistence import PersistenceError
 
 # Gatilhos de PESQUISA (substring, texto normalizado) — herdado do runtime 9.3.
@@ -70,6 +72,19 @@ def _anexar_plano_estudo(study_mem, inter, origem) -> None:
 # ---------------------------------------------------------------------------
 # Memórias estruturadas (9.4) — envelopam a Persistence com acessores tipados.
 # ---------------------------------------------------------------------------
+def _escrita_de_plano_bloqueada():
+    """DEC-078 — conversa protegida: o plano de estudos não é atualizado; a resposta diz isso."""
+    from .jarvis_core import Interacao
+    sol = Solicitacao(intencao="acompanhamento_estudo", contexto_autorizado={}, modulo="study",
+                      restricoes=[], nivel_risco="baixo", necessidade_aprovacao=False)
+    return Interacao(sol, Resposta(
+        id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+        lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
+        resultado={"tipo": "anexos_operacao_nao_suportada", "depende_ia": False,
+                   "mensagem": TEXTO_PLANO_PROTEGIDA},
+        proxima_acao_sugerida={"acao": "usar_outra_conversa", "necessidade_aprovacao": False}))
+
+
 class UserProfileMemory:
     """Perfil persistente do usuário local (sem IA, só dados estruturados)."""
 
@@ -180,7 +195,7 @@ class MemoryEngine:
         return resolver_referencia(texto, artifact, perfil_tec)
 
     # -- orquestração do turno (mesma lógica do runtime 9.2 + 9.3) -------
-    def preparar(self, conversation_id: str, texto: str):
+    def preparar(self, conversation_id: str, texto: str, somente_leitura: bool = False):
         """Devolve (inter_ou_None, texto_para_core). Replica EXATAMENTE o fluxo atual:
         reconstrução conversacional (9.2) + memória de estudo (9.3: turno de
         acompanhamento resolvido direto; pesquisa enriquecida com o tema; continuação
@@ -190,7 +205,11 @@ class MemoryEngine:
         conjunto ativo de vagas ("os links", "a primeira", "1 de cada site"...), o
         Reference Resolver responde a partir do Artifact recuperado das `executions`,
         SEM Core e SEM nova busca (short-circuit). Só intercepta referências reais;
-        qualquer outro turno segue o fluxo 9.2/9.3 inalterado."""
+        qualquer outro turno segue o fluxo 9.2/9.3 inalterado.
+
+        DEC-078 — `somente_leitura` (conversa protegida): tudo acima continua LENDO o que é da
+        própria conversa, mas nada é gravado. Concluir, reabrir ou arquivar etapa de um plano
+        recebe a recusa explícita; consultar o progresso segue respondendo."""
         texto_para_core = texto
         # 8.6.2 — reuso determinístico do conjunto ativo (fail-closed; nenhuma busca).
         inter_reuso = self._resolver_referencia(conversation_id, texto)
@@ -216,7 +235,9 @@ class MemoryEngine:
         if plano_ativo:
             acao = detectar_acao_estudo(texto)
             norm = _sem_acento(texto)
-            if acao.get("acao"):
+            if acao.get("acao") and somente_leitura and acao["acao"] != "progresso":
+                inter = _escrita_de_plano_bloqueada()
+            elif acao.get("acao"):
                 try:
                     inter = sm.responder(acao, texto)
                 except PersistenceError:

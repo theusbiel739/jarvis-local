@@ -27,10 +27,16 @@ from .ollama import OllamaError
 from .prompts import (
     build_explanation_prompt, build_summary_prompt, build_quiz_prompt,
     build_research_prompt, build_career_prompt, build_study_answer_prompt,
+    montar_blocos_anexos,
 )
+from .attachment_contract import (LACUNA_OPERACAO_NAO_SUPORTADA, LACUNA_WEB_BLOQUEADA,
+                                  RESTRICAO_CONVERSA_PROTEGIDA, TEXTO_ANEXOS_TRUNCADOS,
+                                  TEXTO_CLAUDE_COM_ANEXOS, TEXTO_CLAUDE_PROTEGIDA,
+                                  TEXTO_PLANO_COM_ANEXOS, TEXTO_PLANO_PROTEGIDA,
+                                  TEXTO_WEB_PROTEGIDA)
 from .document_reader import DocumentReader, lacunas_de_falha, mensagem_de_falha
 from .extrator_caminhos import primeiro_caminho
-from .web_search import WebSearcher, WebSearchError
+from .web_search import WebSearcher, WebSearchError, busca_bloqueada
 from .candidate_facts import _sem_acento
 
 
@@ -303,11 +309,23 @@ class StudySpecialist:
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
         # DEC-051: "@claude" no início = o usuário pede Claude NESTA mensagem (opt-in).
         claude, texto_usuario = extrair_opt_in_claude(texto_usuario)
+        if RESTRICAO_CONVERSA_PROTEGIDA in (solicitacao.restricoes or ()):
+            # DEC-078 — conversa protegida: tudo local. O Claude nunca é chamado (nem tentado)
+            # e nada que dependa de escrita fora da conversa (plano de estudos) é atendido.
+            resposta = self._atender(solicitacao, texto_usuario, claude=False, protegida=True)
+            return (self._claude_recusado(resposta, TEXTO_CLAUDE_PROTEGIDA) if claude
+                    else resposta)
+        return self._atender(solicitacao, texto_usuario, claude)
+
+    def _atender(self, solicitacao: Solicitacao, texto_usuario: str, claude: bool,
+                 protegida: bool = False) -> Resposta:
         norm = _normalizar(texto_usuario)
         caminho_doc = self._detectar_documento(texto_usuario)
         acao = self._identificar_acao(norm)
 
         if acao == "plano_estudos":
+            if protegida:
+                return self._operacao_nao_suportada(solicitacao, TEXTO_PLANO_PROTEGIDA)
             return self._plano_estudos(solicitacao, norm, caminho_doc)
         if acao in ("resumo", "explicacao", "questionario"):
             return self._via_ollama(solicitacao, acao, texto_usuario, caminho_doc, claude=claude)
@@ -332,6 +350,109 @@ class StudySpecialist:
             return self._via_ollama(solicitacao, acao_anterior, pedido,
                                     historico=[conteudo_anterior[:300]])
         return self._indefinido(solicitacao)
+
+    # -- M1C.3 (DEC-077): anexos da Conversa — fluxo LOCAL de documentos ------------------
+    _MOTIVO_ANEXO_NAO_LIDO = {
+        "pdf_sem_texto": "PDF sem texto extraível (escaneado ou só imagem)",
+        "documento_sem_texto": "arquivo sem texto",
+        "leitor_xml_seguro_indisponivel": "leitor seguro de DOCX/XLSX indisponível nesta instalação",
+        "openpyxl_indisponivel": "leitor de planilhas indisponível nesta instalação",
+        "leitor_pdf_indisponivel": "leitor de PDF indisponível nesta instalação",
+    }
+
+    def atender_anexos(self, solicitacao: Solicitacao, texto_usuario: str, anexos) -> Resposta:
+        """Pedido com anexos já lidos e extraídos pelo Runtime (`AnexoExtraido`, na ordem do
+        pedido). Atende só resumo, explicação, perguntas e respostas e questionário/exercícios,
+        como resposta efêmera da conversa. Sempre local: `@claude` nunca chama a cloud aqui. A
+        operação sai do texto DIGITADO; o texto dos anexos só entra no prompt, como dado
+        delimitado. Sem MKB, sem histórico, sem `doc_reader` e sem plano persistente."""
+        claude, texto = extrair_opt_in_claude(texto_usuario)
+        ilegivel = next((a for a in anexos if a.lacunas), None)
+        if ilegivel is not None:
+            resposta = self._anexo_nao_lido(solicitacao, ilegivel)
+        else:
+            acao = self._identificar_acao(_normalizar(texto))
+            if acao == "plano_estudos":
+                resposta = self._operacao_nao_suportada(solicitacao, TEXTO_PLANO_COM_ANEXOS)
+            else:
+                if acao == "indefinido":       # sem ação clara: pergunta → responde; senão resume
+                    acao = ("resposta_academica" if self._eh_pergunta_academica(texto)
+                            else "resumo")
+                resposta = self._anexos_via_ollama(solicitacao, acao, texto, anexos)
+        if claude:                             # pedido explícito de Claude: recusado às claras
+            self._claude_recusado(resposta, TEXTO_CLAUDE_COM_ANEXOS)
+        return resposta
+
+    @staticmethod
+    def _claude_recusado(resposta: Resposta, texto: str) -> Resposta:
+        """`@claude` num pedido que é somente local (anexos, DEC-077; conversa protegida,
+        DEC-078): o Claude não foi chamado e a resposta local diz por quê."""
+        res = resposta.resultado
+        res["cerebro"] = {"solicitado": "claude", "usado": "local", "estado": CLAUDE_PRIVACIDADE}
+        chave = "conteudo" if isinstance(res.get("conteudo"), str) else "mensagem"
+        res[chave] = res[chave].rstrip() + "\n\n" + texto
+        return resposta
+
+    def _anexos_via_ollama(self, sol: Solicitacao, tipo: str, texto: str, anexos) -> Resposta:
+        if self.ollama is None:
+            return self._ia_nao_conectada(sol, tipo)
+        documento = montar_blocos_anexos(anexos)
+        formato = _tipo_pergunta(texto) if tipo == "resposta_academica" else None
+        try:
+            if formato:
+                prompt = build_study_answer_prompt(texto, formato, documento=documento)
+                try:
+                    conteudo = self.ollama.generate(prompt,
+                                                    num_predict=_NUM_PREDICT_TIPO.get(formato))
+                except TypeError:
+                    conteudo = self.ollama.generate(prompt)   # compat: cliente sem `num_predict`
+            else:
+                conteudo = self.ollama.generate(self._BUILDERS[tipo](texto, documento=documento))
+        except OllamaError as e:
+            return self._ia_indisponivel(sol, tipo, str(e))
+        if not conteudo or not conteudo.strip():
+            return self._ia_indisponivel(sol, tipo, "a IA local retornou resposta vazia")
+        truncado = any(a.truncado for a in anexos)
+        if truncado:                           # o Jarvis nunca afirma ter lido tudo
+            conteudo = conteudo.rstrip() + "\n\n" + TEXTO_ANEXOS_TRUNCADOS
+        resultado = {
+            "tipo": tipo,
+            "depende_ia": True,
+            "como_sera_tratado": "gerado pela IA local (Ollama)",
+            "mkb_utilizada": False,
+            "historico_utilizado": False,
+            "anexos": {"quantidade": len(anexos), "truncado": truncado},
+            "conteudo": conteudo,
+            "mensagem": f"Resultado ({self._ROTULO[tipo]}) gerado pela IA local (Ollama) com o "
+                        "conteúdo dos anexos.",
+        }
+        if formato:
+            resultado["formato"] = formato
+        return Resposta(
+            id=sol.id, status="sucesso", confianca="media", fontes=[], evidencias=[],
+            lacunas=["conteudo_gerado_por_ia_local_sem_validacao_mkb"], resultado=resultado,
+            proxima_acao_sugerida={"acao": "revisar_conteudo", "necessidade_aprovacao": False})
+
+    def _anexo_nao_lido(self, sol: Solicitacao, anexo) -> Resposta:
+        motivo = next((self._MOTIVO_ANEXO_NAO_LIDO[l] for l in anexo.lacunas
+                       if l in self._MOTIVO_ANEXO_NAO_LIDO),
+                      "arquivo inválido ou recusado na validação de segurança")
+        return Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=list(anexo.lacunas),
+            resultado={"tipo": "anexo_nao_lido", "depende_ia": False,
+                       "mensagem": f"Não consegui ler o anexo {anexo.nome} ({motivo}). Nenhum "
+                                   "conteúdo dos anexos foi enviado ao modelo."},
+            proxima_acao_sugerida={"acao": "reenviar_anexo", "necessidade_aprovacao": False})
+
+    @staticmethod
+    def _operacao_nao_suportada(sol: Solicitacao, mensagem: str) -> Resposta:
+        return Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
+            resultado={"tipo": "anexos_operacao_nao_suportada", "depende_ia": False,
+                       "mensagem": mensagem},
+            proxima_acao_sugerida={"acao": "reformular_pedido", "necessidade_aprovacao": False})
 
     # -- identificação ----------------------------------------------------
     def _identificar_acao(self, norm: str) -> str:
@@ -823,6 +944,15 @@ class StudySpecialist:
         )
 
 
+def resposta_web_bloqueada(sol: Solicitacao, tipo: str = "pesquisa_web") -> Resposta:
+    """DEC-078 — conversa protegida: a web não é consultada e a resposta diz por quê."""
+    return Resposta(
+        id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+        lacunas=[LACUNA_WEB_BLOQUEADA],
+        resultado={"tipo": tipo, "depende_ia": False, "mensagem": TEXTO_WEB_PROTEGIDA},
+        proxima_acao_sugerida={"acao": "usar_outra_conversa", "necessidade_aprovacao": False})
+
+
 class ResearchSpecialist:
     """Research Assistant — pesquisa web, compara fontes e consolida com Ollama."""
 
@@ -846,6 +976,8 @@ class ResearchSpecialist:
         self.memory = memory
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        if busca_bloqueada(self.searcher):       # DEC-078: nem perfil, nem clarificação, nem web
+            return resposta_web_bloqueada(solicitacao)
         consulta = self._consulta(texto_usuario)
         if not consulta:
             return self._erro(solicitacao, ["consulta_vazia"],
@@ -1260,6 +1392,8 @@ class JobHunterSpecialist(SpecialistBase):
         self.memory = memory   # Sprint 9.4 — MemoryEngine OPCIONAL (default None).
 
     def atender(self, solicitacao: Solicitacao, texto_usuario: str = "") -> Resposta:
+        if busca_bloqueada(self.searcher):       # DEC-078: conversa protegida, nada sai
+            return resposta_web_bloqueada(solicitacao, "vagas")
         norm = _normalizar(texto_usuario)
         # Candidatura assistida: há um currículo (documento) ou intenção explícita.
         if self.assistente is not None and (primeiro_caminho(texto_usuario) or "candidatura" in norm):
@@ -1288,6 +1422,9 @@ class JobHunterSpecialist(SpecialistBase):
             disponivel = request.contexto.get("contexto_disponivel", [])
             itens = disponivel if isinstance(disponivel, list) else []
         filtros = self._filtros(norm, itens)
+        if busca_bloqueada(self.searcher):       # DEC-078: conversa protegida, nada sai
+            return SpecialistResult.erro(LACUNA_WEB_BLOQUEADA, TEXTO_WEB_PROTEGIDA,
+                                         limites=[Limite(TEXTO_WEB_PROTEGIDA)])
         try:
             fontes = self.searcher.buscar(filtros["query"], self.max_vagas * 2)
         except WebSearchError:

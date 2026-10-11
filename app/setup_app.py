@@ -48,7 +48,9 @@ STDLIB_INCLUDES = [
 # (`No module named 'dataclasses'`, 9.7). Declaramos explicitamente o conjunto EXATO que
 # `core/`+`app/` importam (auditado por AST) — não a stdlib inteira.
 STDLIB_PROJETO = [
-    "collections", "contextlib", "dataclasses", "datetime", "hashlib", "json",
+    "collections", "contextlib", "dataclasses", "datetime",
+    "fcntl",      # DEC-078: trava de processo "um Runtime por banco" (`core.runtime_lock`)
+    "hashlib", "json",
     "pathlib", "re", "shutil", "signal", "socket", "struct", "subprocess",
     "threading", "time", "types", "typing", "unicodedata", "uuid", "webbrowser",
     "zipfile", "xml",

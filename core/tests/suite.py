@@ -184,6 +184,19 @@ INTEGRACAO_LOCAL = frozenset({
     # raiz temporários; um Runtime falso local só no teste de streaming do proxy).
     "TestAnexoHttpM1C2", "TestAnexoHttpErrosM1C2", "TestAnexoCotasM1C2",
     "TestAnexoConcorrenciaM1C2", "TestAnexoStreamingM1C2", "TestAnexoDeleteUploadingM1C2",
+    # M1C.3 (DEC-077) — `/process` com anexos na pilha real (Dashboard → Runtime → Core em
+    # 127.0.0.1:0), IA local falsa e espiões de cloud, web, Developer e rede externa.
+    "TestAnexoProcessFluxoM1C3", "TestAnexoProcessValidacaoM1C3",
+    "TestAnexoProcessPendenciaM1C3", "TestAnexoProcessCloudM1C3",
+    "TestAnexoProcessRetencaoM1C3",
+    # DEC-078 — conversa protegida (schema v12): marca, execução reduzida em turnos posteriores,
+    # corrida, cloud/web/Developer bloqueados, memória e aprovações, na mesma pilha real.
+    "TestConversaProtegidaMarcaDEC078", "TestConversaProtegidaPersistenciaDEC078",
+    "TestConversaProtegidaLocalDEC078", "TestConversaProtegidaMemoriaDEC078",
+    # DEC-078 (concorrência) — um turno por vez (`jarvis_lock`) com threads reais; e um Runtime
+    # por banco com processos reais (`python -m core.runtime`, porta 0, banco temporário).
+    "TestSerializacaoDoTurnoDEC078", "TestUmRuntimePorBancoDEC078",
+    "TestUmRuntimePorBancoProcessosDEC078", "TestFechamentoDoRuntimeDEC078",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

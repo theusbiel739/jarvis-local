@@ -15,6 +15,7 @@ acoplamento e permitir evolução por fases.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Optional
 
@@ -29,6 +30,11 @@ from .memory import ContextProvider, MemoryStub, MKBContextProvider
 from .approval import ApprovalGate, ApprovalParser, RegistroAprovacao
 from .specialists import (
     Specialist, StudySpecialist, ResearchSpecialist, CareerSpecialist, JobHunterSpecialist,
+    resposta_web_bloqueada,
+)
+from .attachment_contract import (
+    LACUNA_OPERACAO_NAO_SUPORTADA, LACUNA_WEB_BLOQUEADA, RESTRICAO_CONVERSA_PROTEGIDA,
+    TEXTO_APROVACAO_PROTEGIDA, TEXTO_DEVELOPER_PROTEGIDA, TEXTO_WEB_PROTEGIDA,
 )
 from .brain_gateway import BrainGateway
 from .ollama import OllamaClient
@@ -49,6 +55,10 @@ from .operational_history import (
     CANDIDATURA_ASSISTIDA_INICIADA, CANDIDATURA_ASSISTIDA_CONCLUIDA,
     CANDIDATURA_ASSISTIDA_ERRO, CORE_ERRO,
 )
+
+
+# DEC-078 — módulos cuja capacidade É a web: indisponíveis na conversa protegida.
+_MODULOS_WEB = ("research", "job_hunter")
 
 
 @dataclass
@@ -458,9 +468,16 @@ class JarvisCore:
         }
 
     # -- entrada principal ------------------------------------------------
-    def processar(self, texto_usuario: str, mode: str = "automatic") -> Interacao:
+    def processar(self, texto_usuario: str, mode: str = "automatic",
+                  protegida: bool = False) -> Interacao:
+        """`protegida` (DEC-078): turno de uma conversa com histórico derivado de anexos. Tudo
+        local: sem Developer, sem aprovação nova, sem Claude/cloud e sem web."""
         try:
-            inter = self._processar_interno(texto_usuario, mode)
+            if protegida:
+                with self._turno_somente_local():
+                    inter = self._processar_interno(texto_usuario, mode, True)
+            else:
+                inter = self._processar_interno(texto_usuario, mode)
         except Exception as e:
             # Falha inesperada: registra o erro e devolve resposta segura.
             self.history.registrar(CORE_ERRO, None, "core", f"erro interno: {e}")
@@ -515,6 +532,132 @@ class JarvisCore:
             self.usar_working(anterior)          # o contexto descartável some aqui
             self._conversa_ativa = conversa_anterior
 
+    def processar_com_anexos(self, texto_usuario: str, anexos: list) -> Interacao:
+        """M1C.3 (DEC-077) — pedido com anexos da Conversa, já validados, lidos e extraídos pelo
+        Runtime. Vai SEMPRE ao fluxo local de documentos do Study, qualquer que seja o modo
+        (Automático, Estudos ou Documentos): sem classificador, avaliação de risco, Approval
+        Gate, Developer, Research, MKB ou cloud — o conteúdo do arquivo é dado, nunca comando.
+
+        Os eventos deste fluxo não levam nome de arquivo nem conteúdo: nada de
+        `pdf_lido`/`documento_lido`. O turno entra na WorkingMemory DESTA conversa (DEC-078),
+        para o acompanhamento ("explique melhor a parte 2") não exigir o reenvio do anexo: ela
+        é só RAM, isolada por conversa e descartada com ela, e a conversa já está marcada —
+        todo turno seguinte que a lê é local, sem cloud, web nem escrita fora da conversa."""
+        with self._turno_somente_local():
+            inter = self._processar_anexos(texto_usuario, anexos)
+        self.working.registrar_turno(inter)
+        return inter
+
+    def _processar_anexos(self, texto_usuario: str, anexos: list) -> Interacao:
+        from .intent import _INTENCAO_LABEL
+        modulo = "study"
+        try:
+            sol = Solicitacao(
+                intencao=_INTENCAO_LABEL[modulo], contexto_autorizado={}, modulo=modulo,
+                restricoes=self._montar_restricoes(modulo, False), nivel_risco="baixo",
+                necessidade_aprovacao=False)
+            atender = getattr(self.especialistas.get(modulo), "atender_anexos", None)
+            if atender is None:
+                resposta, decisao = self._resposta_anexos_sem_fluxo(sol), NEGADO
+            else:
+                try:
+                    resposta = atender(sol, texto_usuario, anexos)
+                except Exception as exc:   # noqa: BLE001 — falha do especialista não derruba o Core
+                    self.history.registrar(
+                        CORE_ERRO, sol.id, modulo,
+                        f"falha do especialista {modulo}: {type(exc).__name__}")
+                    resposta, decisao = self._resposta_falha_especialista(sol, exc), NEGADO
+                else:
+                    res = resposta.resultado or {}
+                    if resposta.status == "sucesso" and res.get("depende_ia"):
+                        self.history.registrar(OLLAMA_CHAMADA, sol.id, modulo,
+                                               f"ollama gerou {res.get('tipo')}")
+                    elif "ia_local_indisponivel" in resposta.lacunas:
+                        self.history.registrar(OLLAMA_ERRO, sol.id, modulo, "erro do ollama")
+                    decisao = PERMITIDO
+            self._auditar(sol, decisao, resposta.status)
+            return Interacao(sol, resposta)
+        except Exception as e:   # noqa: BLE001 — como em `processar`, sem o texto da exceção
+            self.history.registrar(CORE_ERRO, None, "core",
+                                   f"erro interno: {type(e).__name__}")
+            return self._interacao_erro_core(e)
+
+    # -- conversa protegida (DEC-078) ---------------------------------------
+    @contextmanager
+    def _turno_somente_local(self):
+        """Durante o turno de uma conversa protegida (ou de um pedido com anexos) nada sai da
+        máquina: todo buscador web dos especialistas fica bloqueado e o Brain Gateway trata
+        `allow_cloud` como bloqueado. É a segunda barreira — o roteamento já não chama web nem
+        Claude nesses turnos."""
+        alvos = [(b, "bloqueado") for b in self._buscadores()]
+        if self.brain is not None:
+            alvos.append((self.brain, "somente_local"))
+        antes = [getattr(obj, attr, False) for obj, attr in alvos]
+        try:
+            for obj, attr in alvos:
+                setattr(obj, attr, True)
+            yield
+        finally:
+            for (obj, attr), valor in zip(alvos, antes):
+                setattr(obj, attr, valor)
+
+    def _buscadores(self) -> list:
+        """Os buscadores web alcançáveis pelos especialistas (inclusive research/assistente
+        aninhados), sem repetição."""
+        vistos, achados = set(), []
+
+        def _ver(obj):
+            if obj is None or id(obj) in vistos:
+                return
+            vistos.add(id(obj))
+            buscador = getattr(obj, "searcher", None)
+            if buscador is not None and all(buscador is not b for b in achados):
+                achados.append(buscador)
+            for attr in ("research", "assistente"):
+                _ver(getattr(obj, attr, None))
+        for sp in self.especialistas.values():
+            _ver(sp)
+        return achados
+
+    def _bloqueios_web(self) -> int:
+        return sum(getattr(b, "bloqueios", 0) for b in self._buscadores())
+
+    def _operacao_indisponivel(self, modulo: str, intencao: str, mensagem: str) -> Interacao:
+        """Operação que a conversa protegida não oferece (Developer, aprovação nova): resposta
+        local honesta, sem especialista, sem aprovação e sem escrita fora da conversa."""
+        sol = Solicitacao(intencao=intencao, contexto_autorizado={}, modulo=modulo,
+                          restricoes=[RESTRICAO_CONVERSA_PROTEGIDA], nivel_risco="baixo",
+                          necessidade_aprovacao=False)
+        resp = Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
+            resultado={"tipo": "anexos_operacao_nao_suportada", "depende_ia": False,
+                       "mensagem": mensagem},
+            proxima_acao_sugerida={"acao": "usar_outra_conversa", "necessidade_aprovacao": False})
+        self._auditar(sol, NEGADO, "erro")
+        return Interacao(sol, resp)
+
+    def _developer_indisponivel(self) -> Interacao:
+        return self._operacao_indisponivel("developer", "developer.indisponivel",
+                                           TEXTO_DEVELOPER_PROTEGIDA)
+
+    def _web_indisponivel(self) -> Interacao:
+        sol = Solicitacao("pesquisa e sintese", {}, "research", [RESTRICAO_CONVERSA_PROTEGIDA],
+                          "baixo", False)
+        self._auditar(sol, NEGADO, "erro")
+        return Interacao(sol, resposta_web_bloqueada(sol))
+
+    def _resposta_anexos_sem_fluxo(self, sol: Solicitacao) -> Resposta:
+        """Não há fluxo local de documentos ligado: capability não suportada, dita às claras."""
+        from .attachment_contract import LACUNA_OPERACAO_NAO_SUPORTADA
+        return Resposta(
+            id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
+            lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
+            resultado={"tipo": "anexos_operacao_nao_suportada",
+                       "mensagem": "Ainda não consigo usar anexos neste pedido nesta versão. "
+                                   "Nenhum conteúdo dos anexos foi usado."},
+            proxima_acao_sugerida={"acao": "reformular_pedido", "necessidade_aprovacao": False})
+
     def _auditar(self, sol: Solicitacao, decision: str, status: str,
                  error: Optional[str] = None) -> bool:
         """Registra um AuditEvent (correlation_id = Solicitacao.id). Devolve False se a
@@ -528,18 +671,26 @@ class JarvisCore:
         except Exception:   # noqa: BLE001 — auditoria indisponível não pode explodir o turno
             return False
 
-    def _processar_interno(self, texto_usuario: str, mode: str = "automatic") -> Interacao:
-        # Turno de decisão: se há pendência na working memory, o texto é sim/não.
+    def _processar_interno(self, texto_usuario: str, mode: str = "automatic",
+                           protegida: bool = False) -> Interacao:
+        # Turno de decisão: se há pendência na working memory, o texto é sim/não. Vale também
+        # na conversa protegida: a aprovação que já estava pendente é resolvida normalmente.
         if self.working.tem_pendencia():
             return self._resolver_aprovacao(texto_usuario)
 
         # CLARIFICAÇÃO PENDENTE (referência ambígua numa pesquisa): a mensagem é a ESCOLHA.
         # Resolve e CONTINUA a pergunta original automaticamente — nunca cai no DomainRouter.
         if self.working.tem_clarificacao() and texto_usuario and texto_usuario.strip():
+            if protegida:                     # continuar seria pesquisar na web: não continua
+                self.working.limpar_clarificacao()
+                return self._web_indisponivel()
             return self._resolver_clarificacao(texto_usuario)
 
         # FASE 5.1 — autorização Developer aguardando o CAMINHO: a mensagem deve ser o path.
         if self.working.tem_autorizacao_pendente() and texto_usuario and texto_usuario.strip():
+            if protegida:                     # autorizar gravaria o catálogo: não autoriza
+                self.working.limpar_autorizacao_pendente()
+                return self._developer_indisponivel()
             nome = self.working.autorizacao_pendente
             caminho = self.developer.extrair_caminho(texto_usuario)
             self.working.limpar_autorizacao_pendente()      # não trava a conversa
@@ -557,6 +708,8 @@ class JarvisCore:
         comando = detectar_comando_debug(texto_usuario)
         if comando is not None and (self.working.debug_sessao is not None
                                     or (mode or "automatic") == "automatic"):
+            if protegida:
+                return self._developer_indisponivel()
             return self._comando_debug(comando)
 
         intent = self.classificador.classificar(texto_usuario)
@@ -582,9 +735,13 @@ class JarvisCore:
         elif modo == "general":
             categoria_ef, modulo, intencao_ef = "geral", "core", "conversa_geral"
         else:  # automatic
+            # DEC-078 — conversa protegida: o Developer fica indisponível por completo. O pedido
+            # é reconhecido só pelo texto (sem catálogo, workspace, tarefa ou aprovação).
+            if protegida and self.developer.parece_pedido_developer(texto_usuario):
+                return self._developer_indisponivel()
             # FASE 5.1 — AUTORIZAÇÃO explícita de workspace ("autorize o projeto X em /path").
             # Precede o risco genérico (senão "gerar/criar" viraria 'produz artefato' → gate).
-            auth = self.developer.detectar_autorizacao(texto_usuario)
+            auth = None if protegida else self.developer.detectar_autorizacao(texto_usuario)
             if auth is not None:
                 nome, caminho = auth
                 return self._autorizar_developer(nome, caminho)
@@ -592,8 +749,8 @@ class JarvisCore:
             # sinal estrutural forte (nome de projeto autorizado, ou cue projeto/workspace/
             # codebase + verbo read-only). `workspace.read` é BAIXO risco e não passa pelo
             # Approval Gate. Capabilities mutáveis continuam gated dentro do adaptador.
-            di = self.developer.detectar(texto_usuario)
-            if di.is_dev:
+            di = None if protegida else self.developer.detectar(texto_usuario)
+            if di is not None and di.is_dev:
                 # FASE 3.2 — pedido de APLICAR uma substituição (WRITE): em vez de gated-morto,
                 # monta PROPOSTA e cria pendência de aprovação vinculada à operação/estado exatos
                 # (WAITING_APPROVAL). Nada é escrito aqui; a execução só ocorre após "sim".
@@ -627,6 +784,8 @@ class JarvisCore:
         else:
             contexto = {}
         restricoes = self._montar_restricoes(modulo, risco.necessidade_aprovacao)
+        if protegida:
+            restricoes.append(RESTRICAO_CONVERSA_PROTEGIDA)
 
         solicitacao = Solicitacao(
             intencao=intencao_ef,
@@ -640,6 +799,8 @@ class JarvisCore:
         # Human Approval Gate: ação sensível exige confirmação ANTES de qualquer
         # roteamento ou execução. Registra a pendência na working memory.
         if solicitacao.necessidade_aprovacao:
+            if protegida:                     # DEC-078: nenhuma aprovação nova nesta conversa
+                return self._operacao_indisponivel(modulo, intencao_ef, TEXTO_APROVACAO_PROTEGIDA)
             reg = self.aprovacao.criar_pendencia(solicitacao, risco.motivos)
             self.working.definir_pendente(solicitacao)
             self.history.registrar(APROVACAO_CRIADA, solicitacao.id, solicitacao.modulo,
@@ -655,6 +816,8 @@ class JarvisCore:
             # se o último turno foi research e a mensagem tem referência anafórica, continua a
             # pesquisa (o ResearchSpecialist resolve o antecedente). Evita o DomainRouter.
             if self._eh_followup_pesquisa(texto_usuario):
+                if protegida:
+                    return self._web_indisponivel()
                 sol_r = Solicitacao("pesquisa e sintese", {}, "research", [], "baixo", False)
                 esp = self.especialistas.get("research")
                 try:
@@ -667,12 +830,18 @@ class JarvisCore:
             decisao = NEGADO           # capability não reconhecida → nunca executa
         else:  # especialista
             especialista = self.especialistas.get(modulo)
-            if especialista is not None:
+            if protegida and modulo in _MODULOS_WEB:
+                # DEC-078 — a capacidade é web: o especialista nem é chamado.
+                resposta = resposta_web_bloqueada(
+                    solicitacao, "vagas" if modulo == "job_hunter" else "pesquisa_web")
+                decisao = NEGADO
+            elif especialista is not None:
                 # Despacha pela interface Specialist. O especialista analisa o
                 # pedido e devolve uma Resposta compatível com o CORE_CONTRACT.
                 # ISOLAMENTO (Sprint 8.4): a captura envolve SOMENTE a chamada ao
                 # especialista — erros de Core/Approval/persistence/routing NÃO são
                 # mascarados aqui (seguem para o handler global de `processar`).
+                web_antes = self._bloqueios_web()
                 try:
                     resposta = especialista.atender(solicitacao, texto_usuario)
                 except Exception as exc:   # noqa: BLE001 — falha do especialista não derruba o Core
@@ -684,6 +853,12 @@ class JarvisCore:
                 else:
                     self._registrar_eventos_estudo(solicitacao, resposta)
                     decisao = PERMITIDO
+                if protegida and self._bloqueios_web() > web_antes:
+                    # Um especialista local tentou a web por dentro (ex.: link de vaga): nada
+                    # saiu, e a resposta diz que a web não foi usada.
+                    if LACUNA_WEB_BLOQUEADA not in resposta.lacunas:
+                        resposta.lacunas.append(LACUNA_WEB_BLOQUEADA)
+                    resposta.proxima_acao_sugerida["aviso_anexos"] = TEXTO_WEB_PROTEGIDA
             else:
                 # Nenhum especialista conectado a este módulo ainda.
                 resposta = self._resposta_indisponivel(solicitacao, self.registro.get(modulo))
