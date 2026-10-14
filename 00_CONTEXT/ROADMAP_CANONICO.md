@@ -58,7 +58,8 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   DEC-076 a DEC-079; baseline de código `main @ c1871e0`; build, instalação e QA real no
   `/Applications/Jarvis.app`; banco operacional no schema v12): anexos locais na Conversa (PDF,
   DOCX, TXT, MD, CSV, XLSX), processados só na máquina, e a conversa que os usa fica marcada como
-  somente local ("🔒 Local"). Próxima etapa: **M2 — fundação do Dashboard v2**.
+  somente local ("🔒 Local"). Próxima etapa: **M1D — OpenAI General via Codex CLI** (DEC-080);
+  a **M2 — fundação do Dashboard v2** vem depois dela.
 
 ## 3. Mapa das Sprints
 
@@ -67,7 +68,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`) · **M1C PASS em 11/10/2026** (`main @ c1871e0`); próxima: M2 — fundação do Dashboard v2 |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`) · **M1C PASS em 11/10/2026** (`main @ c1871e0`); próxima: M1D — OpenAI General (DEC-080), depois M2 — fundação do Dashboard v2 |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -95,6 +96,14 @@ feature flag, cota e diagnóstico, Study como primeiro caller produtivo por opt-
 "Concluída para o escopo atual" **não** encerra o roteamento cloud futuro: outros providers
 (OpenAI/API paga), seleção automática de modelo, novos callers e síntese de texto do briefing
 são gates futuros, cada um com decisão própria.
+
+**DEC-080 (aceita em 14/10/2026) — Multi-Brain Subscription Gateway:** OpenAI pelo Codex CLI
+oficial, standalone e em versão stable fixada, autenticado pela conta ChatGPT num `CODEX_HOME`
+dedicado (`~/.codex-jarvis-general`), sem API key nem API paga. Perfil `openai_general` isolado;
+`@openai` explícito por mensagem no Automático e em Estudos, ao lado do `@claude` (Estudos);
+padrão local, sem fallback automático para a cloud, 🔒 Local absoluto. Implementação na **M1D**
+(M1D.1 contrato → M1D.2 adapter com CLI falso → M1D.3 canário real → M1D.4 `@openai` + Brain
+Gateway → M1D.5 UI e build/QA), não iniciada; a M2 vem depois.
 
 ### Sprint 2 — Morning Briefing · Concluída — G2 PASS (06/10/2026)
 
@@ -161,7 +170,8 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 
 **G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada. M1A PASS em
 07/10/2026 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); M1C PASS em 11/10/2026
-(`main @ c1871e0`); próxima etapa: M2 — fundação do Dashboard v2.** Especificação canônica em
+(`main @ c1871e0`); próxima etapa: M1D — OpenAI General via Codex CLI (DEC-080); M2 — fundação
+do Dashboard v2 só depois.** Especificação canônica em
 [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076; uso no `/process`,
@@ -436,7 +446,8 @@ main @ 64b9c53
 → G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
        [M1A PASS em 07/10/2026 — main @ 914d89f; M1B PASS em 09/10/2026 — main @ 078e002;
-        M1C PASS em 11/10/2026 — main @ c1871e0; próxima: M2 — fundação do Dashboard v2]
+        M1C PASS em 11/10/2026 — main @ c1871e0; próxima: M1D — OpenAI General (DEC-080,
+        M1D.1–M1D.5); M2 — fundação do Dashboard v2 só depois]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 

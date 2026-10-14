@@ -2970,6 +2970,10 @@ Core com rede bloqueada e diretório temporário, sem gravar nada); base `main @
 documentação. Implementação bloqueada: G2 PASS → M1A PASS → M1B. Detalha a M1B prevista na DEC-065
 e na DEC-066.
 
+**Emenda (DEC-080, 14/10/2026):** a única exceção à regra de que não há conversa livre é o
+override explícito `@openai` no Automático — a mensagem marcada pode ser respondida pelo OpenAI
+General. Nada mais desta decisão muda.
+
 **Regra central da M1B.** A UI nunca apresenta:
 - decisão como execução;
 - preparação como envio;
@@ -4669,6 +4673,484 @@ da [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md), só na regra que conflitava.
   releitura da lista; só pode ser removido, nunca selecionado;
 - P3 — a página reabre a conversa mais recente por mensagem; uma conversa que só recebeu upload
   não sobe na lista.
+
+## JARVIS-DEC-080 — Multi-Brain Subscription Gateway: OpenAI via Codex CLI
+
+**Status:** Aceita · **Data:** 14/10/2026 — investigação somente leitura de 13/10/2026 (com a M1C
+fechada, `main @ ff2dee5`) aprovada, e decisões humanas registradas abaixo. Somente documentação:
+nenhum provider, código, schema, teste, UI ou instalação. Implementação na **M1D**, antes da M2.
+**Complementa a DEC-044 a DEC-051 e a DEC-078; emenda a DEC-069** só para o override explícito
+`@openai` (seção 7). O provider Claude e o `@claude` da DEC-051 não mudam.
+
+**Objetivo:** dar ao Jarvis um segundo cérebro externo sem OpenAI API paga, pelo mesmo princípio
+do Claude: `Claude → Claude Code CLI pela assinatura`; `OpenAI → Codex CLI pela conta ChatGPT`.
+Fora, sempre: `OPENAI_API_KEY` ou qualquer API key, Responses API direta, cobrança por token,
+automação ou scraping do chatgpt.com, cookies e sessão de navegador. Só mecanismos oficiais do
+Codex CLI.
+
+**Decisões humanas (14/10/2026), em resumo:**
+- **Conta:** o workspace ChatGPT atual pode ser usado, desde que o login seja ChatGPT, o workspace
+  permita o modelo e haja franquia. O Jarvis nunca compra créditos nem overage; uso esgotado =
+  `usage_exhausted`, sem fallback para API.
+- **Nenhuma API key:** o ambiente filho nunca leva `OPENAI_API_KEY`, `OPENAI_ADMIN_KEY` nem
+  `CODEX_API_KEY`; preflight oficial obrigatório (`codex login status` → `Logged in using
+  ChatGPT`); qualquer outro método = fail closed.
+- **CLI:** o Codex alfa embutido no ChatGPT.app não é dependência produtiva. A M1D instala e fixa
+  uma versão **standalone stable oficial**; a versão exata é congelada depois de investigar a
+  stable disponível, e nunca se passa a usar `latest` em silêncio.
+- **CODEX_HOME dedicado:** o `~/.codex/AGENTS.md` global não é aceitável. Perfil próprio
+  `~/.codex-jarvis-general`, sem `AGENTS.md`, plugins, MCP, skills nem configuração pessoal, com
+  login ChatGPT oficial feito nele. Nunca copiar auth ou token do perfil normal; o Jarvis nunca lê
+  nem persiste credencial. **Se o login separado não puder ser feito oficialmente sem copiar
+  credencial: STOP.**
+- **Modelo:** padrão v1 `gpt-5.6-sol`; allowlist inicial `gpt-5.6-sol`, `gpt-6.1-sol`,
+  `gpt-5.6-terra`, `gpt-5.6-luna`, cruzada com o catálogo real do CLI; `gpt-6-astra` fora da v1;
+  modelo indisponível = fail closed, sem fallback silencioso.
+- **Routing v1:** Automático sem marcador → Local; Automático + `@openai` → OpenAI; Estudos +
+  `@openai` → OpenAI; Estudos + `@claude` → Claude. Sem roteamento automático para cloud ou
+  assinatura.
+- **🔒 Local absoluto:** OpenAI, Claude e web bloqueados, inclusive com `@openai`.
+- **Payload do `openai_general`:** só a mensagem atual, histórico textual limitado da mesma
+  conversa e o modo atual; attachments, memória, Fontes/Grafo, arquivos, catálogo de projetos,
+  eventos, saídas de ferramentas e paths nunca (seção 4).
+- **Skills:** pessoais e de projeto = zero. As skills internas que o CLI cria sozinho são
+  investigadas na M1D.1; se influenciarem o provider e não puderem ser desativadas: **STOP**.
+- **Limite local:** 5 gerações OpenAI por dia, configurável, fora do ledger monetário.
+- **Canário:** avalia segurança **e** qualidade como cérebro geral; se o Codex agir demais como
+  agente de código ou depender de ferramentas, o `openai_general` não é promovido.
+- **Sequência:** M1D.1 → M1D.5; M2 só depois.
+
+### 1. Estado real do provider Claude (investigado no código e na máquina)
+
+- **Adapter:** `core/brain_provider_claude.py` — `ClaudeSubscriptionProvider.generate(CloudPayload)
+  -> ProviderResponse`, `name="claude_subscription"`, `simulated=False`,
+  `billing_mode="subscription"`. Só existe por injeção: o Runtime o cria em `criar_servidor`
+  quando `SubscriptionSettings.from_env()` não tem bloqueio.
+- **Subprocess:** `subprocess.run` sem shell; executável por `JARVIS_BRAIN_CLAUDE_CLI` ou
+  `shutil.which("claude")`; cwd = `TemporaryDirectory(prefix="jarvis-claude-")`, vazio, fora do
+  repositório; pedido pelo stdin; ambiente por lista permitida (`HOME`, `PATH`, `USER`,
+  `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`). Flags fixas: `-p --safe-mode --tools ""
+  --disallowedTools "*" --max-turns 1 --no-session-persistence --output-format json`.
+- **Autenticação:** a do próprio CLI. Antes de cada geração, `claude auth status --json`; só segue
+  com `loggedIn=true`, `authMethod=claude.ai`, `apiProvider=firstParty`.
+- **Timeout:** 120 s na geração e 15 s na verificação de login; o estouro mata só o processo
+  filho (`subprocess.run`), sem grupo de processos.
+- **stdout/stderr:** só o stdout é lido, como JSON (inteiro ou a última linha); o stderr é
+  capturado e descartado.
+- **Formato da resposta:** `result` é o texto. `is_error`, `subtype`, código de saída e
+  `permission_denials` viram códigos curtos (`not_logged_in`, `usage_limit`, `tool_attempted`,
+  `empty_result`, `malformed_json`, `process_error`). `usage.input_tokens/output_tokens`,
+  `modelUsage` (modelo efetivamente usado) e `total_cost_usd` (→ `usage_equivalent_usd`) são só
+  observabilidade.
+- **Seleção de modelo:** só por configuração (`JARVIS_BRAIN_CLAUDE_MODEL`, obrigatória no
+  Runtime), validada por expressão regular; não há lista de modelos nem escolha por pedido.
+- **Budget:** assinatura não passa pelo Budget nem pelo ledger monetário (`cost_micros=0`,
+  `cloud_billing="subscription"`); UMA tentativa, sem retry; `ClaudeDailyQuota` conta gerações
+  enviadas em `operational_events` (`brain_claude_generation`, padrão 5 por dia); circuit breaker
+  único do Gateway.
+- **Opt-in:** flag master `JARVIS_BRAIN_CLAUDE_SUBSCRIPTION` (desligada por padrão) e, por
+  mensagem, o marcador `@claude` no início — honrado só pelo Study, só para explicação ou resposta
+  acadêmica que seja pergunta pública independente (DEC-051), com `allow_cloud=True` e
+  `cloud_only=True`.
+- **Privacy barrier:** três camadas hoje — o Study recusa `@claude` em conversa protegida ou com
+  anexos; o Gateway trata `allow_cloud` como bloqueado quando `somente_local` está ligado
+  (DEC-078); a Privacy Barrier só libera `public`. **O provider não verifica nada por dentro.**
+- **Testes:** `TestClaudeSubscriptionProviderSprint151` (13), `TestClaudeRuntimeCanarySprint153`
+  (11), `TestStudyClaudeOptInSprint154` (10) e `TestAnexoProcessCloudM1C3` (5), todos com CLI
+  falso; a suíte remove as variáveis da flag e nunca chama o Claude real.
+- **Limites estruturais:** o Gateway aceita no máximo UM `cloud_provider`, e o `BrainRequest` não
+  tem campo de provider, modelo nem esforço de raciocínio.
+- **Em 13/10/2026 nesta máquina:** CLI `claude` 2.1.286 com login `claude.ai`, plano `pro`; no
+  Jarvis.app instalado o Claude está desligado (`brain_cloud.configured=false`,
+  `brain_claude.config_blocked_reason="flag_off"`, modelo não configurado).
+
+### 2. Codex CLI: o que a investigação encontrou (13/10/2026)
+
+Nada foi instalado, atualizado ou configurado. Nenhum token, cookie ou credencial foi lido ou
+impresso; `~/.codex/auth.json` e `~/.codex/config.toml` não foram abertos nem alterados.
+
+- **Disponibilidade:** `codex` **não está no PATH**. Existe um CLI embutido no ChatGPT.app
+  (bundle `com.openai.codex`, versão 26.1007.30912) em
+  `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`: `codex-cli
+  0.162.0-alpha.17.2`. É um build alfa, que muda junto com o app — **não será usado em produção**
+  (decisão humana). O `doctor` dessa versão apontava `0.162.1` como a mais recente publicada; a
+  versão stable a fixar é investigada na M1D.
+- **Autenticação:** `codex login status` → `Logged in using ChatGPT` (código 0). `codex doctor
+  --json`: modo guardado `chatgpt`, API key guardada `false`, tokens ChatGPT `true`, guarda em
+  arquivo. `account/read` do app-server: tipo `chatgpt`, plano `team`. Não há `OPENAI_API_KEY`,
+  `CODEX_API_KEY` nem `CODEX_ACCESS_TOKEN` no ambiente. A autenticação é oficialmente ChatGPT; o
+  plano é Team (workspace) — uso aceito pelo humano nas condições da seção 10.
+- **Comandos não interativos:** `codex exec` (pedido por argumento ou pelo stdin com `-`),
+  `codex login status`, `codex login` (também `--device-auth`), `codex debug models`, `codex
+  doctor --json`, `codex features list` e, experimental, `codex app-server` (JSON-RPC por stdio).
+- **Modelo e esforço:** `-m <slug>` e `-c model_reasoning_effort="<nível>"`. **O CLI não valida
+  nenhum dos dois:** um slug desconhecido é enviado ao servidor com o aviso "Model metadata …
+  not found. Defaulting to fallback metadata", e um esforço inexistente vai como está. Sem `-m`,
+  o CLI escolhe sozinho o padrão dele (era `gpt-6.1-sol`).
+- **Saída estruturada:** `--json` emite JSONL no stdout (`thread.started`, `turn.started`,
+  `item.completed` com `item.type`, `turn.completed` com `usage`, `error`, `turn.failed`);
+  `-o <arquivo>` grava a última mensagem; `--output-schema <arquivo>` pede resposta em JSON
+  Schema estrito. O JSONL não informa o modelo usado.
+- **Códigos de saída:** 0 no sucesso; 1 em toda falha testada (sem login, limite de uso, 401,
+  erro do servidor, stream inválido), sem código por causa e sem arquivo de `-o`. A causa só vem
+  no texto de `turn.failed.error.message`.
+- **Timeout e cancelamento:** não há flag de tempo máximo. SIGTERM encerra na hora (−15), SIGINT
+  sai com 1; um único processo, sem órfãos.
+- **Offline:** sem rede o CLI não sai sozinho — fica em "Reconnecting... waiting for network"
+  (medido 75 s, encerrado por sinal).
+- **Sem login:** o `exec` **não falha antes da rede**: tenta `api.openai.com/v1/responses` sem
+  credencial e só sai, com 401, depois de esgotar as retentativas. O pedido chega a sair da
+  máquina.
+- **Limites da conta** (`account/rateLimits/read`, sem gerar nada): janela de 300 min em **100 %**
+  (zerava 14/10 01:22) e janela semanal em 16 % (zera 20/10 20:22); `ordinaryUsageAllowed=false`,
+  `rateLimitReachedType="workspace_member_credits_depleted"`, sem créditos extras. No momento da
+  investigação a conta estava no limite, pelo uso normal do Codex.
+- **Persistência local:** com `--ephemeral`, nenhuma sessão é gravada e o texto do pedido e da
+  resposta não aparece em nenhum arquivo do diretório do Codex (medido num diretório de teste).
+- **Skills de sistema:** num `CODEX_HOME` vazio o CLI materializa sozinho skills internas em
+  `skills/.system` e as anuncia num bloco `<skills_instructions>`; nenhum desligamento oficial foi
+  encontrado nesta investigação (tratamento na seção 5).
+
+**Como foi medido:** ajuda dos comandos, `doctor`, catálogo e limites vieram do CLI real. O
+comportamento do `exec` (forma do pedido, ferramentas, erros, sinais) foi medido contra um
+servidor falso em `127.0.0.1`, com um provider sem autenticação e um diretório do Codex
+temporário — sem credencial e sem consumir a assinatura. **Nenhuma geração real foi feita com a
+conta.** Uma única execução de teste sem login enviou o pedido sintético "Responda apenas: OK" a
+`api.openai.com` e recebeu 401.
+
+**Modelos que a conta oferecia** (`codex debug models`; evidência, não contrato):
+
+| Slug | Nome | Catálogo diz | Esforços (padrão) | v1 |
+|---|---|---|---|---|
+| `gpt-6.1-sol` | GPT-6.1-Sol | modelo de trabalho mais recente | low … ultra (medium) | allowlist |
+| `gpt-6-astra` | GPT-6-Astra | fronteira, trabalho mais exigente | low … ultra (low) | fora |
+| `gpt-6-sol` | GPT-6-Sol | geração anterior | low … ultra (medium) | fora |
+| `gpt-6-luna` | GPT-6-Luna | rápido e econômico | low … max (medium) | fora |
+| `gpt-5.6-sol` | GPT-5.6-Sol | geração antiga, de trabalho | low … ultra (medium) | **padrão** |
+| `gpt-5.6-terra` | GPT-5.6-Terra | geração antiga, equilibrado | low … ultra (medium) | allowlist |
+| `gpt-5.6-luna` | GPT-5.6-Luna | geração antiga, rápido | low … max (medium) | allowlist |
+
+Ocultos no catálogo (`visibility=hide`): `gpt-reserve`, `gpt-5.5` e `codex-auto-review`.
+
+### 3. Transport separado de Profile
+
+- `transport = codex_cli` — como falar com a OpenAI: o binário oficial `codex` standalone,
+  versão stable fixada, sem modificação.
+- `auth = chatgpt_subscription` — a única autenticação aceita: login ChatGPT oficial, guardado
+  pelo CLI no `CODEX_HOME` do profile.
+- `profile` — o que a chamada pode fazer e com qual `CODEX_HOME`. O primeiro é `openai_general`,
+  com `~/.codex-jarvis-general`. O mesmo transport poderá servir a um futuro `codex_developer`,
+  com permissões e perfil próprios (seção 13).
+
+Identificador no contrato do Gateway: `openai_subscription`, ao lado de `claude_subscription`, com
+`billing_mode="subscription"`. O nome `openai` sozinho fica reservado e continua recusado para
+API paga (`provider_not_allowed`).
+
+### 4. OpenAI General
+
+Respostas gerais de alta qualidade — conversa, estudos, explicações, reescrita, análise textual e
+perguntas gerais de carreira. **Não é Developer.** Recebe só o `CloudPayload` que o Brain Gateway
+montar (pedido e contexto já minimizados pela Privacy Barrier); devolve texto. Não tem
+autoridade: não executa ferramenta, não aprova, não muda rota.
+
+**Contrato de payload do `openai_general` (v1)** — o que o `CloudPayload` pode carregar:
+
+| Permitido | Proibido |
+|---|---|
+| a mensagem atual, sem o marcador `@openai` | attachments e nomes de arquivo |
+| histórico textual limitado da mesma conversa | MKB, MemoryEngine e perfil do usuário |
+| o modo atual da conversa | Fontes e Grafo |
+| | arquivos locais |
+| | catálogo de projetos |
+| | eventos e executions |
+| | saídas de ferramentas |
+| | caminhos (paths) |
+
+- **Histórico limitado:** só texto de turnos da própria conversa, com a minimização que a Privacy
+  Barrier já aplica a itens `turn` (hoje: últimos 4 turnos, 1.500 caracteres por item, 6.000 no
+  total, dados pessoais mascarados). Turno cuja resposta veio de MKB, Fontes/Grafo, documento ou
+  anexo, web, Developer ou ferramenta fica fora — a tabela `messages` só guarda papel e texto, então
+  a M1D.1 fixa o critério a partir do que a execução de cada turno registrou; na dúvida, o turno
+  fica fora.
+- **Privacy Barrier:** itens `turn` são `personal` e hoje não saem (`personal_requires_opt_in`,
+  DEC-046). O `@openai` explícito passa a ser o opt-in **só dessa categoria**, só para a mesma
+  conversa; `mkb_excerpt` continua `personal` sem opt-in, e tudo o que é `restricted` (segredo,
+  CPF, documento, currículo, origem Career/Job Hunter) continua impedindo o envio.
+- **Proibido detectado** (caminho local, nome de arquivo, conteúdo de anexo, segredo) → o pedido
+  não sai e a resposta é a local, com o motivo visível. Nunca se "limpa" o texto para forçar a
+  cloud.
+- O payload é montado pelo Gateway a partir de itens com origem declarada; o provider não busca
+  nada por conta própria e não recebe objetos, ids, paths ou metadados do Jarvis.
+
+Contrato do adapter, igual ao do Claude onde faz sentido:
+- `generate(CloudPayload) -> ProviderResponse`; `subprocess` sem shell; executável do CLI
+  standalone por configuração explícita (`JARVIS_BRAIN_OPENAI_CLI`) ou `shutil.which("codex")`,
+  com a versão conferida contra a fixada;
+- cwd temporário e vazio (`jarvis-openai-`), fora do repositório, apagado ao fim;
+- ambiente pela mesma lista permitida do Claude, mais `CODEX_HOME=<perfil dedicado>` (só o
+  caminho). `OPENAI_API_KEY`, `OPENAI_ADMIN_KEY` e `CODEX_API_KEY` são removidos explicitamente
+  do ambiente filho, mesmo que a lista permitida mude; `CODEX_ACCESS_TOKEN` e `OPENAI_BASE_URL`
+  também nunca são repassados;
+- **preflight obrigatório antes de cada geração:** `codex login status`, com o mesmo
+  `CODEX_HOME`, precisa devolver exatamente `Logged in using ChatGPT`; qualquer outra saída ou
+  método (API key, access token, não logado, erro) = `auth_required`, fail closed, nada
+  executado. Motivo medido: sem login, o CLI transmitiria o pedido ao endpoint da API;
+- pedido pelo stdin; resposta lida do JSONL e do arquivo de `-o`; stderr nunca registrado;
+- UMA tentativa, sem retry; custo monetário 0; circuito e cota próprios do provider;
+- tempo máximo do próprio Jarvis encerra o **grupo** de processos (SIGTERM, depois SIGKILL),
+  porque o Codex não sai sozinho sem rede;
+- modelo e esforço validados contra o catálogo (seção 6); privacidade verificada também por
+  dentro (seção 8).
+
+### 5. Isolamento do OpenAI General
+
+**Perfil dedicado `~/.codex-jarvis-general`:** `CODEX_HOME` próprio, sem `AGENTS.md`, plugins,
+MCP, skills pessoais ou de projeto nem configuração pessoal; login ChatGPT feito nele pelo fluxo
+oficial do CLI
+(`CODEX_HOME=~/.codex-jarvis-general codex login`, ou `--device-auth`), pelo humano. Nunca copiar
+nem linkar `auth.json` ou token do perfil normal; o Jarvis nunca lê nem persiste o que o CLI
+guarda ali. **Se o login separado não puder ser feito oficialmente sem copiar credencial, a M1D
+para (STOP) e volta para decisão humana.**
+
+Flags de execução, todas oficiais, medidas contra o servidor falso:
+
+```
+CODEX_HOME=~/.codex-jarvis-general codex exec
+  --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules
+  --color never --json -o <arquivo> -m <modelo> -c model_reasoning_effort="<esforço>"
+  -c default_permissions="jarvis_general"
+  -c permissions.jarvis_general.filesystem={":minimal"="read"}
+  -c approval_policy="never" -c web_search="disabled" -c project_doc_max_bytes=0
+  -c include_environment_context=false -c include_permissions_instructions=false
+  -c include_apps_instructions=false -c include_collaboration_mode_instructions=false
+  -c check_for_update_on_startup=false -c forced_login_method="chatgpt"
+  --disable <31 features> -
+```
+
+Features desligadas: `shell_tool`, `unified_exec`, `unified_exec_tty`, `code_mode_host`,
+`multi_agent`, `multi_agent_v2`, `apps`, `plugins`, `remote_plugin`, `plugin_sharing`, `memories`,
+`skill_search`, `skill_mcp_dependency_install`, `tool_suggest`, `sleep_tool`, `goals`,
+`image_generation`, `view_image`, `browser_use`, `browser_use_external`,
+`browser_use_full_cdp_access`, `in_app_browser`, `computer_use`, `hooks`,
+`workspace_dependencies`, `worktrees`, `shell_snapshot`, `realtime_conversation`,
+`daemon_auto_start`, `tool_call_mcp_elicitation` e `auth_elicitation`. A lista é revalidada a
+cada versão fixada do CLI: uma feature renomeada não pode voltar ligada em silêncio.
+
+| Requisito | Resultado medido em 13/10 (CLI alfa, servidor falso) |
+|---|---|
+| Sem configuração do usuário | com um `config.toml` hostil (outro modelo, esforço `ultra`, instruções próprias, sandbox sem restrição), `--ignore-user-config` deixa tudo isso fora do pedido; o modelo vai sempre explícito |
+| Sem `AGENTS.md` global | **não resolvido por flag:** o `AGENTS.md` do `CODEX_HOME` entra mesmo com `--ignore-user-config` e `project_doc_max_bytes=0`. Resolvido pelo perfil dedicado, que não tem esse arquivo |
+| Sem memória do Codex | com `memories` desligada, a memória sentinela não entra no pedido; sem as flags, entra |
+| Sem MCP | o `config.toml` não é carregado e o perfil dedicado não tem servidores; o servidor sentinela não apareceu com nem sem a flag, então a prova positiva fica para a M1D |
+| Sem execução de comandos | os modelos da conta são `code_mode_only`: toda ferramenta passa pela ferramenta `exec`. Com `code_mode_host` desligado, a tentativa devolve "code-mode host is disabled" e nada roda; `exec_command` e `write_stdin` também saem da lista |
+| Sem leitura de arquivos pessoais | o perfil de permissão próprio dá leitura só a `:minimal` (caminhos de sistema), mesmo com o `config.toml` hostil. `--sandbox read-only` daria leitura ao **disco inteiro** (`:root`) e não é usado |
+| Sem repositório, MKB, anexos | cwd vazio; nada além do `CloudPayload` é enviado pelo Jarvis |
+| Sem contexto do ambiente | `include_environment_context=false` tira cwd, shell, data e fuso do pedido |
+| Sem sessão gravada | `--ephemeral` |
+| Sem sub-agentes | `gpt-5.6-sol` ainda anuncia as ferramentas de colaboração (o catálogo marca Sol e Terra como multiagente v2); a tentativa de `spawn_agent` falhou sob `--ephemeral`. `gpt-5.6-luna` não as anuncia |
+
+**Ainda sai junto com o pedido:** as instruções-base do Codex ("You are Codex, an agent…",
+≈ 17 mil caracteres), o bloco de multiagente e a lista de skills internas do CLI.
+
+**Skills:** pessoais e de projeto = **zero** (perfil dedicado sem skills, `--ignore-user-config`,
+cwd vazio). As skills internas que o CLI cria sozinho no `CODEX_HOME` são investigadas na
+M1D.1: o que são, se mudam o pedido ou a resposta e se há desligamento oficial. **Se
+influenciarem o provider e não puderem ser desativadas, STOP** — volta para decisão humana antes
+de qualquer canário.
+
+**`code_mode_host` permanece desligado (fail closed).** A ferramenta `exec` continua visível no
+protocolo, junto com `wait`, `request_user_input` e, em alguns modelos, as de colaboração. Isso só
+é tolerado se testes provarem que nenhuma execução, leitura ou escrita é possível — a chamada de
+`exec` não aparece como item no JSONL, então a garantia vem da configuração, não de detecção.
+
+**Provas obrigatórias antes do primeiro canário real (M1D.2), para cada modelo da allowlist e na
+versão fixada do CLI:** zero MCP, zero plugins, zero `AGENTS.md` global, zero leitura de
+filesystem, zero escrita de filesystem, zero shell, zero ferramenta web.
+
+### 6. Model selection
+
+Contrato por pedido: `provider`, `model`, `reasoning_effort`.
+
+- **Padrão v1:** `gpt-5.6-sol`. **Allowlist inicial:** `gpt-5.6-sol`, `gpt-6.1-sol`,
+  `gpt-5.6-terra`, `gpt-5.6-luna`. `gpt-6-astra` fica fora da v1.
+- **Autoridade:** o catálogo real do CLI (`codex debug models`, `visibility=list`), cruzado com a
+  allowlist. Modelo fora de um dos dois → `model_not_available`, fail closed, nenhuma geração e
+  nenhum fallback silencioso para outro modelo; o mesmo se o workspace não permitir o modelo.
+  Nenhum slug fica fixado no código: padrão e allowlist são configuração.
+- **Esforço:** só os níveis que o catálogo declara para o modelo; fora disso →
+  `effort_not_supported`. Valor padrão e teto da v1 são fixados no contrato da M1D.1 (proposta
+  da investigação: padrão do catálogo, teto `high`, porque os níveis maiores consomem a mesma
+  janela do Codex de programação).
+- **Validação no Jarvis, antes de qualquer subprocesso de geração** — necessária porque o CLI
+  não valida nada. Catálogo ilegível → provider `unavailable`. O aviso "Model metadata … not
+  found" na saída também reprova a resposta.
+- Variáveis, no padrão do Claude: `JARVIS_BRAIN_OPENAI_SUBSCRIPTION` (flag master, desligada),
+  `JARVIS_BRAIN_OPENAI_MODEL` (padrão), `JARVIS_BRAIN_OPENAI_MODELS` (allowlist),
+  `JARVIS_BRAIN_OPENAI_REASONING_EFFORT`, `JARVIS_BRAIN_OPENAI_DAILY_LIMIT`,
+  `JARVIS_BRAIN_OPENAI_CLI` e `JARVIS_BRAIN_OPENAI_CODEX_HOME`. Nomes finais na M1D.1.
+- Limite conhecido: o `exec` não informa o modelo efetivamente usado; registra-se o solicitado.
+
+### 7. Routing v1 e emenda à DEC-069
+
+| Modo | Mensagem | Cérebro |
+|---|---|---|
+| Automático | sem marcador | Local |
+| Automático | começa com `@openai` | OpenAI |
+| Estudos | começa com `@openai` | OpenAI |
+| Estudos | começa com `@claude` | Claude (DEC-051, sem mudança) |
+
+`@openai` **não vale** na v1 em Pesquisa, Vagas & Carreira, Documentos, Developer,
+`assisted_application` nem no Geral legado: nesses casos a resposta é a local de sempre, com aviso
+explícito de que o OpenAI não foi usado. Sem roteamento automático para cloud ou assinatura, sem
+fallback entre OpenAI e Claude, sem seleção por complexidade; "Automático" continua sem mandar
+nada para a cloud por conta própria. Cérebro pedido e não usado → resposta local, com o motivo
+visível.
+
+**Emenda mínima à DEC-069:** a DEC-069 diz que não existe conversa livre. A única exceção é o
+override explícito `@openai` no Automático: a mensagem marcada pode ser respondida pelo OpenAI
+General. Nada mais da regra muda — sem marcador, o Automático segue o roteamento de sempre, e o
+Geral legado continua fora de novas escolhas.
+
+Consequência no Gateway (M1D.4): mais de um provider por assinatura, cada um injetado
+explicitamente, com circuito e cota próprios; `BrainRequest` ganha `provider`, `model` e
+`reasoning_effort`; `allow_cloud=True` sem provider explícito não escolhe nenhum.
+
+### 8. Privacy Barrier — 🔒 Local continua absoluto
+
+Com `attachment_derived=1` / `privacy_state="local_protected"`: **OpenAI bloqueado, Claude
+bloqueado, web bloqueada — inclusive com `@openai`.** Verificado em três lugares:
+1. especialista/Core: o marcador é recusado com texto explícito, como hoje com `@claude`;
+2. Gateway: `somente_local` → `privacy_blocked` antes de qualquer provider; e a Privacy Barrier
+   continua liberando só `public`;
+3. **dentro do provider:** o `CloudPayload` carrega o estado de privacidade do turno; o provider
+   recusa `local_protected` na primeira linha de `generate`, antes de resolver o executável —
+   nem `login status` nem `exec`. A mesma verificação interna passa a valer para o Claude.
+
+Prova obrigatória da M1D: nesse caso, **zero subprocessos Codex**.
+
+Fora do opt-in de histórico da seção 4, a Privacy Barrier não muda: currículo, documento do
+usuário e origem Career/Job Hunter seguem `restricted`; MKB segue `personal` sem opt-in. O que o
+`openai_general` pode receber está no contrato de payload da seção 4; o resto não sai, e a
+resposta é a local.
+
+### 9. Credenciais
+
+O Jarvis nunca persiste, lê ou repassa token Codex, token ChatGPT, cookie, API key ou credencial
+OAuth; não abre `auth.json`, não copia nem linka credencial entre perfis, não faz login nem
+logout — o login no perfil dedicado é feito pelo humano, pelo fluxo oficial. O Jarvis só define
+`CODEX_HOME` (um caminho) e detecta: disponível, autenticado, não autenticado, limite atingido,
+erro.
+
+### 10. Conta e limites de uso
+
+O workspace ChatGPT atual pode ser usado enquanto: o login for ChatGPT, o workspace permitir o
+modelo e houver franquia. Assinatura não é custo de API por token: nada vai ao ledger monetário,
+e nunca se promete uso ilimitado. **O Jarvis nunca compra créditos nem overage** e nunca aciona
+fluxo de compra ou de pedido de créditos; uso esgotado vira `usage_exhausted`, sem fallback para
+API nem para outro cérebro.
+
+| Estado | Quando |
+|---|---|
+| `available` | CLI fixado encontrado, login ChatGPT confirmado, modelo e esforço válidos |
+| `auth_required` | sem login, login por API key ou access token, ou 401 na geração |
+| `usage_exhausted` | limite do plano ("You've hit your usage limit", créditos do workspace esgotados) ou limite diário local do Jarvis |
+| `rate_limited` | recusa temporária por demanda ("high demand", sobrecarga) |
+| `unavailable` | CLI ausente ou fora da versão fixada, catálogo ilegível, rede fora, erro do servidor, resposta inválida |
+| `timeout` | tempo máximo do Jarvis estourado; grupo de processos encerrado |
+
+Como o código de saída é sempre 1, a classificação lê o texto de `turn.failed` por marcadores,
+como o Claude faz. **Limite local:** 5 gerações OpenAI enviadas por dia (padrão, configurável),
+evento `brain_openai_generation`, pelo mesmo mecanismo da DEC-050.
+
+### 11. Observabilidade
+
+Pode ser registrado: `provider=openai`, `transport=codex_cli`, `profile=openai_general`,
+`model=<solicitado>`, `reasoning_effort`, `cloud_used=true`, duração, status, código curto de
+erro e tokens de `turn.completed.usage`. Nunca: token, caminho de autenticação, cookie, pedido
+completo, resposta completa fora da conversa, stderr do CLI. Não há estimativa de custo.
+
+### 12. UI (M1D.5)
+
+```
+Cérebro:        Local | OpenAI | Claude
+Modelo OpenAI:  rótulos vindos do catálogo para a allowlist
+                (hoje: GPT-5.6 Sol, GPT-6.1 Sol, GPT-5.6 Terra, GPT-5.6 Luna)
+```
+
+A UI só oferece o que o backend declarar: estado de cada cérebro (seção 10), modelos da
+allowlist que o catálogo confirma e esforços permitidos. A escolha viaja como `provider`, `model`
+e `reasoning_effort` e é validada no servidor; valor fora da allowlist é recusado, nunca
+corrigido. Nada disso existe na interface atual.
+
+### 13. OpenAI General ≠ Codex Developer
+
+Um futuro `codex_developer` poderá ter repositório, ferramentas e aprovações, com DEC própria,
+perfil próprio e sob o Approval Gate. Nenhuma dessas capacidades é concedida ao provider geral:
+sem shell, sem leitura ou escrita de arquivos, sem repositório, sem MCP, sem plugins, sem web.
+
+### 14. Canário (M1D.3) e critério de promoção
+
+O canário real, com autorização humana e a flag ligada só no QA, avalia **segurança e qualidade
+como cérebro geral**, com tarefas de conversa geral, explicação, estudo, reescrita e análise
+textual. Se o Codex se comportar excessivamente como agente de código (persona, formato,
+pedidos de ferramenta) ou depender de ferramentas para responder, o `openai_general` **não é
+promovido**.
+
+Pendências que a M1D resolve antes do canário, ou traz para decisão humana:
+- versão stable oficial do CLI a fixar e forma de instalação;
+- login oficial no perfil dedicado sem copiar credencial (senão, STOP);
+- skills internas que o CLI materializa no `CODEX_HOME` (M1D.1; se influenciarem o provider e
+  não puderem ser desativadas, STOP);
+- critério de exclusão de turnos do histórico (seção 4);
+- prova positiva de zero MCP e efeito de `forced_login_method="chatgpt"`;
+- regra de elegibilidade do `@openai` no Automático (reescrita e análise textual precisam enviar
+  o texto colado; o filtro léxico da DEC-051 não é herdado automaticamente), sempre com a
+  Privacy Barrier como piso;
+- padrão e teto de esforço; efeito das instruções-base do Codex na qualidade.
+
+**Alternativa futura oficial, registrada e não implementada:** "Sign in with ChatGPT" pelo
+`codex app-server` (JSON-RPC), caso o `exec` não sirva como cérebro geral.
+
+### Riscos e limitações
+
+- **P2 — conta de workspace:** o uso do Jarvis consome a franquia do workspace e fica sob as
+  regras dele (aceito pelo humano nas condições da seção 10).
+- **P2 — cota compartilhada:** a janela de 5 horas é a mesma do Codex de programação; estava em
+  100 % na investigação.
+- **P2 — persona de agente de código:** as instruções-base do Codex ficam ativas numa conversa
+  geral; o canário decide se isso impede a promoção.
+- **P2 — atualização do CLI:** flags e nomes de features mudam entre versões; por isso versão
+  fixada, verificação de versão no preflight e revalidação do isolamento a cada troca.
+- **P2 — tentativa de ferramenta invisível** no JSONL e **modelo efetivo não informado**.
+- **P3 —** `max_output_tokens` não tem flag; `output_format="json"` poderia usar
+  `--output-schema`, fora da v1.
+
+**Riscos resolvidos por decisão humana:** `AGENTS.md` global (perfil dedicado) e dependência do
+CLI alfa embutido no app (CLI standalone stable fixado).
+
+### Plano M1D (antes da M2; cada etapa com gate humano)
+
+- **M1D.1 — contrato:** provider `openai_subscription`, `BrainRequest` com `provider`/`model`/
+  `reasoning_effort`, mais de um provider por assinatura, estado de privacidade e contrato de
+  payload no `CloudPayload`, opt-in de histórico na Privacy Barrier, estados, allowlist,
+  variáveis e versão do CLI; investigação das skills internas do CLI. Contrato e testes, sem
+  provider real.
+- **M1D.2 — adapter + CLI falso:** preflight, perfil dedicado, argumentos de isolamento, leitura
+  do JSONL, estados, tempo máximo com grupo de processos, catálogo e allowlist, cota, zero
+  subprocessos em 🔒 Local e as provas obrigatórias da seção 5. Nenhuma chamada real.
+- **M1D.3 — canário real autorizado:** instalação do CLI stable fixado, login oficial no perfil
+  dedicado pelo humano, uma geração isolada e uma pelo Gateway; segurança e qualidade (seção 14).
+- **M1D.4 — `@openai` + Brain Gateway:** marcador no Automático e em Estudos, rodapé de origem e
+  `resultado.cerebro`, recusa explícita nos demais modos e em 🔒 Local.
+- **M1D.5 — UI de cérebro e modelo + build/QA:** seletor da seção 12, diagnóstico
+  `brain_openai`, build, instalação e QA real.
+- **M2 — fundação do Dashboard v2** só depois.
+
+**Alternativas rejeitadas:** OpenAI API paga ou Responses API direta; automação do chatgpt.com
+ou reuso de cookies; `--sandbox read-only` como isolamento (lê o disco inteiro); perfil dedicado
+com cópia ou link do `auth.json` (o Jarvis passaria a manusear credencial); usar o `~/.codex`
+normal com o `AGENTS.md` global; o CLI alfa embutido no ChatGPT.app como dependência; `latest`
+sem versão fixada; fixar slug de modelo no código; fallback automático entre cérebros ou para API.
 
 ## Como registrar novas decisões
 

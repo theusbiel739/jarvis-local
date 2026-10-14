@@ -12,7 +12,8 @@ retenção), [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado 
 **Estado:** G2 PASS em 06/10/2026
 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
 (`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); **M1C PASS em 11/10/2026**
-(`main @ c1871e0`); próxima etapa: M2 — fundação do Dashboard v2 · **Baseline inspecionado:**
+(`main @ c1871e0`); próxima etapa: M1D — OpenAI General via Codex CLI (DEC-080), depois M2 —
+fundação do Dashboard v2 · **Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
 `main @ 2c4782a` (DEC-071), `main @ 5fb12b1` (DEC-072) e `main @ 5cd07dc` (DEC-075) · Fonte de
@@ -41,7 +42,8 @@ também após build, ship e QA real no `/Applications/Jarvis.app` (baseline de c
 validada no QA real da M1B.5. A **M1C — Chat Attachments v1** (DEC-067, com os contratos das
 DEC-076 a DEC-079) terminou com **PASS em 11/10/2026**, após build, instalação e QA real no
 `/Applications/Jarvis.app` (baseline de código `main @ c1871e0`; banco operacional migrado para o
-schema v12). A próxima etapa é a **M2 — fundação do Dashboard v2**.
+schema v12). A próxima etapa é a **M1D — OpenAI General via Codex CLI** (DEC-080: `@openai`,
+cérebro e modelo); a **M2 — fundação do Dashboard v2** vem depois.
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
 de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
@@ -178,6 +180,12 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 | Integrações (estado) | `/diagnostics` (`briefing`, `config_local`, `brain_claude`) | só leitura; vocabulário da seção 7 (inclui "Desligado"); conectar, reconectar e desconectar só pelo método atual da CLI, sem ação web (DEC-061, DEC-071) |
 | Sistema | `/health`, `/diagnostics`, `/approvals`, `/privacy`, `/agents`; `/tasks`, `/history` e `/skills` só em Avançado | parar/reiniciar só pelo menu bar; especialistas contados só com `conectado=true` em `/agents` (DEC-069); Orb e Saúde com a mesma função (DEC-071) |
 | Aprovações | card do chat (decisão pelo Core); `/approvals` só leitura, com `conversation_id`, `encerramento` e `decidable` a partir da M4 (DEC-071) | decisão humana, uso único; **decisão ≠ execução**: nesta versão nada externo é executado (DEC-069); a conversa é o único lugar de decisão; contador e Home só na M5 |
+
+Cérebro e modelo (DEC-080, aceita): a interface atual não tem seletor de cérebro nem de modelo e
+não reconhece `@openai`. Na v1, `@openai` vale só no Automático e em Estudos (emenda mínima à
+DEC-069, só para esse override); `@claude` continua só em Estudos; em 🔒 Local nenhum dos dois sai
+da máquina. O seletor — Cérebro `Local | OpenAI | Claude`, modelo e esforço vindos da allowlist do
+backend, estado de cada cérebro — entra na M1D.5, depois do canário real; nenhuma tela antes.
 
 Limites que a UI não pode esconder:
 - `auth_required` só é conhecido depois de um briefing (`last_section_details`, em RAM; reinício
