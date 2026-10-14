@@ -4866,7 +4866,8 @@ autoridade: não executa ferramenta, não aprova, não muda rota.
 | | saídas de ferramentas |
 | | caminhos (paths) |
 
-- **Histórico limitado:** só texto de turnos da própria conversa, com a minimização que a Privacy
+- **Histórico limitado** (regras finais na **DEC-081**: proveniência por mensagem, pares e
+  limites): só texto de turnos da própria conversa, com a minimização que a Privacy
   Barrier já aplica a itens `turn` (hoje: últimos 4 turnos, 1.500 caracteres por item, 6.000 no
   total, dados pessoais mascarados). Turno cuja resposta veio de MKB, Fontes/Grafo, documento ou
   anexo, web, Developer ou ferramenta fica fora — a tabela `messages` só guarda papel e texto, então
@@ -4887,10 +4888,10 @@ Contrato do adapter, igual ao do Claude onde faz sentido:
   standalone por configuração explícita (`JARVIS_BRAIN_OPENAI_CLI`) ou `shutil.which("codex")`,
   com a versão conferida contra a fixada;
 - cwd temporário e vazio (`jarvis-openai-`), fora do repositório, apagado ao fim;
-- ambiente pela mesma lista permitida do Claude, mais `CODEX_HOME=<perfil dedicado>` (só o
-  caminho). `OPENAI_API_KEY`, `OPENAI_ADMIN_KEY` e `CODEX_API_KEY` são removidos explicitamente
-  do ambiente filho, mesmo que a lista permitida mude; `CODEX_ACCESS_TOKEN` e `OPENAI_BASE_URL`
-  também nunca são repassados;
+- ambiente pela mesma lista permitida do Claude, mais `CODEX_HOME=<perfil dedicado>` (só o caminho),
+  com `HOME` sintético e vazio no lugar do real (DEC-081, seção 8). `OPENAI_API_KEY`,
+  `OPENAI_ADMIN_KEY` e `CODEX_API_KEY` são removidos explicitamente do ambiente filho, mesmo que a
+  lista permitida mude; `CODEX_ACCESS_TOKEN` e `OPENAI_BASE_URL` também nunca são repassados;
 - **preflight obrigatório antes de cada geração:** `codex login status`, com o mesmo
   `CODEX_HOME`, precisa devolver exatamente `Logged in using ChatGPT`; qualquer outra saída ou
   método (API key, access token, não logado, erro) = `auth_required`, fail closed, nada
@@ -4953,10 +4954,11 @@ cada versão fixada do CLI: uma feature renomeada não pode voltar ligada em sil
 ≈ 17 mil caracteres), o bloco de multiagente e a lista de skills internas do CLI.
 
 **Skills:** pessoais e de projeto = **zero** (perfil dedicado sem skills, `--ignore-user-config`,
-cwd vazio). As skills internas que o CLI cria sozinho no `CODEX_HOME` são investigadas na
-M1D.1: o que são, se mudam o pedido ou a resposta e se há desligamento oficial. **Se
-influenciarem o provider e não puderem ser desativadas, STOP** — volta para decisão humana antes
-de qualquer canário.
+cwd vazio). Prova e chaves oficiais na **DEC-081**, seção 8: `skills.include_instructions=false`,
+`skills.bundled.enabled=false` e `HOME` vazio no processo filho. As skills internas que o CLI cria
+sozinho no `CODEX_HOME` são investigadas na M1D.1: o que são, se mudam o pedido ou a resposta e se
+há desligamento oficial. **Se influenciarem o provider e não puderem ser desativadas, STOP** — volta
+para decisão humana antes de qualquer canário.
 
 **`code_mode_host` permanece desligado (fail closed).** A ferramenta `exec` continua visível no
 protocolo, junto com `wait`, `request_user_input` e, em alguns modelos, as de colaboração. Isso só
@@ -5151,6 +5153,210 @@ ou reuso de cookies; `--sandbox read-only` como isolamento (lê o disco inteiro)
 com cópia ou link do `auth.json` (o Jarvis passaria a manusear credencial); usar o `~/.codex`
 normal com o `AGENTS.md` global; o CLI alfa embutido no ChatGPT.app como dependência; `latest`
 sem versão fixada; fixar slug de modelo no código; fallback automático entre cérebros ou para API.
+
+## JARVIS-DEC-081 — Message Provenance & Cloud History Eligibility
+
+**Status:** Aceita · **Data:** 14/10/2026 — decisão humana depois de a investigação da M1D.1
+parar no gate de proveniência (`main @ 170f522`, DEC-080 aceita). Documentação mais uma prova
+isolada das skills do Codex contra servidor falso local; **nenhum schema, código ou CLI
+instalado**. Implementação na M1D.1. **Complementa a DEC-080** (histórico do `openai_general`,
+seção 4, e isolamento, seção 5). Ajustes finais aprovados na mesma data: limite do histórico
+(seção 6), `CHECK` do schema (seção 1), atomicidade do turno (seção 4), regra de linhagem
+(seção 7) e requisitos produtivos do isolamento (seção 8).
+
+**Contexto — por que o vínculo atual não serve:** o único elo entre uma mensagem do assistant e
+a execução que a originou é `messages.request_id`. O `/process` aceita esse id vindo do cliente
+(`runtime._rid_de`); `executions` é gravada com `ON CONFLICT(request_id) DO UPDATE`, então um id
+reusado sobrescreve a execução de outra conversa; `executions` não tem `conversation_id`; e as
+duas mensagens do turno são gravadas depois da transação da execução, cada uma na sua, em
+best-effort (`except PersistenceError: pass`). O vínculo pode colidir, ser escolhido pelo
+cliente, apontar para mais de uma conversa e sumir numa falha. A proveniência passa a viajar na
+própria mensagem.
+
+### 1. Schema v13
+
+- Coluna nova `messages.proveniencia TEXT NULL`; migração **aditiva** v12 → v13.
+- Mensagens já gravadas ficam `NULL`. **Nunca** se infere nem se reclassifica retroativamente.
+- Campo interno: não aparece em nenhuma API (`/conversations`, `/executions`, `/process`) nem na
+  UI.
+- `CHECK (proveniencia IS NULL OR proveniencia IN ('user_input', 'local_plain',
+  'openai_general', 'claude', 'derived_blocked', 'system_flow'))` — nullable, vocabulário fechado.
+- **Sem valor padrão:** `local_plain` nunca é default. Ausência ou erro de propagação grava
+  `NULL`, que é inelegível.
+- Migração idempotente: o rollback para o app anterior reescreve `schema_info` (lição da
+  DEC-078), e a coluna já existente não pode quebrar a próxima abertura.
+
+### 2. Vocabulário (fechado na v1)
+
+| Valor | Significado |
+|---|---|
+| `user_input` | texto digitado pelo usuário |
+| `local_plain` | resposta do modelo local sem nenhuma fonte proibida (seção 3) |
+| `openai_general` | resposta do OpenAI General |
+| `claude` | resposta do Claude |
+| `derived_blocked` | conteúdo que usou, direta ou indiretamente, alguma fonte proibida |
+| `system_flow` | mensagem de fluxo do sistema (aprovação, clarificação, erro, aviso, módulo indisponível) |
+
+`NULL` = desconhecido = inelegível.
+
+### 3. Semântica: linhagem do conteúdo
+
+A proveniência diz de onde veio o **conteúdo**, não só qual modelo escreveu o texto. Qualquer
+resposta que use, direta ou indiretamente, MemoryEngine ou perfil, MKB, Fontes ou Grafo,
+attachment, web, Developer, ferramenta, arquivo local ou catálogo de projetos é
+`derived_blocked`, **mesmo que o texto final tenha sido gerado pelo modelo local**. Em mistura,
+a fonte proibida vence.
+
+### 4. Escrita e atomicidade do turno
+
+- Mensagem do usuário: `proveniencia = user_input`.
+- Mensagem do assistant: a origem é decidida **antes** do INSERT, por quem produziu a resposta, e
+  gravada no **próprio** INSERT.
+- Nunca depende de `request_id`, de `executions`, de análise posterior do texto ou de
+  heurística. `request_id` não participa da decisão de elegibilidade do histórico.
+- **Atomicidade (M1D.1):** a mensagem do usuário e a do assistant de um turno conversacional são
+  gravadas na **mesma transação**, cada uma com a proveniência já definida. Falha em qualquer
+  INSERT desfaz as duas (rollback); não existe mais mensagem órfã por gravação best-effort.
+
+### 5. Histórico elegível para o OpenAI (v1)
+
+| Assistant | Entra no histórico? |
+|---|---|
+| `local_plain`, `openai_general` | sim, se o par inteiro passar (abaixo) |
+| `claude`, `derived_blocked`, `system_flow`, `NULL` | não |
+
+O texto do usuário do mesmo par passa **integralmente** pela Privacy Barrier, sem redação. Se
+qualquer metade do par for proibida, **o par inteiro sai**. Nada é redigido, mascarado ou
+"limpo" para caber.
+Para o histórico, isto substitui o mascaramento de dados pessoais citado na DEC-080 (seção 4):
+no histórico não há redação, só inclusão do par inteiro ou exclusão.
+
+### 6. Formação dos pares
+
+- Sem `request_id`. Dentro da mesma `conversation_id`, na ordem de gravação: `user_input`
+  seguido imediatamente de um assistant elegível.
+- Só pares completos e inequívocos entram. Ordem inesperada ou mensagem órfã (usuário sem
+  resposta, dois usuários seguidos, assistant sem usuário antes) é **fail closed**: o trecho
+  anômalo nunca entra.
+- **Ordem obrigatória** para cada par:
+
+  ```
+  texto completo
+  → proveniência
+  → Privacy Barrier sobre o conteúdo completo
+  → proibido: o par inteiro sai
+  → permitido: só então o limite de tamanho
+  ```
+
+  Um item grande **não** exclui o par por ser grande; segredo, path ou nome de arquivo além do
+  ponto de corte continua reprovando o par, porque a verificação é sobre o texto inteiro.
+- **Limites, depois da validação:** cada item vira um recorte determinístico de até **1.500
+  caracteres** (o prefixo do texto: o mesmo texto gera sempre o mesmo recorte); entram no máximo
+  **4 pares**, do mais recente para o mais antigo, e no máximo **6.000 caracteres** no total. Um
+  par entra inteiro ou não entra; o primeiro par que não cabe no total encerra a seleção.
+- Nunca se redige nem se remove segredo, path ou nome de arquivo para tornar um conteúdo
+  elegível, e nunca se inclui metade de um par para caber no orçamento.
+
+### 7. Propagação da linhagem
+
+Regra conservadora, na ordem — o primeiro degrau que vale decide:
+
+```
+usou fonte proibida (seção 3)   → derived_blocked
+senão, produzido pelo Claude    → claude
+senão, produzido pelo OpenAI    → openai_general
+senão, fluxo do sistema         → system_flow
+senão                           → local_plain
+```
+
+A proveniência acompanha a dependência do conteúdo mesmo quando o produtor final é o modelo
+local. O último degrau só vale quando o caminho **declara** a linhagem completa da resposta;
+caminho sem declaração, ou com erro na propagação, grava `NULL` (inelegível) — nunca
+`local_plain` por padrão.
+
+A M1D.1 mapeia **todos** os caminhos que gravam mensagens para essa regra. Hoje são dois pontos
+de escrita no Runtime — o turno conversacional e o turno com attachments — por onde passam Core,
+especialistas, MemoryEngine, aprovações, Developer e fluxos de sistema. O turno com attachments e
+todo turno de conversa protegida são `derived_blocked`. Caminho que saiba que não consegue
+determinar a origem com segurança grava `derived_blocked` ou `system_flow`.
+
+### 8. Prova isolada das skills, MCP, plugins e AGENTS (14/10/2026)
+
+**Como foi feito:** o Codex existente (o alfa embutido no ChatGPT.app, `0.162.0-alpha.17.2`)
+rodou só contra um servidor falso da Responses API em `127.0.0.1`, dentro de `sandbox-exec` com
+toda saída de rede negada exceto localhost, com `HOME` e `CODEX_HOME` sintéticos e provider sem
+autenticação. Nenhum login, nenhuma leitura de `auth.json`, nenhum pedido a `api.openai.com`,
+nenhuma cota. Havia sentinelas em: `AGENTS.md` do `CODEX_HOME`, do `HOME/.codex`, do
+`HOME/.agents` e do projeto; skills pessoais (`CODEX_HOME/skills`), do `HOME/.codex/skills`, do
+`HOME/.agents/skills` e de projeto (`.codex/skills` e `.agents/skills`); instruções e servidor
+MCP no `config.toml` (o servidor marca no disco quando é iniciado).
+
+| Cenário | Resultado |
+|---|---|
+| Controle, sem isolamento (perfil sujo, cwd de projeto) | vazam `AGENTS.md` do `CODEX_HOME` e do projeto, instruções do `config.toml`, skills pessoais, de projeto e de `HOME/.agents/skills`, e as 5 skills de sistema; o servidor MCP é iniciado. Prova que a captura detecta tudo |
+| Flags da DEC-080 (perfil sujo) | MCP não inicia; instruções do config e `AGENTS.md` do projeto saem; **ficam** o `AGENTS.md` do `CODEX_HOME` e todo o bloco de skills |
+| + `skills.include_instructions=false` | o bloco `<skills_instructions>` some inteiro (pessoais, projeto e sistema) |
+| + `skills.bundled.enabled=false` | as skills de sistema não são gravadas no `CODEX_HOME` nem listadas |
+| **Desenho final:** perfil dedicado vazio, cwd vazio, `HOME` vazio, flags da DEC-080 e as duas chaves | **zero sentinelas no pedido**, zero bloco de skills, zero skill de sistema no disco, MCP não iniciado |
+
+**Achado que muda o desenho — skill por menção:** mesmo com as duas chaves, um texto com
+`$nome-da-skill` faz o CLI injetar o corpo da skill no pedido (bloco `<skill>`). Ele procura em
+`CODEX_HOME/skills`, nas skills de projeto e em **`HOME/.agents/skills` do HOME do processo**;
+`HOME/.codex/skills` e `HOME/.codex/AGENTS.md` não são lidos quando há `CODEX_HOME`. Desligar
+`mentions_v2` **não** impede. Com o `HOME` do processo apontando para um diretório vazio, a
+menção não injeta nada. Hoje este Mac não tem `~/.agents`, mas isso não é garantia.
+
+**Consequência para o isolamento da DEC-080 (seção 5):** além das flags já decididas,
+`-c skills.include_instructions=false`, `-c skills.bundled.enabled=false` e `HOME` do processo
+filho = diretório vazio, dedicado e fora do HOME real. Com `cli_auth_credentials_store="file"`,
+o login continua só no `CODEX_HOME` dedicado.
+
+**Conclusão do gate:** as skills internas influenciam o contexto, **mas podem ser desligadas**
+por chaves oficiais `[skills]` — não há STOP. Ressalvas:
+- provado no CLI alfa; **todas as provas são refeitas na versão stable standalone fixada antes
+  do canário real**, e se as chaves não valerem lá, é STOP;
+- **plugins e apps** não tiveram controle positivo: sem login não carregam. Ficam zero por
+  construção (perfil sem plugins; `plugins`, `apps`, `remote_plugin` e `plugin_sharing`
+  desligados) e precisam de prova com o login real antes da primeira geração (M1D.3);
+- a menção `$skill` continua sendo uma porta: qualquer skill que um dia exista no `CODEX_HOME`
+  dedicado seria injetável. O perfil dedicado não pode receber skills.
+
+**Requisito produtivo do `openai_general`** — todo subprocesso Codex roda com:
+- `HOME` sintético e vazio — **o `$HOME` real nunca chega ao subprocesso**;
+- `CODEX_HOME` dedicado (`~/.codex-jarvis-general`);
+- cwd temporário e vazio;
+- `skills.include_instructions=false` e `skills.bundled.enabled=false`;
+- project docs desativados (`project_doc_max_bytes=0`);
+- MCP e plugins desativados (`--ignore-user-config` e as features `plugins`, `apps`,
+  `remote_plugin` e `plugin_sharing` desligadas), além do restante do isolamento da DEC-080.
+
+**Pedido capturado no desenho final (estrutura, sem conteúdo):** um único `POST /v1/responses`
+ao servidor falso, sem `Authorization`. Corpo: `model=gpt-5.6-sol`, `reasoning`, `store=false`,
+`stream=true`, `tool_choice=auto`, `parallel_tool_calls=false`, `include`, `text.verbosity`,
+`prompt_cache_key` e `client_metadata` (ids de sessão, turno e instalação do CLI). Itens:
+`additional_tools` (`exec` com `apply_patch` e três de recursos MCP aninhadas, `wait`,
+`request_user_input` e as de colaboração), três mensagens `developer` (instruções-base do Codex,
+≈ 17,7 mil caracteres; papel de agente raiz; modo multiagente) e a mensagem do usuário — nada
+mais.
+
+### Riscos
+
+- **P2 — proveniência conservadora demais:** se o mapeamento da seção 7 marcar quase tudo como
+  `derived_blocked` (por exemplo, todo turno que passa pelo MemoryEngine), o histórico fica vazio
+  na prática. É risco de qualidade, não de privacidade; a M1D.1 mede.
+- **P2 — prova só no CLI alfa** e sem controle positivo para plugins e apps.
+- **P2 — fora do escopo, registrado:** um cliente local que reuse `request_id` sobrescreve a
+  execução de outra conversa; mensagens podem faltar por gravação best-effort.
+- **P3 —** conversas antigas não têm histórico elegível (`NULL`); o CLI envia o id de instalação
+  dele em `client_metadata`.
+
+### Prontidão para a M1D.1
+
+Pronta para começar, com a ordem: schema v13 + escrita da proveniência e mapeamento dos
+caminhos (seções 1, 4 e 7) → montagem do histórico (seções 5 e 6) → contrato do Brain Gateway da
+DEC-080 (`BrainRequest`, registry, Privacy Barrier, `CloudPayload`, provider falso), com a
+gravação atômica do turno (seção 4). O isolamento da DEC-080 passa a incluir o requisito
+produtivo da seção 8. Nada disso foi implementado nesta decisão.
 
 ## Como registrar novas decisões
 

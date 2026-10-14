@@ -186,6 +186,7 @@ não reconhece `@openai`. Na v1, `@openai` vale só no Automático e em Estudos 
 DEC-069, só para esse override); `@claude` continua só em Estudos; em 🔒 Local nenhum dos dois sai
 da máquina. O seletor — Cérebro `Local | OpenAI | Claude`, modelo e esforço vindos da allowlist do
 backend, estado de cada cérebro — entra na M1D.5, depois do canário real; nenhuma tela antes.
+A proveniência das mensagens (DEC-081) é interna: nenhuma API nem tela a mostra.
 
 Limites que a UI não pode esconder:
 - `auth_required` só é conhecido depois de um briefing (`last_section_details`, em RAM; reinício

@@ -105,6 +105,12 @@ padrão local, sem fallback automático para a cloud, 🔒 Local absoluto. Imple
 (M1D.1 contrato → M1D.2 adapter com CLI falso → M1D.3 canário real → M1D.4 `@openai` + Brain
 Gateway → M1D.5 UI e build/QA), não iniciada; a M2 vem depois.
 
+**DEC-081 (aceita em 14/10/2026) — proveniência das mensagens:** schema v13 com
+`messages.proveniencia` (interna, gravada no próprio INSERT, vocabulário fechado; mensagens antigas
+ficam `NULL` e inelegíveis) decide que turnos podem entrar no histórico do OpenAI. A prova isolada
+das skills do Codex contra servidor falso local mostrou que elas podem ser desligadas por chaves
+oficiais `[skills]`, com `HOME` vazio no processo. Implementação na M1D.1.
+
 ### Sprint 2 — Morning Briefing · Concluída — G2 PASS (06/10/2026)
 
 **Morning Briefing manual read-only. Modo agendado deferido por DEC-064. G2 = PASS em 06/10/2026,
