@@ -11,8 +11,8 @@ retenção), [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado 
 [DEC-079](DECISIONS.md) (M1C — composer, seleção, reuso e estado local protegido) ·
 **Estado:** G2 PASS em 06/10/2026
 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
-(`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima etapa: M1C — Chat
-Attachments v1 · **Baseline inspecionado:**
+(`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); **M1C PASS em 11/10/2026**
+(`main @ c1871e0`); próxima etapa: M2 — fundação do Dashboard v2 · **Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
 `main @ 2c4782a` (DEC-071), `main @ 5fb12b1` (DEC-072) e `main @ 5cd07dc` (DEC-075) · Fonte de
@@ -38,7 +38,10 @@ build, ship e QA real no `/Applications/Jarvis.app` (baseline de código `main @
 **M1B — Truthfulness** (verdade da interface atual, DEC-069) terminou com **PASS em 09/10/2026**,
 também após build, ship e QA real no `/Applications/Jarvis.app` (baseline de código
 `main @ 078e002`); inclui a DEC-075 (Candidatura em contexto isolado), implementada na M1B.4 e
-validada no QA real da M1B.5. A próxima etapa é a **M1C — Chat Attachments v1** (DEC-067).
+validada no QA real da M1B.5. A **M1C — Chat Attachments v1** (DEC-067, com os contratos das
+DEC-076 a DEC-079) terminou com **PASS em 11/10/2026**, após build, instalação e QA real no
+`/Applications/Jarvis.app` (baseline de código `main @ c1871e0`; banco operacional migrado para o
+schema v12). A próxima etapa é a **M2 — fundação do Dashboard v2**.
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
 de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
@@ -48,7 +51,7 @@ valeu até o G2 PASS; os P1 de segurança da seção 2.4 foram corrigidos na M1A
 ## 2. Inventário da UI atual
 
 Três superfícies, todas locais (`127.0.0.1`). Inventário do G1, atualizado no fechamento da M1B
-(09/10/2026) nos pontos que ela mudou.
+(09/10/2026) e no da M1C (11/10/2026) nos pontos que elas mudaram.
 
 ### 2.1 Dashboard principal (`:3000`)
 
@@ -62,10 +65,10 @@ servidor só faz proxy do Runtime (`:8765`); nenhuma regra de negócio vive nele
 | Sidebar — Histórico | execuções persistidas; reabrir é só leitura, sem card de aprovação (M1B) | `GET /executions` |
 | Sidebar — Biblioteca | currículos, vagas, candidaturas | `GET /uploads`, `GET /executions` |
 | Sidebar — Aprovações | fila de pendentes, decisões registradas e recusas registradas, somente leitura ("Decida no card da conversa de origem." — M1B) | `GET /executions` (`approval_status`) |
-| 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos; "Geral" só em conversas antigas, desabilitado — M1B); ☀️ Gerar briefing (manual, card efêmero); card Aprovar/Recusar (decisão; desfecho só pela resposta do Core — M1B) | `POST /process`, `POST /briefing/run` |
+| 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos; "Geral" só em conversas antigas, desabilitado — M1B); ☀️ Gerar briefing (manual, card efêmero); card Aprovar/Recusar (decisão; desfecho só pela resposta do Core — M1B); indicador "🔒 Local" quando a conversa tem histórico derivado de anexos (M1C) | `POST /process`, `POST /briefing/run`, `GET /conversations/{id}` (`privacy_state`) |
 | 📋 Candidatura | upload de CV/vaga, colar vaga, Analisar, Ver rascunho da candidatura, editar texto temporariamente, preview A4; sem envio (M1B); análise em contexto próprio, sem a conversa aberta (DEC-075) | `POST /upload`, `POST /process` (sem `conversation_id`, com `metadados.fluxo = "assisted_application"`) |
 | 🕸 Grafo | vizinhos por ID de entidade, só leitura | `GET /graph/*` |
-| Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha) | `POST /process` |
+| Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha); "📎 Anexar arquivo" e prateleira de anexos da conversa, com seleção para a próxima mensagem — ativo em Automático, Estudos e Documentos (M1C) | `POST /process` (com `attachment_ids` quando há seleção), `/conversations/{id}/attachments` (GET/POST/DELETE) |
 
 ### 2.2 Painel "🛰️ Operações" (overlay, sprint legada 11)
 
@@ -148,7 +151,7 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 - **Conversa sem anexo (uso real no G1):** não há como anexar arquivo; hoje só funciona escrevendo
   na mensagem o caminho de um arquivo enviado pelo upload (desde a M1A, só dentro da raiz de
   uploads, inclusive com espaço no caminho), nos modos Estudos e Documentos. Resolvido na M1C
-  (DEC-067).
+  (PASS em 11/10/2026; DEC-067).
 - Duplicações: duas filas de Aprovações (sidebar via `/executions`; Operações via `/approvals`),
   dois Grafos, duas "Home".
 - O Morning Briefing é um botão na barra do chat; o card é efêmero e some ao trocar de conversa
@@ -391,10 +394,14 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   M1B.4 testes consolidados → M1B.5 rebuild + QA visual. **PASS em 09/10/2026** (`main @ 078e002`;
   inclui a DEC-075 — Candidatura em contexto isolado — e a causa dos erros do chat pela lacuna,
   igual na tela e no histórico).
-- **M1C — Chat Attachments v1 (DEC-067; próxima etapa):** anexos locais na Conversa do Dashboard
-  atual — 📎, chips, enviando/pronto/erro, remover e envio com `attachment_ids`; o Runtime é dono do
-  registro e do arquivo. Única capability nova da UX Bridge; comportamento na seção 10.2. Depende da
-  M1A. Na página atual, M1B e M1C são as únicas mudanças aprovadas antes de ela virar `/legacy`.
+- **M1C — Chat Attachments v1 (DEC-067; contratos nas DEC-076 a DEC-079):** anexos locais na
+  Conversa do Dashboard atual — 📎, chips, enviando/pronto/erro, remover e envio com
+  `attachment_ids`; o Runtime é dono do registro e do arquivo. Única capability nova da UX
+  Bridge; comportamento na seção 10.2. Depende da M1A. Na página atual, M1B e M1C são as únicas
+  mudanças aprovadas antes de ela virar `/legacy`. Subfases: M1C.1 contrato, persistência e
+  lifecycle → M1C.2 HTTP → M1C.3 `/process`, extração local e conversa protegida (schema v12)
+  → M1C.4 página → M1C.5 build, instalação, QA real e rollback. **PASS em 11/10/2026**
+  (`main @ c1871e0`).
 - **M2 — fundação do Dashboard v2 (sem portar as telas atuais):** shell do Dashboard v2 em
   `core/dashboard_assets/`, tokens `--jv-*`, sidebar e barra superior, rotas por hash, Orb básico
   (a derivação completa da seção 8 fica na M6), itens futuros honestos ("Voz" e "Casa" como "Em
@@ -492,7 +499,8 @@ composer, prateleira de chips, seleção para a próxima mensagem, reuso, textos
 público `privacy_state` e indicador "🔒 Local" na DEC-079, que prevalece sobre o fluxo abaixo onde
 diferir (o anexo fica na conversa depois do envio, não há chip no histórico e só o anexo
 selecionado entra na mensagem).
-Aqui, o comportamento visível. Vale no Dashboard atual (M1C) e na migração para o v2 (M5).
+Aqui, o comportamento visível. Vale no Dashboard atual (M1C, entregue — PASS em 11/10/2026) e na
+migração para o v2 (M5).
 
 - **Escopo:** um attachment pertence a uma só conversa e dura enquanto ela existir; não é
   reutilizado em outra. O Runtime guarda registro e arquivo; a UI nunca envia nem recebe caminho

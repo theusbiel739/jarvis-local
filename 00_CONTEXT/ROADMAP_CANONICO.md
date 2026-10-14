@@ -54,7 +54,11 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   `/Applications/Jarvis.app`): a UI atual não apresenta decisão como execução, preparação como
   envio, módulo ausente como falha temporária, dado não consultado como estado real nem capability
   futura como disponível; a Candidatura roda em contexto isolado (DEC-075, implementada na M1B.4 e
-  validada no QA real da M1B.5). Próxima etapa: **M1C — Chat Attachments v1** (DEC-067).
+  validada no QA real da M1B.5). **M1C = PASS em 11/10/2026** (Chat Attachments v1, DEC-067 e
+  DEC-076 a DEC-079; baseline de código `main @ c1871e0`; build, instalação e QA real no
+  `/Applications/Jarvis.app`; banco operacional no schema v12): anexos locais na Conversa (PDF,
+  DOCX, TXT, MD, CSV, XLSX), processados só na máquina, e a conversa que os usa fica marcada como
+  somente local ("🔒 Local"). Próxima etapa: **M2 — fundação do Dashboard v2**.
 
 ## 3. Mapa das Sprints
 
@@ -63,7 +67,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`); próxima: M1C — Chat Attachments v1 |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`) · **M1C PASS em 11/10/2026** (`main @ c1871e0`); próxima: M2 — fundação do Dashboard v2 |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -156,8 +160,8 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 ### UX Bridge — Dashboard v2 / Personal AI OS · trilha entre Sprint 2 e 3
 
 **G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada. M1A PASS em
-07/10/2026 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); próxima etapa: M1C —
-Chat Attachments v1.** Especificação canônica em
+07/10/2026 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); M1C PASS em 11/10/2026
+(`main @ c1871e0`); próxima etapa: M2 — fundação do Dashboard v2.** Especificação canônica em
 [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076; uso no `/process`,
@@ -170,7 +174,25 @@ Conversa (PDF, DOCX, TXT, MD, CSV, XLSX), de uma só conversa e com o Runtime do
 do arquivo; nunca vão à cloud (`restricted`); na v1, nenhuma gravação na MKB nem ingestão
 automática; Automático document-aware, Estudos e Documentos permitidos, demais modos com estado
 explícito de não suportado na v1; excluir a conversa remove anexos e arquivos sem deixar conteúdo
-do anexo em outros stores.
+do anexo em outros stores. **PASS em 11/10/2026:** M1C.1 `bd1856f` (contrato, persistência e
+lifecycle), M1C.2 `3a0b2c7` (HTTP, limites e erros — DEC-076), M1C.3 `a606c0e` (`attachment_ids`
+no `/process`, extração local, conversa protegida no schema v12 e um Runtime por banco — DEC-077
+e DEC-078), M1C.4 `c1871e0` (📎, prateleira de chips, seleção, reuso e "🔒 Local" — DEC-079)
+e M1C.5 = build, instalação e QA real no `/Applications/Jarvis.app` (os seis formatos, lote,
+acompanhamento, reuso, remoção, truncamento, erros, barreiras da conversa protegida, restart e
+exclusão da conversa; migração real do banco de v10 para v12; rollback ensaiado e documentado na
+DEC-078). No fechamento, o passo de testes de `app/build.py` (`test`, `all`, `ship`) passou a
+aplicar por conta própria o ambiente offline da suíte oficial: desde a M1C.1 ele só passava com
+`JARVIS_ATTACHMENTS_DIR` e as demais variáveis exportadas no shell. Esse contrato offline, fonte
+única da suíte e do build, também passou a levar banco, catálogo de projetos, pasta de dados do
+app, uploads e anexos para um único espaço temporário por execução, apagado quando ela termina:
+o que o shell do operador exporta para esses recursos (`JARVIS_DB_PATH`, `JARVIS_APP_DATA_DIR`,
+`JARVIS_PROJECT_CATALOG`, `JARVIS_UPLOADS_DIR`, `JARVIS_ATTACHMENTS_DIR`, `JARVIS_SKILLS_DIR`,
+`JARVIS_SKILLS_REGISTRY`) não chega aos testes, e um teste só usa outro banco, raiz ou catálogo
+quando ele mesmo troca a variável. `test` e `all` foram executados de shell limpo e de shell
+contaminado com sentinelas; `ship` **não** foi executado de ponta a ponta na M1C.5 (as etapas
+rodaram em separado: `all`, `install`, smoke e QA real) — ele chama o mesmo passo de testes de
+`test` e `all`, o que fica coberto por teste estrutural, não por execução.
 A Home deixa de ser principalmente chat e passa a ser central pessoal diária (Meu dia, Conversa,
 Estudos, Carreira, Memória, Integrações, Sistema; Projetos fica fora da G3, nem como "Em breve" —
 DEC-065). Direção visual: dark, glass discreto,
@@ -364,6 +386,19 @@ Falta consolidar: atualização, onboarding, operação sem ambiente de desenvol
 verificar), configuração e health das integrações, integração com providers. O Dashboard v2 não
 antecipa a Sprint 7.
 
+Residual registrado na M1C.5, sem tratamento nesta fase: a assinatura ad hoc que o py2app aplica
+ao fim do build recebe do `codesign`, no executável `Contents/MacOS/Jarvis` e no bundle como um
+todo, a recusa "resource fork, Finder information, or similar detritus not allowed", por causa
+de atributos estendidos em `dist/Jarvis.app` (`com.apple.FinderInfo`, ao lado de
+`com.apple.fileprovider.fpfs#P`; o repositório fica sob `~/Documents`). O build não falha e o
+`validate` passa, mas o resultado varia entre builds do mesmo código: ora o executável fica só
+com a assinatura ad hoc do linker e o bundle sai sem `_CodeSignature` (`codesign --verify`: "code
+object is not signed at all" — é o caso do build instalado da M1C), ora a assinatura do py2app
+entra no executável, com `_CodeSignature/CodeResources`, e a verificação do bundle acusa "a
+sealed resource is missing or invalid". Em nenhum dos dois casos o bundle sai com assinatura
+válida como um todo. O app instalado abre e funciona nesta máquina; assinatura determinística
+do bundle, notarização e build fora de pasta com esses atributos pertencem a esta sprint.
+
 ### Sprint 8 — Always-On Infrastructure · Planejada, gateada
 
 Renomeada de "Always-On e Home Server". Sequência obrigatória:
@@ -401,7 +436,7 @@ main @ 64b9c53
 → G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
        [M1A PASS em 07/10/2026 — main @ 914d89f; M1B PASS em 09/10/2026 — main @ 078e002;
-        próxima: M1C — Chat Attachments v1]
+        M1C PASS em 11/10/2026 — main @ c1871e0; próxima: M2 — fundação do Dashboard v2]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 
@@ -461,7 +496,15 @@ reidratado após recarregar a página; residuais da M1B (P3): briefing "parcial"
 está configurada, tasks FAILED em alguns pedidos que só pedem aprovação, orientação do Ollama
 sobre fontes também em Estudos e heurística `objetivo_de_candidatura_anterior` (uma linha de
 experiência como "Estágio … na Empresa X" é lida como objetivo de candidatura anterior e deixa o
-rascunho incompleto); unificação de aprovação chat × Operações, com
+rascunho incompleto); residual da M1C (P2): o acompanhamento documental sem anexo, pela memória
+de trabalho da conversa, é confiável no caso simples (logo depois do turno com o anexo), mas
+perde a referência em acompanhamentos indiretos ou intercalados — só a resposta do turno
+anterior entra como contexto, e o modelo local pode inventar conteúdo sobre o documento;
+melhorar a recuperação contextual fica para fase posterior de Conversa/Estudos; residuais da
+M1C (P3): o modelo local pode repetir o nome do anexo na resposta (fica só nas mensagens da
+conversa) e, sobre anexo truncado, arriscar uma resposta apesar do aviso; o botão flutuante
+"Operações" cobre parte do "Enviar"; depois de excluir a conversa ativa, o seletor de modo
+mostra o modo antigo até existir conversa; unificação de aprovação chat × Operações, com
 `conversation_id` e pendências que continuam decidíveis depois de reinício, pré-requisito para
 aprovações e contador na Home (contrato e lifecycle na M4, exibição na M5 — DEC-069/DEC-070/
 DEC-071); avisos técnicos com janela de tempo (M4 — DEC-070); plano de estudo de outra conversa em

@@ -200,6 +200,8 @@ INTEGRACAO_LOCAL = frozenset({
     # M1C.4 (DEC-079) — `privacy_state` e o fluxo da página pela pilha real (Dashboard → Runtime →
     # Core); a página inteira no node é alimentada pelos corpos que essa pilha devolve.
     "TestConversaPublicaM1C4", "TestPaginaAnexosJSM1C4", "TestAnexosNavegadorM1C4",
+    # M1C.5 — o ambiente do passo de testes do `app/build.py`, provado com um subprocesso real.
+    "TestBuildAmbienteDeTestesM1C5",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
@@ -211,6 +213,14 @@ _BUCKETS_OFFLINE = frozenset({"unit", "integracao", "offline", "all"})
 # nunca hospeda um serviço de usuário). Torna os buckets offline genuinamente herméticos.
 _OLLAMA_OFFLINE = "http://127.0.0.1:1"
 _PROXY_OFFLINE = "http://127.0.0.1:1"   # proxy inexistente: chamada externa falha na hora
+
+# Espaço temporário da execução de testes (M1C.5): variável → nome dentro da raiz única.
+PREFIXO_TEMPORARIO = "jarvis-suite-"
+PASTAS_TEMPORARIAS = (("JARVIS_APP_DATA_DIR", "app-data"),
+                      ("JARVIS_UPLOADS_DIR", "uploads"),
+                      ("JARVIS_ATTACHMENTS_DIR", "attachments"))
+ARQUIVOS_TEMPORARIOS = (("JARVIS_DB_PATH", "jarvis.db"),
+                        ("JARVIS_PROJECT_CATALOG", "project_catalog.json"))
 
 
 def _forcar_offline(bucket: str) -> None:
@@ -230,40 +240,60 @@ def _forcar_offline(bucket: str) -> None:
     bucket `live` (JARVIS_LIVE_TESTS=1) é preservado para integração externa real.
     """
     if bucket in _BUCKETS_OFFLINE:
-        os.environ["OLLAMA_HOST"] = _OLLAMA_OFFLINE
-        # Sprint 1.5.3: a suíte nunca liga o Claude real, mesmo com a flag exportada no shell.
-        for nome in ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
-                     "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI",
-                     # Sprint 2.2: o limite do briefing vem do código, não do shell.
-                     "JARVIS_BRIEFING_MAX_ITEMS",
-                     # Sprint 2.2.1: a suíte nunca consulta clima real.
-                     "JARVIS_BRIEFING_WEATHER_LAT", "JARVIS_BRIEFING_WEATHER_LON",
-                     # Sprint 2.2.2: a suíte nunca consulta o feed real de notícias.
-                     "JARVIS_BRIEFING_NEWS",
-                     # Sprint 2.3A: a suíte nunca usa o cliente OAuth real do usuário.
-                     "JARVIS_GOOGLE_OAUTH_CLIENT_FILE",
-                     # Sprint 2.3B: idem para o cliente OAuth do Gmail.
-                     "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"):
-            os.environ.pop(nome, None)
-        # G0.1A (DEC-060): a suíte nunca lê o `config.json` real do usuário.
-        os.environ["JARVIS_CONFIG_FILE"] = "off"
-        # M1A.4 (DEC-068): a suíte nunca usa a pasta de uploads real do usuário — Runtime e
-        # Dashboard sem raiz explícita caem numa raiz temporária (o Dashboard a aperta para 0700
-        # e limpa `.part` no start), como o RuntimeManager faria com a raiz de verdade.
-        uploads = tempfile.mkdtemp(prefix="jarvis-suite-uploads-")
-        atexit.register(shutil.rmtree, uploads, True)
-        os.environ["JARVIS_UPLOADS_DIR"] = uploads
-        os.environ.pop("JARVIS_UPLOAD_DIR", None)
-        # M1C.1 (DEC-067): idem para a raiz de anexos — a reconciliação do start do Runtime
-        # nunca alcança `data/attachments` do repositório nem a do app.
-        anexos = tempfile.mkdtemp(prefix="jarvis-suite-anexos-")
-        atexit.register(shutil.rmtree, anexos, True)
-        os.environ["JARVIS_ATTACHMENTS_DIR"] = anexos
-        # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
-        # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
-        for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
-            os.environ[nome] = _PROXY_OFFLINE
-        os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
+        aplicar_offline(os.environ)
+
+
+def aplicar_offline(env) -> None:
+    """O contrato offline, aplicado sobre `env` — `os.environ` (esta suíte) ou a cópia do
+    ambiente que vai para um subprocesso de testes. FONTE ÚNICA: o passo de testes do
+    `app/build.py` chama exatamente isto, sem repetir nenhum valor (M1C.5). O que o contrato
+    não cita fica como estava em `env`."""
+    env["OLLAMA_HOST"] = _OLLAMA_OFFLINE
+    # Sprint 1.5.3: a suíte nunca liga o Claude real, mesmo com a flag exportada no shell.
+    for nome in ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
+                 "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI",
+                 # Sprint 2.2: o limite do briefing vem do código, não do shell.
+                 "JARVIS_BRIEFING_MAX_ITEMS",
+                 # Sprint 2.2.1: a suíte nunca consulta clima real.
+                 "JARVIS_BRIEFING_WEATHER_LAT", "JARVIS_BRIEFING_WEATHER_LON",
+                 # Sprint 2.2.2: a suíte nunca consulta o feed real de notícias.
+                 "JARVIS_BRIEFING_NEWS",
+                 # Sprint 2.3A: a suíte nunca usa o cliente OAuth real do usuário.
+                 "JARVIS_GOOGLE_OAUTH_CLIENT_FILE",
+                 # Sprint 2.3B: idem para o cliente OAuth do Gmail.
+                 "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"):
+        env.pop(nome, None)
+    # G0.1A (DEC-060): a suíte nunca lê o `config.json` real do usuário.
+    env["JARVIS_CONFIG_FILE"] = "off"
+    # M1C.5: todo estado local dos testes mora em UM espaço temporário por aplicação do
+    # contrato, removido quando o processo que o criou termina. O que o shell do operador
+    # exporta para estes recursos nunca chega aos testes — pode apontar para estado real.
+    raiz = tempfile.mkdtemp(prefix=PREFIXO_TEMPORARIO)
+    atexit.register(shutil.rmtree, raiz, True)
+    # Pastas, 0700 como a raiz. M1A.4 (DEC-068): a suíte nunca usa a pasta de uploads real do
+    # usuário — Runtime e Dashboard sem raiz explícita caem na temporária (o Dashboard a aperta
+    # e limpa `.part` no start), como o RuntimeManager faria com a raiz de verdade. M1C.1
+    # (DEC-067): idem para a raiz de anexos — a reconciliação do start do Runtime nunca alcança
+    # `data/attachments` do repositório nem a do app. M1C.5: idem para a pasta de dados do app
+    # (estado e logs do app, `config.json`, registry de skills).
+    for nome, pasta in PASTAS_TEMPORARIAS:
+        env[nome] = os.path.join(raiz, pasta)
+        os.mkdir(env[nome], 0o700)
+    env.pop("JARVIS_UPLOAD_DIR", None)
+    # Arquivos: só o caminho — quem usa cria. M1C.5: sem isto, o banco e o catálogo de projetos
+    # seriam os do operador (variável exportada) ou os de `data/` do repositório (padrão). O
+    # banco deixa de ser o padrão, então a raiz de anexos explícita acima é obrigatória (M1C.1).
+    for nome, arquivo in ARQUIVOS_TEMPORARIOS:
+        env[nome] = os.path.join(raiz, arquivo)
+    # O registry e as skills externas têm atalhos próprios que vencem a pasta de dados do app:
+    # sem eles, os dois caem em `app-data/` acima.
+    for nome in ("JARVIS_SKILLS_REGISTRY", "JARVIS_SKILLS_DIR"):
+        env.pop(nome, None)
+    # Sprint 2.2.1: trava de rede — HTTP(S) via urllib para fora da máquina vai a um proxy
+    # que recusa na hora; localhost (Runtime, Dashboard, Ollama de teste) passa direto.
+    for nome in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        env[nome] = _PROXY_OFFLINE
+    env["no_proxy"] = env["NO_PROXY"] = "127.0.0.1,localhost,::1"
 
 
 def _todas_classes():

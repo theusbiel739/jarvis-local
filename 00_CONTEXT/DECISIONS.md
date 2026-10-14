@@ -4408,6 +4408,28 @@ turno com attachments fica fora dela) e o fato é reportado.
   persistência da execução é reconferida na transação. Dois processos no mesmo banco não são
   cobertos além disso.
 
+**Atualização (M1C.5, 11/10/2026) — rollback validado:** o app instalado antes da M1C era o
+build de `078e002`, com schema 10 (nunca houve binário v11 instalado). Ensaio feito em cópias
+isoladas, sem tocar no banco operacional:
+- **rollback seguro = app anterior + snapshot de dados anterior à migração.** O app anterior abre
+  a cópia do snapshot v10 normalmente: mesmas conversas e mensagens, schema continua 10, nenhuma
+  coluna ou tabela da M1C;
+- **nunca app anterior + banco v12 em uso.** O app anterior não recusa o banco v12: abre, devolve
+  `attachment_derived` na API (lia a conversa com `SELECT *`), não aplica nenhuma restrição da
+  conversa protegida e regrava `schema_info` para 10. O app novo, ao reabrir, repõe 12 pela
+  migração idempotente e as marcas continuam lá — mas o que o app anterior tiver feito no
+  intervalo não teve proteção.
+
+Procedimento de rollback (manual):
+1. antes de abrir pela primeira vez um build com schema novo: sair do Jarvis (menu → Sair) e
+   copiar para fora do data root, preservando permissões (`ditto`), o `Jarvis.app` instalado e a
+   pasta `~/Library/Application Support/Jarvis` inteira;
+2. para voltar: sair do Jarvis; mover a pasta de dados atual (v12) para um lugar à parte, sem
+   apagar; pôr a pasta de dados do snapshot no lugar dela; pôr o `Jarvis.app` anterior em
+   `/Applications` (o do snapshot ou o `Jarvis.app.bak` deixado pelo instalador); abrir o app;
+3. o que foi criado depois do snapshot (conversas, mensagens, anexos) fica só na pasta v12
+   guardada: não é levado para o app anterior.
+
 ## JARVIS-DEC-079 — Chat Attachments v1: composer, seleção, reuso e estado local protegido
 
 **Status:** Aceita · **Data:** 10/10/2026 — decisão humana depois da M1C.3 PASS (`main @ a606c0e`,

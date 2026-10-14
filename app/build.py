@@ -22,6 +22,8 @@ ambiente incompleto é reprovado SEM apagar o bundle anterior.
 
 `test`, `clean` e `validate` rodam em qualquer lugar; `preflight`/`build`/`relink`/`install`
 são macOS-only (usam py2app/PyObjC/install_name_tool/codesign/ditto).
+O passo `test` (também dentro de `all` e `ship`) roda sempre no ambiente offline da suíte
+oficial (`ambiente_testes`): não depende do que o shell do operador exporta.
 Os dados do usuário continuam FORA do bundle (`~/Library/Application Support/Jarvis`)."""
 import os
 import shutil
@@ -88,12 +90,29 @@ CLASSES_TESTE = (
     "TestPosSprint11MultiTurno2", "TestPosSprint11Research2", "TestPosSprint11Conversas",
     "TestConversationMode", "TestConversationIsolation", "TestCareerJobSearchLinks",
     "TestCurriculoCabecalhoFormacao",
+    "TestBuildAmbienteDeTestesM1C5",
 )
 
 
 def comando_testes() -> list:
     return [sys.executable, "-m", "unittest",
             *[f"core.tests.test_core.{c}" for c in CLASSES_TESTE]]
+
+
+def ambiente_testes(base=None) -> dict:
+    """Ambiente do subprocesso de testes (M1C.5): uma CÓPIA do ambiente do operador com o
+    contrato offline da suíte oficial aplicado por cima — `core.tests.suite.aplicar_offline`,
+    a mesma função que a suíte usa; nenhum valor é repetido aqui. Assim o passo de testes não
+    depende do shell: IA local, Claude, clima, notícias, OAuth e `config.json` reais ficam fora;
+    banco, catálogo de projetos, pasta de dados do app, uploads e anexos vão para um espaço
+    temporário só desta execução (apagado quando este processo termina), mesmo que o operador
+    exporte essas variáveis; e a rede externa é recusada. O que o contrato não cita é herdado
+    como está; `base` e `os.environ` não são alterados — as outras etapas (`build`, `validate`,
+    `install`) seguem no ambiente de sempre."""
+    from core.tests.suite import aplicar_offline
+    env = dict(os.environ if base is None else base)
+    aplicar_offline(env)
+    return env
 
 
 def comando_build() -> list:
@@ -369,13 +388,14 @@ def limpar(dirs: list = None) -> list:
     return removidos
 
 
-def _rodar(cmd: list) -> int:
+def _rodar(cmd: list, env: dict = None) -> int:
     print("$", " ".join(cmd))
-    return subprocess.call(cmd, cwd=_RAIZ)
+    return subprocess.call(cmd, cwd=_RAIZ, env=env)
 
 
 def rodar_testes() -> int:
-    return _rodar(comando_testes())
+    print("[test] ambiente offline da suíte oficial (core.tests.suite.aplicar_offline)")
+    return _rodar(comando_testes(), env=ambiente_testes())
 
 
 def rodar_build() -> int:

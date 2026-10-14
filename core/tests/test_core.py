@@ -45551,3 +45551,348 @@ class TestAnexosNavegadorM1C4(_ConversaProtegidaDEC078):
         self.assertEqual(self._pagina("GET", "/conversations/conv-a/attachments")[0], 404)
         self.assertEqual(self._pagina("GET", "/conversations/conv-a")[0], 404)
         self.assertIsNone(self.an.obter("conv-a", aid))
+
+
+
+# ===========================================================================
+# M1C.5 — o passo de testes do `app/build.py` (`test`, `all`, `ship`) roda no ambiente offline da
+# suíte oficial sem depender do shell do operador. Uma só fonte: `core.tests.suite.aplicar_offline`.
+# ===========================================================================
+# Sonda do teste hostil: num subprocesso real, grava pelos CAMINHOS PADRÃO do produto — os que um
+# teste sem caminho explícito usa — e imprime para onde cada recurso resolveu.
+_M1C5_SONDA = r'''
+import json, os, sys
+from app.launcher import base_dados_app
+from app.logs import AppLogger
+from core import persistence, project_catalog, raizes_locais
+from core.skills.manager import roots_padrao
+from core.skills.registry import caminho_registry_padrao
+
+store = persistence.PersistenceStore().inicializar()
+store.criar_conversa("conv-sonda", titulo="sonda")
+catalogo = project_catalog.ProjectCatalog(project_catalog.caminho_catalogo_padrao())
+catalogo.adicionar("projeto-sonda", sys.argv[1])
+logger = AppLogger(dir_logs=os.path.join(base_dados_app(), "app_logs"))
+logger.registrar("sonda")
+for raiz in (raizes_locais.raiz_uploads(), raizes_locais.raiz_anexos()):
+    os.makedirs(raiz, exist_ok=True)
+    with open(os.path.join(raiz, "sonda.bin"), "wb") as f:
+        f.write(b"sonda")
+print(json.dumps({"banco": os.path.abspath(store.caminho),
+                  "catalogo": os.path.abspath(catalogo.caminho),
+                  "dados": os.path.abspath(base_dados_app()), "log": os.path.abspath(logger.caminho()),
+                  "uploads": raizes_locais.raiz_uploads(), "anexos": raizes_locais.raiz_anexos(),
+                  "registry": os.path.abspath(caminho_registry_padrao()),
+                  "skills": roots_padrao()}))
+'''
+
+
+class TestBuildAmbienteDeTestesM1C5(unittest.TestCase):
+    """M1C.5 — `app.build.ambiente_testes` é o ambiente do operador com o contrato offline da
+    suíte por cima: IA local, Claude, clima, notícias, OAuth e `config.json` reais ficam fora;
+    banco, catálogo de projetos, pasta de dados do app, uploads e anexos vão para UM espaço
+    temporário da execução; e o que o contrato não cita é preservado."""
+
+    _FORCADAS = {"OLLAMA_HOST": "http://127.0.0.1:1", "JARVIS_CONFIG_FILE": "off",
+                 "http_proxy": "http://127.0.0.1:1", "https_proxy": "http://127.0.0.1:1",
+                 "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
+                 "no_proxy": "127.0.0.1,localhost,::1", "NO_PROXY": "127.0.0.1,localhost,::1"}
+    _PASTAS = {"JARVIS_APP_DATA_DIR": "app-data", "JARVIS_UPLOADS_DIR": "uploads",
+               "JARVIS_ATTACHMENTS_DIR": "attachments"}
+    _ARQUIVOS = {"JARVIS_DB_PATH": "jarvis.db", "JARVIS_PROJECT_CATALOG": "project_catalog.json"}
+    _TEMPORARIAS = tuple(_PASTAS) + tuple(_ARQUIVOS)
+    _REMOVIDAS = ("JARVIS_BRAIN_CLAUDE_SUBSCRIPTION", "JARVIS_BRAIN_CLAUDE_MODEL",
+                  "JARVIS_BRAIN_CLAUDE_DAILY_LIMIT", "JARVIS_BRAIN_CLAUDE_CLI",
+                  "JARVIS_BRIEFING_MAX_ITEMS", "JARVIS_BRIEFING_WEATHER_LAT",
+                  "JARVIS_BRIEFING_WEATHER_LON", "JARVIS_BRIEFING_NEWS",
+                  "JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE",
+                  "JARVIS_UPLOAD_DIR", "JARVIS_SKILLS_REGISTRY", "JARVIS_SKILLS_DIR")
+    _PRESERVADAS = ("PATH", "HOME", "VAR_DO_OPERADOR", "OLLAMA_MODEL")
+
+    def _shell(self):
+        """O shell de um operador com tudo o que o contrato tem de neutralizar exportado."""
+        base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
+                "VAR_DO_OPERADOR": "fica", "OLLAMA_MODEL": "modelo-do-operador",
+                "OLLAMA_HOST": "http://127.0.0.1:11434",
+                "JARVIS_CONFIG_FILE": "/operador/config.json",
+                "JARVIS_APP_DATA_DIR": "/operador",
+                "JARVIS_DB_PATH": "/operador/jarvis_operational.db",
+                "JARVIS_PROJECT_CATALOG": "/operador/project_catalog.json",
+                "JARVIS_UPLOADS_DIR": "/operador/uploads",
+                "JARVIS_ATTACHMENTS_DIR": "/operador/attachments",
+                "http_proxy": "http://proxy.operador:8080", "NO_PROXY": "interno"}
+        base.update({nome: "valor-do-operador" for nome in self._REMOVIDAS})
+        return base
+
+    def _sem_temporarias(self, env):
+        return {k: v for k, v in env.items() if k not in self._TEMPORARIAS}
+
+    def _confere(self, env, base):
+        for nome, valor in self._FORCADAS.items():
+            self.assertEqual(env[nome], valor, nome)
+        for nome in self._REMOVIDAS:
+            self.assertNotIn(nome, env)
+        for nome in self._PRESERVADAS:                     # o que o contrato não cita é herdado
+            self.assertEqual(env[nome], base[nome], nome)
+        self._recem_criado(self._espaco(env))
+
+    def _espaco(self, env):
+        """Os cinco recursos locais moram numa só raiz temporária, com o desenho combinado."""
+        from app import build as B
+        from app.launcher import base_dados_app
+        raiz = os.path.dirname(env["JARVIS_DB_PATH"])
+        for nome, item in dict(self._PASTAS, **self._ARQUIVOS).items():
+            self.assertEqual(env[nome], os.path.join(raiz, item), nome)
+        real = os.path.realpath(raiz)
+        self.assertEqual(os.path.dirname(real), os.path.realpath(tempfile.gettempdir()))
+        self.assertTrue(os.path.basename(real).startswith("jarvis-suite-"), real)
+        for proibida in (os.path.join(B._RAIZ, "data"), base_dados_app({}), "/operador"):
+            proibida = os.path.realpath(proibida)          # nunca o repositório nem o data root
+            self.assertFalse((real + os.sep).startswith(proibida + os.sep), real)
+        return raiz
+
+    def _recem_criado(self, raiz):
+        """Pastas vazias e fechadas (0700); banco e catálogo são só caminhos — quem usa cria."""
+        import stat
+        self.assertEqual(sorted(os.listdir(raiz)), sorted(self._PASTAS.values()))
+        for pasta in [raiz] + [os.path.join(raiz, p) for p in self._PASTAS.values()]:
+            self.assertEqual(stat.S_IMODE(os.stat(pasta).st_mode), 0o700, pasta)
+        for pasta in self._PASTAS.values():
+            self.assertEqual(os.listdir(os.path.join(raiz, pasta)), [], pasta)
+
+    @staticmethod
+    def _retrato(pasta):
+        """Tudo o que muda quando alguém toca numa árvore: nomes, modo, tamanho, mtime e bytes.
+        Fora só `Library/Caches`: o Python da Apple guarda bytecode ali, em qualquer `HOME`."""
+        import hashlib
+        retrato, caches = {}, os.path.join(pasta, "Library", "Caches")
+        for atual, pastas, arquivos in os.walk(pasta):
+            pastas[:] = [nome for nome in pastas if os.path.join(atual, nome) != caches]
+            for caminho in [atual] + [os.path.join(atual, nome) for nome in arquivos]:
+                st, resumo = os.lstat(caminho), ""
+                if os.path.isfile(caminho) and not os.path.islink(caminho):
+                    with open(caminho, "rb") as f:
+                        resumo = hashlib.sha256(f.read()).hexdigest()
+                retrato[os.path.relpath(caminho, pasta)] = (st.st_mode, st.st_size,
+                                                            st.st_mtime_ns, resumo)
+        return retrato
+
+    def _operador(self):
+        """Estado de um operador — sintético, com o desenho do data root de verdade — e o shell
+        que aponta TUDO para ele: variáveis, `HOME` (padrões por `~`) e, na sonda, o cwd."""
+        from core.persistence import PersistenceStore
+        from core.project_catalog import ProjectCatalog
+        pasta = _m1a4_pasta(self, "m1c5-operador-")
+        dados = os.path.join(pasta, "Library", "Application Support", "Jarvis")
+        banco = os.path.join(dados, "jarvis_operational.db")
+        catalogo = os.path.join(pasta, "data", "project_catalog.json")
+        projeto = os.path.join(pasta, "projeto-do-operador")
+        os.makedirs(projeto)
+        os.makedirs(os.path.join(pasta, "Library", "Caches"))
+        PersistenceStore(banco).inicializar().criar_conversa("conv-do-operador", titulo="sentinela")
+        ProjectCatalog(catalogo).adicionar("projeto-do-operador", projeto)
+        for relativo in ("config.json", "skills_registry.json", os.path.join("app_logs", "jarvis_app.log"),
+                         os.path.join("data", "uploads", "documento.txt"),
+                         os.path.join("data", "attachments", "anexo.bin"),
+                         os.path.join("skills", "skills_registry.json")):
+            _m1a4_gravar(os.path.join(dados, relativo), b"sentinela do operador")
+        shell = dict(self._shell(), HOME=pasta, JARVIS_APP_DATA_DIR=dados, JARVIS_DB_PATH=banco,
+                     JARVIS_PROJECT_CATALOG=catalogo,
+                     JARVIS_CONFIG_FILE=os.path.join(dados, "config.json"),
+                     JARVIS_UPLOADS_DIR=os.path.join(dados, "data", "uploads"),
+                     JARVIS_UPLOAD_DIR=os.path.join(dados, "data", "uploads"),
+                     JARVIS_ATTACHMENTS_DIR=os.path.join(dados, "data", "attachments"),
+                     JARVIS_SKILLS_DIR=os.path.join(dados, "skills"),
+                     JARVIS_SKILLS_REGISTRY=os.path.join(dados, "skills", "skills_registry.json"))
+        return pasta, dados, shell
+
+    def _sonda(self, env, cwd, projeto):
+        import sys
+        from app import build as B
+        feito = subprocess.run([sys.executable, "-c", _M1C5_SONDA, projeto], cwd=cwd,
+                               env=dict(env, PYTHONPATH=B._RAIZ), capture_output=True, text=True,
+                               timeout=120)
+        self.assertEqual(feito.returncode, 0, feito.stderr[-2000:])
+        return json.loads(feito.stdout)
+
+    def test_ambiente_e_o_contrato_da_suite_sobre_o_do_operador(self):
+        from app import build as B
+        from core.tests import suite
+        base, antes = self._shell(), dict(os.environ)
+        env = B.ambiente_testes(base)
+        self.assertEqual(base, self._shell())              # a base do operador não é alterada…
+        self.assertEqual(dict(os.environ), antes)          # …nem o ambiente do próprio build
+        esperado = self._shell()
+        suite.aplicar_offline(esperado)                    # a MESMA função que a suíte usa
+        self.assertEqual(self._sem_temporarias(env), self._sem_temporarias(esperado))
+        self._confere(env, base)
+        outro = B.ambiente_testes(base)                    # cada chamada, um espaço próprio
+        self.assertNotEqual(self._espaco(outro), self._espaco(env))
+        sem_base = B.ambiente_testes()                     # sem base: parte do ambiente atual
+        self.assertEqual(sem_base["OLLAMA_HOST"], "http://127.0.0.1:1")
+        self._espaco(sem_base)
+        self.assertEqual(dict(os.environ), antes)
+
+    def test_suite_oficial_aplica_a_mesma_funcao(self):
+        from core.tests import suite
+        with mock.patch.dict(os.environ, self._shell(), clear=True):
+            suite._forcar_offline("live")                  # bucket live: o ambiente fica como veio
+            self.assertEqual(dict(os.environ), self._shell())
+            suite._forcar_offline("offline")
+            na_suite = dict(os.environ)
+        esperado = self._shell()
+        suite.aplicar_offline(esperado)
+        self.assertEqual(self._sem_temporarias(na_suite), self._sem_temporarias(esperado))
+        self._confere(na_suite, self._shell())
+
+    def test_so_o_passo_de_testes_recebe_o_ambiente(self):
+        import contextlib
+        import io
+        from app import build as B
+        antes = dict(os.environ)
+        with mock.patch.object(B.subprocess, "call", return_value=0) as chamada, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(B.rodar_testes(), 0)
+        self.assertEqual(dict(os.environ), antes)
+        (comando,), opcoes = chamada.call_args
+        self.assertEqual((comando, opcoes["cwd"]), (B.comando_testes(), B._RAIZ))
+        self._confere(dict(opcoes["env"], VAR_DO_OPERADOR="fica", OLLAMA_MODEL="m"),
+                      dict(os.environ, VAR_DO_OPERADOR="fica", OLLAMA_MODEL="m"))
+        with mock.patch.object(B.subprocess, "call", return_value=0) as chamada, \
+                mock.patch.object(B, "verificar_xml_seguro", return_value=([], {})), \
+                mock.patch.object(B, "rodar_relink", return_value=0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(B.rodar_build(), 0)            # o py2app herda o ambiente de sempre
+        (comando,), opcoes = chamada.call_args
+        self.assertEqual((comando, opcoes.get("env")), (B.comando_build(), None))
+
+    def test_test_all_e_ship_passam_pelo_mesmo_passo_de_testes(self):
+        import contextlib
+        import io
+        from app import build as B
+        # só o passo de testes e os dois pipelines são os de verdade: toda outra etapa `rodar_*`
+        # (as de hoje e as que vierem) e todo o `subprocess` do build são dublês
+        reais = ("rodar_testes", "rodar_all", "rodar_ship")
+        outras = [nome for nome, valor in vars(B).items()
+                  if nome.startswith("rodar_") and callable(valor) and nome not in reais]
+        self.assertTrue({"rodar_preflight", "rodar_clean", "rodar_build", "rodar_validate",
+                         "rodar_install", "rodar_smoke"} <= set(outras))
+        for acao in ("test", "all", "ship"):
+            with contextlib.ExitStack() as pilha:
+                pilha.enter_context(mock.patch.dict(os.environ, self._shell(), clear=True))
+                pilha.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                for nome in outras:
+                    pilha.enter_context(mock.patch.object(B, nome, return_value=0))
+                processos = pilha.enter_context(mock.patch.object(B, "subprocess"))
+                processos.call.return_value = 0
+                self.assertEqual(B.main(["build.py", acao]), 0, acao)
+                self.assertEqual(dict(os.environ), self._shell(), acao)
+            # um único uso de subprocesso: o comando de testes, com o ambiente do contrato
+            self.assertEqual(processos.mock_calls,
+                             [mock.call.call(B.comando_testes(), cwd=B._RAIZ, env=mock.ANY)], acao)
+            self._confere(processos.call.call_args[1]["env"], self._shell())
+
+    def test_subconjunto_do_build_existe_e_inclui_esta_classe(self):
+        import sys
+        from app import build as B
+        modulo = sys.modules[__name__]
+        self.assertIn(type(self).__name__, B.CLASSES_TESTE)
+        self.assertEqual([c for c in B.CLASSES_TESTE if not hasattr(modulo, c)], [])
+        self.assertEqual(len(set(B.CLASSES_TESTE)), len(B.CLASSES_TESTE))
+
+    def test_classe_do_subconjunto_passa_com_o_shell_limpo(self):
+        import sys
+        from app import build as B
+        limpo = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
+        comando = [sys.executable, "-m", "unittest", "core.tests.test_core.TestSprint63GraphHTTP"]
+        self.assertIn("TestSprint63GraphHTTP", B.CLASSES_TESTE)
+        # sem o ambiente da suíte, a classe depende do shell: banco próprio exige a raiz de anexos
+        sem = subprocess.run(comando, cwd=B._RAIZ, env=limpo, capture_output=True, text=True,
+                             timeout=180)
+        self.assertNotEqual(sem.returncode, 0)
+        self.assertIn("JARVIS_ATTACHMENTS_DIR", sem.stderr)
+        com = subprocess.run(comando, cwd=B._RAIZ, env=B.ambiente_testes(limpo),
+                             capture_output=True, text=True, timeout=180)
+        self.assertEqual(com.returncode, 0, com.stderr[-2000:])
+        self.assertIn("OK", com.stderr.splitlines()[-1])
+
+    def test_espaco_temporario_some_com_o_processo_que_o_criou(self):
+        import sys
+        from app import build as B
+        # o processo do build cria o espaço, os testes o enchem, e a saída do build o remove —
+        # com sucesso ou com falha
+        codigo = ("import json, os, sys\n"
+                  "from app.build import ambiente_testes\n"
+                  "env = ambiente_testes()\n"
+                  "for nome in %r:\n"
+                  "    open(os.path.join(env[nome], 'resto.bin'), 'wb').close()\n"
+                  "for nome in %r:\n"
+                  "    open(env[nome], 'wb').close()\n"
+                  "raiz = os.path.dirname(env['JARVIS_DB_PATH'])\n"
+                  "print(json.dumps([raiz, sorted(os.listdir(raiz))]))\n"
+                  "sys.exit(int(sys.argv[1]))\n" % (tuple(self._PASTAS), tuple(self._ARQUIVOS)))
+        limpo = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
+        for saida in (0, 1):
+            feito = subprocess.run([sys.executable, "-c", codigo, str(saida)], cwd=B._RAIZ,
+                                   env=limpo, capture_output=True, text=True, timeout=120)
+            self.assertEqual(feito.returncode, saida, feito.stderr[-2000:])
+            raiz, conteudo = json.loads(feito.stdout)
+            self.assertEqual(conteudo, sorted(list(self._PASTAS.values())
+                                              + list(self._ARQUIVOS.values())))
+            self.assertTrue(os.path.basename(raiz).startswith("jarvis-suite-"), raiz)
+            self.assertFalse(os.path.lexists(raiz), saida)
+
+    def test_shell_hostil_nao_alcanca_o_estado_do_operador(self):
+        import sqlite3
+        import sys
+        from app import build as B
+        from core.skills.manager import roots_padrao
+        pasta, dados, shell = self._operador()
+        projeto = _m1a4_pasta(self, "m1c5-projeto-")
+        antes = self._retrato(pasta)
+        env = B.ambiente_testes(shell)
+        raiz = os.path.realpath(self._espaco(env))
+        # 1. um subprocesso com o ambiente do build resolve e grava só no espaço temporário
+        usados = self._sonda(env, pasta, projeto)
+        self.assertEqual(usados.pop("skills"), roots_padrao(env={}))   # só as empacotadas
+        self.assertEqual({nome: os.path.realpath(usados[nome])
+                          for nome in ("banco", "catalogo", "dados", "uploads", "anexos")},
+                         {"banco": os.path.join(raiz, "jarvis.db"),
+                          "catalogo": os.path.join(raiz, "project_catalog.json"),
+                          "dados": os.path.join(raiz, "app-data"),
+                          "uploads": os.path.join(raiz, "uploads"),
+                          "anexos": os.path.join(raiz, "attachments")})
+        for nome in ("log", "registry"):
+            self.assertTrue(os.path.realpath(usados[nome]).startswith(
+                os.path.join(raiz, "app-data") + os.sep), nome)
+        conn = sqlite3.connect(env["JARVIS_DB_PATH"])
+        try:
+            conversas = [r[0] for r in conn.execute("SELECT conversation_id FROM conversations")]
+        finally:
+            conn.close()
+        self.assertEqual(conversas, ["conv-sonda"])
+        with open(env["JARVIS_PROJECT_CATALOG"], encoding="utf-8") as f:
+            self.assertEqual([e["nome"] for e in json.load(f)["entradas"]], ["projeto-sonda"])
+        self.assertTrue(os.path.isfile(usados["log"]))
+        for nome in ("JARVIS_UPLOADS_DIR", "JARVIS_ATTACHMENTS_DIR"):
+            self.assertEqual(os.listdir(env[nome]), ["sonda.bin"], nome)
+        # 2. banco, catálogo e data root do operador: nenhum byte, nome, modo ou mtime mudou
+        self.assertEqual(self._retrato(pasta), antes)
+        # 3. idem com uma classe real do subconjunto do build, rodada como o build a roda
+        classe = subprocess.run([sys.executable, "-m", "unittest",
+                                 "core.tests.test_core.TestSprint63GraphHTTP"], cwd=B._RAIZ,
+                                env=B.ambiente_testes(shell), capture_output=True, text=True,
+                                timeout=180)
+        self.assertEqual(classe.returncode, 0, classe.stderr[-2000:])
+        self.assertEqual(self._retrato(pasta), antes)
+        # 4. controle: sem o contrato, a mesma sonda com o mesmo shell alcança tudo isso
+        alcancados = self._sonda(shell, pasta, projeto)
+        self.assertEqual((alcancados["banco"], alcancados["catalogo"], alcancados["dados"]),
+                         (shell["JARVIS_DB_PATH"], shell["JARVIS_PROJECT_CATALOG"], dados))
+        depois = self._retrato(pasta)
+        for relativo in (os.path.relpath(shell["JARVIS_DB_PATH"], pasta),
+                         os.path.relpath(shell["JARVIS_PROJECT_CATALOG"], pasta),
+                         os.path.relpath(os.path.join(dados, "app_logs", "jarvis_app.log"), pasta),
+                         os.path.relpath(shell["JARVIS_UPLOADS_DIR"], pasta),
+                         os.path.relpath(shell["JARVIS_ATTACHMENTS_DIR"], pasta)):
+            self.assertNotEqual(depois[relativo], antes[relativo], relativo)
