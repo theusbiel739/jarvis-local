@@ -49,6 +49,12 @@ class CloudPayload:
     context: Tuple[Tuple[str, str], ...]
     output_format: str
     max_output_tokens: Optional[int]
+    # M1D.1 (DEC-080) — o que o provider precisa saber do pedido. `privacy_state` é conferido de
+    # novo DENTRO do provider: `local_protected` é recusado antes de qualquer subprocesso.
+    privacy_state: str = "standard"
+    model: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    profile: Optional[str] = None
 
     def input_tokens_upper_bound(self) -> int:
         """Teto de tokens de entrada para a reserva: todo token cobre >= 1 byte, então bytes

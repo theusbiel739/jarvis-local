@@ -9716,8 +9716,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(self._store().health()["schema_versao"], 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(self._store().health()["schema_versao"], 13)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9943,8 +9943,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(st2.health()["schema_versao"], 13)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9953,7 +9953,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(st2.health()["schema_versao"], 13)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -10180,13 +10180,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(st2.health()["schema_versao"], 13)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(st2.health()["schema_versao"], 13)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10781,8 +10781,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(st.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(st.health()["schema_versao"], 13)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10807,15 +10807,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(st2.health()["schema_versao"], 13)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 12)
+            self.assertEqual(st2.health()["schema_versao"], 13)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -11420,8 +11420,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(store.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(store.health()["schema_versao"], 13)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11736,8 +11736,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 12)
-            self.assertEqual(st.health()["schema_versao"], 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(st.health()["schema_versao"], 13)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11974,7 +11974,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -12110,7 +12110,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12620,7 +12620,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12901,7 +12901,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -13305,7 +13305,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13632,7 +13632,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13982,7 +13982,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -14162,7 +14162,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -14303,7 +14303,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -14504,7 +14504,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14721,7 +14721,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14977,7 +14977,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -15473,7 +15473,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15664,7 +15664,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
 
 class _RelogioFake:
@@ -15964,22 +15964,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(st2.health()["schema_versao"], 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(st2.health()["schema_versao"], 13)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 12)
+        self.assertEqual(st2.health()["schema_versao"], 13)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(st.health()["schema_versao"], 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(st.health()["schema_versao"], 13)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -16357,7 +16357,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 12)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 13)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -17068,7 +17068,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -18745,7 +18745,7 @@ class TestConversationMode(unittest.TestCase):
         conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
         conn.commit(); conn.close()
         st = PersistenceStore(db).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 12)
+        self.assertEqual(st.health()["schema_versao"], 13)
         self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
         self.assertEqual(st.conversa_modo("old"), "automatic")
 
@@ -26130,7 +26130,10 @@ class TestBrainGatewaySprint11(unittest.TestCase):
             self._req(tools=["git_commit"])
         from core.brain_gateway import BrainClient, BrainGateway
         publicos = {n for n in dir(BrainGateway) if not n.startswith("_")}
-        self.assertEqual(publicos, {"think", "client", "observations"})
+        # M1D.1 (DEC-080): o registro de providers é a única API nova — injeção explícita e
+        # leitura dos nomes; nenhuma carrega autoridade.
+        self.assertEqual(publicos, {"think", "client", "observations", "cloud_provider",
+                                    "registrar_provider", "providers"})
         self.assertEqual({n for n in dir(BrainClient) if not n.startswith("_")}, {"generate"})
 
     def test_think_nao_abre_rede_processo_arquivo_nem_git(self):
@@ -26895,12 +26898,12 @@ class TestBrainBudgetSprint13(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao = 9")
         conn.commit(); conn.close()
         st2 = PersistenceStore(self._db).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (12, 12))
+        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (13, 13))
         self.assertEqual(st2.buscar_conversa("c-antiga")["titulo"], "conversa v9")
         self.assertEqual(st2.buscar_execucao("req-antiga")["status"], "sucesso")
         self.assertTrue(self._cheap(self._budget(store=st2)).allowed)
         PersistenceStore(self._db).inicializar()        # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 12)
+        self.assertEqual(st2.health()["schema_versao"], 13)
 
     # 15
     def test_privacy_restricted_nunca_chega_ao_orcamento(self):
@@ -28810,7 +28813,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                                 detalhe=json.dumps(diag))
             (linha,) = store.listar_eventos(r.request_id)
             self.assertEqual(json.loads(linha["detalhe"]), diag)
-            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (12, 12))
+            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (13, 13))
         finally:
             store.fechar()
 
@@ -29119,7 +29122,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(resumo["sections"][0]["items"], 2)        # só a contagem
         self.assertEqual(resumo["request_id"], d["briefing"]["request_id"])
         self.assertEqual(store.health()["schema_versao"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 12)                       # nenhuma tabela nova
+        self.assertEqual(SCHEMA_VERSION, 13)                       # nenhuma tabela nova
 
     def test_execucao_nao_muta_nada_alem_do_evento(self):
         srv = self._servidor()
@@ -36705,7 +36708,7 @@ class TestTruthfulnessM1B1(unittest.TestCase):
 
     def test_schema_inalterado(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
 
 # DOM mínimo para o JS da página: só o que card, fila, Histórico, reabertura, Operações e
@@ -37579,7 +37582,7 @@ class TestTruthfulnessM1B3(unittest.TestCase):
     def test_nenhuma_capability_nova(self):
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(sorted(JarvisCore().especialistas), ["career", "job_hunter", "research", "study"])
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_textos_p3_da_dec069(self):
         # cabeçalho: "Jarvis local ativo" (não "Online", que sugere internet)
@@ -37856,7 +37859,7 @@ class TestTruthfulnessM1B4(unittest.TestCase):
         # DEC-069: nenhuma rota nova; exceção B usa a rota que já existia; exceção C rejeitada
         from core import web_boundary as w
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         dashboard = {r.padrao for r in w.ROTAS_DASHBOARD}
         self.assertIn("/agents", dashboard)
         self.assertFalse([p for p in dashboard if "proposals" in p])    # sem proxy de propostas
@@ -39644,12 +39647,18 @@ class TestAnexoLifecycleM1C1(_AnexosM1C1):
 
 def _ddl_historico(versao):
     """DDL que o `inicializar` de uma versão ANTERIOR rodava: o `_SCHEMA` de hoje sem o que veio
-    depois. v11 = sem a coluna `conversations.attachment_derived` (v12, DEC-078); v10 = v11 sem
-    os objetos de anexos (M1C.1). Fixtures históricas ficam na versão delas."""
+    depois. v12 = sem a coluna `messages.proveniencia` (v13, DEC-081); v11 = v12 sem a coluna
+    `conversations.attachment_derived` (v12, DEC-078); v10 = v11 sem os objetos de anexos
+    (M1C.1). Fixtures históricas ficam na versão delas."""
     from core import persistence
+    col_v13 = "\n        " + persistence._COL_PROVENIENCIA + ","
+    assert sum(col_v13 in d for d in persistence._SCHEMA) == 1       # a coluna v13 foi retirada
+    ddl = [d.replace(col_v13, "") for d in persistence._SCHEMA]
+    if versao >= 12:
+        return ddl
     coluna = ",\n        " + persistence._COL_ATTACHMENT_DERIVED
-    ddl = [d.replace(coluna, "") for d in persistence._SCHEMA]
-    assert sum(coluna in d for d in persistence._SCHEMA) == 1        # a coluna v12 foi retirada
+    assert sum(coluna in d for d in ddl) == 1                       # a coluna v12 foi retirada
+    ddl = [d.replace(coluna, "") for d in ddl]
     if versao <= 10:
         ddl = [d for d in ddl if "attachments" not in d]
     return ddl
@@ -39742,10 +39751,11 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
         self._popular_v10(caminho)
         antes = self._despejo(caminho)
         st = PersistenceStore(caminho).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 12)
+        self.assertEqual(st.health()["schema_versao"], 13)
         depois = self._despejo(caminho)
-        self.assertEqual(depois["schema_info"], [(12,)])
+        self.assertEqual(depois["schema_info"], [(13,)])
         antes["conversations"] = [linha + (0,) for linha in antes["conversations"]]   # coluna v12
+        antes["messages"] = [linha + (None,) for linha in antes["messages"]]   # v13: NULL
         for tabela in antes:
             if tabela != "schema_info":
                 self.assertEqual(depois[tabela], antes[tabela], tabela)
@@ -39778,8 +39788,8 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
         with con:                                                  # sem anexo: como sempre
             con.execute("DELETE FROM conversations WHERE conversation_id = 'c2'")
         con.close()
-        st2 = PersistenceStore(caminho).inicializar()               # volta para a v11
-        self.assertEqual(st2.health()["schema_versao"], 12)
+        st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
+        self.assertEqual(st2.health()["schema_versao"], 13)
         self.assertEqual(AttachmentStore(st2, os.path.join(self.pasta, "anexos"))
                          .ler("c1", aid).valor, b"sintetico")
 
@@ -42971,10 +42981,11 @@ class TestMigracaoV12DEC078(unittest.TestCase):
         st = PersistenceStore(caminho).inicializar()
         depois = self._despejo(caminho)
         self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"], depois["schema_info"]),
-                         (12, 12, [(12,)]))
+                         (13, 13, [(13,)]))
         self.assertEqual(self._colunas(caminho)[-1], ("attachment_derived", "INTEGER", 1, "0"))
         self.assertEqual(depois["conversations"], [linha + (0,) for linha in antes["conversations"]])
-        for tabela in ("messages", "executions", "attachments", "preferences"):
+        self.assertEqual(depois["messages"], [linha + (None,) for linha in antes["messages"]])
+        for tabela in ("executions", "attachments", "preferences"):
             self.assertEqual(depois[tabela], antes[tabela], tabela)
         self.assertEqual((st.conversa_derivada("c1"), st.conversa_derivada("c2")), (False, False))
         st.inicializar()                                           # idempotente
@@ -43016,8 +43027,8 @@ class TestMigracaoV12DEC078(unittest.TestCase):
                                      "conversations ORDER BY conversation_id").fetchall(),
                          [("c1", 1), ("c2", 0)])                    # a marca fica guardada
         con.close()
-        st2 = PersistenceStore(caminho).inicializar()               # volta para a v12
-        self.assertEqual(st2.health()["schema_versao"], 12)
+        st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
+        self.assertEqual(st2.health()["schema_versao"], 13)
         self.assertEqual((st2.conversa_derivada("c1"), st2.conversa_derivada("c2")), (True, False))
         self.assertEqual(len(self._colunas(caminho)), 8)            # sem coluna duplicada
 
@@ -43254,7 +43265,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
         dono.liberar()
         s = self._subir()                                         # agora sobe, migra e reconcilia
         self.assertEqual((s.jarvis_store.health()["schema_versao"], os.path.exists(orfao)),
-                         (12, False))
+                         (13, False))
 
     def test_falha_parcial_de_startup_solta_a_trava_e_o_socket(self):
         import socket
@@ -43296,7 +43307,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
                 runtime.criar_servidor("127.0.0.1", 0, db_path=apelido)
         b = self._subir(os.path.join(self.pasta, "outro.db"))     # outro banco: permitido
         self.assertNotEqual(b.jarvis_trava_banco.caminho, trava.caminho)
-        self.assertEqual(a.jarvis_store.health()["schema_versao"], 12)
+        self.assertEqual(a.jarvis_store.health()["schema_versao"], 13)
         a.server_close()                                          # shutdown solta
         self.assertEqual((trava.ativa, a.jarvis_trava_banco, os.path.isfile(trava.caminho)),
                          (False, None, True))                     # arquivo fica, sem instância
@@ -43461,7 +43472,7 @@ class TestUmRuntimePorBancoProcessosDEC078(unittest.TestCase):
         status, corpo = self._health(self._porta(r))
         self.assertEqual((status, os.path.exists(orfao)), (200, False))   # agora migra e reconcilia
         con = sqlite3.connect(db)
-        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 12)
+        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 13)
         con.close()
 
 
@@ -45896,3 +45907,1173 @@ class TestBuildAmbienteDeTestesM1C5(unittest.TestCase):
                          os.path.relpath(shell["JARVIS_UPLOADS_DIR"], pasta),
                          os.path.relpath(shell["JARVIS_ATTACHMENTS_DIR"], pasta)):
             self.assertNotEqual(depois[relativo], antes[relativo], relativo)
+
+
+# ===========================================================================
+# M1D.1 (DEC-080/DEC-081) — Provenance Foundation & Multi-Brain Contract. Tudo sintético: banco
+# temporário, IA local falsa, CLI do Claude falso e um dublê do OpenAI (nenhum Codex, nenhuma rede).
+# ===========================================================================
+def _m1d1_msg(role, texto, proveniencia):
+    return {"role": role, "texto": texto, "proveniencia": proveniencia}
+
+
+def _m1d1_par(pergunta, resposta, prov="local_plain", prov_user="user_input"):
+    return [_m1d1_msg("user", pergunta, prov_user), _m1d1_msg("jarvis", resposta, prov)]
+
+
+def _m1d1_textos(itens):
+    return [(item.kind, item.text) for item in itens]
+
+
+class _M1D1Local:
+    """IA local falsa atrás do Brain Gateway: guarda os prompts, nunca abre rede."""
+
+    modelo = "fake-local"
+
+    def __init__(self, resposta="RESPOSTA LOCAL SINTETICA M1D1"):
+        self.resposta, self.prompts = resposta, []
+
+    def generate(self, prompt, **_kwargs):
+        self.prompts.append(prompt)
+        return self.resposta
+
+
+class _M1D1MemoriaMKB:
+    """MKB sintética: todo pedido recebe um trecho (fonte proibida para a cloud)."""
+
+    def contexto_para(self, intencao, modulo, texto=""):
+        return {"contexto_disponivel": [{"arquivo": "notas-sinteticas.md",
+                                         "trecho": "trecho sintetico da base pessoal"}]}
+
+    def fontes_consultadas(self):
+        return []
+
+
+class _M1D1Assinatura:
+    """Dublê de provider por assinatura (OpenAI General ou Claude) — nunca abre processo nem
+    rede. Registra TODA chamada a `generate`, inclusive as que ele mesmo recusaria: zero
+    chamadas prova que o bloqueio aconteceu antes dele."""
+
+    simulated = False
+    billing_mode = "subscription"
+
+    def __init__(self, name="openai_subscription", model="gpt-5.6-sol", roteiro=("success",),
+                 texto="RESPOSTA OPENAI SINTETICA"):
+        self.name, self.model, self.texto = name, model, texto
+        self.roteiro, self.calls = list(roteiro), []
+
+    def generate(self, payload):
+        from core.brain_provider import (ProviderResponse, SERVER_ERROR, SUCCESS, TIMEOUT,
+                                         UNAVAILABLE)
+        self.calls.append(payload)
+        passo = self.roteiro[min(len(self.calls), len(self.roteiro)) - 1]
+        modelo = payload.model or self.model
+        if passo == "success":
+            return ProviderResponse(SUCCESS, True, 0, text=self.texto, model=modelo)
+        if passo == "timeout":
+            return ProviderResponse(TIMEOUT, True, 0, model=modelo, error="timeout")
+        if passo == "server_error":
+            return ProviderResponse(SERVER_ERROR, True, 0, model=modelo, error="provider_error")
+        return ProviderResponse(UNAVAILABLE, False, 0, error="auth_required")
+
+
+class _M1D1Cota:
+    """Cota diária falsa com a interface da `ClaudeDailyQuota` (slot → gerar → registrar)."""
+
+    def __init__(self, limite=5):
+        self.limite, self.registros, self.bloqueios = limite, [], []
+
+    @property
+    def usadas(self):
+        return len(self.registros)
+
+    def slot(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _slot():
+            yield None if self.usadas < self.limite else "quota_exhausted"
+        return _slot()
+
+    def record(self, request_id, model, status, error):
+        self.registros.append((model, status))
+
+    def note_block(self, reason):
+        self.bloqueios.append(reason)
+
+
+def _m1d1_pedido_openai(task="Explique o que é recursão em programação.", context=(), **kw):
+    from core.brain_contract import TASK_ORIGIN_USER, BrainRequest
+    kw.setdefault("caller", "study")
+    kw.setdefault("allow_cloud", True)
+    kw.setdefault("cloud_only", True)
+    kw.setdefault("provider", "openai_subscription")
+    kw.setdefault("model", "gpt-5.6-sol")
+    kw.setdefault("reasoning_effort", "medium")
+    kw.setdefault("profile", "openai_general")
+    kw.setdefault("opt_in", True)
+    return BrainRequest(task=task, task_origin=TASK_ORIGIN_USER, context=tuple(context), **kw)
+
+
+def _m1d1_gateway(claude=None, openai=None, cota_claude=None, cota_openai=None, local=None,
+                  registrar_openai=True, circuito_openai=None):
+    """Gateway com o Claude no caminho legado (`cloud_provider`) e o OpenAI no registro."""
+    from core.brain_gateway import BrainGateway
+    local = local or _M1D1Local("RESPOSTA LOCAL")
+    claude = claude or _M1D1Assinatura("claude_subscription", "claude-sonnet-5-5",
+                                       texto="RESPOSTA CLAUDE SINTETICA")
+    openai = openai or _M1D1Assinatura()
+    gw = BrainGateway(local, cloud_provider=claude)
+    gw.subscription_quota = cota_claude
+    if registrar_openai:
+        gw.registrar_provider(
+            openai, modelos=("gpt-5.6-sol", "gpt-6.1-sol"),
+            esforcos={"gpt-5.6-sol": ("low", "medium", "high"), "gpt-6.1-sol": ("medium",)},
+            perfis=("openai_general",), quota=cota_openai, circuit=circuito_openai)
+    return gw, claude, openai, local
+
+
+class TestProvenienciaSchemaM1D1(unittest.TestCase):
+    """DEC-081 — schema v13: `messages.proveniencia` nullable, CHECK do vocabulário fechado, sem
+    default; migração v12→v13 aditiva e idempotente; mensagens antigas ficam NULL (nunca
+    reclassificadas); o campo nunca sai na leitura pública."""
+
+    _TABELAS = ("conversations", "messages", "executions", "attachments", "preferences",
+                "schema_info")
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1d1-schema-")
+
+    def _criar_v12(self, nome="v12.db"):
+        """O que o `inicializar` da v12 fazia: o `_SCHEMA` sem a coluna da v13."""
+        import sqlite3
+        caminho = os.path.join(self.pasta, nome)
+        con = sqlite3.connect(caminho)
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            for ddl in _ddl_historico(12):
+                con.execute(ddl)
+            if con.execute("SELECT COUNT(*) FROM schema_info").fetchone()[0] == 0:
+                con.execute("INSERT INTO schema_info(versao) VALUES (12)")
+            else:
+                con.execute("UPDATE schema_info SET versao = 12")
+        con.close()
+        return caminho
+
+    @staticmethod
+    def _popular_v12(caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            con.execute("INSERT INTO conversations (conversation_id, titulo, mode, "
+                        "attachment_derived) VALUES ('c1', 'Uma', 'study', 0)")
+            con.execute("INSERT INTO conversations (conversation_id, titulo, attachment_derived) "
+                        "VALUES ('c2', 'Protegida', 1)")
+            for cid, role, texto in (("c1", "user", "pergunta antiga sintetica"),
+                                     ("c1", "jarvis", "resposta antiga sintetica"),
+                                     ("c2", "user", "outra pergunta"),
+                                     ("c2", "jarvis", "outra resposta")):
+                con.execute("INSERT INTO messages (conversation_id, role, texto, request_id, "
+                            "status, criado_em) VALUES (?, ?, ?, 'r-antigo', 'sucesso', "
+                            "'2026-10-01')", (cid, role, texto))
+            con.execute("INSERT INTO executions (request_id, texto, status) "
+                        "VALUES ('r-antigo', 'x', 'sucesso')")
+            con.execute("INSERT INTO preferences (chave, valor, atualizado_em) "
+                        "VALUES ('k', 'v', '2026-10-01')")
+        con.close()
+
+    def _despejo(self, caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return {t: con.execute("SELECT * FROM %s ORDER BY rowid" % t).fetchall()
+                    for t in self._TABELAS}
+        finally:
+            con.close()
+
+    @staticmethod
+    def _colunas_msg(caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return [tuple(r[1:5]) for r in con.execute("PRAGMA table_info(messages)")]
+        finally:
+            con.close()
+
+    @staticmethod
+    def _objetos(caminho):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return sorted(con.execute("SELECT type, name, sql FROM sqlite_master "
+                                      "WHERE name NOT LIKE 'sqlite_%'").fetchall(), key=str)
+        finally:
+            con.close()
+
+    def test_fixture_v12_e_fiel(self):
+        caminho = self._criar_v12()
+        self.assertEqual([c[0] for c in self._colunas_msg(caminho)],
+                         ["id", "conversation_id", "role", "texto", "request_id", "status",
+                          "criado_em"])
+        self.assertEqual(self._despejo(caminho)["schema_info"], [(12,)])
+
+    def test_banco_novo_nasce_v13_com_coluna_nullable_sem_default(self):
+        from core.persistence import SCHEMA_VERSION, PersistenceStore
+        caminho = os.path.join(self.pasta, "novo.db")
+        st = PersistenceStore(caminho).inicializar()
+        self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"]), (13, 13))
+        # (nome, tipo, notnull, default): nullable e SEM default — ausência nunca vira local_plain
+        self.assertEqual(self._colunas_msg(caminho)[-1], ("proveniencia", "TEXT", 0, None))
+
+    def test_v12_sobe_para_v13_preservando_tudo_e_antigas_ficam_null(self):
+        from core.historico_cloud import montar_historico
+        from core.persistence import PersistenceStore
+        caminho = self._criar_v12()
+        self._popular_v12(caminho)
+        antes = self._despejo(caminho)
+        st = PersistenceStore(caminho).inicializar()
+        depois = self._despejo(caminho)
+        self.assertEqual((st.health()["schema_versao"], depois["schema_info"]), (13, [(13,)]))
+        self.assertEqual(depois["messages"], [linha + (None,) for linha in antes["messages"]])
+        for tabela in ("conversations", "executions", "attachments", "preferences"):
+            self.assertEqual(depois[tabela], antes[tabela], tabela)
+        self.assertEqual([m["proveniencia"] for m in st.mensagens_para_historico("c1")],
+                         [None, None])
+        itens, relatorio = montar_historico(st.mensagens_para_historico("c1"))
+        self.assertEqual((itens, relatorio.excluidos_proveniencia), ((), 1))   # nunca elegível
+
+    def test_migracao_idempotente_e_restart(self):
+        from core.persistence import PersistenceStore
+        caminho = self._criar_v12()
+        self._popular_v12(caminho)
+        st = PersistenceStore(caminho).inicializar()
+        depois, objetos = self._despejo(caminho), self._objetos(caminho)
+        st.inicializar()                                            # idempotente
+        st.fechar()
+        st2 = PersistenceStore(caminho).inicializar()               # "restart"
+        self.assertEqual((self._despejo(caminho), self._objetos(caminho)), (depois, objetos))
+        self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
+        self.assertEqual(st2.health()["schema_versao"], 13)
+
+    def test_codigo_v12_abre_o_banco_v13_e_a_volta_nao_duplica_a_coluna(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        caminho = os.path.join(self.pasta, "v13.db")
+        st = PersistenceStore(caminho).inicializar()
+        st.registrar_turno_conversa("c1", "pergunta sintetica", "resposta sintetica",
+                                    "local_plain")
+        st.fechar()
+        self._criar_v12("v13.db")                                   # o `inicializar` da v12
+        self.assertEqual(self._despejo(caminho)["schema_info"], [(12,)])
+        con = sqlite3.connect(caminho)
+        with con:                                                   # o INSERT de mensagem da v12
+            con.execute("INSERT INTO messages (conversation_id, role, texto, request_id, status, "
+                        "criado_em) VALUES ('c1', 'jarvis', 'escrita pela v12', NULL, NULL, 't')")
+        con.close()
+        st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
+        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual([m["proveniencia"] for m in st2.mensagens_para_historico("c1")],
+                         ["user_input", "local_plain", None])       # a da v12 fica NULL
+        self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
+
+    def test_check_aceita_o_vocabulario_e_null(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        from core.proveniencia import VOCABULARIO
+        caminho = os.path.join(self.pasta, "check.db")
+        PersistenceStore(caminho).inicializar().criar_conversa("c1")
+        con = sqlite3.connect(caminho)
+        with con:
+            for valor in VOCABULARIO + (None,):
+                con.execute("INSERT INTO messages (conversation_id, role, texto, proveniencia) "
+                            "VALUES ('c1', 'jarvis', 't', ?)", (valor,))
+        gravados = [r[0] for r in con.execute("SELECT proveniencia FROM messages ORDER BY id")]
+        con.close()
+        self.assertEqual(gravados, list(VOCABULARIO) + [None])
+        self.assertEqual(VOCABULARIO, ("user_input", "local_plain", "openai_general", "claude",
+                                       "derived_blocked", "system_flow"))
+
+    def test_check_rejeita_valor_fora_do_vocabulario(self):
+        import sqlite3
+        from core.persistence import PersistenceError, PersistenceStore
+        caminho = os.path.join(self.pasta, "check.db")
+        st = PersistenceStore(caminho).inicializar()
+        st.criar_conversa("c1")
+        for valor in ("local", "LOCAL_PLAIN", "", " local_plain", "openai", "derived", "qwen"):
+            con = sqlite3.connect(caminho)
+            with self.assertRaises(sqlite3.IntegrityError, msg=valor):
+                with con:
+                    con.execute("INSERT INTO messages (conversation_id, role, texto, proveniencia) "
+                                "VALUES ('c1', 'jarvis', 't', ?)", (valor,))
+            con.close()
+            with self.assertRaises(PersistenceError, msg=valor):
+                st.adicionar_mensagem("c1", "jarvis", "t", proveniencia=valor)
+        self.assertEqual(st.mensagens_para_historico("c1"), [])
+
+    def test_registrar_turno_recusa_proveniencia_invalida_sem_gravar_nada(self):
+        from core.persistence import PersistenceError, PersistenceStore
+        st = PersistenceStore(os.path.join(self.pasta, "turno.db")).inicializar()
+        for valor in ("user_input", "xyz", "", 1, "LOCAL_PLAIN"):
+            with self.assertRaises(PersistenceError, msg=repr(valor)):
+                st.registrar_turno_conversa("c1", "pergunta", "resposta", valor)
+        self.assertIsNone(st.buscar_conversa("c1"))                 # nem a conversa nasceu
+        self.assertEqual(st.mensagens_para_historico("c1"), [])
+
+    def test_sem_proveniencia_grava_null(self):
+        from core.persistence import PersistenceStore
+        st = PersistenceStore(os.path.join(self.pasta, "null.db")).inicializar()
+        st.registrar_turno_conversa("c1", "pergunta", "resposta", None)
+        st.adicionar_mensagem("c1", "jarvis", "legado")             # writer antigo: sem valor
+        self.assertEqual([m["proveniencia"] for m in st.mensagens_para_historico("c1")],
+                         ["user_input", None, None])
+
+    def test_campo_nao_aparece_na_leitura_publica(self):
+        from core.persistence import PersistenceStore
+        st = PersistenceStore(os.path.join(self.pasta, "api.db")).inicializar()
+        st.registrar_turno_conversa("c1", "pergunta sintetica", "resposta sintetica",
+                                    "openai_general", request_id="r1", status="sucesso")
+        conversa = st.buscar_conversa("c1")
+        self.assertEqual([set(m) for m in conversa["mensagens"]],
+                         [{"id", "conversation_id", "role", "texto", "request_id", "status",
+                           "criado_em"}] * 2)
+        blob = json.dumps({"c": conversa, "l": st.listar_conversas()}, ensure_ascii=False)
+        for interno in ("proveniencia", "user_input", "openai_general"):
+            self.assertNotIn(interno, blob)
+        self.assertEqual(set(st.mensagens_para_historico("c1")[0]),
+                         {"role", "texto", "proveniencia"})          # leitura interna: sem rid
+
+
+class TestTurnoAtomicoM1D1(unittest.TestCase):
+    """DEC-081 — usuário + assistant numa transação só; falha em qualquer INSERT desfaz os dois;
+    `request_id` é só observabilidade e nunca decide elegibilidade."""
+
+    def setUp(self):
+        from core.persistence import PersistenceStore
+        self.pasta = _m1a4_pasta(self, "m1d1-turno-")
+        self.st = PersistenceStore(os.path.join(self.pasta, "turno.db")).inicializar()
+
+    def _linhas(self):
+        import sqlite3
+        con = sqlite3.connect(self.st.caminho)
+        try:
+            return con.execute("SELECT conversation_id, role, texto, request_id, status, "
+                               "proveniencia FROM messages ORDER BY id").fetchall()
+        finally:
+            con.close()
+
+    def test_usuario_e_assistant_commitam_juntos(self):
+        self.st.registrar_turno_conversa("c1", "pergunta sintetica", "resposta sintetica",
+                                         "local_plain", request_id="r1", status="sucesso",
+                                         origem="dashboard")
+        self.assertEqual(self._linhas(),
+                         [("c1", "user", "pergunta sintetica", "r1", None, "user_input"),
+                          ("c1", "jarvis", "resposta sintetica", "r1", "sucesso", "local_plain")])
+        conversa = self.st.buscar_conversa("c1", com_mensagens=False)
+        self.assertEqual((conversa["titulo"], conversa["mode"], conversa["origem"]),
+                         ("pergunta sintetica", "automatic", "dashboard"))
+
+    def test_conversa_existente_nao_muda_de_modo(self):
+        self.st.criar_conversa("c1", mode="study")
+        self.st.registrar_turno_conversa("c1", "p", "r", "local_plain")
+        self.assertEqual(self.st.conversa_modo("c1"), "study")
+
+    def test_falha_no_primeiro_insert_nao_grava_nada(self):
+        import sqlite3
+        from core.persistence import PersistenceError, PersistenceStore
+        papeis = []
+
+        def _falha(conn, cid, role, *a, **k):
+            papeis.append(role)
+            raise sqlite3.OperationalError("falha sintetica no INSERT")
+        with mock.patch.object(PersistenceStore, "_insert_mensagem", staticmethod(_falha)):
+            with self.assertRaises(PersistenceError):
+                self.st.registrar_turno_conversa("c1", "pergunta", "resposta", "local_plain")
+        self.assertEqual((papeis, self._linhas()), (["user"], []))
+        self.assertIsNone(self.st.buscar_conversa("c1"))            # a conversa nova também saiu
+
+    def test_falha_no_segundo_insert_desfaz_os_dois(self):
+        from core.persistence import PersistenceError, PersistenceStore
+        original = PersistenceStore._insert_mensagem
+        self.st.criar_conversa("c2")
+        antes = self.st.buscar_conversa("c2", com_mensagens=False)
+
+        def _segundo_recusado_pelo_banco(conn, cid, role, texto, rid, status, prov=None):
+            if role == "jarvis":                    # o CHECK do próprio SQLite recusa
+                prov = "valor_fora_do_vocabulario"
+            return original(conn, cid, role, texto, rid, status, prov)
+        with mock.patch.object(PersistenceStore, "_insert_mensagem",
+                               staticmethod(_segundo_recusado_pelo_banco)):
+            for cid in ("c1", "c2"):
+                with self.assertRaises(PersistenceError, msg=cid):
+                    self.st.registrar_turno_conversa(cid, "pergunta", "resposta", "local_plain")
+        self.assertEqual(self._linhas(), [])                        # nenhum usuário órfão
+        self.assertIsNone(self.st.buscar_conversa("c1"))
+        self.assertEqual(self.st.buscar_conversa("c2", com_mensagens=False), antes)  # título idem
+
+    def test_request_id_repetido_nao_muda_elegibilidade(self):
+        from core.historico_cloud import montar_historico
+        self.st.salvar_execucao("r-mesmo", origem="teste", texto="x", status="sucesso")
+        for pergunta, resposta, prov in (("pergunta um", "resposta local", "local_plain"),
+                                         ("pergunta dois", "resposta claude", "claude"),
+                                         ("pergunta tres", "resposta openai", "openai_general")):
+            self.st.registrar_turno_conversa("c1", pergunta, resposta, prov, request_id="r-mesmo")
+        self.st.registrar_turno_conversa("c1", "pergunta quatro", "resposta sem origem", None,
+                                         request_id="r-mesmo")
+        itens, relatorio = montar_historico(self.st.mensagens_para_historico("c1"))
+        self.assertEqual([t for _k, t in _m1d1_textos(itens)],
+                         ["pergunta um", "resposta local", "pergunta tres", "resposta openai"])
+        self.assertEqual(relatorio.excluidos_proveniencia, 2)
+        self.assertEqual({r[3] for r in self._linhas()}, {"r-mesmo"})   # o rid só é guardado
+
+
+class TestProvenienciaLinhagemM1D1(unittest.TestCase):
+    """DEC-081, seção 7 — precedência derived_blocked → claude → openai_general → system_flow →
+    local_plain; não demonstrável → NULL; propagação pelos insumos; o Runtime só soma os fatos
+    do fluxo e nunca olha texto nem `request_id`."""
+
+    def test_precedencia(self):
+        from core.proveniencia import Linhagem, decidir, derivada, sistema
+        casos = (
+            (Linhagem("local", completa=True), "local_plain"),
+            (Linhagem("local", completa=False), None),              # declaração incompleta
+            (Linhagem("claude", completa=True), "claude"),
+            (Linhagem("openai", completa=True), "openai_general"),
+            (sistema(), "system_flow"),
+            (derivada("mkb"), "derived_blocked"),
+            (derivada("web", produtor="claude"), "derived_blocked"),   # fonte proibida vence
+            (Linhagem("openai", insumos=("claude",), completa=True), "claude"),
+            (Linhagem("sistema", insumos=("openai_general",), completa=True), "openai_general"),
+            (Linhagem("local", insumos=("system_flow",), completa=True), "system_flow"),
+            (Linhagem("claude", insumos=(None,), completa=True), None),
+            (None, None), ("local_plain", None), (object(), None),
+        )
+        for linhagem, esperado in casos:
+            self.assertEqual(decidir(linhagem), esperado, linhagem)
+
+    def test_propagacao_pelos_insumos(self):
+        from core.proveniencia import Linhagem, decidir
+        local = Linhagem("local", completa=True)
+        casos = ((("local_plain",), "local_plain"), (("derived_blocked",), "derived_blocked"),
+                 (("claude",), "claude"), (("openai_general",), "openai_general"),
+                 (("system_flow",), "system_flow"), (("local_plain", None), None),
+                 (("claude", "derived_blocked"), "derived_blocked"),
+                 (("openai_general", "claude"), "claude"),
+                 ((None, "derived_blocked"), "derived_blocked"))
+        for insumos, esperado in casos:
+            self.assertEqual(decidir(local.com(insumos=insumos)), esperado, insumos)
+        self.assertEqual(decidir(local.com(fontes=("anexo",))), "derived_blocked")
+
+    def test_cada_fonte_proibida_bloqueia(self):
+        from core.proveniencia import FONTES_PROIBIDAS, Linhagem, decidir, decidir_seguro
+        local = Linhagem("local", completa=True)
+        self.assertEqual(len(FONTES_PROIBIDAS), 10)
+        for fonte in FONTES_PROIBIDAS:
+            for linhagem in (Linhagem("local", {fonte}, (), True), Linhagem("openai", {fonte}),
+                             Linhagem("claude", {fonte}, (), True)):
+                self.assertEqual(decidir(linhagem), "derived_blocked", fonte)
+            self.assertEqual(decidir_seguro(local, [fonte]), "derived_blocked", fonte)
+            self.assertEqual(decidir_seguro(None, [fonte]), "derived_blocked", fonte)
+
+    def test_nao_demonstravel_e_null(self):
+        from core.proveniencia import Linhagem, decidir_seguro
+        local = Linhagem("local", completa=True)
+        self.assertIsNone(decidir_seguro(None))
+        self.assertIsNone(decidir_seguro(local, ["fonte_inventada"]))   # fonte desconhecida
+        self.assertIsNone(decidir_seguro(local, 5))                     # erro de propagação
+        for args in ((("qwen",), {}), (("local",), {"fontes": {"nuvem"}}),
+                     (("local",), {"insumos": ("local",)}), (("local",), {"completa": 1})):
+            with self.assertRaises(ValueError, msg=args):
+                Linhagem(*args[0], **args[1])
+
+    def test_runtime_soma_os_fatos_do_fluxo_sem_olhar_texto_nem_request_id(self):
+        from types import SimpleNamespace
+        from core.proveniencia import Linhagem
+        from core.runtime import proveniencia_do_turno
+
+        class _Resposta:
+            """Só a linhagem é legível: texto, resultado ou id lidos = falha do teste."""
+
+            def __init__(self, linhagem):
+                object.__setattr__(self, "_l", linhagem)
+
+            def __getattr__(self, nome):
+                if nome == "linhagem":
+                    return self._l
+                raise AssertionError("proveniencia leu %s" % nome)
+
+        def inter(linhagem):
+            return SimpleNamespace(resposta=_Resposta(linhagem),
+                                   solicitacao=_Resposta(None))
+        local = Linhagem("local", completa=True)
+        casos = (({}, "local_plain"), ({"anexos": True}, "derived_blocked"),
+                 ({"protegida": True}, "derived_blocked"), ({"memoria": True}, "derived_blocked"))
+        for flags, esperado in casos:
+            self.assertEqual(proveniencia_do_turno(inter(local), **flags), esperado, flags)
+        self.assertIsNone(proveniencia_do_turno(inter(None)))
+        self.assertEqual(proveniencia_do_turno(inter(None), anexos=True), "derived_blocked")
+        self.assertIsNone(proveniencia_do_turno(None))
+
+    def test_linhagem_e_proveniencia_nunca_saem_no_contrato(self):
+        from core.jarvis_core import Interacao
+        from core.proveniencia import Linhagem
+        sol = Solicitacao("apoio a estudos", {}, "study", [], "baixo", False)
+        resp = Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                        proxima_acao_sugerida={}, resultado={"conteudo": "x"},
+                        linhagem=Linhagem("claude", completa=True))
+        inter = Interacao(sol, resp, proveniencia="claude")
+        blob = json.dumps(inter.to_dict(), ensure_ascii=False) + repr(inter)
+        for interno in ("linhagem", "proveniencia", "Linhagem", "'claude'"):
+            self.assertNotIn(interno, blob)
+
+
+class TestProvenienciaCaminhosM1D1(unittest.TestCase):
+    """DEC-081 — a proveniência que cada caminho real GRAVA, pelo núcleo do Runtime
+    (`processar_requisicao` com banco temporário): IA local falsa, web e rede bloqueadas."""
+
+    def setUp(self):
+        from core import web_search
+        from core.persistence import PersistenceStore
+        self.pasta = _m1a4_pasta(self, "m1d1-caminhos-")
+
+        def _sem_web(_buscador, _url, _consulta):
+            raise web_search.WebSearchError("M1D.1: web bloqueada no teste")
+        for p in (mock.patch.dict(os.environ, {
+                      "JARVIS_PROJECT_CATALOG": os.path.join(self.pasta, "catalogo.json"),
+                      "JARVIS_UPLOADS_DIR": os.path.join(self.pasta, "uploads"),
+                      "OLLAMA_HOST": "http://127.0.0.1:1"}),
+                  mock.patch.object(web_search.WebSearcher, "_fetch", _sem_web)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.st = PersistenceStore(os.path.join(self.pasta, "m1d1.db")).inicializar()
+
+    def _core(self, memoria=None, claude=None):
+        from core.memory import MemoryStub
+        core = JarvisCore(memoria=memoria or MemoryStub())
+        core.brain.local = self.local = _M1D1Local()
+        core.developer._ollama = None
+        if claude is not None:
+            from core.brain_provider_claude import ClaudeSubscriptionProvider
+            core.brain.cloud_provider = ClaudeSubscriptionProvider(
+                executable="/opt/fake/claude", model="sonnet", runner=claude)
+        return core
+
+    def _turno(self, core, texto, cid="c1", modo=None):
+        from core import runtime
+        if modo:
+            self.st.criar_conversa(cid, mode=modo)
+        corpo = json.dumps({"texto": texto, "conversation_id": cid, "origem": "dashboard"})
+        env, http = runtime.processar_requisicao(core, corpo.encode(), store=self.st)
+        self.assertEqual(http, 200, env)
+        mensagens = self.st.mensagens_para_historico(cid)
+        self.assertEqual([m["role"] for m in mensagens[-2:]], ["user", "jarvis"])
+        self.assertEqual(mensagens[-2]["proveniencia"], "user_input")
+        return mensagens[-1]["proveniencia"], env
+
+    def test_qwen_puro_e_local_plain(self):
+        prov, env = self._turno(self._core(), "Explique o que é recursão em programação",
+                                modo="study")
+        self.assertEqual((prov, env["solicitacao"]["modulo"], len(self.local.prompts)),
+                         ("local_plain", "study", 1))
+
+    def test_mkb_e_derived_blocked(self):
+        prov, env = self._turno(self._core(_M1D1MemoriaMKB()),
+                                "Explique o que é recursão em programação", modo="study")
+        self.assertEqual((prov, env["resposta"]["resultado"]["mkb_utilizada"]),
+                         ("derived_blocked", True))
+
+    def test_memory_engine_e_derived_blocked(self):
+        core = self._core()
+        self.assertEqual(self._turno(core, "Explique o que é recursão em programação",
+                                     modo="study")[0], "local_plain")
+        prov, _env = self._turno(core, "explique melhor")      # o engine ancora a continuação
+        self.assertEqual(prov, "derived_blocked")
+
+    def test_pesquisa_vagas_carreira_e_developer_sao_derived_blocked(self):
+        casos = (("pesquise sobre python 3.13 novidades", "research"),
+                 ("ache vagas de python", "job_hunter"),
+                 ("analise meu currículo para vaga de backend", "career"),
+                 ("analise o projeto alfa", "developer"))
+        for n, (texto, modulo) in enumerate(casos):
+            prov, env = self._turno(self._core(), texto, cid="c%d" % n, modo="automatic")
+            self.assertEqual((env["solicitacao"]["modulo"], prov), (modulo, "derived_blocked"),
+                             texto)
+
+    def test_fluxo_do_sistema_e_system_flow(self):
+        core = self._core()
+        for n, texto in enumerate(("oi", "asdkjh qwe")):
+            prov, env = self._turno(core, texto, cid="s%d" % n, modo="automatic")
+            self.assertEqual((env["solicitacao"]["modulo"], prov), ("core", "system_flow"), texto)
+
+    def test_claude_e_claude_e_aviso_local_e_system_flow(self):
+        fake = TestStudyClaudeOptInSprint154._Fake(result={
+            "type": "result", "subtype": "success", "is_error": False,
+            "result": "RESPOSTA CLAUDE", "usage": {"input_tokens": 9, "output_tokens": 4},
+            "modelUsage": {"claude-sonnet-5-5": {}}, "permission_denials": []})
+        core = self._core(claude=fake)
+        prov, env = self._turno(core, "@claude Explique de forma simples a diferença entre "
+                                "interface e classe abstrata em Java.", modo="study")
+        self.assertEqual((prov, env["resposta"]["resultado"]["cerebro"]["usado"]),
+                         ("claude", "claude"))
+        self.assertEqual(len(fake.prompt_calls), 1)
+        # Claude recusado pela privacidade: resposta local + aviso fixo do Jarvis = conteúdo misto
+        prov, env = self._turno(core, "@claude Explique como escrever para ana@x.com.br")
+        self.assertEqual((prov, env["resposta"]["resultado"]["cerebro"]["usado"]),
+                         ("system_flow", "local"))
+        self.assertEqual(len(fake.prompt_calls), 1)
+
+    def test_origem_nao_demonstravel_e_null(self):
+        core = self._core()
+        core.especialistas["study"] = _HealthySpecialist()      # resposta sem linhagem declarada
+        prov, _env = self._turno(core, "Explique o que é recursão em programação", modo="study")
+        self.assertIsNone(prov)
+
+    def test_propagacao_pela_memoria_de_trabalho(self):
+        """Continuação do Study no Core (sem MemoryEngine): a resposta herda a proveniência do
+        turno que usou como contexto — a do Claude vem de uma geração real (CLI falso)."""
+        from core.runtime import proveniencia_do_turno
+
+        def turno(core, texto):
+            inter = core.processar(texto, "study")
+            inter.proveniencia = proveniencia_do_turno(inter)      # o que o Runtime faz
+            return inter
+        fake = TestStudyClaudeOptInSprint154._Fake()
+        core = self._core(claude=fake)
+        primeiro = turno(core, "@claude Explique de forma simples a diferença entre interface e "
+                               "classe abstrata em Java.")
+        self.assertEqual(primeiro.proveniencia, "claude")
+        self.assertEqual(turno(core, "explique melhor").proveniencia, "claude")   # local + Claude
+        for anterior, esperado in (("local_plain", "local_plain"),
+                                   ("openai_general", "openai_general"),
+                                   ("derived_blocked", "derived_blocked"),
+                                   ("system_flow", "system_flow"), (None, None)):
+            core = self._core()
+            inicial = turno(core, "Explique o que é recursão em programação")
+            self.assertEqual(inicial.proveniencia, "local_plain")
+            inicial.proveniencia = anterior          # o que o Runtime decidiu para aquele turno
+            self.assertEqual(turno(core, "explique melhor").proveniencia, esperado, anterior)
+
+
+class TestHistoricoCloudM1D1(unittest.TestCase):
+    """DEC-081, seções 5 e 6 — só pares adjacentes completos e elegíveis; a barreira olha o texto
+    INTEIRO antes do recorte; prefixo ≤ 1.500, no máximo 4 pares e 6.000 caracteres, do mais
+    recente para o mais antigo; o primeiro que não cabe encerra; nunca meia dupla; nada redigido."""
+
+    _SEGREDO = "sk-" + "sintetico" * 3
+    _CPF = "529.982.247-25"
+
+    def _montar(self, mensagens, **kw):
+        from core.historico_cloud import montar_historico
+        return montar_historico(mensagens, **kw)
+
+    def test_so_pares_completos_e_elegiveis_em_ordem_cronologica(self):
+        itens, rel = self._montar(_m1d1_par("p1", "r1 local") +
+                                  _m1d1_par("p2", "r2 openai", "openai_general"))
+        self.assertEqual(_m1d1_textos(itens),
+                         [("turn_user", "p1"), ("turn_assistant", "r1 local"),
+                          ("turn_user", "p2"), ("turn_assistant", "r2 openai")])
+        self.assertEqual((rel.pares_candidatos, rel.pares_incluidos, rel.caracteres), (2, 2, 21))
+
+    def test_proveniencias_inelegiveis_excluem_o_par_inteiro(self):
+        for prov in ("claude", "derived_blocked", "system_flow", None, "user_input",
+                     "desconhecida"):
+            itens, rel = self._montar(_m1d1_par("pergunta X", "resposta X", prov) +
+                                      _m1d1_par("pergunta ok", "resposta ok"))
+            self.assertEqual([t for _k, t in _m1d1_textos(itens)],
+                             ["pergunta ok", "resposta ok"], prov)
+            self.assertEqual(rel.excluidos_proveniencia, 1, prov)
+        for prov_user in (None, "local_plain", "claude"):          # a metade do usuário também
+            itens, _rel = self._montar(_m1d1_par("p", "r", prov_user=prov_user))
+            self.assertEqual(itens, (), prov_user)
+
+    def test_orfaos_e_ordem_inesperada_nunca_entram(self):
+        u, a = _m1d1_msg("user", "u-orfa", "user_input"), _m1d1_msg("jarvis", "a-orfa",
+                                                                     "local_plain")
+        ok = _m1d1_par("p ok", "r ok")
+        casos = ([u], [a], [a, u], [a] + ok, ok + [a], [u, u], [a, a],
+                 [_m1d1_msg("system", "s", "system_flow")] + ok,
+                 [u, _m1d1_msg("jarvis", "   ", "local_plain")],
+                 [u, _m1d1_msg("jarvis", None, "local_plain")])
+        for mensagens in casos:
+            itens, rel = self._montar(mensagens)
+            textos = [t for _k, t in _m1d1_textos(itens)]
+            self.assertTrue(set(textos) <= {"p ok", "r ok"}, mensagens)
+            self.assertGreater(rel.mensagens_anomalas, 0, mensagens)
+            self.assertEqual(len(itens) % 2, 0, mensagens)
+
+    def test_outra_conversa_nunca_entra(self):
+        from core.persistence import PersistenceStore
+        pasta = _m1a4_pasta(self, "m1d1-hist-")
+        st = PersistenceStore(os.path.join(pasta, "h.db")).inicializar()
+        st.registrar_turno_conversa("c1", "pergunta c1", "resposta c1", "local_plain")
+        st.registrar_turno_conversa("c2", "pergunta c2", "resposta c2", "local_plain")
+        st.registrar_turno_conversa("c1", "pergunta c1b", "resposta c1b", "openai_general")
+        itens, _rel = self._montar(st.mensagens_para_historico("c1"))
+        self.assertEqual([t for _k, t in _m1d1_textos(itens)],
+                         ["pergunta c1", "resposta c1", "pergunta c1b", "resposta c1b"])
+        self.assertEqual(st.mensagens_para_historico("nao-existe"), [])
+
+    def test_barreira_no_texto_inteiro_antes_do_recorte(self):
+        cauda = {"segredo": "token=" + self._SEGREDO, "chave": self._SEGREDO,
+                 "caminho": "/Users/fulano/projetos/segredo", "arquivo": "relatorio_final.pdf",
+                 "cpf": self._CPF}
+        for nome, proibido in cauda.items():
+            longo = "a" * 1600 + " " + proibido                     # depois do char 1500
+            self.assertNotIn(proibido, longo[:1500])
+            for metade in ("user", "assistant"):
+                par = (_m1d1_par(longo, "resposta curta") if metade == "user"
+                       else _m1d1_par("pergunta curta", longo))
+                itens, rel = self._montar(_m1d1_par("antes", "ok") + par +
+                                          _m1d1_par("depois", "ok2"))
+                self.assertEqual([t for _k, t in _m1d1_textos(itens)],
+                                 ["antes", "ok", "depois", "ok2"], (nome, metade))
+                self.assertEqual(rel.excluidos_privacidade, 1, (nome, metade))
+        segredo_conhecido = "valor-conhecido-sintetico"
+        itens, _rel = self._montar(_m1d1_par("x" * 1600 + segredo_conhecido, "r"),
+                                   known_secrets=(segredo_conhecido,))
+        self.assertEqual(itens, ())
+
+    def test_nada_e_redigido(self):
+        pergunta = "Escreva um email para ana@exemplo.org sobre a reunião"   # pessoal permitido
+        itens, _rel = self._montar(_m1d1_par(pergunta, "Claro: Olá Ana, ..."))
+        self.assertEqual(_m1d1_textos(itens)[0], ("turn_user", pergunta))
+
+    def test_prefixo_de_ate_1500_por_item(self):
+        u, a = "u" * 2000, "a" * 1501
+        itens, rel = self._montar(_m1d1_par(u, a))
+        self.assertEqual([t for _k, t in _m1d1_textos(itens)], [u[:1500], a[:1500]])
+        self.assertEqual(rel.caracteres, 3000)
+
+    def test_no_maximo_4_pares_mais_recentes(self):
+        mensagens = []
+        for n in range(6):
+            mensagens += _m1d1_par("p%d" % n, "r%d" % n)
+        itens, rel = self._montar(mensagens)
+        self.assertEqual([t for _k, t in _m1d1_textos(itens)],
+                         ["p2", "r2", "p3", "r3", "p4", "r4", "p5", "r5"])
+        self.assertEqual((rel.pares_incluidos, rel.excluidos_orcamento), (4, 2))
+
+    def test_no_maximo_6000_e_o_primeiro_que_nao_cabe_encerra(self):
+        mensagens = (_m1d1_par("pequeno-u", "pequeno-a") +          # caberia, mas é mais antigo
+                     _m1d1_par("c" * 1500, "d" * 600) +             # 2.100: estoura → encerra
+                     _m1d1_par("e" * 1500, "f" * 1500) +            # 3.000
+                     _m1d1_par("g" * 1000, "h" * 1000))             # 2.000 (o mais recente)
+        itens, rel = self._montar(mensagens)
+        self.assertEqual([t[0] for _k, t in _m1d1_textos(itens)], ["e", "f", "g", "h"])
+        self.assertEqual((rel.caracteres, rel.pares_incluidos, rel.excluidos_orcamento),
+                         (5000, 2, 2))
+        itens, rel = self._montar(_m1d1_par("a" * 1500, "b" * 1500) * 1 +
+                                  _m1d1_par("c" * 1500, "d" * 1500) +
+                                  _m1d1_par("e" * 1500, "f" * 1500))
+        self.assertEqual((rel.caracteres, [t[0] for _k, t in _m1d1_textos(itens)]),
+                         (6000, ["c", "d", "e", "f"]))              # exatamente 6.000 cabe
+
+    def test_nunca_meia_dupla(self):
+        mensagens = []
+        for n in range(5):
+            mensagens += _m1d1_par("u" * (300 * n + 1), "a" * (1500 - 200 * n))
+        itens, _rel = self._montar(mensagens)
+        kinds = [k for k, _t in _m1d1_textos(itens)]
+        self.assertEqual(kinds, ["turn_user", "turn_assistant"] * (len(kinds) // 2))
+        self.assertLessEqual(sum(len(t) for _k, t in _m1d1_textos(itens)), 6000)
+
+    def test_relatorio_sem_texto_e_item_de_modo(self):
+        from dataclasses import asdict
+        from core.historico_cloud import item_modo
+        _itens, rel = self._montar(_m1d1_par("segredo do usuario", "r", "claude"))
+        self.assertTrue(all(isinstance(v, int) for v in asdict(rel).values()))
+        self.assertEqual((item_modo("automatic").kind, item_modo("automatic").text),
+                         ("mode", "Modo da conversa: Automático"))
+        self.assertEqual(item_modo("study").text, "Modo da conversa: Estudos")
+        for modo in ("documents", "research", "", None):
+            self.assertIsNone(item_modo(modo), modo)
+
+
+class TestPrivacyOptInM1D1(unittest.TestCase):
+    """DEC-080/DEC-081 — personal sem `@openai` não sai; personal + `@openai` libera SÓ o payload
+    elegível (pedido, pares do assembler e modo), sem redação; restricted e conversa protegida
+    nunca saem. Bloqueio = zero chamada a qualquer provider."""
+
+    _SEGREDO = "sk-" + "sintetico" * 3
+
+    def _historico(self):
+        from core.historico_cloud import item_modo, montar_historico
+        mensagens = (_m1d1_par("Explique pilhas", "Pilha é LIFO; contato ana@exemplo.org") +
+                     _m1d1_par("Fale da MKB", "trecho pessoal derivado", "derived_blocked") +
+                     _m1d1_par("Resuma " + "x" * 1600 + " /Users/fulano/a/b", "ok") +
+                     _m1d1_par("E filas?", "Fila é FIFO", "openai_general") +
+                     _m1d1_par("E a do Claude?", "texto do Claude", "claude"))
+        itens, _rel = montar_historico(mensagens)
+        return itens + (item_modo("study"),)
+
+    def _sem_chamadas(self, gw, claude, openai, local):
+        self.assertEqual((claude.calls, openai.calls, local.prompts), ([], [], []))
+
+    def test_personal_sem_opt_in_nao_sai(self):
+        from core.brain_privacy import assess
+        historico = self._historico()
+        for pedido in (_m1d1_pedido_openai(context=historico, opt_in=False),
+                       _m1d1_pedido_openai("Explique recursão", opt_in=False)):  # nem público
+            self.assertEqual((assess(pedido).cloud_eligible, assess(pedido).reason),
+                             (False, "opt_in_required"))
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(pedido)
+            self.assertEqual((r.status, r.provider), ("failed", "none"))
+            self._sem_chamadas(gw, claude, openai, local)
+        # caminho legado do Claude, sem opt-in por categoria: turno pessoal continua local
+        from core.brain_contract import BrainContextItem, BrainRequest, TASK_ORIGIN_USER
+        legado = BrainRequest(task="Explique", caller="study", task_origin=TASK_ORIGIN_USER,
+                              allow_cloud=True, context=(BrainContextItem("turn", "oi"),))
+        self.assertEqual(assess(legado).reason, "personal_requires_opt_in")
+
+    def test_personal_com_opt_in_sai_so_o_payload_elegivel(self):
+        historico = self._historico()
+        gw, claude, openai, local = _m1d1_gateway()
+        r = gw.think(_m1d1_pedido_openai("Compare pilhas e filas", context=historico))
+        self.assertEqual((r.status, r.provider, r.text),
+                         ("success", "openai_subscription", "RESPOSTA OPENAI SINTETICA"))
+        (payload,) = openai.calls
+        self.assertEqual(payload.task, "Compare pilhas e filas")
+        self.assertEqual(list(payload.context), [
+            ("turn_user", "Explique pilhas"),
+            ("turn_assistant", "Pilha é LIFO; contato ana@exemplo.org"),   # sem redação
+            ("turn_user", "E filas?"), ("turn_assistant", "Fila é FIFO"),
+            ("mode", "Modo da conversa: Estudos")])
+        self.assertEqual((payload.model, payload.reasoning_effort, payload.profile,
+                          payload.privacy_state), ("gpt-5.6-sol", "medium", "openai_general",
+                                                   "standard"))
+        self.assertEqual((claude.calls, local.prompts), ([], []))
+        blob = repr(payload)
+        for fora in ("MKB", "derivado", "/Users/", "Claude"):
+            self.assertNotIn(fora, blob)
+
+    def test_opt_in_recusa_item_que_o_assembler_nao_produz(self):
+        from core.brain_contract import BrainContextItem
+        for kind in ("mkb_excerpt", "document_excerpt", "turn", "web_result", "perfil"):
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(_m1d1_pedido_openai(context=(BrainContextItem(kind, "texto"),)))
+            self.assertEqual((r.status, gw.observations[-1].privacy_reason),
+                             ("failed", "opt_in_kind_not_allowed"), kind)
+            self._sem_chamadas(gw, claude, openai, local)
+
+    def test_restricted_com_opt_in_bloqueado(self):
+        from core.brain_contract import BrainContextItem
+        casos = (dict(task="Meu CPF é 529.982.247-25, explique"),
+                 dict(task="use token=" + self._SEGREDO),
+                 dict(task="resuma o relatorio_final.pdf"),
+                 dict(task="leia /Users/fulano/projetos/notas"),
+                 dict(task="Explique", caller="career"),
+                 dict(task="Explique", context=(BrainContextItem("turn_user", "chave " +
+                                                                 self._SEGREDO),)),
+                 dict(task="Explique", context=(BrainContextItem("turn_user", "texto",
+                                                                 sensitivity="restricted"),)))
+        for caso in casos:
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(_m1d1_pedido_openai(**caso))
+            self.assertEqual((r.status, r.provider), ("failed", "none"), caso)
+            self.assertEqual((gw.observations[-1].cloud_eligible,
+                              gw.observations[-1].cloud_gate), (False, "privacy_blocked"), caso)
+            self._sem_chamadas(gw, claude, openai, local)
+
+    def test_local_protected_com_opt_in_bloqueado_em_cada_camada(self):
+        from core.brain_privacy import PrivacyAssessment, assess
+        pedido = _m1d1_pedido_openai(privacy_state="local_protected")
+        # 1. barreira
+        self.assertEqual((assess(pedido).cloud_eligible, assess(pedido).reason),
+                         (False, "local_protected"))
+        # 2. Gateway, mesmo que a barreira (por erro) liberasse
+        gw, claude, openai, local = _m1d1_gateway()
+        liberado = PrivacyAssessment(sensitivity="public", cloud_eligible=True, reason="eligible",
+                                     findings=(), items_received=0, items_dropped=0,
+                                     texts_redacted=0, cloud_task="x", cloud_context=())
+        with mock.patch.object(gw, "_assess", return_value=liberado):
+            r = gw.think(pedido)
+        self.assertEqual((r.status, gw.observations[-1].cloud_gate), ("failed", "privacy_blocked"))
+        self._sem_chamadas(gw, claude, openai, local)
+        # 3. turno somente local (DEC-078) com opt-in
+        gw, claude, openai, local = _m1d1_gateway()
+        gw.somente_local = True
+        self.assertEqual(gw.think(_m1d1_pedido_openai()).status, "failed")
+        self._sem_chamadas(gw, claude, openai, local)
+
+    def test_orcamento_do_payload_conferido_de_novo(self):
+        from core.brain_contract import BrainContextItem as I
+        casos = ((I("turn_user", "x" * 1501),),
+                 tuple(I("turn_user", "x") for _ in range(9)),
+                 tuple(I("turn_user", "x" * 1500) for _ in range(5)))
+        for contexto in casos:
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(_m1d1_pedido_openai(context=contexto))
+            self.assertEqual((r.status, gw.observations[-1].privacy_reason),
+                             ("failed", "opt_in_payload_over_budget"), len(contexto))
+            self._sem_chamadas(gw, claude, openai, local)
+
+    def test_opt_in_exige_openai_general_explicito(self):
+        from core.brain_contract import BrainContractError, BrainRequest, TASK_ORIGIN_USER
+        from core.brain_privacy import opt_in_openai
+        with self.assertRaises(BrainContractError):
+            BrainRequest(task="x", caller="study", task_origin=TASK_ORIGIN_USER,
+                         allow_cloud=True, opt_in=True)                 # sem provider
+        claude = _m1d1_pedido_openai(provider="claude_subscription", model=None,
+                                     reasoning_effort=None, profile=None)
+        self.assertFalse(opt_in_openai(claude))
+        self.assertFalse(opt_in_openai(_m1d1_pedido_openai(profile=None)))
+        self.assertTrue(opt_in_openai(_m1d1_pedido_openai()))
+
+
+class TestProviderRegistryM1D1(unittest.TestCase):
+    """DEC-080 — registro por nome com circuito e cota próprios; provider, modelo, esforço ou
+    profile fora do registro = fail closed antes de qualquer chamada; sem fallback silencioso
+    para outro provider ou modelo. O OpenAI aqui é só um dublê de teste."""
+
+    def test_registro_lista_os_dois_por_nome(self):
+        gw, _c, _o, _l = _m1d1_gateway()
+        self.assertEqual(gw.providers(), ("claude_subscription", "openai_subscription"))
+
+    def test_claude_e_openai_independentes(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        gw, claude, openai, local = _m1d1_gateway()
+        r = gw.think(_m1d1_pedido_openai())
+        self.assertEqual((r.provider, len(openai.calls), claude.calls), ("openai_subscription",
+                                                                         1, []))
+        legado = BrainRequest(task="Explique recursão", caller="study", allow_cloud=True,
+                              task_origin=TASK_ORIGIN_USER, cloud_only=True)
+        r = gw.think(legado)                    # provider=None → o legado (Claude), nunca OpenAI
+        self.assertEqual((r.provider, len(claude.calls), len(openai.calls)),
+                         ("claude_subscription", 1, 1))
+        self.assertEqual(local.prompts, [])
+
+    def test_provider_none_nunca_escolhe_o_openai(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        from core.brain_gateway import BrainGateway
+        local, openai = _M1D1Local(), _M1D1Assinatura()
+        gw = BrainGateway(local)
+        gw.registrar_provider(openai, modelos=("gpt-5.6-sol",), perfis=("openai_general",))
+        r = gw.think(BrainRequest(task="Explique recursão", caller="study", allow_cloud=True,
+                                  task_origin=TASK_ORIGIN_USER, cloud_only=True))
+        self.assertEqual((r.status, openai.calls, local.prompts), ("failed", [], []))
+
+    def test_cota_independente(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        legado = BrainRequest(task="Explique recursão", caller="study", allow_cloud=True,
+                              task_origin=TASK_ORIGIN_USER, cloud_only=True)
+        cota_c, cota_o = _M1D1Cota(5), _M1D1Cota(0)                 # OpenAI esgotado
+        gw, claude, openai, _l = _m1d1_gateway(cota_claude=cota_c, cota_openai=cota_o)
+        r = gw.think(_m1d1_pedido_openai())
+        self.assertEqual((r.status, gw.observations[-1].cloud_gate, openai.calls),
+                         ("failed", "quota_exhausted", []))
+        self.assertEqual(gw.think(legado).provider, "claude_subscription")   # Claude segue
+        self.assertEqual((cota_c.usadas, cota_o.usadas), (1, 0))
+        cota_c, cota_o = _M1D1Cota(0), _M1D1Cota(5)                 # Claude esgotado
+        gw, claude, openai, _l = _m1d1_gateway(cota_claude=cota_c, cota_openai=cota_o)
+        self.assertEqual((gw.think(legado).status, claude.calls), ("failed", []))
+        self.assertEqual(gw.think(_m1d1_pedido_openai()).provider, "openai_subscription")
+        self.assertEqual((cota_c.usadas, cota_o.usadas), (0, 1))
+
+    def test_circuito_independente(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        from core.brain_provider import CircuitBreaker
+        circuito = CircuitBreaker(failure_threshold=2)
+        openai = _M1D1Assinatura(roteiro=("server_error",))
+        gw, claude, _o, _l = _m1d1_gateway(openai=openai, circuito_openai=circuito)
+        for _ in range(2):
+            gw.think(_m1d1_pedido_openai())
+        self.assertEqual((len(openai.calls), circuito.state), (2, "open"))
+        r = gw.think(_m1d1_pedido_openai())
+        self.assertEqual((len(openai.calls), gw.observations[-1].cloud_gate, r.status),
+                         (2, "circuit_open", "failed"))
+        legado = BrainRequest(task="Explique recursão", caller="study", allow_cloud=True,
+                              task_origin=TASK_ORIGIN_USER, cloud_only=True)
+        self.assertEqual(gw.think(legado).provider, "claude_subscription")
+        self.assertEqual((gw.circuit.state, len(claude.calls)), ("closed", 1))
+
+    def test_provider_desconhecido_fail_closed(self):
+        from core.brain_contract import BrainContractError
+        from core.brain_provider import SimulatedProvider
+        for nome in ("openai_api", "codex", "gpt", ""):
+            with self.assertRaises(BrainContractError, msg=nome):
+                _m1d1_pedido_openai(provider=nome)
+        # na allowlist, mas não registrado: nenhum outro é usado no lugar
+        gw, claude, openai, local = _m1d1_gateway(registrar_openai=False)
+        for cloud_only in (True, False):
+            r = gw.think(_m1d1_pedido_openai(cloud_only=cloud_only))
+            self.assertEqual(gw.observations[-1].cloud_gate, "provider_unknown")
+            self.assertNotEqual(r.provider, "claude_subscription")
+        self.assertEqual((claude.calls, openai.calls), ([], []))
+        self.assertEqual(r.reason, "cloud_unavailable")      # fallback local com motivo visível
+        # o registro só aceita simulado ou assinatura da allowlist
+        pago = SimulatedProvider()
+        pago.simulated, pago.name = False, "openai_api"
+        for intruso in (pago, _M1D1Assinatura(name="openai_api")):
+            with self.assertRaises(ValueError):
+                gw.registrar_provider(intruso, modelos=("x",))
+        self.assertEqual(gw.providers(), ("claude_subscription",))
+
+    def test_modelo_desconhecido_fail_closed(self):
+        from core.brain_contract import BrainContractError
+        for modelo in ("gpt-4o", "gpt-5.6-terra", None):
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(_m1d1_pedido_openai(model=modelo, reasoning_effort=None))
+            self.assertEqual((r.status, gw.observations[-1].cloud_gate),
+                             ("failed", "model_not_allowed"), modelo)
+            self.assertEqual((claude.calls, openai.calls, local.prompts), ([], [], []))
+        for invalido in ("gpt 5", "../x", "a" * 101, 5):
+            with self.assertRaises(BrainContractError, msg=invalido):
+                _m1d1_pedido_openai(model=invalido)
+        # modelo por pedido no Claude legado (que não declara catálogo): também recusado
+        gw, claude, openai, local = _m1d1_gateway()
+        gw.think(_m1d1_pedido_openai(provider="claude_subscription", profile=None,
+                                     reasoning_effort=None, opt_in=False, model="opus"))
+        self.assertEqual((gw.observations[-1].cloud_gate, claude.calls),
+                         ("model_not_allowed", []))
+
+    def test_profile_desconhecido_fail_closed(self):
+        from core.brain_contract import BrainContractError
+        for perfil in ("openai_dev", "", "OPENAI_GENERAL"):
+            with self.assertRaises(BrainContractError, msg=perfil):
+                _m1d1_pedido_openai(profile=perfil)
+        gw, claude, openai, local = _m1d1_gateway()
+        gw.think(_m1d1_pedido_openai(provider="claude_subscription", model=None,
+                                     reasoning_effort=None, opt_in=False))
+        self.assertEqual((gw.observations[-1].cloud_gate, claude.calls),
+                         ("profile_not_allowed", []))
+        gw, claude, openai, local = _m1d1_gateway()
+        gw._registro["openai_subscription"].perfis = ()         # registro sem profile algum
+        gw.think(_m1d1_pedido_openai())
+        self.assertEqual((gw.observations[-1].cloud_gate, openai.calls),
+                         ("profile_not_allowed", []))
+
+    def test_reasoning_effort_invalido_fail_closed(self):
+        from core.brain_contract import BrainContractError
+        for modelo, esforco in (("gpt-5.6-sol", "ultra"), ("gpt-6.1-sol", "high"),
+                                ("gpt-5.6-sol", "xhigh")):
+            gw, claude, openai, local = _m1d1_gateway()
+            r = gw.think(_m1d1_pedido_openai(model=modelo, reasoning_effort=esforco))
+            self.assertEqual((r.status, gw.observations[-1].cloud_gate),
+                             ("failed", "effort_not_allowed"), (modelo, esforco))
+            self.assertEqual((claude.calls, openai.calls, local.prompts), ([], [], []))
+        for invalido in ("high!", "alto demais", ""):
+            with self.assertRaises(BrainContractError, msg=invalido):
+                _m1d1_pedido_openai(reasoning_effort=invalido)
+
+    def test_nenhum_fallback_silencioso(self):
+        for roteiro, motivo in ((("timeout",), "provider_timeout"),
+                                (("unavailable",), "provider_unavailable"),
+                                (("server_error",), "provider_error")):
+            openai = _M1D1Assinatura(roteiro=roteiro)
+            cota = _M1D1Cota(5)
+            gw, claude, _o, local = _m1d1_gateway(openai=openai, cota_openai=cota)
+            r = gw.think(_m1d1_pedido_openai())                 # @openai: só cloud
+            self.assertEqual((r.status, r.provider, r.fallback_used, r.reason),
+                             ("failed", "none", False, motivo), roteiro)
+            self.assertEqual((len(openai.calls), claude.calls, local.prompts), (1, [], []))
+            self.assertEqual(cota.usadas, 1 if roteiro != ("unavailable",) else 0)
+            r = gw.think(_m1d1_pedido_openai(cloud_only=False))
+            self.assertEqual((r.provider, r.reason, claude.calls), ("local", motivo, []))
+            self.assertEqual(len(openai.calls), 2)                 # UMA tentativa por pedido
+
+    def test_payload_e_observacao_carregam_a_escolha_sem_conteudo(self):
+        gw, _c, openai, _l = _m1d1_gateway()
+        gw.think(_m1d1_pedido_openai("Explique recursão com um exemplo",
+                                     model="gpt-6.1-sol", reasoning_effort="medium"))
+        (payload,) = openai.calls
+        self.assertEqual((payload.model, payload.reasoning_effort, payload.profile),
+                         ("gpt-6.1-sol", "medium", "openai_general"))
+        obs = gw.observations[-1]
+        self.assertEqual((obs.cloud_provider, obs.cloud_model, obs.cloud_profile,
+                          obs.cloud_reasoning_effort),
+                         ("openai_subscription", "gpt-6.1-sol", "openai_general", "medium"))
+        self.assertNotIn("Explique recursão", repr(obs))
+
+
+class TestClaudeCompatM1D1(unittest.TestCase):
+    """M1D.1 não muda o Claude: `cloud_provider` continua o provider legado; o provider recusa
+    conversa protegida por dentro, antes de qualquer processo."""
+
+    def test_cloud_provider_legado_continua(self):
+        from core.brain_gateway import BrainGateway
+        claude = _M1D1Assinatura("claude_subscription", "sonnet")
+        gw = BrainGateway(_M1D1Local(), cloud_provider=claude)
+        self.assertIs(gw.cloud_provider, claude)
+        self.assertEqual(gw.providers(), ("claude_subscription",))
+        gw.cloud_provider = None
+        self.assertEqual((gw.cloud_provider, gw.providers()), (None, ()))
+        gw.cloud_provider = claude
+        self.assertIs(gw.cloud_provider, claude)
+
+    def test_claude_recusa_conversa_protegida_sem_executar_nada(self):
+        from core.brain_provider import CloudPayload
+        from core.brain_provider_claude import ClaudeSubscriptionProvider
+        fake = TestClaudeSubscriptionProviderSprint151._FakeCLI()
+        prov = ClaudeSubscriptionProvider(executable="/opt/fake/claude", runner=fake)
+        r = prov.generate(CloudPayload("Explique", (), "text", 50,
+                                       privacy_state="local_protected"))
+        self.assertEqual((r.status, r.dispatched, r.error, fake.calls),
+                         ("unavailable", False, "privacy_blocked", []))
+        self.assertEqual(prov.generate(CloudPayload("Explique", (), "text", 50)).status,
+                         "success")                                  # padrão: como sempre
+
+
+class TestProvenienciaRuntimeM1D1(_AnexosProcessM1C3):
+    """DEC-081 na pilha real (Dashboard → Runtime → Core em 127.0.0.1:0): anexo e conversa
+    protegida gravam `derived_blocked`; turno local puro grava `local_plain`; nenhuma rota expõe a
+    proveniência; falha na gravação do turno não deixa mensagem órfã."""
+
+    def _get(self, caminho, porta=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", porta or self.p.prt, timeout=30)
+        try:
+            c.request("GET", caminho)
+            r = c.getresponse()
+            return r.status, r.read().decode("utf-8")
+        finally:
+            c.close()
+
+    def _provs(self, conversa="conv-a"):
+        return [m["proveniencia"] for m in self.st.mensagens_para_historico(conversa)]
+
+    def test_anexo_e_conversa_protegida_sao_derived_blocked(self):
+        from core.memory import MemoryStub
+        self.core.memoria = MemoryStub()
+        self._conversa("conv-a", "study")
+        status, env = self._process("resuma os anexos", [self._anexo()])
+        self.assertEqual((status, env["status"]), (200, "sucesso"))
+        self.assertEqual(self._provs(), ["user_input", "derived_blocked"])
+        status, _env = self._process("Explique o que é recursão em programação")   # protegida
+        self.assertEqual(status, 200)
+        self.assertEqual(self._provs(), ["user_input", "derived_blocked"] * 2)
+        self._sem_externo()
+
+    def test_turno_local_puro_grava_local_plain_e_nenhuma_rota_expoe(self):
+        from core.memory import MemoryStub
+        self.core.memoria = MemoryStub()
+        self._conversa("conv-a", "study")
+        status, _env = self._process("Explique o que é recursão em programação")
+        self.assertEqual((status, self._provs()), (200, ["user_input", "local_plain"]))
+        for porta in (self.p.prt, self.p.pds):                    # Runtime e proxy do Dashboard
+            for caminho in ("/conversations/conv-a", "/conversations"):
+                status, corpo = self._get(caminho, porta)
+                self.assertEqual(status, 200, (porta, caminho))
+                for interno in ("proveniencia", "user_input", "local_plain", "linhagem"):
+                    self.assertNotIn(interno, corpo, (porta, caminho))
+        self._sem_externo()
+
+    def test_falha_na_gravacao_do_turno_nao_deixa_mensagem_orfa(self):
+        import sqlite3
+        from core.memory import MemoryStub
+        from core.persistence import PersistenceStore
+        self.core.memoria = MemoryStub()
+        self._conversa("conv-a", "study")
+        original = PersistenceStore._insert_mensagem
+
+        def _assistant_falha(conn, cid, role, *a, **k):
+            if role == "jarvis":
+                raise sqlite3.OperationalError("falha sintetica no INSERT do assistant")
+            return original(conn, cid, role, *a, **k)
+        with mock.patch.object(PersistenceStore, "_insert_mensagem",
+                               staticmethod(_assistant_falha)):
+            status, env = self._process("Explique o que é recursão em programação")
+        self.assertEqual((status, env["status"]), (200, "sucesso"))   # best-effort, como antes
+        self.assertEqual(self._provs(), [])                             # nenhum usuário órfão
+        status, _env = self._process("Explique o que é uma fila")
+        self.assertEqual((status, self._provs()), (200, ["user_input", "local_plain"]))

@@ -10,6 +10,7 @@ o contrato ser estável, mas não torna nenhum provider cloud candidato.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -26,9 +27,19 @@ SIMULATED_PREFIX = "sim-"
 # da assinatura do usuário; custo monetário incremental 0, nunca lançado no ledger como gasto.
 BILLING_MODE_PAY_AS_YOU_GO = "pay_as_you_go"
 BILLING_MODE_SUBSCRIPTION = "subscription"
-# Único provider externo real aceito: Claude Code CLI autenticado pela assinatura Claude.
+# Providers externos reais aceitos, todos por assinatura: Claude Code CLI pela assinatura Claude
+# (DEC-049) e, a partir da M1D.1, OpenAI pelo Codex CLI com a conta ChatGPT (DEC-080 — nesta etapa
+# só existe como contrato e dublê de teste; nenhum subprocesso Codex).
 PROVIDER_CLAUDE_SUBSCRIPTION = "claude_subscription"
-SUBSCRIPTION_PROVIDERS = (PROVIDER_CLAUDE_SUBSCRIPTION,)
+PROVIDER_OPENAI_SUBSCRIPTION = "openai_subscription"
+SUBSCRIPTION_PROVIDERS = (PROVIDER_CLAUDE_SUBSCRIPTION, PROVIDER_OPENAI_SUBSCRIPTION)
+# M1D.1 (DEC-080) — profile: o que a chamada pode fazer. O único conhecido é o OpenAI General.
+PROFILE_OPENAI_GENERAL = "openai_general"
+PROFILES = (PROFILE_OPENAI_GENERAL,)
+# Estado de privacidade do turno (DEC-078/DEC-079): conversa protegida nunca sai da máquina.
+PRIVACY_STANDARD = "standard"
+PRIVACY_LOCAL_PROTECTED = "local_protected"
+PRIVACY_STATES = (PRIVACY_STANDARD, PRIVACY_LOCAL_PROTECTED)
 
 TASK_CLASSES = ("light", "standard", "heavy")
 OUTPUT_FORMATS = ("text", "json")
@@ -85,6 +96,8 @@ ERROR_INTERNAL = "internal"                      # falha do provider fora do con
 ERROR_GATEWAY = "gateway_internal"               # falha ANTES de chamar o provider
 
 _MAX_ERROR_CHARS = 300
+# Nome de modelo / esforço de raciocínio: identificador curto, sem espaço nem caminho.
+_ID_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,100}$")
 
 
 class BrainContractError(ValueError):
@@ -128,10 +141,43 @@ class BrainRequest:
     # Sprint 1.5.4 (DEC-051): só cloud. Se a cloud não responder, o Gateway NÃO gera no local
     # (devolve failed) e o chamador usa o próprio caminho local — nunca duas gerações locais.
     cloud_only: bool = False
+    # M1D.1 (DEC-080) — escolha EXPLÍCITA do cérebro externo. `provider=None` mantém o caminho
+    # legado (o provider injetado por `cloud_provider`, DEC-048–051). Com provider, o Gateway
+    # usa exatamente ele ou nenhum: modelo, esforço ou profile fora do registro = fail closed.
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    profile: Optional[str] = None
+    # Estado de privacidade do turno: `local_protected` nunca sai (verificado no Gateway e no
+    # provider).
+    privacy_state: str = PRIVACY_STANDARD
+    # Opt-in explícito NESTA mensagem (`@openai`, DEC-080/DEC-081). Libera para a cloud só o
+    # payload elegível montado pelo assembler de histórico; nunca restricted.
+    opt_in: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.cloud_only, bool):
             raise BrainContractError("cloud_only deve ser booleano")
+        if self.privacy_state not in PRIVACY_STATES:
+            raise BrainContractError("privacy_state inválido: %r" % (self.privacy_state,))
+        if not isinstance(self.opt_in, bool):
+            raise BrainContractError("opt_in deve ser booleano")
+        if self.provider is not None:
+            if not isinstance(self.provider, str) or not (
+                    self.provider in SUBSCRIPTION_PROVIDERS
+                    or self.provider.startswith(SIMULATED_PREFIX)):
+                raise BrainContractError("provider desconhecido: %r" % (self.provider,))
+            if not self.allow_cloud:
+                raise BrainContractError("provider exige allow_cloud=True")
+        for nome in ("model", "reasoning_effort"):
+            valor = getattr(self, nome)
+            if valor is not None and (not isinstance(valor, str) or not _ID_RE.match(valor)):
+                raise BrainContractError("%s inválido" % nome)
+        if self.profile is not None and self.profile not in PROFILES:
+            raise BrainContractError("profile desconhecido: %r" % (self.profile,))
+        if self.provider is None and (self.model or self.reasoning_effort or self.profile
+                                      or self.opt_in):
+            raise BrainContractError("model, reasoning_effort, profile e opt_in exigem provider")
         if self.cloud_only and not self.allow_cloud:
             raise BrainContractError("cloud_only exige allow_cloud=True")
         if self.task_origin not in TASK_ORIGINS:
@@ -240,6 +286,9 @@ class BrainObservation:
     cloud_output_tokens: Optional[int] = None
     usage_equivalent_usd: Optional[float] = None   # só observabilidade; NÃO é cobrança
     cloud_error: Optional[str] = None              # código curto, nunca texto do provider
+    # M1D.1 (DEC-080) — o que foi pedido ao provider externo (nunca prompt nem resposta).
+    cloud_profile: Optional[str] = None
+    cloud_reasoning_effort: Optional[str] = None
 
     @classmethod
     def from_result(cls, request: BrainRequest, result: BrainResult,

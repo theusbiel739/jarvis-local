@@ -75,6 +75,9 @@ class Resposta:
     proxima_acao_sugerida: dict
     resultado: Optional[dict] = None
     evidencias: list = field(default_factory=list)
+    # DEC-081 — linhagem DECLARADA pelo caminho que produziu a resposta (`core.proveniencia`).
+    # Interna: fora de `to_dict`, da comparação e do repr; nunca sai em API.
+    linhagem: Optional[object] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.status not in STATUS_RESPOSTA:

@@ -202,6 +202,9 @@ INTEGRACAO_LOCAL = frozenset({
     "TestConversaPublicaM1C4", "TestPaginaAnexosJSM1C4", "TestAnexosNavegadorM1C4",
     # M1C.5 — o ambiente do passo de testes do `app/build.py`, provado com um subprocesso real.
     "TestBuildAmbienteDeTestesM1C5",
+    # M1D.1 (DEC-081) — a proveniência gravada por cada caminho real: núcleo do Runtime
+    # (`processar_requisicao`, banco temporário) e a pilha real Dashboard → Runtime → Core.
+    "TestProvenienciaCaminhosM1D1", "TestProvenienciaRuntimeM1D1",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

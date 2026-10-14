@@ -20,6 +20,8 @@ import re
 import unicodedata
 
 from .brain_contract import TASK_ORIGIN_USER, BrainRequest
+from .proveniencia import (FONTE_ANEXO, FONTE_ARQUIVO_LOCAL, FONTE_MKB, PRODUTOR_CLAUDE,
+                           PRODUTOR_LOCAL, SYSTEM_FLOW, Linhagem, derivada, sistema)
 from .contract import Solicitacao, Resposta
 from .context_contract import CONTINUATION_CUE_RE, EXPLICIT_TOPIC_SWITCH_RE, MORE_CUE_RE
 from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, Limite)
@@ -147,9 +149,11 @@ def _contexto_mkb(sol: Solicitacao) -> list:
     return itens if isinstance(itens, list) else []
 
 
-def _historico_recente(working, modulo: str, limite_itens: int = 3, max_chars: int = 300) -> list:
-    # Reaproveita a Working Memory (já limitada a 5 turnos). O turno atual ainda
-    # não foi registrado quando o especialista roda, então não se duplica.
+def _turnos_historico(working, modulo: str, limite_itens: int = 3, max_chars: int = 300) -> list:
+    """(texto, proveniência) dos turnos recentes do módulo. Reaproveita a Working Memory (já
+    limitada a 5 turnos). O turno atual ainda não foi registrado quando o especialista roda, então
+    não se duplica. DEC-081: a proveniência que o Runtime decidiu para aquele turno viaja junto,
+    para que a resposta que o usar como contexto herde a linhagem dele (`None` = desconhecida)."""
     if not working:
         return []
     itens = []
@@ -159,8 +163,33 @@ def _historico_recente(working, modulo: str, limite_itens: int = 3, max_chars: i
         res = inter.resposta.resultado or {}
         txt = res.get("conteudo") or res.get("mensagem")
         if txt:
-            itens.append(txt[:max_chars])
+            itens.append((txt[:max_chars], getattr(inter, "proveniencia", None)))
     return itens[-limite_itens:]
+
+
+def _historico_recente(working, modulo: str, limite_itens: int = 3, max_chars: int = 300) -> list:
+    return [txt for txt, _ in _turnos_historico(working, modulo, limite_itens, max_chars)]
+
+
+def _linhagem_local(usou_mkb: bool, usou_doc: bool, insumos=()) -> Linhagem:
+    """DEC-081 — resposta da IA local do Study. O prompt recebe SÓ o pedido, os trechos da MKB, o
+    histórico e o documento (`_BUILDERS`/`build_study_answer_prompt`): MKB e documento são fontes
+    proibidas, e cada turno de histórico usado entra como insumo, com a proveniência que tinha.
+    Por isso a linhagem é declarada completa."""
+    fontes = set()
+    if usou_mkb:
+        fontes.add(FONTE_MKB)
+    if usou_doc:
+        fontes.add(FONTE_ARQUIVO_LOCAL)
+    return Linhagem(PRODUTOR_LOCAL, frozenset(fontes), tuple(insumos), True)
+
+
+def _com_texto_do_sistema(resposta: Resposta) -> Resposta:
+    """Resposta que ganhou um rodapé ou aviso fixo do Jarvis: a mistura com fluxo do sistema
+    entra na linhagem (DEC-081: na precedência, fonte proibida e cérebros externos vencem)."""
+    if isinstance(resposta.linhagem, Linhagem):
+        resposta.linhagem = resposta.linhagem.com(insumos=(SYSTEM_FLOW,))
+    return resposta
 
 
 # ---------------------------------------------------------------------------
@@ -344,11 +373,12 @@ class StudySpecialist:
         # atividade de estudo já atendida, se houver evidência inequívoca; senão, clarifica.
         anterior = self._atividade_para_continuar(texto_usuario, norm)
         if anterior is not None:
-            acao_anterior, conteudo_anterior = anterior
+            acao_anterior, conteudo_anterior, prov_anterior = anterior
             pedido = (f"continuação do {self._ROTULO[acao_anterior]} anterior, trazendo pontos "
                       "novos sobre o mesmo assunto, sem repetir o que já foi dito")
             return self._via_ollama(solicitacao, acao_anterior, pedido,
-                                    historico=[conteudo_anterior[:300]])
+                                    historico=[conteudo_anterior[:300]],
+                                    insumos_historico=[prov_anterior])
         return self._indefinido(solicitacao)
 
     # -- M1C.3 (DEC-077): anexos da Conversa — fluxo LOCAL de documentos ------------------
@@ -391,7 +421,7 @@ class StudySpecialist:
         res["cerebro"] = {"solicitado": "claude", "usado": "local", "estado": CLAUDE_PRIVACIDADE}
         chave = "conteudo" if isinstance(res.get("conteudo"), str) else "mensagem"
         res[chave] = res[chave].rstrip() + "\n\n" + texto
-        return resposta
+        return _com_texto_do_sistema(resposta)
 
     def _anexos_via_ollama(self, sol: Solicitacao, tipo: str, texto: str, anexos) -> Resposta:
         if self.ollama is None:
@@ -429,6 +459,7 @@ class StudySpecialist:
         if formato:
             resultado["formato"] = formato
         return Resposta(
+            linhagem=derivada(FONTE_ANEXO),
             id=sol.id, status="sucesso", confianca="media", fontes=[], evidencias=[],
             lacunas=["conteudo_gerado_por_ia_local_sem_validacao_mkb"], resultado=resultado,
             proxima_acao_sugerida={"acao": "revisar_conteudo", "necessidade_aprovacao": False})
@@ -438,6 +469,7 @@ class StudySpecialist:
                        if l in self._MOTIVO_ANEXO_NAO_LIDO),
                       "arquivo inválido ou recusado na validação de segurança")
         return Resposta(
+            linhagem=sistema(),
             id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
             lacunas=list(anexo.lacunas),
             resultado={"tipo": "anexo_nao_lido", "depende_ia": False,
@@ -448,6 +480,7 @@ class StudySpecialist:
     @staticmethod
     def _operacao_nao_suportada(sol: Solicitacao, mensagem: str) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
             lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
             resultado={"tipo": "anexos_operacao_nao_suportada", "depende_ia": False,
@@ -546,7 +579,7 @@ class StudySpecialist:
                         if len(p) >= 3 and p not in self._SEM_ASSUNTO]
             if any(p not in anterior for p in palavras):
                 return None                 # assunto novo/diferente escrito no follow-up
-            return res["tipo"], conteudo
+            return res["tipo"], conteudo, getattr(inter, "proveniencia", None)
         return None
 
     def _historico_conversa(self, texto: str) -> list:
@@ -554,9 +587,14 @@ class StudySpecialist:
         turno IMEDIATAMENTE anterior. Um follow-up ('explique melhor a segunda forma')
         refere-se ao último turno; puxar 3 turnos arrastava assuntos antigos não relacionados
         (contaminação). Pergunta nova e independente → [] (sem contaminação)."""
+        return self._historico_conversa_linhagem(texto)[0]
+
+    def _historico_conversa_linhagem(self, texto: str):
+        """O mesmo histórico de `_historico_conversa` e a proveniência de cada turno (DEC-081)."""
         if self._eh_continuacao(texto):
-            return _historico_recente(self.working, "study", limite_itens=1)
-        return []
+            pares = _turnos_historico(self.working, "study", limite_itens=1)
+            return [txt for txt, _ in pares], [prov for _, prov in pares]
+        return [], []
 
     @classmethod
     def _detectar_documento(cls, texto: str):
@@ -595,6 +633,7 @@ class StudySpecialist:
              "foco": f"construir algo pequeno usando {tema_disp} para consolidar"},
         ]
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="sucesso",
             confianca="media",
@@ -654,6 +693,7 @@ class StudySpecialist:
             resultado["pdf_utilizada"] = True
             resultado["pdf"] = {"arquivo": nome, "total_paginas": total}
         return Resposta(
+            linhagem=derivada(FONTE_ARQUIVO_LOCAL),
             id=sol.id,
             status="sucesso",
             confianca="media",
@@ -665,7 +705,7 @@ class StudySpecialist:
         )
 
     def _via_ollama(self, sol: Solicitacao, tipo: str, texto_usuario: str, caminho_doc=None,
-                    historico=None, claude: bool = False) -> Resposta:
+                    historico=None, claude: bool = False, insumos_historico=None) -> Resposta:
         estado = None
         if claude:
             if caminho_doc or historico is not None:          # documento ou continuação
@@ -676,14 +716,18 @@ class StudySpecialist:
                     return feito
         if estado:
             return self._anotar_claude(self._via_ollama(sol, tipo, texto_usuario, caminho_doc,
-                                                        historico), estado)
+                                                        historico,
+                                                        insumos_historico=insumos_historico),
+                                       estado)
         if self.ollama is None:
             return self._ia_nao_conectada(sol, tipo)
         itens = _contexto_mkb(sol)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
         if historico is None:
-            historico = self._historico_conversa(texto_usuario)
+            historico, insumos_historico = self._historico_conversa_linhagem(texto_usuario)
+        elif insumos_historico is None:          # histórico sem proveniência conhecida
+            insumos_historico = [None] * len(historico)
 
         doc_texto, doc_meta = None, None
         if caminho_doc:
@@ -701,7 +745,8 @@ class StudySpecialist:
         except OllamaError as e:
             return self._ia_indisponivel(sol, tipo, str(e))
         return self._ia_sucesso(sol, tipo, conteudo, usou_mkb=bool(itens), fontes=fontes,
-                                usou_historico=bool(historico), usou_doc=bool(doc_texto), doc_meta=doc_meta)
+                                usou_historico=bool(historico), usou_doc=bool(doc_texto), doc_meta=doc_meta,
+                                insumos=insumos_historico or ())
 
     def _responder_academico(self, sol: Solicitacao, texto_usuario: str,
                              claude: bool = False) -> Resposta:
@@ -722,7 +767,7 @@ class StudySpecialist:
         itens = _contexto_mkb(sol)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
-        historico = self._historico_conversa(texto_usuario)
+        historico, insumos_hist = self._historico_conversa_linhagem(texto_usuario)
         tipo_q = _tipo_pergunta(texto_usuario)
         prompt = build_study_answer_prompt(texto_usuario, tipo_q, trechos, historico)
         try:
@@ -743,6 +788,7 @@ class StudySpecialist:
             extras.append("contexto da MKB")
         sufixo = f" (com {' e '.join(extras)})" if extras else ""
         return Resposta(
+            linhagem=_linhagem_local(usou_mkb, False, insumos_hist if usou_hist else ()),
             id=sol.id,
             status="sucesso",
             confianca="media",
@@ -798,6 +844,7 @@ class StudySpecialist:
         if tipo_q:
             resultado["formato"] = tipo_q
         return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], evidencias=[],
+                        linhagem=Linhagem(PRODUTOR_CLAUDE, completa=True),
                         lacunas=["conteudo_gerado_por_ia_externa_sem_validacao_mkb"],
                         resultado=resultado,
                         proxima_acao_sugerida={"acao": "revisar_conteudo",
@@ -814,11 +861,11 @@ class StudySpecialist:
                 res["conteudo"] = res["conteudo"] + nota
             elif isinstance(res.get("mensagem"), str):
                 res["mensagem"] = res["mensagem"] + nota
-        return resposta
+        return _com_texto_do_sistema(resposta)
 
     def _ia_sucesso(self, sol: Solicitacao, tipo: str, conteudo: str,
                     usou_mkb: bool = False, fontes=None, usou_historico: bool = False,
-                    usou_doc: bool = False, doc_meta=None) -> Resposta:
+                    usou_doc: bool = False, doc_meta=None, insumos=()) -> Resposta:
         extras = []
         if usou_doc:
             extras.append("conteúdo do documento")
@@ -845,6 +892,7 @@ class StudySpecialist:
                                 "total_paginas": doc_meta.get("total_partes"),
                                 "truncado": doc_meta.get("truncado")}
         return Resposta(
+            linhagem=_linhagem_local(usou_mkb, usou_doc, insumos if usou_historico else ()),
             id=sol.id,
             status="sucesso",
             confianca="media",
@@ -857,6 +905,7 @@ class StudySpecialist:
 
     def _ia_indisponivel(self, sol: Solicitacao, tipo: str, motivo: str) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",
@@ -875,6 +924,7 @@ class StudySpecialist:
 
     def _ia_nao_conectada(self, sol: Solicitacao, tipo: str) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",
@@ -905,6 +955,7 @@ class StudySpecialist:
             f"Não consegui ler o documento ({motivos}). Formatos suportados: "
             f"PDF de texto, DOCX, TXT e Markdown (escaneados/imagem não são suportados).")
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",
@@ -924,6 +975,7 @@ class StudySpecialist:
 
     def _indefinido(self, sol: Solicitacao) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="baixa",
@@ -948,7 +1000,7 @@ def resposta_web_bloqueada(sol: Solicitacao, tipo: str = "pesquisa_web") -> Resp
     """DEC-078 — conversa protegida: a web não é consultada e a resposta diz por quê."""
     return Resposta(
         id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
-        lacunas=[LACUNA_WEB_BLOQUEADA],
+        linhagem=sistema(), lacunas=[LACUNA_WEB_BLOQUEADA],
         resultado={"tipo": tipo, "depende_ia": False, "mensagem": TEXTO_WEB_PROTEGIDA},
         proxima_acao_sugerida={"acao": "usar_outra_conversa", "necessidade_aprovacao": False})
 

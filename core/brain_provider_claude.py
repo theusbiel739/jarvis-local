@@ -212,6 +212,10 @@ class ClaudeSubscriptionProvider:
         return [executable, *REQUIRED_FLAGS, *extra]
 
     def generate(self, payload: CloudPayload) -> ProviderResponse:
+        # M1D.1 (DEC-080) — segunda barreira, DENTRO do provider: conversa protegida nunca sai,
+        # mesmo que um chamador pule o Gateway. Nada é resolvido nem executado.
+        if getattr(payload, "privacy_state", "standard") != "standard":
+            return _resp(UNAVAILABLE, False, error="privacy_blocked")
         executable = self.executable or self._which("claude")
         if not executable:
             return _resp(UNAVAILABLE, False, error="cli_missing")

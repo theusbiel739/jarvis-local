@@ -41,6 +41,7 @@ from .contract import novo_id, Solicitacao
 # internamente pelo MemoryEngine — o Runtime não as conhece diretamente.
 from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
+from .proveniencia import FONTE_ANEXO, FONTE_MEMORY_ENGINE, decidir_seguro
 from .persistence import PersistenceStore, PersistenceError
 from .raizes_locais import (banco_customizado, raiz_anexos, raiz_anexos_do_banco, raiz_uploads,
                             raizes_documentos)
@@ -198,6 +199,21 @@ def _causa_do_erro(status, resposta: dict, texto: str):
     if not _ERRO_TECNICO.search(texto or ""):
         return None
     return "ia_local" if "ia_local_indisponivel" in lacunas else "desconhecida"
+
+
+def proveniencia_do_turno(inter, *, protegida: bool = False, anexos: bool = False,
+                          memoria: bool = False):
+    """DEC-081 — proveniência da mensagem do assistant deste turno, decidida ANTES do INSERT: a
+    linhagem que o caminho de código declarou na resposta mais as fontes que o próprio fluxo do
+    Runtime conhece (turno com anexos, conversa protegida, MemoryEngine). Nunca olha o texto da
+    resposta nem o `request_id`. Sem linhagem demonstrável → `None` (gravado como NULL)."""
+    fontes = set()
+    if anexos or protegida:            # conversa protegida = histórico derivado de anexos
+        fontes.add(FONTE_ANEXO)
+    if memoria:
+        fontes.add(FONTE_MEMORY_ENGINE)
+    resposta = getattr(inter, "resposta", None)
+    return decidir_seguro(getattr(resposta, "linhagem", None), fontes)
 
 
 def _resumo_resposta(status, resposta: dict) -> str:
@@ -546,10 +562,13 @@ def _turno_com_anexos(core: JarvisCore, campos: dict, store, anexos, t0: float):
             rid, reduzido["solicitacao"], reduzido["resposta"], None, None,
             reduzido["metadados"], reduzido["eventos"], conversation_id=conv_id,
             protegido=reduzido)
+        # DEC-081 — o par usuário + assistant numa transação só; o conteúdo vem de anexos.
+        inter.proveniencia = proveniencia_do_turno(inter, anexos=True)
         try:
-            store.adicionar_mensagem(conv_id, "user", campos["texto"], rid)
-            store.adicionar_mensagem(conv_id, "jarvis", _resumo_resposta(status, resposta),
-                                     rid, status)
+            store.registrar_turno_conversa(conv_id, campos["texto"],
+                                           _resumo_resposta(status, resposta), inter.proveniencia,
+                                           request_id=rid, status=status,
+                                           origem=campos["origem"])
         except PersistenceError:
             pass
     return _envelope(rid, status, inter.solicitacao.to_dict(), resposta, dur_ms,
@@ -657,6 +676,9 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
                                                          somente_leitura=True)
             elif usou_engine:
                 inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
+            # DEC-081 — o MemoryEngine respondeu o turno (plano, reuso de resultado) ou reescreveu o
+            # pedido com a memória da conversa: o conteúdo depende dele. Fato do fluxo, não do texto.
+            memoria_no_turno = inter is not None or texto_para_core != campos["texto"]
 
             if inter is None:
                 # CONVERSATION MODE: lê o domínio persistido da conversa e o passa ao Core,
@@ -697,14 +719,18 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
                 # Bloqueador 2 (9.1.1): a mensagem do Jarvis guarda só o TEXTO exibido
                 # (resumo curto), nunca o pacote completo — os detalhes vêm da
                 # execution (request_id → GET /executions/{request_id}). Best-effort.
+                # DEC-081: o par vai numa transação só, com a proveniência decidida ANTES do
+                # INSERT a partir da linhagem declarada e dos fatos do fluxo; falha desfaz as duas
+                # mensagens. `request_id` segue gravado só para observabilidade.
+                inter.proveniencia = proveniencia_do_turno(
+                    inter, protegida=protegida, memoria=memoria_no_turno)
                 if conv_id:
                     try:
-                        store.criar_conversa(conv_id, origem=origem)   # idempotente
-                        store.adicionar_mensagem(conv_id, "user", campos["texto"], rid)
-                        store.adicionar_mensagem(
-                            conv_id, "jarvis",
+                        store.registrar_turno_conversa(
+                            conv_id, campos["texto"],
                             _resumo_resposta(inter.resposta.status, inter.resposta.to_dict()),
-                            rid, inter.resposta.status)
+                            inter.proveniencia, request_id=rid, status=inter.resposta.status,
+                            origem=origem)
                     except PersistenceError:
                         pass
     except PersistenceError:

@@ -32,7 +32,9 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple
 
-from .brain_contract import SENSITIVITIES, TASK_ORIGIN_USER, BrainRequest
+from .brain_contract import (PRIVACY_STANDARD, PROFILE_OPENAI_GENERAL,
+                             PROVIDER_OPENAI_SUBSCRIPTION, SENSITIVITIES, TASK_ORIGIN_USER,
+                             BrainRequest)
 
 PUBLIC, PERSONAL, RESTRICTED = SENSITIVITIES
 
@@ -42,6 +44,10 @@ KIND_SENSITIVITY = {
     "mkb_excerpt": PERSONAL,        # trecho da base pessoal (nunca a MKB inteira)
     "turn": PERSONAL,               # turno da conversa
     "document_excerpt": RESTRICTED,  # documento enviado pelo usuário (currículo, PDF...)
+    # M1D.1 (DEC-081) — produzidos SÓ pelo assembler de histórico (`core.historico_cloud`).
+    "turn_user": PERSONAL,          # mensagem do usuário de um par elegível
+    "turn_assistant": PERSONAL,     # resposta `local_plain`/`openai_general` do mesmo par
+    "mode": PUBLIC,                 # modo atual da conversa
 }
 
 # Origens (caller) cujo conteúdo é sempre restricted: currículo, fatos de candidato e perfil.
@@ -58,6 +64,7 @@ F_EMAIL, F_PHONE, F_PATH = "email", "phone", "local_path"
 F_CPF, F_SECRET, F_KNOWN_SECRET, F_PROOF = "cpf", "secret", "known_secret", "approval_proof"
 F_UNKNOWN, F_DECLARED = "unknown_origin", "declared_restricted"
 F_ORIGIN = "restricted_origin"   # documento do usuário ou origem Career/Job Hunter
+F_FILENAME = "filename"          # nome de arquivo (só no contrato de payload do openai_general)
 _PERSONAL_FINDINGS = frozenset({F_EMAIL, F_PHONE, F_PATH})
 _RESTRICTED_FINDINGS = frozenset({F_CPF, F_SECRET, F_KNOWN_SECRET, F_PROOF})
 
@@ -66,6 +73,16 @@ REASON_ELIGIBLE = "eligible"
 REASON_PERSONAL = "personal_requires_opt_in"   # opt-in por categoria ainda não existe
 REASON_OPAQUE = "opaque_prompt"
 REASON_ERROR = "privacy_error"
+# M1D.1 (DEC-080/DEC-081) — opt-in explícito `@openai`.
+REASON_OPT_IN = "opt_in_payload_eligible"
+REASON_OPT_IN_KIND = "opt_in_kind_not_allowed"      # item que o assembler não produz
+REASON_OPT_IN_BUDGET = "opt_in_payload_over_budget"
+# O OpenAI General só existe com `@openai` NESTA mensagem: pedido ao provider sem o opt-in não sai,
+# nem com conteúdo público (DEC-080, seção 5 — sem marcador, o Automático é local).
+REASON_OPT_IN_REQUIRED = "opt_in_required"
+# Conversa protegida (DEC-078): nada sai, com ou sem opt-in. Também conferido no Gateway e no
+# provider; aqui é a barreira, que nunca libera payload para esse estado.
+REASON_LOCAL_PROTECTED = "local_protected"
 _RESTRICTED_PRIORITY = (F_UNKNOWN, F_ORIGIN, F_DECLARED, F_PROOF, F_KNOWN_SECRET, F_SECRET,
                         F_CPF)
 
@@ -105,6 +122,23 @@ _SECRET_RES = (
 )
 
 
+# Nome de arquivo de documento, planilha, apresentação, imagem ou pacote — os tipos de anexo e os
+# vizinhos óbvios. Só entra no contrato de payload do `openai_general`; o resto da barreira não muda.
+_FILENAME_RE = re.compile(
+    r"(?i)(?<![\w.-])[\w][\w .()-]{0,120}\.(?:pdf|docx?|xlsx?|csv|tsv|txt|md|pptx?|odt|ods|odp"
+    r"|rtf|json|xml|png|jpe?g|gif|heic|webp|zip)(?![\w-])")
+
+# Limites do histórico da cloud (DEC-081, seção 6), aplicados DEPOIS da barreira.
+HIST_MAX_ITEM_CHARS = 1500
+HIST_MAX_PARES = 4
+HIST_MAX_TOTAL_CHARS = 6000
+
+# O que o contrato de payload do openai_general nunca deixa sair, nem com opt-in: tudo o que é
+# restricted, caminhos locais e nomes de arquivo (DEC-080, seção 4).
+PROIBIDOS_PAYLOAD = frozenset({F_CPF, F_SECRET, F_KNOWN_SECRET, F_PROOF, F_PATH, F_FILENAME})
+_OPT_IN_KINDS = frozenset({"turn_user", "turn_assistant", "mode"})
+
+
 def _cpf_valido(digitos: str) -> bool:
     if len(digitos) != 11 or len(set(digitos)) == 1:
         return False
@@ -133,6 +167,21 @@ def detect(text: str, known_secrets: Iterable[str] = ()) -> frozenset:
     if _PATH_RE.search(text):
         found.add(F_PATH)
     return frozenset(found)
+
+
+def detect_payload(text: str, known_secrets: Iterable[str] = ()) -> frozenset:
+    """`detect` + nome de arquivo: os achados que decidem o payload do openai_general."""
+    found = set(detect(text, known_secrets))
+    if _FILENAME_RE.search(text):
+        found.add(F_FILENAME)
+    return frozenset(found)
+
+
+def opt_in_openai(request: BrainRequest) -> bool:
+    """O pedido carrega o opt-in explícito do OpenAI General (`@openai` nesta mensagem)."""
+    return (request.opt_in is True and request.allow_cloud is True
+            and request.provider == PROVIDER_OPENAI_SUBSCRIPTION
+            and request.profile == PROFILE_OPENAI_GENERAL)
 
 
 def redact(text: str) -> str:
@@ -180,8 +229,14 @@ class PrivacyAssessment:
 def assess(request: BrainRequest, known_secrets: Iterable[str] = ()) -> PrivacyAssessment:
     if request.task_origin != TASK_ORIGIN_USER:
         return PrivacyAssessment.blocked(REASON_OPAQUE, len(request.context))
+    if request.privacy_state != PRIVACY_STANDARD:
+        return PrivacyAssessment.blocked(REASON_LOCAL_PROTECTED, len(request.context))
     secrets = tuple(s for s in known_secrets
                     if isinstance(s, str) and len(s) >= _MIN_KNOWN_SECRET_CHARS)
+    if opt_in_openai(request):
+        return _assess_opt_in(request, secrets)
+    if request.provider == PROVIDER_OPENAI_SUBSCRIPTION:
+        return PrivacyAssessment.blocked(REASON_OPT_IN_REQUIRED, len(request.context))
     task_findings = detect(request.task, secrets)
     findings = set(task_findings)
     levels = [_from_findings(task_findings)]
@@ -206,6 +261,42 @@ def assess(request: BrainRequest, known_secrets: Iterable[str] = ()) -> PrivacyA
         reason = next(f for f in _RESTRICTED_PRIORITY if f in findings)
         return PrivacyAssessment.blocked(reason, len(request.context), findings)
     return _minimized(request, sensitivity, findings)
+
+
+def _assess_opt_in(request: BrainRequest, secrets) -> PrivacyAssessment:
+    """M1D.1 (DEC-080/DEC-081) — `personal` + `@openai` explícito: sai SÓ o payload que o
+    assembler de histórico produz (pedido atual, pares elegíveis e modo), verificado de novo aqui
+    sobre o texto inteiro. Restricted, caminho ou nome de arquivo bloqueiam o pedido inteiro; item
+    de outro tipo (MKB, documento, web, turno cru) também. Nada é redigido nem recortado aqui: o
+    que sai é exatamente o que entrou."""
+    n = len(request.context)
+    if request.caller in RESTRICTED_CALLERS:
+        return PrivacyAssessment.blocked(F_ORIGIN, n, {F_ORIGIN})
+    findings = set(detect_payload(request.task, secrets))
+    turnos = total = 0
+    for item in request.context:
+        if item.kind not in _OPT_IN_KINDS:
+            return PrivacyAssessment.blocked(REASON_OPT_IN_KIND, n, findings | {F_UNKNOWN})
+        if item.sensitivity == RESTRICTED:
+            return PrivacyAssessment.blocked(F_DECLARED, n, findings | {F_DECLARED})
+        findings |= detect_payload(item.text, secrets)
+        if item.kind != "mode":
+            turnos += 1
+            total += len(item.text)
+            if len(item.text) > HIST_MAX_ITEM_CHARS:
+                return PrivacyAssessment.blocked(REASON_OPT_IN_BUDGET, n, findings)
+    if turnos > 2 * HIST_MAX_PARES or total > HIST_MAX_TOTAL_CHARS:
+        return PrivacyAssessment.blocked(REASON_OPT_IN_BUDGET, n, findings)
+    proibidos = findings & PROIBIDOS_PAYLOAD
+    if proibidos:
+        motivo = next((f for f in _RESTRICTED_PRIORITY if f in proibidos), sorted(proibidos)[0])
+        return PrivacyAssessment.blocked(motivo, n, findings)
+    sensitivity = PERSONAL if (turnos or findings & _PERSONAL_FINDINGS) else PUBLIC
+    return PrivacyAssessment(
+        sensitivity=sensitivity, cloud_eligible=True, reason=REASON_OPT_IN,
+        findings=tuple(sorted(findings)), items_received=n, items_dropped=0, texts_redacted=0,
+        cloud_task=request.task,
+        cloud_context=tuple((item.kind, item.text) for item in request.context))
 
 
 def _minimized(request, sensitivity, findings) -> PrivacyAssessment:

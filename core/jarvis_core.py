@@ -16,7 +16,7 @@ acoplamento e permitir evolução por fases.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .contract import Solicitacao, Resposta
@@ -43,6 +43,8 @@ from .document_reader import DocumentReader
 from .assisted_application import AssistedApplication
 from .working_memory import WorkingMemory
 from .debug_loop import HYPOTHESIS_READY, detectar_comando_debug, texto_sessao
+from .proveniencia import (FONTE_DEVELOPER, FONTE_MKB, FONTE_PERFIL, FONTE_WEB,
+                           FONTE_ARQUIVO_LOCAL, derivada, sistema)
 from .post_patch_validation import (VALIDATED, VALIDATION_DENIED, VALIDATION_FAILED,
                                     VALIDATION_UNAVAILABLE)
 from .operational_history import (
@@ -60,6 +62,28 @@ from .operational_history import (
 # DEC-078 — módulos cuja capacidade É a web: indisponíveis na conversa protegida.
 _MODULOS_WEB = ("research", "job_hunter")
 
+# DEC-081 — módulos cuja capacidade É uma fonte proibida: qualquer resposta que eles produzam (e
+# que não tenha sido declarada como fluxo do sistema) usa essa fonte. Estrutural: diz respeito a
+# QUAL código executou, nunca ao texto da resposta.
+_FONTES_DO_MODULO = {
+    "research": (FONTE_WEB,),
+    "job_hunter": (FONTE_WEB,),
+    "career": (FONTE_PERFIL, FONTE_MKB, FONTE_ARQUIVO_LOCAL),
+    "developer": (FONTE_DEVELOPER,),
+}
+
+
+def _declarar_linhagem_do_modulo(inter) -> None:
+    """Completa a linhagem que ninguém declarou quando o módulo executado é, ele mesmo, uma
+    fonte proibida. O que já foi declarado (fluxo do sistema, Study) não é tocado; o resto fica
+    sem linhagem e vira proveniência `NULL`."""
+    resp = getattr(inter, "resposta", None)
+    if resp is None or getattr(resp, "linhagem", None) is not None:
+        return
+    fontes = _FONTES_DO_MODULO.get(getattr(getattr(inter, "solicitacao", None), "modulo", None))
+    if fontes:
+        resp.linhagem = derivada(*fontes)
+
 
 @dataclass
 class Interacao:
@@ -67,6 +91,10 @@ class Interacao:
 
     solicitacao: Solicitacao
     resposta: Resposta
+    # DEC-081 — proveniência decidida pelo Runtime para a mensagem deste turno. Fica no objeto
+    # guardado pela WorkingMemory para que um turno seguinte que use esta resposta como contexto
+    # herde a linhagem dela. Interna: fora de `to_dict`.
+    proveniencia: Optional[str] = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         return {
@@ -482,6 +510,7 @@ class JarvisCore:
             # Falha inesperada: registra o erro e devolve resposta segura.
             self.history.registrar(CORE_ERRO, None, "core", f"erro interno: {e}")
             inter = self._interacao_erro_core(e)
+        _declarar_linhagem_do_modulo(inter)
         # Atualiza a memória de trabalho automaticamente a cada turno.
         self.working.registrar_turno(inter)
         return inter
@@ -629,6 +658,7 @@ class JarvisCore:
                           restricoes=[RESTRICAO_CONVERSA_PROTEGIDA], nivel_risco="baixo",
                           necessidade_aprovacao=False)
         resp = Resposta(
+            linhagem=sistema(),
             id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
             lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
             resultado={"tipo": "anexos_operacao_nao_suportada", "depende_ia": False,
@@ -651,6 +681,7 @@ class JarvisCore:
         """Não há fluxo local de documentos ligado: capability não suportada, dita às claras."""
         from .attachment_contract import LACUNA_OPERACAO_NAO_SUPORTADA
         return Resposta(
+            linhagem=sistema(),
             id=sol.id, status="erro", confianca="alta", fontes=[], evidencias=[],
             lacunas=[LACUNA_OPERACAO_NAO_SUPORTADA],
             resultado={"tipo": "anexos_operacao_nao_suportada",
@@ -1025,6 +1056,7 @@ class JarvisCore:
             "document", "personal_organization",
         ]
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="sucesso",
             confianca="alta",
@@ -1046,6 +1078,7 @@ class JarvisCore:
 
     def _resposta_desconhecida(self, sol: Solicitacao) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="baixa",
@@ -1070,6 +1103,7 @@ class JarvisCore:
         externa, não escolhe outro especialista automaticamente e não aprova nada. Identifica
         de forma segura o domínio que falhou. O tipo do erro fica só no history (interno)."""
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="baixa",
@@ -1094,6 +1128,7 @@ class JarvisCore:
         if info and info.observacao:
             lacunas.append(info.observacao)
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",
@@ -1114,6 +1149,7 @@ class JarvisCore:
         # DEC-069 (exceção A): o gate pede uma DECISÃO; nenhuma ação externa é executada pelo
         # Jarvis nesta versão. Os motivos do risco continuam no registro da aprovação (`reg`).
         return Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="pendente_aprovacao",
             confianca="alta",
@@ -1131,6 +1167,7 @@ class JarvisCore:
 
     def _resposta_reperguntar(self, reg: RegistroAprovacao) -> Resposta:
         return Resposta(
+            linhagem=sistema(),
             id=reg.solicitacao_id,
             status="pendente_aprovacao",
             confianca="alta",
@@ -1149,6 +1186,7 @@ class JarvisCore:
         # Aprovação = decisão registrada, nunca execução (DEC-069): o Jarvis não executa
         # ações externas nesta versão. Por isso o resultado é PARCIAL.
         return Resposta(
+            linhagem=sistema(),
             id=reg.solicitacao_id,
             status="parcial",
             confianca="alta",
@@ -1174,6 +1212,7 @@ class JarvisCore:
         # no contrato, o desfecho seguro sem resultado é representado como "erro".
         # Texto canônico da DEC-069 (M1B.1): o mesmo do card, do chat e do histórico.
         return Resposta(
+            linhagem=sistema(),
             id=reg.solicitacao_id,
             status="erro",
             confianca="alta",
@@ -1191,6 +1230,7 @@ class JarvisCore:
     def _resposta_auditoria_indisponivel(self, reg: RegistroAprovacao) -> Resposta:
         # FAIL-CLOSED: aprovada, mas a auditoria não pôde ser registrada → ação NÃO liberada.
         return Resposta(
+            linhagem=sistema(),
             id=reg.solicitacao_id,
             status="erro",
             confianca="alta",
@@ -1217,6 +1257,7 @@ class JarvisCore:
             necessidade_aprovacao=False,
         )
         resp = Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",
@@ -1241,6 +1282,7 @@ class JarvisCore:
             necessidade_aprovacao=False,
         )
         resp = Resposta(
+            linhagem=sistema(),
             id=sol.id,
             status="erro",
             confianca="alta",

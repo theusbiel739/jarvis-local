@@ -20,10 +20,12 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
+from .proveniencia import USER_INPUT as PROV_USER_INPUT
+from .proveniencia import VOCABULARIO as VOCABULARIO_PROVENIENCIA
 from .attachment_contract import (DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES,
                                   PRIVACY_LOCAL_PROTECTED, PRIVACY_STANDARD, READY, UPLOADING)
 
-SCHEMA_VERSION = 12  # v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 13  # v13: messages.proveniencia (DEC-081 — proveniência interna da mensagem, aditivo, ALTER); v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -54,6 +56,10 @@ def _lista_sql(valores) -> str:
 # attachments (conversa protegida). A mesma definição serve ao CREATE e ao ALTER das bases v11-.
 _COL_ATTACHMENT_DERIVED = ("attachment_derived INTEGER NOT NULL DEFAULT 0 "
                            "CHECK (attachment_derived IN (0, 1))")
+# v13 (DEC-081) — proveniência INTERNA da mensagem: vocabulário fechado, nullable e SEM default
+# (`NULL` = desconhecida = inelegível para o histórico da cloud). Nunca sai em API nem na UI.
+_COL_PROVENIENCIA = ("proveniencia TEXT CHECK (proveniencia IS NULL OR proveniencia IN ("
+                     + ", ".join("'%s'" % v for v in VOCABULARIO_PROVENIENCIA) + "))")
 # Campos PÚBLICOS da conversa que são colunas: a leitura nunca usa `SELECT *`. O objeto público
 # sai sempre de `_conversa_publica` (DEC-079), que acrescenta `privacy_state`.
 _CAMPOS_CONVERSA = ("conversation_id", "titulo", "origem", "status", "criado_em", "atualizado_em",
@@ -130,8 +136,9 @@ _SCHEMA = (
         request_id       TEXT,
         status           TEXT,
         criado_em        TEXT,
+        %s,
         FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
-    )""",
+    )""" % _COL_PROVENIENCIA,
     "CREATE INDEX IF NOT EXISTS ix_messages_conv ON messages(conversation_id, id)",
     # Sprint 9.3 — planos de estudo por conversa. Aditivo: nenhuma tabela existente
     # é alterada. Um plano pertence a uma conversa; as etapas (com a flag `concluida`)
@@ -484,6 +491,14 @@ class PersistenceStore:
                     with conn:
                         conn.execute("ALTER TABLE conversations ADD COLUMN "
                                      + _COL_ATTACHMENT_DERIVED)
+                # v13 (DEC-081) — proveniência da mensagem. Bases v12- recebem a coluna via ALTER,
+                # depois de qualquer reconstrução antiga de `messages`; toda mensagem existente
+                # fica NULL (nunca reclassificada). Idempotente: um rollback do app reescreve
+                # `schema_info`, mas a coluna já existente não é recriada.
+                cols_msg = [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
+                if "proveniencia" not in cols_msg:
+                    with conn:
+                        conn.execute("ALTER TABLE messages ADD COLUMN " + _COL_PROVENIENCIA)
                 # Sprint 5 — índice FTS5 do conteúdo ingerido. É OPCIONAL: se a build do
                 # SQLite não tiver FTS5, degradamos para busca LIKE (o app NUNCA deixa de
                 # iniciar por isso). Feito FORA da transação de schema para isolar a falha.
@@ -796,16 +811,19 @@ class PersistenceStore:
         return conv
 
     @staticmethod
-    def _insert_mensagem(conn, conversation_id, role, texto, request_id, status) -> None:
+    def _insert_mensagem(conn, conversation_id, role, texto, request_id, status,
+                         proveniencia=None) -> None:
         agora = _agora()
         # Bloqueador 2 (9.1.1): a mensagem guarda SÓ o histórico textual — role,
         # texto exibido, request_id (link p/ a execution), status e timestamp.
         # Nada de candidatura/currículo/match/fontes/blobs.
+        # DEC-081: `proveniencia` chega DECIDIDA e vai no próprio INSERT (o CHECK recusa valor
+        # fora do vocabulário). `request_id` segue só para observabilidade.
         conn.execute(
             """INSERT INTO messages
-                 (conversation_id, role, texto, request_id, status, criado_em)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (conversation_id, role, texto, request_id, status, agora))
+                 (conversation_id, role, texto, request_id, status, criado_em, proveniencia)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (conversation_id, role, texto, request_id, status, agora, proveniencia))
         # título automático: a 1ª mensagem do usuário nomeia a conversa (se ainda sem título)
         if role == "user" and (texto or "").strip():
             conn.execute(
@@ -821,9 +839,44 @@ class PersistenceStore:
                 (agora, conversation_id))
 
     def adicionar_mensagem(self, conversation_id, role, texto="", request_id=None,
-                           status=None) -> None:
+                           status=None, proveniencia=None) -> None:
         self._transacao(lambda c: self._insert_mensagem(
-            c, conversation_id, role, texto, request_id, status))
+            c, conversation_id, role, texto, request_id, status, proveniencia))
+
+    def registrar_turno_conversa(self, conversation_id, texto_usuario, texto_resposta,
+                                 proveniencia_resposta, *, request_id=None, status=None,
+                                 origem="dashboard") -> None:
+        """DEC-081 — o turno conversacional numa ÚNICA transação: a conversa (idempotente), a
+        mensagem do usuário (`user_input`) e a do assistant, com a proveniência já decidida
+        pelo chamador. Falha em qualquer INSERT desfaz as duas — não existe mensagem órfã.
+        `request_id` é gravado só para observabilidade; não decide nada."""
+        if proveniencia_resposta is not None and (
+                proveniencia_resposta not in VOCABULARIO_PROVENIENCIA
+                or proveniencia_resposta == PROV_USER_INPUT):
+            raise PersistenceError("proveniência de resposta inválida")
+        agora = _agora()
+
+        def _op(conn):
+            conn.execute(
+                """INSERT INTO conversations
+                     (conversation_id, titulo, origem, status, criado_em, atualizado_em, mode)
+                   VALUES (?, '', ?, 'ativa', ?, ?, 'automatic')
+                   ON CONFLICT(conversation_id) DO NOTHING""",
+                (conversation_id, origem or "dashboard", agora, agora))
+            self._insert_mensagem(conn, conversation_id, "user", texto_usuario, request_id,
+                                  None, PROV_USER_INPUT)
+            self._insert_mensagem(conn, conversation_id, "jarvis", texto_resposta, request_id,
+                                  status, proveniencia_resposta)
+        self._transacao(_op)
+
+    def mensagens_para_historico(self, conversation_id) -> list:
+        """Uso INTERNO (montagem do histórico da cloud, DEC-081): papel, texto e proveniência da
+        conversa, na ordem gravada. Nunca exposto em API."""
+        rows = self._consultar(
+            "SELECT role, texto, proveniencia FROM messages WHERE conversation_id = ? "
+            "ORDER BY id ASC", (conversation_id,))
+        return [{"role": r["role"], "texto": r["texto"], "proveniencia": r["proveniencia"]}
+                for r in rows]
 
     # -- attachments (M1C.1, DEC-067) --------------------------------------
     # Só o registro. O arquivo e a ordem banco × disco são de `core.attachments`. Toda leitura
@@ -1791,8 +1844,11 @@ def _linha_evidencia(row) -> dict:
 
 
 def _linha_mensagem(row) -> dict:
-    # Sem blobs (9.1.1): a mensagem é só histórico textual.
-    return dict(row)
+    # Sem blobs (9.1.1): a mensagem é só histórico textual. DEC-081: a proveniência é interna e
+    # nunca entra na projeção pública da mensagem.
+    linha = dict(row)
+    linha.pop("proveniencia", None)
+    return linha
 
 
 def _normalizar_etapas(etapas) -> list:
