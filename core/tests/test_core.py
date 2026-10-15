@@ -47189,6 +47189,7 @@ class _M1D2Base(unittest.TestCase):
     token e URL base no shell de quem roda o Jarvis."""
 
     _ESPERADA = "9.9.9-fake"
+    _HASH = "ab" * 32                       # o "binário" falso em processo tem este SHA-256
 
     def setUp(self):
         self.pasta = _m1a4_pasta(self, "m1d2-")
@@ -47213,6 +47214,8 @@ class _M1D2Base(unittest.TestCase):
         kw.setdefault("executable", "/opt/fake/codex")
         kw.setdefault("codex_home", self.perfil)
         kw.setdefault("expected_version", self._ESPERADA)
+        kw.setdefault("expected_sha256", self._HASH)
+        kw.setdefault("hasher", lambda caminho: self._HASH)
         kw.setdefault("native", lambda caminho: True)
         kw.setdefault("which", self._which)
         kw.setdefault("environ", self.pai)
@@ -47341,7 +47344,8 @@ class TestOpenAIProviderM1D2(_M1D2Base):
                          "skills.include_instructions=false", "skills.bundled.enabled=false",
                          "mcp_servers={}", 'default_permissions="jarvis_general"',
                          'permissions.jarvis_general.filesystem={":minimal"="read"}',
-                         "include_environment_context=false"):
+                         "include_environment_context=false", "analytics.enabled=false",
+                         "feedback.enabled=false"):
             self.assertIn(esperado, configs)
         desligadas = [argv[i + 1] for i, a in enumerate(argv) if a == "--disable"]
         self.assertEqual(desligadas, list(FEATURES_DESLIGADAS))
@@ -47419,9 +47423,51 @@ class TestOpenAIProviderM1D2(_M1D2Base):
                              ("unavailable", motivo, False, ["version"]), versao)
         prov, cli = self._prov(cli=_M1D2CLI(tempo_em="version"))
         self.assertEqual(prov.generate(_m1d2_payload()).error, "version_check_timeout")
-        from core.brain_provider_openai import CLI_VERSION_CANDIDATA, OpenAISubscriptionProvider
-        self.assertEqual((CLI_VERSION_CANDIDATA, OpenAISubscriptionProvider().expected_version),
-                         ("0.162.1", "0.162.1"))
+        from core.brain_provider_openai import CLI_VERSION_FIXADA, OpenAISubscriptionProvider
+        self.assertEqual((CLI_VERSION_FIXADA, OpenAISubscriptionProvider().expected_version),
+                         ("0.162.1", "0.162.1"))                   # pin da M1D.3
+
+    def test_integridade_sha256_antes_de_qualquer_processo(self):
+        from core.brain_provider_openai import (CLI_SHA256_FIXADO, OpenAISubscriptionProvider,
+                                                estado_operacional)
+        self.assertEqual(CLI_SHA256_FIXADO,
+                         "74c6a6d263f40d65f99c27a815275f5b4ed0bcc2baecc396b4cf3255498bdfc0")
+        self.assertEqual(OpenAISubscriptionProvider().expected_sha256, CLI_SHA256_FIXADO)
+        # versão CERTA, conteúdo diferente: falha fechada, nem o --version roda
+        prov, cli = self._prov(cli=_M1D2CLI(versao="codex-cli 9.9.9-fake"),
+                               hasher=lambda caminho: "cd" * 32)
+        r = prov.generate(_m1d2_payload())
+        self.assertEqual((r.status, r.error, r.dispatched, cli.calls),
+                         ("unavailable", "cli_hash_mismatch", False, []))
+        self.assertEqual(estado_operacional(r.error), "unavailable")
+
+        def _ilegivel(caminho):
+            raise PermissionError("sem leitura")
+        prov, cli = self._prov(hasher=_ilegivel)
+        self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls),
+                         ("cli_hash_unreadable", []))
+        for esperado in (None, "", "AB" * 32, "ab" * 31, 123):     # não há como desligar
+            prov, cli = self._prov(expected_sha256=esperado)
+            self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls),
+                             ("cli_hash_mismatch", []), esperado)
+
+    def test_hash_real_do_arquivo_e_cache_invalidado_na_troca(self):
+        import hashlib
+        from core.brain_provider_openai import sha256_do_executavel
+        alvo = os.path.join(self.pasta, "binario")
+        with open(alvo, "wb") as f:
+            f.write(b"\xcf\xfa\xed\xfe conteudo original")
+        atalho = os.path.join(self.pasta, "atalho")
+        os.symlink(alvo, atalho)
+        original = hashlib.sha256(b"\xcf\xfa\xed\xfe conteudo original").hexdigest()
+        self.assertEqual((sha256_do_executavel(alvo), sha256_do_executavel(atalho)),
+                         (original, original))                  # symlink resolvido
+        with open(alvo, "wb") as f:                             # MESMO tamanho, outro conteúdo
+            f.write(b"\xcf\xfa\xed\xfe conteudo trocado!!")
+        self.assertEqual(sha256_do_executavel(alvo),
+                         hashlib.sha256(b"\xcf\xfa\xed\xfe conteudo trocado!!").hexdigest())
+        with self.assertRaises(OSError):
+            sha256_do_executavel(os.path.join(self.pasta, "nao-existe"))
 
     def test_login_precisa_ser_chatgpt_exatamente(self):
         from core.brain_provider_openai import estado_operacional
@@ -47519,16 +47565,20 @@ class TestOpenAIProviderM1D2(_M1D2Base):
             prov, cli = self._prov(codex_home=caminho)
             self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls), (motivo, []),
                              caminho)
-        for sujeira in ("AGENTS.md", "AGENTS.override.md", os.path.join("skills", "minha-skill")):
+        os.makedirs(os.path.join(self.perfil, "plugins"))
+        self.assertEqual(self._prov()[0].generate(_m1d2_payload()).status, "success")  # vazia
+        for sujeira in ("AGENTS.md", "AGENTS.override.md", os.path.join("skills", "minha-skill"),
+                        os.path.join("plugins", "cache")):        # M1D.3: plugin curado baixado
             alvo = os.path.join(self.perfil, sujeira)
-            if sujeira.startswith("skills"):
+            pasta = sujeira.startswith(("skills", "plugins"))
+            if pasta:
                 os.makedirs(alvo)
             else:
                 open(alvo, "w").close()
             prov, cli = self._prov()
             self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls),
                              ("codex_home_not_clean", []), sujeira)
-            (os.rmdir if sujeira.startswith("skills") else os.remove)(alvo)
+            (os.rmdir if pasta else os.remove)(alvo)
 
     def test_falhas_da_geracao_viram_estados(self):
         from core.brain_provider_openai import estado_operacional
@@ -47650,7 +47700,7 @@ class TestOpenAIProviderM1D2(_M1D2Base):
             elif isinstance(no, ast.Import):
                 importados.update(a.name for a in no.names)
         self.assertEqual({m for m in importados if m and not m.startswith("__")} - {
-            "json", "os", "re", "shutil", "signal", "subprocess", "tempfile", "threading",
+            "hashlib", "json", "os", "re", "shutil", "signal", "subprocess", "tempfile", "threading",
             "time", "contextlib", "dataclasses", "datetime", "typing", "brain_contract",
             "brain_provider"}, set())
 
@@ -47715,9 +47765,13 @@ class TestOpenAIProcessoRealM1D2(_M1D2Base):
             return [json.loads(l) for l in f]
 
     def _prov_real(self, modo="ok", **kw):
+        import hashlib
         from core.brain_provider_openai import OpenAISubscriptionProvider
+        script = self._script(modo)
+        with open(script, "rb") as f:                     # o hash REAL do script, lido de novo
+            kw.setdefault("expected_sha256", hashlib.sha256(f.read()).hexdigest())
         return OpenAISubscriptionProvider(
-            executable=self._script(modo), codex_home=self.perfil, expected_version=self._ESPERADA,
+            executable=script, codex_home=self.perfil, expected_version=self._ESPERADA,
             native=lambda caminho: True, which=self._which, environ=self.pai,
             home_real=self.home_pai, **kw)
 
@@ -47769,6 +47823,17 @@ class TestOpenAIProcessoRealM1D2(_M1D2Base):
             self.assertTrue(self._esperar_morte(lider), modo)
             self.assertTrue(self._esperar_morte(neto), modo)   # ignorava SIGTERM: SIGKILL
             os.remove(self.log)
+
+    def test_binario_trocado_depois_de_gerar_falha_fechado(self):
+        prov = self._prov_real()
+        self.assertEqual(prov.generate(_m1d2_payload()).status, "success")
+        antes = len(self._registros())
+        with open(prov.executable, "a") as f:                  # mesma versão, conteúdo diferente
+            f.write("# alterado depois do pin\n")
+        r = prov.generate(_m1d2_payload())
+        self.assertEqual((r.status, r.error, r.dispatched), ("unavailable", "cli_hash_mismatch",
+                                                              False))
+        self.assertEqual(len(self._registros()), antes)        # nenhum processo novo
 
     def test_sem_shell(self):
         prov = self._prov_real()

@@ -12,11 +12,12 @@ antes de qualquer subprocesso:
 1. `privacy_state != "standard"` → recusa (DEC-080, seção 8): nem o executável é resolvido;
 2. profile só `openai_general`; formato só texto; modelo da allowlist e esforço do teto v1,
    validados pelo Jarvis (o CLI não valida nada);
-3. executável por configuração explícita ou `shutil.which("codex")`, e NATIVO: um script com
-   `#!` (o wrapper `sh` do ChatGPT.app, o wrapper Node do npm) é recusado — sem shell, nunca;
-4. `CODEX_HOME` dedicado, existente, diferente de `~/.codex` e limpo (sem `AGENTS.md` nem
-   skills: a menção `$skill` injetaria o corpo de qualquer skill que estivesse ali, DEC-081);
-5. preflight: `codex --version` igual à versão esperada; `codex login status` precisa dizer
+3. executável por configuração explícita ou `shutil.which("codex")`, NATIVO (um script com
+   `#!` — o wrapper `sh` do ChatGPT.app, o wrapper Node do npm — é recusado: sem shell, nunca)
+   e ÍNTEGRO: SHA-256 completo igual ao do binário fixado (M1D.3), conferido antes do 1º processo;
+4. `CODEX_HOME` dedicado, existente, diferente de `~/.codex` e limpo (sem `AGENTS.md`, skills
+   nem plugins: a menção `$skill` injetaria o corpo de qualquer skill que estivesse ali, DEC-081);
+5. preflight: `codex --version` igual à versão FIXADA; `codex login status` precisa dizer
    EXATAMENTE `Logged in using ChatGPT` (o texto sai no stderr; é comparado em memória e
    descartado); `codex debug models` precisa listar o modelo com o esforço pedido;
 6. `codex exec` com as flags de isolamento da DEC-080/DEC-081, pedido pelo stdin, JSONL no
@@ -41,6 +42,7 @@ injetável e a suíte nunca liga a flag.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -63,10 +65,16 @@ from .brain_provider import (ERROR, INVALID_RESPONSE, RATE_LIMITED, SERVER_ERROR
 TRANSPORT = "codex_cli"
 AUTH = "chatgpt_subscription"
 
-# Versão CANDIDATA (M1D.2): a stable standalone oficial marcada "Latest" no GitHub em 14/10/2026
-# (`rust-v0.162.1`, de 09/10; o cask `codex` do Homebrew na mesma versão). Não é o pin
-# definitivo: ele acontece na M1D.3, depois das provas de isolamento e do canário real nela.
-CLI_VERSION_CANDIDATA = "0.162.1"
+# Versão FIXADA (M1D.3): a stable standalone oficial `rust-v0.162.1` (GitHub "Latest", 09/10/2026),
+# binário nativo arm64 assinado e notarizado (Developer ID OpenAI OpCo, 2DC432GLL2). Fixada depois
+# de refazer nela as provas de isolamento da DEC-081/M1D.2. Trocar de versão = novo gate: refazer
+# as provas e mudar esta constante; o adapter recusa qualquer outra (`cli_version_mismatch`).
+CLI_VERSION_FIXADA = "0.162.1"
+# Integridade (M1D.3): SHA-256 COMPLETO do executável nativo da release 0.162.1 — o arquivo
+# `codex-aarch64-apple-darwin` de dentro de `codex-aarch64-apple-darwin.tar.gz` (o tar conferiu
+# com o SHA-256 publicado, b293a0fc…7fd1fe). A versão impressa sozinha não basta: um binário
+# trocado que diga `codex-cli 0.162.1` falha aqui (`cli_hash_mismatch`), antes de qualquer processo.
+CLI_SHA256_FIXADO = "74c6a6d263f40d65f99c27a815275f5b4ed0bcc2baecc396b4cf3255498bdfc0"
 
 # Modelo e esforço (DEC-080, seção 6). Padrões de CONFIGURAÇÃO; a autoridade final é o
 # catálogo do CLI cruzado com a allowlist. `gpt-6-astra` fica fora da v1 (decisão humana).
@@ -120,6 +128,10 @@ CONFIG_ISOLAMENTO = (
     ("skills.include_instructions", "false"),
     ("skills.bundled.enabled", "false"),
     ("mcp_servers", "{}"),
+    # M1D.3: com login real o `exec` enviava métricas (Statsig/OTLP) a `ab.chatgpt.com`; a chave
+    # oficial desliga a telemetria e o fluxo de feedback do Codex neste perfil.
+    ("analytics.enabled", "false"),
+    ("feedback.enabled", "false"),
 )
 FEATURES_DESLIGADAS = (
     "shell_tool", "unified_exec", "unified_exec_tty", "code_mode_host", "multi_agent",
@@ -134,6 +146,9 @@ FLAGS_EXEC = ("--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-
               "--color", "never", "--json")
 LOGIN_CHATGPT = "Logged in using ChatGPT"
 _PERFIL_PROIBIDO = ("AGENTS.md", "AGENTS.override.md")
+# Pastas que não podem ter nada no perfil dedicado: skills (injetáveis por `$skill`, DEC-081) e
+# plugins (M1D.3: com `plugins`/`apps` ligados, o CLI baixa plugins curados remotos para cá).
+_PASTAS_PROIBIDAS = ("skills", "plugins")
 
 # Tempos dos comandos auxiliares; o do `exec` é configuração.
 VERSION_TIMEOUT_S = 10.0
@@ -392,6 +407,30 @@ def _encerrar_grupo(proc, grace: float) -> None:
                 time.sleep(0.05)
 
 
+_HASH_CACHE = {}
+_HASH_LOCK = threading.Lock()
+
+
+def sha256_do_executavel(caminho: str) -> str:
+    """SHA-256 do arquivo REAL (symlinks resolvidos). Cache pela identidade do arquivo (dispositivo,
+    inode, tamanho, mtime e ctime): trocar ou editar o binário muda a chave e força nova leitura;
+    o binário de 246 MB não é relido a cada geração. OSError sobe (vira `cli_hash_unreadable`)."""
+    real = os.path.realpath(caminho)
+    st = os.stat(real)
+    chave = (real, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with _HASH_LOCK:
+        if chave in _HASH_CACHE:
+            return _HASH_CACHE[chave]
+    soma = hashlib.sha256()
+    with open(real, "rb") as f:
+        for bloco in iter(lambda: f.read(1 << 20), b""):
+            soma.update(bloco)
+    digest = soma.hexdigest()
+    with _HASH_LOCK:
+        _HASH_CACHE[chave] = digest
+    return digest
+
+
 def executavel_nativo(caminho: str) -> bool:
     """Binário executável que NÃO é script: `#!` significaria um interpretador (sh, node) entre
     o Jarvis e o CLI."""
@@ -418,8 +457,9 @@ class OpenAISubscriptionProvider:
     def __init__(self, executable: Optional[str] = None, codex_home: Optional[str] = None,
                  model: str = DEFAULT_MODEL, models=ALLOWLIST_V1,
                  reasoning_effort: str = DEFAULT_EFFORT, timeout_s: float = DEFAULT_TIMEOUT_S,
-                 expected_version: str = CLI_VERSION_CANDIDATA, executor=None, which=None,
-                 native=None, environ=None, home_real=None) -> None:
+                 expected_version: str = CLI_VERSION_FIXADA,
+                 expected_sha256: str = CLI_SHA256_FIXADO, executor=None, which=None,
+                 native=None, hasher=None, environ=None, home_real=None) -> None:
         self.executable = executable
         self.codex_home = codex_home
         self.models = tuple(models)
@@ -427,7 +467,9 @@ class OpenAISubscriptionProvider:
         self.reasoning_effort = reasoning_effort
         self.timeout_s = float(timeout_s)
         self.expected_version = expected_version
+        self.expected_sha256 = expected_sha256
         self._executar = executor or executar_em_grupo
+        self._hash = hasher or sha256_do_executavel
         self._which = which or shutil.which
         self._nativo = native or executavel_nativo
         self._environ = environ                     # None = os.environ, lido na hora
@@ -477,6 +519,9 @@ class OpenAISubscriptionProvider:
             return _resp(UNAVAILABLE, False, error="cli_missing")
         if not self._nativo(executable):
             return _resp(UNAVAILABLE, False, error="cli_not_native")
+        motivo = self._integridade(executable)
+        if motivo:                                  # antes de qualquer processo, até do --version
+            return _resp(UNAVAILABLE, False, error=motivo)
         motivo = self._perfil_invalido()
         if motivo:
             return _resp(UNAVAILABLE, False, error=motivo)
@@ -501,6 +546,18 @@ class OpenAISubscriptionProvider:
                 return interpretar(proc, _ler_saida(saida), model)
         except OSError:
             return _resp(UNAVAILABLE, False, error="workdir_error")
+
+    def _integridade(self, executable: str) -> Optional[str]:
+        """O executável é EXATAMENTE o binário fixado (SHA-256 completo). Sem valor esperado =
+        falha fechada: não há como desligar a conferência."""
+        esperado = self.expected_sha256
+        if not isinstance(esperado, str) or not re.fullmatch(r"[0-9a-f]{64}", esperado):
+            return "cli_hash_mismatch"
+        try:
+            atual = self._hash(executable)
+        except OSError:
+            return "cli_hash_unreadable"
+        return None if atual == esperado else "cli_hash_mismatch"
 
     def _recusa_do_pedido(self, payload) -> Optional[str]:
         if getattr(payload, "profile", None) != PROFILE_OPENAI_GENERAL:
@@ -528,8 +585,9 @@ class OpenAISubscriptionProvider:
             return "codex_home_missing"
         try:
             nomes = set(os.listdir(perfil))
-            skills = os.path.join(perfil, "skills")
-            if nomes & set(_PERFIL_PROIBIDO) or (os.path.isdir(skills) and os.listdir(skills)):
+            if nomes & set(_PERFIL_PROIBIDO) or any(
+                    os.path.isdir(os.path.join(perfil, p)) and os.listdir(os.path.join(perfil, p))
+                    for p in _PASTAS_PROIBIDAS):
                 return "codex_home_not_clean"
         except OSError:
             return "codex_home_invalid"
