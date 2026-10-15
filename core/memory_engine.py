@@ -36,6 +36,7 @@ from .attachment_contract import LACUNA_OPERACAO_NAO_SUPORTADA, TEXTO_PLANO_PROT
 from .candidate_facts import _sem_acento
 from .contract import Resposta, Solicitacao
 from .persistence import PersistenceError
+from .roteamento_conversa import sem_marcador_cerebro, transformacao
 
 # Gatilhos de PESQUISA (substring, texto normalizado) — herdado do runtime 9.3.
 _GATILHOS_PESQUISA = ("pesquis", "novidade", "o que ha de novo", "estado da arte",
@@ -158,7 +159,11 @@ class MemoryEngine:
         """Reconstrói a ConversationMemory a partir do histórico persistido (ou None)."""
         conv = self.store.buscar_conversa(conversation_id)
         if conv and conv.get("mensagens"):
-            return ConversationMemory(conv["mensagens"], limite=self._limite)
+            # M1D.4 — o marcador de cérebro (`@openai`/`@claude`) é escolha da mensagem, não
+            # assunto: fora do foco, para nunca reaparecer no meio de um pedido reconstruído.
+            mensagens = [dict(m, texto=sem_marcador_cerebro(m.get("texto")))
+                         if m.get("role") == "user" else m for m in conv["mensagens"]]
+            return ConversationMemory(mensagens, limite=self._limite)
         return None
 
     def foco(self, conversation_id: str):
@@ -216,9 +221,13 @@ class MemoryEngine:
         if inter_reuso is not None:
             return inter_reuso, texto_para_core
 
-        # 9.2 — referência implícita → solicitação explícita.
+        # 9.2 — referência implícita → solicitação explícita. M1D.4: TRANSFORMAÇÃO de formato da
+        # resposta anterior ("agora transforme isso em 3 tópicos", "resume isso", "me faça 5
+        # perguntas") não é reescrita — ela opera sobre a RESPOSTA anterior, que o Study recebe
+        # como contexto; anexar a pergunta anterior trocaria a ação pedida.
         try:
-            memoria = self.conversation_memory(conversation_id)
+            memoria = (self.conversation_memory(conversation_id)
+                       if transformacao(texto) not in ("resumo", "questionario") else None)
             if memoria:
                 explicito, _recon = ConversationInterpreter().interpretar(texto, memoria)
                 texto_para_core = explicito

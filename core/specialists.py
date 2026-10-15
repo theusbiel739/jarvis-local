@@ -22,6 +22,7 @@ import unicodedata
 from .brain_contract import TASK_ORIGIN_USER, BrainRequest
 from .proveniencia import (FONTE_ANEXO, FONTE_ARQUIVO_LOCAL, FONTE_MKB, PRODUTOR_CLAUDE,
                            PRODUTOR_LOCAL, SYSTEM_FLOW, Linhagem, derivada, sistema)
+from .roteamento_conversa import RESTRICAO_TRANSFORMACAO, transformacao
 from .contract import Solicitacao, Resposta
 from .context_contract import CONTINUATION_CUE_RE, EXPLICIT_TOPIC_SWITCH_RE, MORE_CUE_RE
 from .specialist_contract import (SpecialistBase, SpecialistResult, Evidencia, Limite)
@@ -158,7 +159,7 @@ def _turnos_historico(working, modulo: str, limite_itens: int = 3, max_chars: in
         return []
     itens = []
     for inter in working.turnos:
-        if inter.solicitacao.modulo != modulo:
+        if modulo is not None and inter.solicitacao.modulo != modulo:   # None = qualquer módulo
             continue
         res = inter.resposta.resultado or {}
         txt = res.get("conteudo") or res.get("mensagem")
@@ -396,6 +397,8 @@ class StudySpecialist:
         como resposta efêmera da conversa. Sempre local: `@claude` nunca chama a cloud aqui. A
         operação sai do texto DIGITADO; o texto dos anexos só entra no prompt, como dado
         delimitado. Sem MKB, sem histórico, sem `doc_reader` e sem plano persistente."""
+        from .openai_general import anotar_resposta, extrair_opt_in_openai
+        openai, texto_usuario = extrair_opt_in_openai(texto_usuario)
         claude, texto = extrair_opt_in_claude(texto_usuario)
         ilegivel = next((a for a in anexos if a.lacunas), None)
         if ilegivel is not None:
@@ -411,6 +414,8 @@ class StudySpecialist:
                 resposta = self._anexos_via_ollama(solicitacao, acao, texto, anexos)
         if claude:                             # pedido explícito de Claude: recusado às claras
             self._claude_recusado(resposta, TEXTO_CLAUDE_COM_ANEXOS)
+        if openai:                             # M1D.4: idem para o OpenAI — anexos são locais
+            anotar_resposta(resposta, "pedido_com_anexos")
         return resposta
 
     @staticmethod
@@ -492,7 +497,9 @@ class StudySpecialist:
         for acao, termos in self._ACOES:
             if any(t in norm for t in termos):
                 return acao
-        return "indefinido"
+        # M1D.4 — transformação da resposta anterior sem assunto próprio ("agora faça uma lista",
+        # "me faça 5 perguntas"): é a mesma atividade sobre o que acabou de ser respondido.
+        return transformacao(norm) or "indefinido"
 
     # Sinais de que a mensagem já É uma pergunta acadêmica respondível (não um pedido
     # vago de "me ajuda a estudar"). Sem acento — o texto é normalizado por `_sem_acento`.
@@ -529,7 +536,7 @@ class StudySpecialist:
         if not t:
             return False
         n = _sem_acento(t.lower())
-        if any(c in n for c in _CONTINUACAO_CUES):
+        if any(c in n for c in _CONTINUACAO_CUES) or transformacao(t) is not None:
             return True
         if len(t) <= 80:                       # curta + referência anafórica ('ele', 'isso')
             from .conversation_memory import _detectar_referencia
@@ -589,8 +596,14 @@ class StudySpecialist:
         (contaminação). Pergunta nova e independente → [] (sem contaminação)."""
         return self._historico_conversa_linhagem(texto)[0]
 
-    def _historico_conversa_linhagem(self, texto: str):
-        """O mesmo histórico de `_historico_conversa` e a proveniência de cada turno (DEC-081)."""
+    def _historico_conversa_linhagem(self, texto: str, sol=None):
+        """O mesmo histórico de `_historico_conversa` e a proveniência de cada turno (DEC-081).
+        M1D.4 — turno de TRANSFORMAÇÃO roteado pelo Core (`followup_transformacao`): o contexto é
+        a resposta imediatamente anterior desta conversa, de QUALQUER módulo (uma pesquisa, uma
+        resposta do OpenAI), com a proveniência dela."""
+        if RESTRICAO_TRANSFORMACAO in (getattr(sol, "restricoes", None) or ()):
+            pares = _turnos_historico(self.working, None, limite_itens=1)
+            return [txt for txt, _ in pares], [prov for _, prov in pares]
         if self._eh_continuacao(texto):
             pares = _turnos_historico(self.working, "study", limite_itens=1)
             return [txt for txt, _ in pares], [prov for _, prov in pares]
@@ -725,7 +738,7 @@ class StudySpecialist:
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
         if historico is None:
-            historico, insumos_historico = self._historico_conversa_linhagem(texto_usuario)
+            historico, insumos_historico = self._historico_conversa_linhagem(texto_usuario, sol)
         elif insumos_historico is None:          # histórico sem proveniência conhecida
             insumos_historico = [None] * len(historico)
 
@@ -767,7 +780,7 @@ class StudySpecialist:
         itens = _contexto_mkb(sol)
         trechos = [f"[{d.get('arquivo')}] {d.get('trecho')}" for d in itens]
         fontes = list(dict.fromkeys(f"mkb:{d.get('arquivo')}" for d in itens))
-        historico, insumos_hist = self._historico_conversa_linhagem(texto_usuario)
+        historico, insumos_hist = self._historico_conversa_linhagem(texto_usuario, sol)
         tipo_q = _tipo_pergunta(texto_usuario)
         prompt = build_study_answer_prompt(texto_usuario, tipo_q, trechos, historico)
         try:

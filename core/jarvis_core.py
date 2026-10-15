@@ -43,6 +43,9 @@ from .document_reader import DocumentReader
 from .assisted_application import AssistedApplication
 from .working_memory import WorkingMemory
 from .debug_loop import HYPOTHESIS_READY, detectar_comando_debug, texto_sessao
+from .roteamento_conversa import (DOMINIOS, RESTRICAO_HERDADO, RESTRICAO_TRANSFORMACAO,
+                                  dominio_herdado, eh_followup_contextual, mudanca_explicita,
+                                  transformacao)
 from .proveniencia import (FONTE_DEVELOPER, FONTE_MKB, FONTE_PERFIL, FONTE_WEB,
                            FONTE_ARQUIVO_LOCAL, derivada, sistema)
 from .post_patch_validation import (VALIDATED, VALIDATION_DENIED, VALIDATION_FAILED,
@@ -71,6 +74,15 @@ _FONTES_DO_MODULO = {
     "career": (FONTE_PERFIL, FONTE_MKB, FONTE_ARQUIVO_LOCAL),
     "developer": (FONTE_DEVELOPER,),
 }
+
+
+def _atualizar_dominio_ativo(working, inter) -> None:
+    """M1D.4 — o turno de um especialista de domínio vira o domínio ativo da conversa (só RAM).
+    Turno de transformação da resposta anterior não troca o domínio."""
+    sol = getattr(inter, "solicitacao", None)
+    if getattr(sol, "modulo", None) in DOMINIOS and \
+            RESTRICAO_TRANSFORMACAO not in (getattr(sol, "restricoes", None) or ()):
+        working.dominio_ativo = sol.modulo
 
 
 def _declarar_linhagem_do_modulo(inter) -> None:
@@ -511,6 +523,7 @@ class JarvisCore:
             self.history.registrar(CORE_ERRO, None, "core", f"erro interno: {e}")
             inter = self._interacao_erro_core(e)
         _declarar_linhagem_do_modulo(inter)
+        _atualizar_dominio_ativo(self.working, inter)
         # Atualiza a memória de trabalho automaticamente a cada turno.
         self.working.registrar_turno(inter)
         return inter
@@ -754,6 +767,7 @@ class JarvisCore:
         from .intent import _INTENCAO_LABEL
         modo = _norm_modo(mode)
         mod_travado = modulo_do_modo(modo)
+        marca_followup = None
         if mod_travado and mod_travado in self.especialistas:
             # O modo trava o DOMÍNIO, mas admite CAPABILITIES internas: se a intenção da
             # mensagem casar uma capability permitida do modo (ex.: career + buscar vagas →
@@ -807,16 +821,31 @@ class JarvisCore:
             categoria_ef = intent.categoria
             modulo = intent.modulo or "core"
             intencao_ef = intent.intencao
+            # M1D.4 — Conversational Routing v2: follow-up contextual inequívoco herda o domínio
+            # ativo (ou transforma a resposta anterior) em vez de ser reclassificado por uma
+            # palavra-chave solta. Mudança explícita de domínio segue o classificador.
+            followup = self._followup_contextual(texto_usuario, intent)
+            if followup is not None:
+                modulo, marca_followup = followup
+                categoria_ef, intencao_ef = "especialista", _INTENCAO_LABEL.get(modulo, modulo)
+            elif self._followup_web_sem_contexto(texto_usuario, intent):
+                # Follow-up sem contexto nesta conversa ("resume isso") que só casaria a web por
+                # UMA palavra solta: a ambiguidade é real — clarifica, nunca busca na web.
+                categoria_ef, modulo, intencao_ef = ("desconhecida", "core",
+                                                     "intencao_nao_reconhecida")
         risco = self.risco.avaliar(texto_usuario, modulo)
 
-        # Consulta a MKB só quando a intenção é de um especialista (quando permite).
-        if categoria_ef == "especialista":
+        # Consulta a MKB só quando a intenção é de um especialista (quando permite). Transformar a
+        # resposta anterior (M1D.4) não puxa a MKB: o contexto é só o que acabou de ser dito.
+        if categoria_ef == "especialista" and marca_followup != RESTRICAO_TRANSFORMACAO:
             contexto = self.memoria.contexto_para(intencao_ef, modulo, texto_usuario)
         else:
             contexto = {}
         restricoes = self._montar_restricoes(modulo, risco.necessidade_aprovacao)
         if protegida:
             restricoes.append(RESTRICAO_CONVERSA_PROTEGIDA)
+        if marca_followup:
+            restricoes.append(marca_followup)
 
         solicitacao = Solicitacao(
             intencao=intencao_ef,
@@ -858,6 +887,10 @@ class JarvisCore:
                 self._auditar(sol_r, PERMITIDO, resposta.status)
                 return Interacao(sol_r, resposta)
             resposta = self._resposta_desconhecida(solicitacao)
+            if self._ultima_foi_openai():
+                # M1D.4 — o turno anterior foi do OpenAI: a autorização não continua sozinha.
+                resposta.proxima_acao_sugerida["sugestao"] += (
+                    " Para continuar com o OpenAI, comece a mensagem com @openai.")
             decisao = NEGADO           # capability não reconhecida → nunca executa
         else:  # especialista
             especialista = self.especialistas.get(modulo)
@@ -897,6 +930,42 @@ class JarvisCore:
 
         self._auditar(solicitacao, decisao, resposta.status)
         return Interacao(solicitacao, resposta)
+
+    def _followup_contextual(self, texto: str, intent):
+        """M1D.4 — (módulo, marca) para um follow-up contextual inequívoco no Automático, ou None.
+        Transformação ("faça uma lista", "resume isso", "me faça 5 perguntas", "explica melhor")
+        vai ao Study sobre a resposta anterior desta conversa, sem trocar o domínio; os demais
+        follow-ups ("e o outro?") herdam o domínio ativo. Sem resposta anterior ou sem domínio
+        ativo, não há herança — a ambiguidade é real."""
+        dominio = self.working.dominio_ativo
+        if transformacao(texto) is not None:
+            if (not mudanca_explicita(texto, intent, dominio)
+                    and self._resposta_anterior_transformavel() and "study" in self.especialistas):
+                return "study", RESTRICAO_TRANSFORMACAO
+            return None
+        herdado = dominio_herdado(texto, intent, dominio)
+        if herdado and herdado in self.especialistas:
+            return herdado, RESTRICAO_HERDADO
+        return None
+
+    def _followup_web_sem_contexto(self, texto: str, intent) -> bool:
+        return (eh_followup_contextual(texto) and getattr(intent, "categoria", None) == "especialista"
+                and intent.modulo in _MODULOS_WEB and len(intent.termos or ()) <= 1
+                and not mudanca_explicita(texto, intent, self.working.dominio_ativo))
+
+    def _resposta_anterior_transformavel(self) -> bool:
+        turnos = self.working.turnos
+        if not turnos:
+            return False
+        resp = turnos[-1].resposta
+        conteudo = (resp.resultado or {}).get("conteudo")
+        return resp.status in ("sucesso", "parcial") and isinstance(conteudo, str) and \
+            bool(conteudo.strip())
+
+    def _ultima_foi_openai(self) -> bool:
+        turnos = self.working.turnos
+        cerebro = ((turnos[-1].resposta.resultado or {}).get("cerebro") or {}) if turnos else {}
+        return isinstance(cerebro, dict) and cerebro.get("usado") == "openai"
 
     def _eh_followup_pesquisa(self, texto: str) -> bool:
         """True se o último turno foi uma PESQUISA e a mensagem atual é um follow-up

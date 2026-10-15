@@ -42,6 +42,9 @@ from .contract import novo_id, Solicitacao
 from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .proveniencia import FONTE_ANEXO, FONTE_MEMORY_ENGINE, decidir_seguro
+from .openai_general import (MODOS_OPENAI, anotar_nao_usado as anotar_openai_nao_usado,
+                             extrair_opt_in_openai, responder as responder_openai)
+from .roteamento_conversa import exige_web
 from .persistence import PersistenceStore, PersistenceError
 from .raizes_locais import (banco_customizado, raiz_anexos, raiz_anexos_do_banco, raiz_uploads,
                             raizes_documentos)
@@ -631,10 +634,44 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
             # escrita de memória; a execução sai reduzida (decidido de novo na gravação).
             protegida = bool(store is not None and conv_id and store.conversa_derivada(conv_id))
 
+            # M1D.4 (DEC-080, seção 7) — `@openai` no início = opt-in só NESTA mensagem. Recusas
+            # sem nenhuma chamada: confirmação pendente, conversa protegida (🔒 Local), modo fora
+            # de Automático/Estudos, mensagem vazia. O resto do turno usa o texto SEM o marcador;
+            # a mensagem gravada é a que o usuário digitou.
+            pediu_openai, texto_turno = extrair_opt_in_openai(campos["texto"])
+            causa_openai, inter_openai, modo_forcado = None, None, None
+            if pediu_openai:
+                modo_pedido = (store.conversa_modo(conv_id)
+                               if (store is not None and conv_id) else "automatic")
+                if _estado_pendente(wm):
+                    causa_openai = "confirmacao_pendente"
+                elif protegida:
+                    causa_openai = "conversa_protegida"
+                elif modo_pedido not in MODOS_OPENAI:
+                    causa_openai = "modo_nao_suportado"
+                elif not texto_turno.strip():
+                    causa_openai = "mensagem_vazia"
+                elif exige_web(texto_turno):
+                    # Truthfulness: o OpenAI General não tem web. Pesquisa explícita ou pedido
+                    # de informação atual NÃO vai ao modelo — em Automático E em Estudos: segue
+                    # para Pesquisa (vagas seguem para Vagas), sem chamada, com aviso. Só o modo
+                    # DESTE turno muda; o da conversa fica como está. Vagas vão pelo Automático:
+                    # o classificador que as reconheceu aqui as leva ao Job Hunter (em Estudos, o
+                    # modo da conversa travaria o domínio no Study).
+                    vagas = getattr(core.classificador.classificar(texto_turno), "modulo",
+                                    None) == "job_hunter"
+                    causa_openai = "pedido_de_vagas" if vagas else "pedido_de_pesquisa"
+                    modo_forcado = "automatic" if vagas else "research"
+                else:
+                    inter_openai, causa_openai = responder_openai(
+                        core, store, conv_id, texto_turno, modo_pedido, rid)
+            else:
+                texto_turno = campos["texto"]
+
             # Contextual Intelligence v1 / Fase A: observador PASSIVO. O resultado não é
             # fornecido ao MemoryEngine, Core, roteador ou especialistas.
-            context_snapshot = (None if protegida else
-                                _contexto_passivo(core, rid, conv_id, campos["texto"], store))
+            context_snapshot = (None if (protegida or inter_openai is not None) else
+                                _contexto_passivo(core, rid, conv_id, texto_turno, store))
 
             # Sprint 9.4 — MEMORY ENGINE: o Runtime coordena a memória por uma ÚNICA
             # interface. O engine encapsula, sem mudar o comportamento, a memória
@@ -656,38 +693,45 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
             # Developer 9: comando explícito de depuração ("prepare a próxima tentativa" / "pare a
             # depuração") também é Developer — o memory engine não pode reinterpretá-lo.
             from .debug_loop import detectar_comando_debug
-            eh_debug = (detectar_comando_debug(campos["texto"]) is not None
+            eh_debug = (detectar_comando_debug(texto_turno) is not None
                         and (bool(wm and wm.debug_sessao is not None)
                              or (store.conversa_modo(conv_id) if (store is not None and conv_id)
                                  else "automatic") == "automatic"))
             if protegida:        # só pelo texto: o catálogo de projetos não é consultado
                 parece = getattr(dev, "parece_pedido_developer", None)
                 eh_dev = bool(dev_pendente or eh_debug
-                              or (parece is not None and parece(campos["texto"])))
+                              or (parece is not None and parece(texto_turno)))
             else:
-                eh_dev = bool(dev and (dev.eh_pedido_developer(campos["texto"]) or dev_pendente
+                eh_dev = bool(dev and (dev.eh_pedido_developer(texto_turno) or dev_pendente
                                        or eh_debug))
             usou_engine = (engine is not None and bool(conv_id) and not tem_pendencia
-                           and not eh_dev)
-            texto_para_core = campos["texto"]
-            inter = None
-            if usou_engine and protegida:      # só leitura: nenhum plano ou perfil é gravado
-                inter, texto_para_core = engine.preparar(conv_id, campos["texto"],
+                           and not eh_dev and inter_openai is None)
+            texto_para_core = texto_turno
+            inter = inter_openai
+            if inter is not None:              # M1D.4: a resposta do OpenAI É o turno
+                core.working.registrar_turno(inter)
+            elif usou_engine and protegida:    # só leitura: nenhum plano ou perfil é gravado
+                inter, texto_para_core = engine.preparar(conv_id, texto_turno,
                                                          somente_leitura=True)
             elif usou_engine:
-                inter, texto_para_core = engine.preparar(conv_id, campos["texto"])
+                inter, texto_para_core = engine.preparar(conv_id, texto_turno)
             # DEC-081 — o MemoryEngine respondeu o turno (plano, reuso de resultado) ou reescreveu o
             # pedido com a memória da conversa: o conteúdo depende dele. Fato do fluxo, não do texto.
-            memoria_no_turno = inter is not None or texto_para_core != campos["texto"]
+            memoria_no_turno = inter_openai is None and (
+                inter is not None or texto_para_core != texto_turno)
 
             if inter is None:
                 # CONVERSATION MODE: lê o domínio persistido da conversa e o passa ao Core,
                 # que trava o roteamento (precedência sobre palavras ambíguas da mensagem).
-                modo_conv = (store.conversa_modo(conv_id)
-                             if (store is not None and conv_id) else "automatic")
+                modo_conv = modo_forcado or (store.conversa_modo(conv_id)
+                                             if (store is not None and conv_id) else "automatic")
                 inter = _executar_turno(core, texto_para_core, store, modo_conv, protegida)
                 if usou_engine and not protegida:
                     engine.registrar_apos_core(conv_id, inter, origem)
+            if pediu_openai and inter_openai is None:   # OpenAI pedido e não usado: às claras
+                anotar_openai_nao_usado(inter, causa_openai, getattr(
+                    getattr(core.brain, "openai_settings", None), "model", None)
+                    if getattr(core, "brain", None) is not None else None)
 
             if anexos_nao_usados:           # dito às claras, na resposta e na conversa
                 inter.resposta.lacunas.append(LACUNA_ANEXOS_NAO_USADOS)
@@ -697,7 +741,7 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
 
             # Fase B — SEMANTIC INTERPRETER EM SHADOW MODE. Só agora, com a decisão
             # legada já concluída, enfileiramos a comparação observacional assíncrona.
-            if not protegida:               # DEC-078: conversa protegida não é observada
+            if not protegida and inter_openai is None:   # DEC-078 / M1D.4: não observado
                 _semantic_shadow_passivo(core, context_snapshot, inter)
                 # Fase D.3 — HYBRID SHADOW ao vivo: mesmo ponto, mesma garantia (só observa).
                 _hybrid_shadow_passivo(core, context_snapshot, inter)
@@ -1349,6 +1393,21 @@ class _Handler(BaseHTTPRequestHandler):
                 d["brain_claude"] = dict(quota.snapshot(), enabled=ativo,
                                          config_blocked_reason=cfg.blocked_reason,
                                          model=cfg.model)
+            # M1D.4 — OpenAI pela assinatura: estado, cota e última causa (sem prompt, login,
+            # caminho de perfil ou credencial). `estado` segue a DEC-080, seção 10.
+            ocfg = getattr(brain, "openai_settings", None)
+            oquota = getattr(brain, "openai_quota", None)
+            if ocfg is not None and oquota is not None:
+                from .brain_provider_openai import estado_operacional
+                snap = oquota.snapshot()
+                habilitado = "openai_subscription" in brain.providers()
+                d["brain_openai"] = dict(
+                    snap, enabled=habilitado,
+                    config_blocked_reason=ocfg.blocked_reason, provider="openai_subscription",
+                    transport="codex_cli", profile="openai_general", model=ocfg.model,
+                    reasoning_effort=ocfg.reasoning_effort,
+                    estado=(estado_operacional(snap.get("last_block_reason")) if habilitado
+                            else None))
         # Sprint 2.1 — Morning Briefing: estado da última execução manual (sem conteúdo).
         brief = getattr(self.server, "jarvis_briefing", None)
         d["briefing"] = brief.diagnostics() if brief is not None else {"enabled": False,
@@ -1979,6 +2038,19 @@ def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, 
         if cfg.blocked_reason is None and getattr(brain, "cloud_provider", None) is None:
             brain.cloud_provider = ClaudeSubscriptionProvider(executable=cfg.executable,
                                                               model=cfg.model)
+    # M1D.4 (DEC-080) — OpenAI pelo Codex CLI SÓ com a flag master ligada e configuração válida:
+    # registrado por nome no Gateway, com cota diária PRÓPRIA (`brain_openai_generation`) e
+    # circuito próprio. Desligado por padrão. Mesmo ligado, só o `@openai` explícito o usa.
+    if brain is not None and getattr(brain, "openai_settings", None) is None:
+        from .brain_contract import PROVIDER_OPENAI_SUBSCRIPTION
+        from .brain_provider_openai import OpenAIDailyQuota, OpenAISubscriptionSettings
+        ocfg = OpenAISubscriptionSettings.from_env()
+        brain.openai_settings = ocfg
+        brain.openai_quota = OpenAIDailyQuota(servidor.jarvis_store, ocfg.daily_limit)
+        if ocfg.blocked_reason is None and PROVIDER_OPENAI_SUBSCRIPTION not in brain.providers():
+            prov_openai = ocfg.provider()
+            brain.registrar_provider(prov_openai, quota=brain.openai_quota,
+                                     **prov_openai.registro())
     servidor.jarvis_lock = Lock()   # serializa o Core + persistência (writer único)
     servidor.timeout = _SOCKET_TIMEOUT
     # Sprint 4 — fila de PROPOSTAS de memória exposta pelo MemoryEngine (ponto único). A MKB

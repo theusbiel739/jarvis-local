@@ -23,6 +23,9 @@ class WorkingMemory:
         self.autorizacao_pendente = None  # nome do projeto Developer aguardando CAMINHO (ou None)
         self.mutacao_pendente = None      # Fase 3.2: operação mutável aguardando aprovação (ou None)
         self.debug_sessao = None          # Developer 9: DebugSession da conversa (ou None)
+        # M1D.4 — domínio ativo da conversa (study/research/career/job_hunter): o do último turno
+        # de especialista. Só RAM, como o resto: não é persistido nem passa entre conversas.
+        self.dominio_ativo = None
 
     # -- turnos -----------------------------------------------------------
     def registrar_turno(self, interacao) -> None:

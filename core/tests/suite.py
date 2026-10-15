@@ -205,6 +205,9 @@ INTEGRACAO_LOCAL = frozenset({
     # M1D.1 (DEC-081) — a proveniência gravada por cada caminho real: núcleo do Runtime
     # (`processar_requisicao`, banco temporário) e a pilha real Dashboard → Runtime → Core.
     "TestProvenienciaCaminhosM1D1", "TestProvenienciaRuntimeM1D1",
+    # M1D.4 — `@openai` e o domínio ativo pelo núcleo do Runtime (banco temporário) e pela pilha
+    # real (flag, diagnóstico, anexos), sempre com OpenAI falso.
+    "TestDominioAtivoM1D4", "TestOpenAIRuntimeM1D4", "TestOpenAIRuntimeRealM1D4",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

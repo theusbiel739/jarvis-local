@@ -25667,9 +25667,10 @@ class TestContextContinuityHardening(unittest.TestCase):
     def test_fluxo_real_sql_foco_sobrevive_e_fast_continua(self):
         turns = self._SQL + ["continua, fale mais sobre o assunto", "continua"]
         on, off = self._flow(turns), self._flow(turns, hybrid=False)
-        # Rota real idêntica com o Shadow ligado/desligado; Legacy ainda erra (esperado).
+        # Rota real idêntica com o Shadow ligado/desligado. M1D.4 (Conversational Routing v2): o
+        # follow-up herda o domínio ativo da conversa — não cai mais em `core`.
         self.assertEqual([sig for sig, _, _ in on], [sig for sig, _, _ in off])
-        self.assertEqual([sig["module"] for sig, _, _ in on], ["study", "study", "core", "core"])
+        self.assertEqual([sig["module"] for sig, _, _ in on], ["study"] * 4)
         topic_id = next(e.entity_id for e in on[2][1].short_term_context.entities
                         if e.entity_type == "study_topic")
         for idx in (2, 3):
@@ -25678,12 +25679,13 @@ class TestContextContinuityHardening(unittest.TestCase):
             self.assertIn("SQL", self._topic(snap))
             self.assertEqual((obs.fast.status, obs.fast.target_id, obs.fast.continuation),
                              ("resolved", topic_id, True))
-            self.assertEqual(obs.legacy_route, "core")  # Fast não mudou a rota
+            self.assertEqual(obs.legacy_route, "study")  # Fast não mudou a rota (M1D.4: study)
         self.assertEqual(on[2][2].fast.reason, "continuacao_do_assunto")
-        # A última tentativa continua visível: o foco é que não é sobrescrito.
+        # A última tentativa continua visível: o foco é que não é sobrescrito. M1D.4: o turno
+        # anterior já não é a clarificação "Reescreva…" — o follow-up foi atendido no domínio.
         last = on[3][1].short_term_context
         self.assertEqual(last.recent_turns[-2].text, "continua, fale mais sobre o assunto")
-        self.assertIn("Reescreva", last.last_recommendation.text)
+        self.assertNotIn("Reescreva", last.last_recommendation.text)
 
     def test_troca_explicita_invalida_o_foco_antigo(self):
         out = self._flow(self._SQL + ["agora outra coisa", "continua"])
@@ -25877,8 +25879,9 @@ class TestStudyContinuation(unittest.TestCase):
             return out
 
         self.assertEqual(run("study")[2:], [("study", "sucesso", "resumo")] * 2)
-        # Router legado intocado: no modo automático os follow-ups ainda caem em core.
-        self.assertEqual([m for m, _, _ in run(None)[2:]], ["core", "core"])
+        # M1D.4 (Conversational Routing v2): no Automático os follow-ups herdam o domínio ativo
+        # (study) e continuam a mesma atividade — como no modo Estudos, sem cair em core.
+        self.assertEqual(run(None)[2:], [("study", "sucesso", "resumo")] * 2)
 
 
 class TestFollowUpNeverBecomesTopic(unittest.TestCase):
@@ -42846,7 +42849,11 @@ class TestConversaProtegidaMemoriaDEC078(_ConversaProtegidaDEC078):
                     n = len(padrao.findall(f.read()))
                 if n:
                     leitores[nome] = n
-        self.assertEqual(leitores, {"context_builder.py": 4, "jarvis_core.py": 2,
+        # M1D.4 — +2 leitores no Core, ambos devolvem SÓ booleano para o roteamento local:
+        # `_resposta_anterior_transformavel` (o último turno tem conteúdo?) e `_ultima_foi_openai`
+        # (o último turno foi do OpenAI?). O conteúdo das transformações segue pelo leitor já
+        # auditado do Study (IA local); o `@openai` lê o banco pelo montador, nunca esta memória.
+        self.assertEqual(leitores, {"context_builder.py": 4, "jarvis_core.py": 4,
                                     "specialists.py": 3})
         with open(os.path.join(raiz, "working_memory.py"), encoding="utf-8") as f:
             fonte = f.read()
@@ -47954,3 +47961,678 @@ class TestOpenAIGatewayM1D2(_M1D2Base):
         self.assertEqual(gw.observations[-1].cloud_error, "privacy_blocked")
         self.assertEqual((cli.calls, claude.calls, local.prompts, self.cota.used_today()),
                          ([], [], [], 0))
+
+
+# ===========================================================================
+# M1D.4 (DEC-080/DEC-081) — OpenAI no Runtime e Conversational Routing v2. OpenAI sempre falso
+# (dublê em processo ou o adapter real com CLI falso); IA local falsa; web bloqueada.
+# ===========================================================================
+class _M1D4OpenAI:
+    """Dublê do `openai_subscription`: registra cada payload; responde pelo roteiro (status,
+    código). Nunca abre processo nem rede."""
+
+    name, simulated, billing_mode, model = "openai_subscription", False, "subscription", \
+        "gpt-5.6-sol"
+
+    def __init__(self, roteiro=(("success", None),), texto="**RESPOSTA OPENAI** SINTETICA M1D4"):
+        self.roteiro, self.texto, self.calls = list(roteiro), texto, []
+
+    def generate(self, payload):
+        from core.brain_provider import ProviderResponse
+        self.calls.append(payload)
+        status, erro = self.roteiro[min(len(self.calls), len(self.roteiro)) - 1]
+        if status == "success":
+            return ProviderResponse("success", True, 0, text=self.texto, model=payload.model)
+        return ProviderResponse(status, status != "unavailable", 0, model=payload.model,
+                                error=erro)
+
+
+class _M1D4Base(unittest.TestCase):
+    """Núcleo do Runtime (`processar_requisicao`) com banco temporário, IA local falsa, MKB
+    vazia e web bloqueada — a mesma pilha do M1D.1."""
+
+    LOCAL = "RESPOSTA LOCAL SINTETICA M1D4"
+
+    def setUp(self):
+        from core import web_search
+        from core.persistence import PersistenceStore
+        self.pasta = _m1a4_pasta(self, "m1d4-")
+
+        def _sem_web(_buscador, _url, _consulta):
+            raise web_search.WebSearchError("M1D.4: web bloqueada no teste")
+        for p in (mock.patch.dict(os.environ, {
+                      "JARVIS_PROJECT_CATALOG": os.path.join(self.pasta, "catalogo.json"),
+                      "JARVIS_UPLOADS_DIR": os.path.join(self.pasta, "uploads"),
+                      "OLLAMA_HOST": "http://127.0.0.1:1"}),
+                  mock.patch.object(web_search.WebSearcher, "_fetch", _sem_web)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.st = PersistenceStore(os.path.join(self.pasta, "m1d4.db")).inicializar()
+        self.core = self._core()
+
+    def _core(self):
+        from core.memory import MemoryStub
+        core = JarvisCore(memoria=MemoryStub())
+        core.brain.local = self.local = _M1D1Local(self.LOCAL)
+        core.developer._ollama = None
+        return core
+
+    def _openai(self, core=None, prov=None, cota=None):
+        from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+        prov = prov or _M1D4OpenAI()
+        (core or self.core).brain.registrar_provider(
+            prov, modelos=ALLOWLIST_V1, esforcos={m: ESFORCOS_V1 for m in ALLOWLIST_V1},
+            perfis=("openai_general",), quota=cota)
+        return prov
+
+    def _turno(self, texto, cid="c1", modo=None, core=None, **extra):
+        from core import runtime
+        if modo and self.st.buscar_conversa(cid, com_mensagens=False) is None:
+            self.st.criar_conversa(cid, mode=modo)
+        anexos = extra.pop("_anexos", None)
+        corpo = dict({"texto": texto, "conversation_id": cid, "origem": "dashboard"}, **extra)
+        env, http = runtime.processar_requisicao(core or self.core, json.dumps(corpo).encode(),
+                                                 store=self.st, anexos=anexos)
+        self.assertEqual(http, 200, env)
+        return env
+
+    @staticmethod
+    def _res(env):
+        return env["resposta"].get("resultado") or {}
+
+    def _prov(self, cid="c1"):
+        return self.st.mensagens_para_historico(cid)[-1]["proveniencia"]
+
+    def _sem_reescreva(self, env):
+        sugestao = (env["resposta"].get("proxima_acao_sugerida") or {}).get("sugestao") or ""
+        self.assertNotIn("Reescreva mencionando o domínio", sugestao)
+
+
+class TestRoteamentoConversaM1D4(unittest.TestCase):
+    """O que é follow-up contextual inequívoco, o que é transformação e o que é mudança explícita
+    — determinístico, sem IA e sem cloud."""
+
+    def test_followup_contextual(self):
+        from core.roteamento_conversa import eh_followup_contextual as f
+        for texto in ("agora faça uma lista", "explica melhor", "e o outro?", "resume isso",
+                      "me faça 5 perguntas", "continua", "dê exemplos", "e a segunda?",
+                      "resuma de novo", "Agora, faça uma LISTA."):
+            self.assertTrue(f(texto), texto)
+        for texto in ("me dê três ideias para organizar melhor uma manhã corrida",
+                      "faça uma lista de linguagens funcionais", "Explique o que é recursão",
+                      "pesquise sobre Rust", "agora quero falar de vagas", "", None,
+                      "e o outro? " + "palavra " * 9):
+            self.assertFalse(f(texto), texto)
+
+    def test_transformacao(self):
+        from core.roteamento_conversa import transformacao as t
+        casos = {"agora faça uma lista": "resumo", "resume isso": "resumo",
+                 "me faça 5 perguntas": "questionario", "explica melhor": "explicacao",
+                 "dê exemplos": "explicacao", "simplifica isso": "explicacao",
+                 "e o outro?": None, "e o teste?": None, "e o melhor?": None, "continua": None,
+                 "faça uma lista de linguagens funcionais": None}
+        for texto, acao in casos.items():
+            self.assertEqual(t(texto), acao, texto)
+
+    def test_exige_web_e_deterministico(self):
+        from core.roteamento_conversa import exige_web
+        for texto in ("pesquise X", "busque X na web", "Pesquise sobre a linguagem Rust",
+                      "quais são as notícias mais recentes de X", "qual é a cotação hoje",
+                      "quem ganhou o jogo ontem?", "qual a última versão do Python",
+                      "me passe fontes sobre herança", "procure na internet sobre Rust"):
+            self.assertTrue(exige_web(texto), texto)
+        for texto in ("explique herança em Java para um iniciante em três frases",
+                      "Me dê três ideias simples para organizar melhor uma manhã corrida.",
+                      "Reescreva de forma mais profissional e natural:\n'Bom dia, não vou "
+                      "conseguir terminar isso hoje, consigo entregar amanhã.'",
+                      "Analise esta frase e diga qual é o principal problema de clareza:\n'O "
+                      "sistema deve salvar os dados rápido porque os usuários precisam deles e "
+                      "isso é importante.'", "Compare recursão e iteração",
+                      "o que é uma fonte de energia?", "me ajude a estudar hoje", "", None):
+            self.assertFalse(exige_web(texto), texto)
+
+    def test_mudanca_explicita_e_heranca(self):
+        from types import SimpleNamespace as N
+        from core.roteamento_conversa import dominio_herdado, mudanca_explicita
+        fraco = N(categoria="especialista", modulo="job_hunter", termos=["resume"])
+        forte = N(categoria="especialista", modulo="career", termos=["analis", "curriculo"])
+        nada = N(categoria="desconhecida", modulo=None, termos=[])
+        self.assertFalse(mudanca_explicita("resume isso", fraco, "study"))
+        self.assertTrue(mudanca_explicita("analise isso no curriculo", forte, "study"))
+        self.assertTrue(mudanca_explicita("agora pesquise isso", nada, "study"))
+        self.assertFalse(mudanca_explicita("agora pesquise isso", nada, "research"))
+        self.assertTrue(mudanca_explicita("e as vagas?", nada, "study"))
+        self.assertTrue(mudanca_explicita("mudando de assunto, e isso?", nada, "study"))
+        self.assertEqual(dominio_herdado("resume isso", fraco, "study"), "study")
+        self.assertEqual(dominio_herdado("e o outro?", nada, "research"), "research")
+        self.assertIsNone(dominio_herdado("e o outro?", nada, None))           # sem domínio
+        self.assertIsNone(dominio_herdado("e o outro?", nada, "core"))
+        self.assertIsNone(dominio_herdado("Explique o que é recursão", nada, "study"))
+
+
+class TestDominioAtivoM1D4(_M1D4Base):
+    """Conversational Routing v2 no Automático, pelo núcleo do Runtime: follow-up mantém o
+    domínio, mudança explícita troca, conversa nova não herda, restart só preserva o canônico."""
+
+    PRIMEIRA = "Explique o que é recursão em programação"
+
+    def test_followups_herdam_o_dominio_e_usam_a_resposta_anterior(self):
+        esperado = (("agora faça uma lista", "resumo"), ("explica melhor", "explicacao"),
+                    ("e o outro?", "resposta_academica"), ("resume isso", "resumo"),
+                    ("me faça 5 perguntas", "questionario"))
+        for n, (texto, tipo) in enumerate(esperado):
+            cid = "c%d" % n
+            self._turno(self.PRIMEIRA, cid, modo="automatic")
+            env = self._turno(texto, cid)
+            self.assertEqual((env["solicitacao"]["modulo"], env["resposta"]["status"],
+                              self._res(env).get("tipo")), ("study", "sucesso", tipo), texto)
+            self._sem_reescreva(env)
+            if tipo != "resposta_academica":         # o contexto é a resposta anterior
+                self.assertIn(self.LOCAL, self.local.prompts[-1], texto)
+            self.assertEqual(self.core.working.dominio_ativo, "study")
+
+    def test_palavra_solta_nao_vence_o_dominio(self):
+        self._turno(self.PRIMEIRA, "c1", modo="automatic")
+        env = self._turno("resume isso", "c1")             # "resume " é termo de Vagas
+        self.assertEqual(env["solicitacao"]["modulo"], "study")
+
+    def test_pesquisa_bem_sucedida_transformada_localmente_sem_trocar_o_dominio(self):
+        class _Pesquisa:
+            def atender(self, sol, texto=""):
+                return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[],
+                                lacunas=[], proxima_acao_sugerida={},
+                                resultado={"tipo": "pesquisa_web", "conteudo": "SINTESE RUST"})
+        self.core.especialistas["research"] = _Pesquisa()
+        self._turno("pesquise sobre a linguagem Rust", "c1", modo="automatic")
+        self.assertEqual(self.core.working.dominio_ativo, "research")
+        env = self._turno("agora faça uma lista", "c1")
+        self.assertEqual((env["solicitacao"]["modulo"], self._res(env).get("tipo")),
+                         ("study", "resumo"))
+        self.assertIn("SINTESE RUST", self.local.prompts[-1])   # a pesquisa é o contexto
+        self.assertEqual(self._prov("c1"), "derived_blocked")   # derivada da web, como deve
+        self.assertEqual(self.core.working.dominio_ativo, "research")   # domínio não mudou
+        env = self._turno("e o outro?", "c1")
+        self.assertEqual(env["solicitacao"]["modulo"], "research")
+
+    def test_mudanca_explicita_troca_o_dominio(self):
+        self._turno(self.PRIMEIRA, "c1", modo="automatic")
+        env = self._turno("agora pesquise vagas de python", "c1")
+        self.assertEqual(env["solicitacao"]["modulo"], "job_hunter")
+        self.assertEqual(self.core.working.dominio_ativo, "job_hunter")
+        env = self._turno("e o outro?", "c1")
+        self.assertEqual(env["solicitacao"]["modulo"], "job_hunter")
+        env = self._turno("pesquise sobre a linguagem Rust", "c1")
+        self.assertEqual(env["solicitacao"]["modulo"], "research")
+
+    def test_conversa_nova_nao_herda_e_clarifica_so_com_ambiguidade_real(self):
+        self._turno(self.PRIMEIRA, "c1", modo="automatic")
+        for texto in ("e o outro?", "agora faça uma lista", "resume isso"):
+            env = self._turno(texto, "c2", modo="automatic")
+            self.assertEqual((env["solicitacao"]["modulo"], env["resposta"]["status"]),
+                             ("core", "erro"), texto)           # clarifica, nunca busca na web
+        self.assertIsNone(self.core.working.dominio_ativo)      # a memória ativa é a da c2
+        self.assertEqual(self._turno("explica melhor", "c1")["solicitacao"]["modulo"], "study")
+
+    def test_restart_preserva_so_o_canonico(self):
+        self._turno(self.PRIMEIRA, "auto", modo="automatic")
+        self._turno(self.PRIMEIRA, "estudos", modo="study")
+        reiniciado = self._core()                              # RAM nova, mesmo banco
+        env = self._turno("e o outro?", "auto", core=reiniciado)
+        self.assertEqual(env["solicitacao"]["modulo"], "core")  # domínio ativo não persiste
+        env = self._turno("e o outro?", "estudos", core=reiniciado)
+        self.assertEqual(env["solicitacao"]["modulo"], "study")  # o modo persiste
+        self.assertEqual([m["proveniencia"] for m in self.st.mensagens_para_historico("auto")],
+                         ["user_input", "local_plain", "user_input", "system_flow"])
+
+    def test_transformacao_nao_consulta_a_mkb(self):
+        class _MKBSoParaLista:
+            def contexto_para(self, intencao, modulo, texto=""):
+                return ({"contexto_disponivel": [{"arquivo": "notas.md", "trecho": "trecho MKB"}]}
+                        if "lista" in texto else {})
+
+            def fontes_consultadas(self):
+                return []
+        self.core.memoria = _MKBSoParaLista()
+        self._turno(self.PRIMEIRA, "c1", modo="automatic")
+        self.assertEqual(self._prov("c1"), "local_plain")
+        env = self._turno("agora faça uma lista", "c1")
+        self.assertEqual((self._res(env)["mkb_utilizada"], self._prov("c1")),
+                         (False, "local_plain"))       # só a resposta anterior entra
+        self.assertNotIn("trecho MKB", self.local.prompts[-1])
+
+    def test_estudos_entende_as_transformacoes(self):
+        for n, (texto, tipo) in enumerate((("agora faça uma lista", "resumo"),
+                                           ("me faça 5 perguntas", "questionario"))):
+            cid = "e%d" % n
+            self._turno(self.PRIMEIRA, cid, modo="study")
+            env = self._turno(texto, cid)
+            self.assertEqual((env["resposta"]["status"], self._res(env).get("tipo")),
+                             ("sucesso", tipo), texto)
+            self.assertIn(self.LOCAL, self.local.prompts[-1])
+
+
+class TestOpenAIRuntimeM1D4(_M1D4Base):
+    """`@openai` produtivo pelo núcleo do Runtime: só com a marca, só em Automático e Estudos,
+    só com histórico elegível; nunca em conversa protegida; nunca cai para o Claude; a autorização
+    não passa para a próxima mensagem."""
+
+    def test_automatico_e_estudos_com_marca_usam_o_openai(self):
+        prov = self._openai()
+        for cid, modo, modulo, rotulo in (("a", "automatic", "core", "Automático"),
+                                          ("s", "study", "study", "Estudos")):
+            self._turno("Explique o que é recursão em programação", cid, modo=modo)
+            env = self._turno("@openai Compare recursão e iteração", cid)
+            payload = prov.calls[-1]
+            self.assertEqual(payload.task, "Compare recursão e iteração")      # sem o marcador
+            self.assertEqual(list(payload.context), [
+                ("turn_user", "Explique o que é recursão em programação"),
+                ("turn_assistant", self.LOCAL), ("mode", "Modo da conversa: " + rotulo)])
+            self.assertEqual((payload.model, payload.reasoning_effort, payload.profile,
+                              payload.privacy_state), ("gpt-5.6-sol", "medium",
+                                                       "openai_general", "standard"))
+            res = self._res(env)
+            self.assertEqual(res["cerebro"], {"solicitado": "openai", "usado": "openai",
+                                              "estado": "available",
+                                              "provider": "openai_subscription",
+                                              "modelo": "gpt-5.6-sol"})
+            self.assertEqual((env["solicitacao"]["modulo"], res["formato_texto"]),
+                             (modulo, "markdown"))
+            self.assertTrue(res["conteudo"].startswith("**RESPOSTA OPENAI** SINTETICA M1D4"))
+            self.assertIn("— Respondido por OpenAI (gpt-5.6-sol, assinatura ChatGPT).",
+                          res["conteudo"])
+            self.assertEqual(self._prov(cid), "openai_general")
+            mensagens = self.st.mensagens_para_historico(cid)
+            self.assertEqual(mensagens[-2]["texto"], "@openai Compare recursão e iteração")
+        self.assertEqual(len(prov.calls), 2)
+        obs = self.core.brain.observations[-1]
+        self.assertEqual((obs.cloud_provider, obs.cloud_profile), ("openai_subscription",
+                                                                    "openai_general"))
+
+    def test_sem_marca_valida_nunca_chama(self):
+        prov = self._openai()
+        for cid, modo, texto in (("a", "automatic", "Explique o que é recursão em programação"),
+                                 ("s", "study", "Explique o que é recursão em programação"),
+                                 ("m", "study", "Explique recursão @openai por favor"),
+                                 ("x", "study", "@openaix Explique recursão")):
+            self._turno(texto, cid, modo=modo)
+        env = self._turno("@openai", "v", modo="study")
+        self.assertEqual(self._res(env)["cerebro"]["causa"], "mensagem_vazia")
+        self.assertEqual(prov.calls, [])
+
+    def test_autorizacao_nao_persiste(self):
+        prov = self._openai()
+        self._turno("@openai Explique o que é recursão", "c1", modo="automatic")
+        self._turno("Explique o que é recursão em programação", "c1")
+        self._turno("@openai e iteração?", "c1")
+        self._turno("Explique o que é iteração", "c1")
+        reiniciado = self._core()
+        self._openai(core=reiniciado, prov=prov)
+        self._turno("Explique o que é recursão em programação", "c1", core=reiniciado)
+        self.assertEqual(len(prov.calls), 2)                    # só as duas mensagens marcadas
+
+    def test_demais_modos_recusam_sem_chamada(self):
+        prov = self._openai()
+        for modo in ("research", "career", "documents", "general"):
+            env = self._turno("@openai Explique o que é recursão", modo, modo=modo)
+            cerebro = self._res(env).get("cerebro") or {}
+            self.assertEqual((cerebro.get("usado"), cerebro.get("causa")),
+                             ("local", "modo_nao_suportado"), modo)
+            self.assertIn("vale só nos modos Automático e Estudos", json.dumps(env["resposta"],
+                                                                              ensure_ascii=False))
+        self.assertEqual(prov.calls, [])
+
+    def test_confirmacao_pendente_e_privacidade_nao_chamam(self):
+        prov = self._openai()
+        self._turno("enviar minha candidatura para a vaga", "p", modo="automatic")
+        env = self._turno("@openai sim", "p")
+        self.assertEqual(self._res(env).get("cerebro", {}).get("causa"), "confirmacao_pendente")
+        for texto in ("@openai meu CPF é 529.982.247-25, explique o que é CPF",
+                      "@openai leia /Users/fulano/projetos/notas e resuma",
+                      "@openai resuma o relatorio_final.pdf"):
+            env = self._turno(texto, "priv", modo="automatic")
+            self.assertEqual(self._res(env)["cerebro"]["causa"], "privacy_blocked", texto)
+        self.assertEqual(prov.calls, [])
+
+    def test_historico_proibido_e_outra_conversa_nunca_entram(self):
+        prov = self._openai()
+        self.st.criar_conversa("c1", mode="study")
+        segredo = "token=" + "sk-" + "sintetico" * 3
+        for pergunta, resposta, origem in (
+                ("pergunta claude", "resposta do claude", "claude"),
+                ("pergunta mkb", "resposta da mkb", "derived_blocked"),
+                ("pergunta fluxo", "texto fixo", "system_flow"),
+                ("pergunta antiga", "resposta antiga", None),
+                ("x" * 1600 + " " + segredo, "resposta local", "local_plain"),
+                ("@claude pergunta ok", "resposta ok", "local_plain"),
+                ("@openai pergunta openai", "resposta openai", "openai_general")):
+            self.st.registrar_turno_conversa("c1", pergunta, resposta, origem)
+        self.st.registrar_turno_conversa("outra", "pergunta da outra conversa",
+                                         "resposta da outra", "local_plain")
+        self._turno("@openai e agora?", "c1")
+        self.assertEqual(list(prov.calls[-1].context), [
+            ("turn_user", "pergunta ok"), ("turn_assistant", "resposta ok"),
+            ("turn_user", "pergunta openai"), ("turn_assistant", "resposta openai"),
+            ("mode", "Modo da conversa: Estudos")])
+
+    def test_falha_do_openai_nao_cai_para_o_claude(self):
+        casos = ((("unavailable", "auth_rejected"), "auth_required", "login do ChatGPT"),
+                 (("rate_limited", "usage_exhausted"), "usage_exhausted", "conta ChatGPT"),
+                 (("rate_limited", "rate_limited"), "rate_limited", "alta demanda"),
+                 (("timeout", "timeout"), "timeout", "não respondeu a tempo"),
+                 (("server_error", "provider_error"), "unavailable", "indisponível"))
+        for n, (roteiro, estado, trecho) in enumerate(casos):
+            core = self._core()
+            claude = _M1D1Assinatura("claude_subscription", "claude-sonnet-5-5")
+            core.brain.cloud_provider = claude
+            prov = self._openai(core=core, prov=_M1D4OpenAI(roteiro=(roteiro,)))
+            env = self._turno("@openai Explique o que é recursão em programação", "f%d" % n,
+                              modo="study", core=core)
+            res = self._res(env)
+            self.assertEqual((res["cerebro"]["usado"], res["cerebro"]["estado"]),
+                             ("local", estado), roteiro)
+            self.assertIn(trecho, res["conteudo"])
+            self.assertTrue(res["conteudo"].startswith(self.LOCAL))     # a resposta local
+            self.assertEqual((len(prov.calls), claude.calls), (1, []), roteiro)
+
+    def _pesquisa_falsa(self, core=None):
+        recebidos = []
+
+        class _Pesquisa:
+            def atender(self, sol, texto=""):
+                recebidos.append(texto)
+                return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[],
+                                lacunas=[], proxima_acao_sugerida={},
+                                resultado={"tipo": "pesquisa_web", "conteudo": "SINTESE WEB"})
+        (core or self.core).especialistas["research"] = _Pesquisa()
+        return recebidos
+
+    def test_pesquisa_ou_frescor_no_automatico_nunca_vai_ao_openai(self):
+        prov = self._openai()
+        recebidos = self._pesquisa_falsa()
+        pedidos = ("pesquise sobre a linguagem Rust", "busque Rust 2026 na web",
+                   "quais são as notícias mais recentes de Rust",
+                   "qual é a cotação do dólar hoje")
+        for n, pedido in enumerate(pedidos):
+            env = self._turno("@openai " + pedido, "w%d" % n, modo="automatic")
+            res = self._res(env)
+            self.assertEqual((env["solicitacao"]["modulo"], res["cerebro"]["usado"],
+                              res["cerebro"]["causa"]), ("research", "local",
+                                                         "pedido_de_pesquisa"), pedido)
+            self.assertIn("o OpenAI General não tem acesso à web; o pedido seguiu para "
+                          "Pesquisa", res["conteudo"])
+            self.assertEqual(self.st.conversa_modo("w%d" % n), "automatic")  # modo intacto
+        self.assertEqual(recebidos, list(pedidos))                # o texto sem o marcador
+        self.assertEqual(prov.calls, [])
+
+    def test_vagas_com_openai_seguem_para_vagas(self):
+        prov = self._openai()
+        env = self._turno("@openai busque vagas de python remotas", "v", modo="automatic")
+        self.assertEqual((env["solicitacao"]["modulo"], self._res(env)["cerebro"]["causa"]),
+                         ("job_hunter", "pedido_de_vagas"))
+        self.assertEqual(prov.calls, [])
+
+    def test_perguntas_gerais_continuam_no_openai(self):
+        prov = self._openai()
+        perguntas = (
+            "explique herança em Java para um iniciante em três frases",
+            "Me dê três ideias simples para organizar melhor uma manhã corrida.",
+            "Reescreva de forma mais profissional e natural:\n'Bom dia, não vou conseguir "
+            "terminar isso hoje, consigo entregar amanhã.'",
+            "Explique herança em Java para quem está começando, com um exemplo curto.",
+            "Analise esta frase e diga qual é o principal problema de clareza:\n'O sistema "
+            "deve salvar os dados rápido porque os usuários precisam deles e isso é "
+            "importante.'",
+            "Reescreva de forma mais clara: 'confira hoje as notícias mais recentes no site'")
+        for n, pergunta in enumerate(perguntas):
+            env = self._turno("@openai " + pergunta, "g%d" % n, modo="automatic")
+            self.assertEqual(self._res(env)["cerebro"]["usado"], "openai", pergunta)
+        self.assertEqual([c.task for c in prov.calls], list(perguntas))
+
+    def test_aviso_de_pesquisa_nao_autoriza_nada_adiante(self):
+        prov = self._openai()
+        self._pesquisa_falsa()
+        self._turno("@openai pesquise sobre a linguagem Rust", "c1", modo="automatic")
+        self._turno("Explique o que é recursão em programação", "c1")
+        self._turno("agora faça uma lista", "c1")
+        self.assertEqual(prov.calls, [])
+        self._turno("@openai Explique o que é recursão", "c1")
+        self.assertEqual(len(prov.calls), 1)
+
+    # -- Truthfulness também em Estudos: o OpenAI General não tem web em modo nenhum ----------
+    def _desvio_para_pesquisa(self, prov, recebidos, pedidos, prefixo):
+        for n, pedido in enumerate(pedidos):
+            cid = "%s%d" % (prefixo, n)
+            env = self._turno("@openai " + pedido, cid, modo="study")
+            res = self._res(env)
+            self.assertEqual((env["solicitacao"]["modulo"], res["cerebro"]["usado"],
+                              res["cerebro"]["causa"]), ("research", "local",
+                                                         "pedido_de_pesquisa"), pedido)
+            self.assertIn("o OpenAI General não tem acesso à web; o pedido seguiu para "
+                          "Pesquisa", res["conteudo"])
+            self.assertEqual(self.st.conversa_modo(cid), "study")         # modo intacto
+        self.assertEqual(recebidos, list(pedidos))                # o texto sem o marcador
+        self.assertEqual(prov.calls, [])
+
+    def test_estudos_pesquisa_explicita_segue_para_pesquisa_sem_openai(self):
+        prov = self._openai()
+        self._desvio_para_pesquisa(prov, self._pesquisa_falsa(), (
+            "pesquise sobre a linguagem Rust", "busque Rust 2026 na web",
+            "procure artigos sobre herança em Java na internet"), "ep")
+
+    def test_estudos_informacao_atual_segue_para_pesquisa_sem_openai(self):
+        prov = self._openai()
+        self._desvio_para_pesquisa(prov, self._pesquisa_falsa(), (
+            "quais são as notícias mais recentes de Java", "qual é a cotação do dólar hoje",
+            "qual é a versão mais recente do Python", "quem ganhou o jogo ontem"), "ei")
+
+    def test_estudos_vagas_seguem_para_vagas(self):
+        prov = self._openai()
+        env = self._turno("@openai busque vagas de python remotas", "ev", modo="study")
+        self.assertEqual((env["solicitacao"]["modulo"], self._res(env)["cerebro"]["causa"]),
+                         ("job_hunter", "pedido_de_vagas"))
+        self.assertIn("o pedido seguiu para Vagas & Carreira",
+                      json.dumps(env["resposta"], ensure_ascii=False))
+        self.assertEqual((self.st.conversa_modo("ev"), prov.calls), ("study", []))
+
+    def test_estudos_pedidos_normais_continuam_no_openai(self):
+        prov = self._openai()
+        perguntas = (
+            "explique herança em Java para um iniciante em três frases",
+            "Reescreva de forma mais profissional e natural:\n'Bom dia, não vou conseguir "
+            "terminar isso hoje, consigo entregar amanhã.'",
+            "Monte um plano de estudo de uma semana para aprender recursão",
+            "Analise esta frase e diga qual é o principal problema de clareza:\n'O sistema "
+            "deve salvar os dados rápido porque os usuários precisam deles e isso é "
+            "importante.'")
+        for n, pergunta in enumerate(perguntas):
+            env = self._turno("@openai " + pergunta, "en%d" % n, modo="study")
+            self.assertEqual(self._res(env)["cerebro"]["usado"], "openai", pergunta)
+        self.assertEqual([c.task for c in prov.calls], list(perguntas))
+
+    def test_estudos_texto_temporal_entre_aspas_nao_e_pedido_de_web(self):
+        """Entre aspas está o texto a trabalhar, não o pedido: vai ao OpenAI. A mesma pergunta
+        FORA das aspas é pedido de informação atual: Pesquisa, sem chamada."""
+        prov = self._openai()
+        recebidos = self._pesquisa_falsa()
+        citados = ('Analise a clareza desta pergunta: "qual é a cotação do dólar hoje?"',
+                   "Reescreva de forma mais clara: 'confira hoje as notícias mais recentes'",
+                   "Corrija a gramática: «quem ganhou o jogo ontem»")
+        for n, pedido in enumerate(citados):
+            env = self._turno("@openai " + pedido, "ea%d" % n, modo="study")
+            self.assertEqual(self._res(env)["cerebro"]["usado"], "openai", pedido)
+        self.assertEqual([c.task for c in prov.calls], list(citados))
+        env = self._turno("@openai qual é a cotação do dólar hoje?", "ea-livre", modo="study")
+        self.assertEqual((env["solicitacao"]["modulo"], self._res(env)["cerebro"]["causa"]),
+                         ("research", "pedido_de_pesquisa"))
+        self.assertEqual((len(prov.calls), recebidos),
+                         (len(citados), ["qual é a cotação do dólar hoje?"]))
+
+    def test_estudos_desvio_nao_deixa_autorizacao_de_cloud(self):
+        """O desvio não persiste autorização nenhuma: o modo continua Estudos, o turno de
+        Pesquisa é inelegível para a cloud, as mensagens seguintes sem marcador são locais e só
+        um novo @openai chama o OpenAI — sem nada da pesquisa no histórico enviado."""
+        prov = self._openai()
+        self._pesquisa_falsa()
+        self._turno("@openai pesquise sobre a linguagem Rust", "ec", modo="study")
+        self.assertEqual((self.st.conversa_modo("ec"), self._prov("ec")),
+                         ("study", "derived_blocked"))
+        env = self._turno("Explique o que é recursão em programação", "ec")
+        self.assertEqual((env["solicitacao"]["modulo"], self._res(env).get("cerebro")),
+                         ("study", None))
+        self._turno("agora faça uma lista", "ec")
+        self.assertEqual(prov.calls, [])
+        self._turno("@openai Compare recursão e iteração", "ec")
+        self.assertEqual(len(prov.calls), 1)
+        contexto = json.dumps(list(prov.calls[0].context), ensure_ascii=False)
+        self.assertIn("Modo da conversa: Estudos", contexto)
+        for fora in ("Rust", "SINTESE WEB", "@openai"):
+            self.assertNotIn(fora, contexto)
+
+    def test_marcador_nunca_volta_num_pedido_reconstruido(self):
+        self._openai()
+        self._turno("@openai explique herança em Java", "s", modo="study")
+        self._turno("explique melhor", "s")          # o MemoryEngine reconstrói com o foco
+        self.assertIn("herança em Java", self.local.prompts[-1])
+        self.assertNotIn("@openai", self.local.prompts[-1])
+
+    def test_ensaio_do_smoke_estudos_openai_e_transformacao_local(self):
+        """Os dois turnos do smoke real, com o OpenAI falso: o 2º é local, sem 2ª geração, sem
+        clarificação, e herda `openai_general` pela linhagem."""
+        prov = self._openai()
+        env = self._turno("@openai explique herança em Java para um iniciante em três frases",
+                          "smoke", modo="study")
+        cerebro = self._res(env)["cerebro"]
+        self.assertEqual((cerebro["usado"], cerebro["provider"], cerebro["modelo"]),
+                         ("openai", "openai_subscription", "gpt-5.6-sol"))
+        self.assertEqual(self._prov("smoke"), "openai_general")
+        env = self._turno("agora transforme isso em 3 tópicos", "smoke")
+        res = self._res(env)
+        self.assertEqual((env["solicitacao"]["modulo"], env["resposta"]["status"],
+                          res.get("tipo"), res.get("cerebro")), ("study", "sucesso", "resumo",
+                                                                 None))
+        self._sem_reescreva(env)
+        self.assertIn("**RESPOSTA OPENAI** SINTETICA M1D4", self.local.prompts[-1])
+        self.assertEqual((len(prov.calls), self._prov("smoke")), (1, "openai_general"))
+
+    def test_cota_local_esgotada_e_openai_desabilitado(self):
+        from core.brain_provider_openai import OpenAIDailyQuota
+        prov = self._openai(cota=OpenAIDailyQuota(self.st, 0))
+        env = self._turno("@openai Explique o que é recursão", "q", modo="automatic")
+        cerebro = self._res(env)["cerebro"]
+        self.assertEqual((cerebro["estado"], cerebro["causa"]), ("usage_exhausted",
+                                                                 "quota_exhausted"))
+        self.assertIn("limite diário do Jarvis", json.dumps(env["resposta"], ensure_ascii=False))
+        core = self._core()                                       # nenhum provider registrado
+        env = self._turno("@openai Explique o que é recursão", "d", modo="study", core=core)
+        self.assertEqual(self._res(env)["cerebro"]["causa"], "openai_desabilitado")
+        self.assertEqual(prov.calls, [])
+
+    def test_continuacao_derivada_herda_openai_general(self):
+        self._openai()
+        self._turno("@openai Explique o que é recursão", "s", modo="study")
+        self._turno("explica melhor", "s")
+        self.assertIn("**RESPOSTA OPENAI** SINTETICA M1D4", self.local.prompts[-1])
+        self.assertEqual(self._prov("s"), "openai_general")
+        self._turno("@openai Me dê três ideias para organizar uma manhã", "a", modo="automatic")
+        env = self._turno("agora faça uma lista", "a")
+        self.assertEqual((env["solicitacao"]["modulo"], self._prov("a")),
+                         ("study", "openai_general"))
+        self._turno("@openai Me dê três ideias para organizar uma manhã", "b", modo="automatic")
+        env = self._turno("e o outro?", "b")     # logo após o OpenAI, sem domínio: clarifica
+        self.assertIn("comece a mensagem com @openai",
+                      env["resposta"]["proxima_acao_sugerida"]["sugestao"])
+
+    def test_conversa_protegida_zero_subprocesso_com_o_adapter_real(self):
+        from core.brain_provider_openai import OpenAISubscriptionProvider
+        perfil = os.path.join(self.pasta, "perfil")
+        os.makedirs(perfil)
+        cli = _M1D2CLI()
+        prov = OpenAISubscriptionProvider(
+            executable="/opt/fake/codex", codex_home=perfil, expected_version="9.9.9-fake",
+            expected_sha256="ab" * 32, hasher=lambda c: "ab" * 32, native=lambda c: True,
+            executor=cli, home_real=os.path.join(self.pasta, "home"))
+        self._openai(prov=prov)
+        self._turno("Explique o que é recursão em programação", "ok", modo="study")
+        env = self._turno("@openai Compare recursão e iteração", "ok")
+        self.assertEqual(self._res(env)["cerebro"]["usado"], "openai")
+        entrada = cli.calls[-1]["entrada"]                       # o stdin do `codex exec`
+        for parte in ("[turn_user]\nExplique o que é recursão em programação",
+                      "[mode]\nModo da conversa: Estudos", "Compare recursão e iteração"):
+            self.assertIn(parte, entrada)
+        self.assertNotIn("@openai", entrada)
+        antes = len(cli.calls)
+        self.st.criar_conversa("prot", mode="study")
+        self.st.conversa_marcar_derivada("prot")
+        env = self._turno("@openai Compare recursão e iteração", "prot")
+        self.assertEqual((self._res(env)["cerebro"]["causa"], len(cli.calls)),
+                         ("conversa_protegida", antes))
+
+
+class TestOpenAIRuntimeRealM1D4(_AnexosProcessM1C3):
+    """Na pilha real (Dashboard → Runtime → Core): o Runtime registra o OpenAI só com a flag, o
+    diagnóstico mostra estado e cota sem segredos, anexos são sempre locais e o adapter real
+    falha fechado por integridade antes de qualquer processo."""
+
+    def _diag(self, porta=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", porta or self.p.prt, timeout=30)
+        try:
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            return json.loads(c.getresponse().read().decode())
+        finally:
+            c.close()
+
+    def test_desligado_por_padrao_e_anexo_com_openai_e_local(self):
+        d = self._diag()["brain_openai"]
+        self.assertEqual((d["enabled"], d["config_blocked_reason"], d["estado"], d["model"],
+                          d["daily_limit"], d["used_today"]),
+                         (False, "flag_off", None, "gpt-5.6-sol", 5, 0))
+        self.assertNotIn("openai_subscription", self.core.brain.providers())
+        self._conversa("conv-a", "study")
+        status, env = self._process("@openai resuma os anexos", [self._anexo()])
+        res = env["resposta"]["resultado"]
+        self.assertEqual((status, res["cerebro"]["causa"]), (200, "pedido_com_anexos"))
+        self.assertIn("pedidos com anexos são sempre locais", res["conteudo"])
+        self._sem_externo()
+
+    def test_flag_ligada_registra_o_adapter_que_falha_fechado_sem_processo(self):
+        import threading
+        from core import runtime
+        from core.persistence import PersistenceStore
+        script = os.path.join(self.pasta, "codex-falso")
+        marca = os.path.join(self.pasta, "executou.txt")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\necho x > %s\n" % marca)
+        os.chmod(script, 0o755)
+        perfil = os.path.join(self.pasta, "perfil")
+        os.makedirs(perfil)
+        env = {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1", "JARVIS_BRAIN_OPENAI_CLI": script,
+               "JARVIS_BRAIN_OPENAI_CODEX_HOME": perfil, "JARVIS_BRAIN_OPENAI_DAILY_LIMIT": "3"}
+        with mock.patch.dict(os.environ, env):
+            srv = runtime.criar_servidor("127.0.0.1", 0, core=self._core_m1d4(),
+                                         db_path=os.path.join(self.pasta, "flag.db"))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.jarvis_store.fechar)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        core = srv.jarvis_core
+        self.assertIn("openai_subscription", core.brain.providers())
+        d = self._diag(srv.server_address[1])["brain_openai"]
+        self.assertEqual((d["enabled"], d["config_blocked_reason"], d["daily_limit"],
+                          d["estado"]), (True, None, 3, "available"))
+        texto = json.dumps(d)
+        for proibido in (perfil, script, "auth", "token"):
+            self.assertNotIn(proibido, texto)
+        PersistenceStore(srv.jarvis_store.caminho).criar_conversa("x", mode="study")
+        status, env_r = self._process("@openai Explique o que é recursão", conversa="x",
+                                      porta=srv.server_address[1])
+        res = env_r["resposta"]["resultado"]
+        self.assertEqual((res["cerebro"]["causa"], res["cerebro"]["estado"]),
+                         ("cli_not_native", "unavailable"))       # script com #!: recusado
+        self.assertFalse(os.path.exists(marca))                   # nenhum processo rodou
+
+    def _core_m1d4(self):
+        core = JarvisCore()
+        core.brain.local = _M1D1Local("RESPOSTA LOCAL SINTETICA M1D4")
+        core.developer._ollama = None
+        return core
