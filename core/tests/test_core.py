@@ -45617,7 +45617,13 @@ class TestBuildAmbienteDeTestesM1C5(unittest.TestCase):
                   "JARVIS_BRIEFING_MAX_ITEMS", "JARVIS_BRIEFING_WEATHER_LAT",
                   "JARVIS_BRIEFING_WEATHER_LON", "JARVIS_BRIEFING_NEWS",
                   "JARVIS_GOOGLE_OAUTH_CLIENT_FILE", "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE",
-                  "JARVIS_UPLOAD_DIR", "JARVIS_SKILLS_REGISTRY", "JARVIS_SKILLS_DIR")
+                  "JARVIS_UPLOAD_DIR", "JARVIS_SKILLS_REGISTRY", "JARVIS_SKILLS_DIR",
+                  # M1D.2: o OpenAI pelo Codex CLI, inclusive variável desconhecida do prefixo
+                  "JARVIS_BRAIN_OPENAI_SUBSCRIPTION", "JARVIS_BRAIN_OPENAI_CLI",
+                  "JARVIS_BRAIN_OPENAI_CODEX_HOME", "JARVIS_BRAIN_OPENAI_MODEL",
+                  "JARVIS_BRAIN_OPENAI_MODELS", "JARVIS_BRAIN_OPENAI_REASONING_EFFORT",
+                  "JARVIS_BRAIN_OPENAI_DAILY_LIMIT", "JARVIS_BRAIN_OPENAI_TIMEOUT",
+                  "JARVIS_BRAIN_OPENAI_API_KEY")
     _PRESERVADAS = ("PATH", "HOME", "VAR_DO_OPERADOR", "OLLAMA_MODEL")
 
     def _shell(self):
@@ -47077,3 +47083,809 @@ class TestProvenienciaRuntimeM1D1(_AnexosProcessM1C3):
         self.assertEqual(self._provs(), [])                             # nenhum usuário órfão
         status, _env = self._process("Explique o que é uma fila")
         self.assertEqual((status, self._provs()), (200, ["user_input", "local_plain"]))
+
+
+# ===========================================================================
+# M1D.2 (DEC-080/DEC-081) — OpenAI pelo Codex CLI: adapter `openai_subscription`. Nenhum Codex
+# real, nenhuma rede, nenhum login: o executor de subprocessos é um CLI falso (em processo ou um
+# script Python real) e a suíte remove toda variável `JARVIS_BRAIN_OPENAI_*`.
+# ===========================================================================
+def _m1d2_jsonl(*eventos):
+    return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eventos)
+
+
+_M1D2_AVISO_CODE_MODE = {"type": "item.completed", "item": {
+    "id": "item_0", "type": "error", "message": "Code Mode is unavailable because code-mode host "
+    "is disabled. Code mode will fail closed; enable `features.code_mode_host` and install "
+    "`codex-code-mode-host`."}}
+
+
+def _m1d2_ok(texto="RESPOSTA OPENAI SINTETICA", *extras):
+    return _m1d2_jsonl({"type": "thread.started", "thread_id": "t-1"}, _M1D2_AVISO_CODE_MODE,
+                       {"type": "turn.started"}, *extras,
+                       {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message",
+                                                           "text": texto}},
+                       {"type": "turn.completed", "usage": {"input_tokens": 11,
+                                                            "cached_input_tokens": 0,
+                                                            "output_tokens": 7}})
+
+
+def _m1d2_falha(mensagem):
+    return _m1d2_jsonl({"type": "thread.started", "thread_id": "t-1"}, {"type": "turn.started"},
+                       {"type": "error", "message": mensagem},
+                       {"type": "turn.failed", "error": {"message": mensagem}})
+
+
+def _m1d2_catalogo(esforcos=("low", "medium", "high", "xhigh", "max", "ultra"), **por_modelo):
+    modelos = []
+    for slug in ("gpt-6-astra", "gpt-6.1-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
+        item = {"slug": slug, "visibility": "list", "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [{"effort": e} for e in esforcos]}
+        item.update(por_modelo.get(slug.replace("-", "_").replace(".", "_"), {}))
+        modelos.append(item)
+    return {"models": modelos}
+
+
+def _m1d2_payload(**kw):
+    from core.brain_provider import CloudPayload
+    base = dict(task="Explique recursão com um exemplo curto.",
+                context=(("turn_user", "O que é uma pilha?"), ("turn_assistant", "Pilha é LIFO."),
+                         ("mode", "Modo da conversa: Estudos")),
+                output_format="text", max_output_tokens=None, privacy_state="standard",
+                model="gpt-5.6-sol", reasoning_effort="medium", profile="openai_general")
+    base.update(kw)
+    return CloudPayload(**base)
+
+
+class _M1D2CLI:
+    """Codex falso EM PROCESSO (o executor injetado): responde por comando e registra cada
+    chamada, com o estado das pastas do subprocesso no momento dela."""
+
+    def __init__(self, versao="codex-cli 9.9.9-fake", login=(0, "", "Logged in using ChatGPT\n"),
+                 catalogo=None, jsonl=None, rc=0, ultima="RESPOSTA OPENAI SINTETICA",
+                 tempo_em=None, oserror_em=None):
+        self.versao, self.login, self.rc, self.ultima = versao, login, rc, ultima
+        self.catalogo = _m1d2_catalogo() if catalogo is None else catalogo
+        self.jsonl = _m1d2_ok() if jsonl is None else jsonl
+        self.tempo_em, self.oserror_em, self.calls = tempo_em, oserror_em, []
+
+    @staticmethod
+    def comando(argv):
+        if argv[1] == "--version":
+            return "version"
+        return {"login": "login", "debug": "catalog", "exec": "exec"}.get(argv[1], argv[1])
+
+    def __call__(self, argv, *, env, cwd, entrada, timeout):
+        from core.brain_provider_openai import Execucao, TempoEsgotado
+        cmd = self.comando(argv)
+        self.calls.append({"cmd": cmd, "argv": list(argv), "env": dict(env), "cwd": cwd,
+                           "entrada": entrada, "timeout": timeout,
+                           "cwd_itens": sorted(os.listdir(cwd)),
+                           "home_itens": sorted(os.listdir(env["HOME"]))})
+        if cmd == self.tempo_em:
+            raise TempoEsgotado("")
+        if cmd == self.oserror_em:
+            raise OSError("sem executável")
+        if cmd == "version":
+            return Execucao(0, self.versao + "\n", "")
+        if cmd == "login":
+            rc, out, err = self.login
+            return Execucao(rc, out, err)
+        if cmd == "catalog":
+            texto = self.catalogo if isinstance(self.catalogo, str) else json.dumps(self.catalogo)
+            return Execucao(0, texto, "")
+        if self.ultima is not None:
+            with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as f:
+                f.write(self.ultima)
+        return Execucao(self.rc, self.jsonl, "STDERR_SENTINELA_M1D2 token=sintetico-do-cli")
+
+    @property
+    def cmds(self):
+        return [c["cmd"] for c in self.calls]
+
+
+class _M1D2Base(unittest.TestCase):
+    """Pasta temporária, perfil dedicado limpo e um ambiente PAI hostil: HOME real, API keys,
+    token e URL base no shell de quem roda o Jarvis."""
+
+    _ESPERADA = "9.9.9-fake"
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1d2-")
+        self.home_pai = os.path.join(self.pasta, "home-real-do-usuario")
+        self.perfil = os.path.join(self.home_pai, ".codex-jarvis-general")
+        os.makedirs(self.perfil)
+        self.pai = {"HOME": self.home_pai, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin",
+                    "USER": "fulano", "LOGNAME": "fulano", "LANG": "pt_BR.UTF-8",
+                    "OPENAI_API_KEY": "sk-" + "sintetico" * 3, "OPENAI_ADMIN_KEY": "sk-admin-sint",
+                    "CODEX_API_KEY": "sk-codex-sintetico", "CODEX_ACCESS_TOKEN": "tok-sintetico",
+                    "OPENAI_BASE_URL": "https://evil.example/v1", "ANTHROPIC_API_KEY": "sk-ant-sint",
+                    "JARVIS_DB_PATH": "/operador/jarvis.db", "SSH_AUTH_SOCK": "/tmp/agente.sock",
+                    "TMPDIR": "/operador/tmp/"}
+        self.which_chamado = []
+
+    def _which(self, nome):
+        self.which_chamado.append(nome)
+        return None
+
+    def _prov(self, cli=None, **kw):
+        from core.brain_provider_openai import OpenAISubscriptionProvider
+        kw.setdefault("executable", "/opt/fake/codex")
+        kw.setdefault("codex_home", self.perfil)
+        kw.setdefault("expected_version", self._ESPERADA)
+        kw.setdefault("native", lambda caminho: True)
+        kw.setdefault("which", self._which)
+        kw.setdefault("environ", self.pai)
+        kw.setdefault("home_real", self.home_pai)
+        cli = cli or _M1D2CLI()
+        return OpenAISubscriptionProvider(executor=cli, **kw), cli
+
+
+class TestOpenAIConfigM1D2(unittest.TestCase):
+    """DEC-080 — variáveis `JARVIS_BRAIN_OPENAI_*`: flag desligada por padrão, valores padrão da
+    DEC-080, valor inválido = desligado, API key nunca é configuração aceita."""
+
+    def setUp(self):
+        self.home = os.path.join(_m1a4_pasta(self, "m1d2-cfg-"), "home")
+        os.makedirs(os.path.join(self.home, ".codex"))
+
+    def _cfg(self, **env):
+        from core.brain_provider_openai import OpenAISubscriptionSettings
+        return OpenAISubscriptionSettings.from_env(dict({"HOME": self.home}, **env))
+
+    def test_padroes_e_flag_desligada(self):
+        from core.brain_provider_openai import CONFIG_ENV, OpenAISubscriptionSettings
+        cfg = self._cfg()
+        self.assertEqual((cfg.blocked_reason, cfg.model, cfg.models, cfg.reasoning_effort,
+                          cfg.daily_limit, cfg.timeout_s, cfg.executable),
+                         ("flag_off", "gpt-5.6-sol", ("gpt-5.6-sol", "gpt-6.1-sol",
+                                                      "gpt-5.6-terra", "gpt-5.6-luna"),
+                          "medium", 5, 120, None))
+        self.assertEqual(cfg.codex_home, os.path.join(self.home, ".codex-jarvis-general"))
+        self.assertIsNone(self._cfg(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="1").blocked_reason)
+        self.assertEqual(OpenAISubscriptionSettings.from_env({}).blocked_reason, "flag_off")
+        self.assertEqual(CONFIG_ENV, (
+            "JARVIS_BRAIN_OPENAI_SUBSCRIPTION", "JARVIS_BRAIN_OPENAI_CLI",
+            "JARVIS_BRAIN_OPENAI_CODEX_HOME", "JARVIS_BRAIN_OPENAI_MODEL",
+            "JARVIS_BRAIN_OPENAI_MODELS", "JARVIS_BRAIN_OPENAI_REASONING_EFFORT",
+            "JARVIS_BRAIN_OPENAI_DAILY_LIMIT", "JARVIS_BRAIN_OPENAI_TIMEOUT"))
+
+    def test_valores_validos(self):
+        cfg = self._cfg(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="on", JARVIS_BRAIN_OPENAI_CLI="/opt/c/codex",
+                        JARVIS_BRAIN_OPENAI_CODEX_HOME="/perfis/jarvis",
+                        JARVIS_BRAIN_OPENAI_MODELS="gpt-5.6-luna, gpt-6.1-sol",
+                        JARVIS_BRAIN_OPENAI_MODEL="gpt-6.1-sol",
+                        JARVIS_BRAIN_OPENAI_REASONING_EFFORT="high",
+                        JARVIS_BRAIN_OPENAI_DAILY_LIMIT="2", JARVIS_BRAIN_OPENAI_TIMEOUT="300")
+        self.assertEqual((cfg.blocked_reason, cfg.executable, cfg.codex_home, cfg.models,
+                          cfg.model, cfg.reasoning_effort, cfg.daily_limit, cfg.timeout_s),
+                         (None, "/opt/c/codex", "/perfis/jarvis", ("gpt-5.6-luna", "gpt-6.1-sol"),
+                          "gpt-6.1-sol", "high", 2, 300))
+        prov = cfg.provider()
+        self.assertEqual((prov.executable, prov.codex_home, prov.models, prov.model,
+                          prov.reasoning_effort, prov.timeout_s),
+                         ("/opt/c/codex", "/perfis/jarvis", ("gpt-5.6-luna", "gpt-6.1-sol"),
+                          "gpt-6.1-sol", "high", 300.0))
+
+    def test_valor_invalido_desliga(self):
+        on = {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"}
+        casos = (({"JARVIS_BRAIN_OPENAI_MODEL": "gpt-6-astra"}, "invalid_model"),
+                 ({"JARVIS_BRAIN_OPENAI_MODEL": "gpt-4o"}, "invalid_model"),
+                 ({"JARVIS_BRAIN_OPENAI_MODELS": "gpt-5.6-sol,gpt-6-astra"}, "invalid_models"),
+                 ({"JARVIS_BRAIN_OPENAI_MODELS": " , "}, "invalid_models"),
+                 ({"JARVIS_BRAIN_OPENAI_MODELS": "gpt-5.6-luna"}, "invalid_model"),
+                 ({"JARVIS_BRAIN_OPENAI_REASONING_EFFORT": "xhigh"}, "invalid_reasoning_effort"),
+                 ({"JARVIS_BRAIN_OPENAI_REASONING_EFFORT": "ultra"}, "invalid_reasoning_effort"),
+                 ({"JARVIS_BRAIN_OPENAI_REASONING_EFFORT": "Medium"}, "invalid_reasoning_effort"),
+                 ({"JARVIS_BRAIN_OPENAI_DAILY_LIMIT": "-1"}, "invalid_daily_limit"),
+                 ({"JARVIS_BRAIN_OPENAI_DAILY_LIMIT": "cinco"}, "invalid_daily_limit"),
+                 ({"JARVIS_BRAIN_OPENAI_TIMEOUT": "9"}, "invalid_timeout"),
+                 ({"JARVIS_BRAIN_OPENAI_TIMEOUT": "601"}, "invalid_timeout"),
+                 ({"JARVIS_BRAIN_OPENAI_TIMEOUT": "2m"}, "invalid_timeout"),
+                 ({"JARVIS_BRAIN_OPENAI_CLI": "codex"}, "invalid_cli_path"),
+                 ({"JARVIS_BRAIN_OPENAI_CODEX_HOME": "perfil-relativo"}, "invalid_codex_home"))
+        for env, motivo in casos:
+            self.assertEqual(self._cfg(**on, **env).blocked_reason, motivo, env)
+            self.assertEqual(self._cfg(**env).blocked_reason, "flag_off", env)
+
+    def test_perfil_normal_do_codex_nunca_e_o_dedicado(self):
+        on = {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"}
+        normal = os.path.join(self.home, ".codex")
+        atalho = os.path.join(self.home, "atalho")
+        os.symlink(normal, atalho)
+        for caminho in (normal, normal + "/", atalho, "~/.codex"):
+            cfg = self._cfg(JARVIS_BRAIN_OPENAI_CODEX_HOME=caminho, **on)
+            self.assertEqual((cfg.blocked_reason, cfg.codex_home), ("codex_home_shared", None),
+                             caminho)
+
+    def test_api_key_nunca_e_configuracao(self):
+        on = {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"}
+        for nome in ("JARVIS_BRAIN_OPENAI_API_KEY", "JARVIS_BRAIN_OPENAI_KEY",
+                     "JARVIS_BRAIN_OPENAI_ACCESS_TOKEN", "JARVIS_BRAIN_OPENAI_SECRET",
+                     "JARVIS_BRAIN_OPENAI_AUTH_FILE"):
+            self.assertEqual(self._cfg(**{nome: "sk-sintetico"}, **on).blocked_reason,
+                             "api_key_not_accepted", nome)
+        self.assertEqual(self._cfg(JARVIS_BRAIN_OPENAI_BASE_URL="https://x", **on).blocked_reason,
+                         "unknown_setting")
+        # chave da OpenAI no shell não é configuração do Jarvis (e nunca chega ao CLI)
+        self.assertIsNone(self._cfg(OPENAI_API_KEY="sk-sintetico", **on).blocked_reason)
+        from core import config_local
+        self.assertFalse(any(c.startswith("JARVIS_BRAIN_OPENAI_") for c in config_local.CHAVES))
+
+
+class TestOpenAIProviderM1D2(_M1D2Base):
+    """O adapter com o CLI falso em processo: ordem do preflight, isolamento, leitura do JSONL e
+    cada estado — e zero subprocesso em tudo o que pode ser recusado antes."""
+
+    def test_sucesso_preflight_em_ordem_e_argumentos_de_isolamento(self):
+        from core.brain_provider_openai import render_prompt
+        from core.brain_provider_openai import FEATURES_DESLIGADAS
+        prov, cli = self._prov()
+        payload = _m1d2_payload()
+        r = prov.generate(payload)
+        self.assertEqual((r.status, r.text, r.dispatched, r.cost_micros, r.model, r.input_tokens,
+                          r.output_tokens, r.error),
+                         ("success", "RESPOSTA OPENAI SINTETICA", True, 0, "gpt-5.6-sol", 11, 7,
+                          None))
+        self.assertEqual(cli.cmds, ["version", "login", "catalog", "exec"])
+        exe = cli.calls[3]
+        argv = exe["argv"]
+        self.assertEqual(argv[:9], ["/opt/fake/codex", "exec", "--ephemeral",
+                                    "--skip-git-repo-check", "--ignore-user-config",
+                                    "--ignore-rules", "--color", "never", "--json"])
+        self.assertEqual((argv[argv.index("-m") + 1], argv[-1]), ("gpt-5.6-sol", "-"))
+        configs = {argv[i + 1] for i, a in enumerate(argv) if a == "-c"}
+        for esperado in ('model_reasoning_effort="medium"', 'web_search="disabled"',
+                         'approval_policy="never"', "project_doc_max_bytes=0",
+                         'forced_login_method="chatgpt"', 'cli_auth_credentials_store="file"',
+                         "skills.include_instructions=false", "skills.bundled.enabled=false",
+                         "mcp_servers={}", 'default_permissions="jarvis_general"',
+                         'permissions.jarvis_general.filesystem={":minimal"="read"}',
+                         "include_environment_context=false"):
+            self.assertIn(esperado, configs)
+        desligadas = [argv[i + 1] for i, a in enumerate(argv) if a == "--disable"]
+        self.assertEqual(desligadas, list(FEATURES_DESLIGADAS))
+        for perigosa in ("code_mode_host", "shell_tool", "plugins", "apps", "memories",
+                         "browser_use", "computer_use", "hooks"):
+            self.assertIn(perigosa, desligadas)
+        for proibida in ("--sandbox", "-s", "--add-dir", "-C", "--cd", "-i", "--image",
+                         "--dangerously-bypass-approvals-and-sandbox", "--oss", "-p", "--profile"):
+            self.assertNotIn(proibida, argv)
+        # o pedido só pelo stdin: exatamente o payload renderizado, nunca no argv
+        self.assertEqual(exe["entrada"], render_prompt(payload))
+        self.assertFalse(any("recursão" in a or "pilha" in a.lower() for a in argv))
+        self.assertEqual(self.which_chamado, [])               # executável configurado
+
+    def test_ambiente_filho_sem_home_real_sem_chave_e_pastas_vazias(self):
+        prov, cli = self._prov()
+        prov.generate(_m1d2_payload())
+        for chamada in cli.calls:
+            env = chamada["env"]
+            self.assertEqual(set(env), {"HOME", "TMPDIR", "PATH", "CODEX_HOME", "USER", "LOGNAME",
+                                        "LANG"}, chamada["cmd"])
+            self.assertEqual((env["CODEX_HOME"], env["PATH"], env["USER"]),
+                             (self.perfil, "/usr/bin:/bin:/usr/sbin:/sbin", "fulano"))
+            self.assertNotEqual(env["HOME"], self.home_pai)
+            self.assertFalse(env["HOME"].startswith(self.home_pai))
+            for chave in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "CODEX_API_KEY",
+                          "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY",
+                          "JARVIS_DB_PATH", "SSH_AUTH_SOCK"):
+                self.assertNotIn(chave, env)
+            blob = json.dumps(env)
+            for valor in ("sintetico", "evil.example", "/operador", "agente.sock"):
+                self.assertNotIn(valor, blob)
+            self.assertEqual((chamada["home_itens"], chamada["cwd_itens"]), ([], []),
+                             chamada["cmd"])                            # HOME e cwd vazios
+            self.assertNotEqual(os.path.realpath(chamada["cwd"]), os.path.realpath(os.getcwd()))
+        self.assertFalse(os.path.exists(cli.calls[0]["env"]["HOME"]))  # tudo apagado no fim
+
+    def test_remocao_explicita_vale_mesmo_se_a_lista_herdada_mudar(self):
+        from core import brain_provider_openai as O
+        ampliada = O.ENV_HERDADO + ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "CODEX_API_KEY",
+                                    "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL")
+        with mock.patch.object(O, "ENV_HERDADO", ampliada):
+            prov, cli = self._prov()
+            self.assertEqual(prov.generate(_m1d2_payload()).status, "success")
+        for chamada in cli.calls:
+            for chave in O.ENV_PROIBIDO:
+                self.assertNotIn(chave, chamada["env"], chamada["cmd"])
+
+    def test_cli_ausente_ou_nao_nativo(self):
+        prov, cli = self._prov(executable=None)
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "cli_missing")
+        self.assertEqual((cli.calls, self.which_chamado), ([], ["codex"]))
+        script = os.path.join(self.pasta, "codex-wrapper")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nexec /bin/echo codex\n")
+        os.chmod(script, 0o755)
+        from core.brain_provider_openai import executavel_nativo
+        prov, cli = self._prov(executable=script, native=executavel_nativo)
+        r = prov.generate(_m1d2_payload())
+        self.assertEqual((r.status, r.error, r.dispatched, cli.calls),
+                         ("unavailable", "cli_not_native", False, []))
+        self.assertFalse(executavel_nativo(os.path.join(self.pasta, "nao-existe")))
+        self.assertTrue(executavel_nativo("/bin/ls"))                  # binário Mach-O
+        prov, cli = self._prov(cli=_M1D2CLI(oserror_em="version"))
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "cli_missing")
+
+    def test_versao_conferida_antes_de_tudo(self):
+        for versao, motivo in (("codex-cli 9.9.8-fake", "cli_version_mismatch"),
+                               ("codex-cli 0.162.0-alpha.17.2", "cli_version_mismatch"),
+                               ("codex 9.9.9-fake", "cli_version_unreadable"),
+                               ("", "cli_version_unreadable")):
+            prov, cli = self._prov(cli=_M1D2CLI(versao=versao))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.status, r.error, r.dispatched, cli.cmds),
+                             ("unavailable", motivo, False, ["version"]), versao)
+        prov, cli = self._prov(cli=_M1D2CLI(tempo_em="version"))
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "version_check_timeout")
+        from core.brain_provider_openai import CLI_VERSION_CANDIDATA, OpenAISubscriptionProvider
+        self.assertEqual((CLI_VERSION_CANDIDATA, OpenAISubscriptionProvider().expected_version),
+                         ("0.162.1", "0.162.1"))
+
+    def test_login_precisa_ser_chatgpt_exatamente(self):
+        from core.brain_provider_openai import estado_operacional
+        casos = (((1, "", "Not logged in\n"), "not_logged_in"),
+                 ((0, "", "Logged in using an API key - sk-proj-***ABCD\n"), "auth_not_chatgpt"),
+                 ((0, "", "Logged in using access token\n"), "auth_not_chatgpt"),
+                 ((0, "", "Logged in using personal access token\n"), "auth_not_chatgpt"),
+                 ((0, "", "Logged in using workload identity\n"), "auth_not_chatgpt"),
+                 ((0, "", "Logged in using Amazon Bedrock API key\n"), "auth_not_chatgpt"),
+                 ((0, "", "Logged in using ChatGPT\nLogged in using an API key - sk\n"),
+                  "auth_not_chatgpt"),
+                 ((1, "", "Logged in using ChatGPT\n"), "auth_check_failed"),
+                 ((0, "", "Logged in using ChatGPT (team)\n"), "auth_check_failed"),
+                 ((0, "", ""), "auth_check_failed"), ((0, "", "erro inesperado"),
+                                                      "auth_check_failed"))
+        for login, motivo in casos:
+            prov, cli = self._prov(cli=_M1D2CLI(login=login))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.error, r.dispatched, cli.cmds), (motivo, False, ["version", "login"]),
+                             login)
+            self.assertEqual(estado_operacional(r.error), "auth_required", login)
+            self.assertNotIn("ABCD", repr(r))                  # a chave mascarada não fica
+        for login in ((0, "Logged in using ChatGPT\n", ""), (0, "", "  Logged in using ChatGPT  ")):
+            prov, cli = self._prov(cli=_M1D2CLI(login=login))
+            self.assertEqual(prov.generate(_m1d2_payload()).status, "success", login)
+        prov, cli = self._prov(cli=_M1D2CLI(tempo_em="login"))
+        r = prov.generate(_m1d2_payload())
+        self.assertEqual((r.error, cli.cmds), ("auth_check_timeout", ["version", "login"]))
+
+    def test_catalogo_confere_modelo_e_esforco(self):
+        hidden = _m1d2_catalogo(gpt_5_6_sol={"visibility": "hide"})
+        sem_sol = {"models": [m for m in _m1d2_catalogo()["models"] if m["slug"] != "gpt-5.6-sol"]}
+        so_baixo = _m1d2_catalogo(gpt_5_6_sol={"supported_reasoning_levels": [{"effort": "low"}]})
+        casos = ((hidden, "model_not_available"), (sem_sol, "model_not_available"),
+                 (so_baixo, "effort_not_supported"), ("não é json", "catalog_unreadable"),
+                 ({"modelos": []}, "catalog_unreadable"), ({"models": "x"}, "catalog_unreadable"))
+        for catalogo, motivo in casos:
+            prov, cli = self._prov(cli=_M1D2CLI(catalogo=catalogo))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.error, r.dispatched, cli.cmds),
+                             (motivo, False, ["version", "login", "catalog"]), motivo)
+        prov, cli = self._prov(cli=_M1D2CLI(tempo_em="catalog"))
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "catalog_timeout")
+
+    def test_modelo_esforco_profile_e_formato_invalidos_sem_subprocesso(self):
+        casos = ((dict(model="gpt-6-astra"), "model_not_available"),
+                 (dict(model="gpt-4o"), "model_not_available"),
+                 (dict(model="gpt-5.6-sol; rm -rf"), "model_not_available"),
+                 (dict(reasoning_effort="xhigh"), "effort_not_supported"),
+                 (dict(reasoning_effort="ultra"), "effort_not_supported"),
+                 (dict(reasoning_effort="minimal"), "effort_not_supported"),
+                 (dict(profile=None), "profile_not_allowed"),
+                 (dict(profile="codex_developer"), "profile_not_allowed"),
+                 (dict(output_format="json"), "output_format_not_supported"))
+        for kw, motivo in casos:
+            prov, cli = self._prov()
+            r = prov.generate(_m1d2_payload(**kw))
+            self.assertEqual((r.status, r.error, r.dispatched, cli.calls),
+                             ("unavailable", motivo, False, []), kw)
+        prov, cli = self._prov(models=("gpt-5.6-luna",))           # allowlist da configuração
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "model_not_available")
+        prov, cli = self._prov(model="gpt-5.6-terra", reasoning_effort="low")
+        prov.generate(_m1d2_payload(model=None, reasoning_effort=None))   # padrões da config
+        argv = cli.calls[-1]["argv"]
+        self.assertEqual((argv[argv.index("-m") + 1], 'model_reasoning_effort="low"' in argv),
+                         ("gpt-5.6-terra", True))
+
+    def test_privacidade_recusada_por_dentro_sem_nenhum_processo(self):
+        resolvidos = []
+        prov, cli = self._prov(native=lambda p: resolvidos.append(p) or True)
+        for estado in ("local_protected", "qualquer_outro"):
+            r = prov.generate(_m1d2_payload(privacy_state=estado))
+            self.assertEqual((r.status, r.error, r.dispatched), ("unavailable", "privacy_blocked",
+                                                                  False), estado)
+        prov.executable = None
+        prov.generate(_m1d2_payload(privacy_state="local_protected"))
+        self.assertEqual((cli.calls, self.which_chamado, resolvidos), ([], [], []))
+
+    def test_perfil_dedicado_validado_sem_abrir_arquivo(self):
+        credencial = os.path.join(self.perfil, "auth.json")
+        with open(credencial, "w") as f:
+            f.write("{}")
+        os.chmod(credencial, 0)                       # ilegível: o provider nunca o abre
+        self.addCleanup(os.chmod, credencial, 0o600)
+        prov, cli = self._prov()
+        self.assertEqual(prov.generate(_m1d2_payload()).status, "success")
+        os.makedirs(os.path.join(self.perfil, "skills"))
+        self.assertEqual(self._prov()[0].generate(_m1d2_payload()).status, "success")  # vazia
+        normal = os.path.join(self.home_pai, ".codex")
+        os.makedirs(normal)
+        casos = ((os.path.join(self.pasta, "nao-existe"), "codex_home_missing"),
+                 (normal, "codex_home_shared"), (None, "codex_home_invalid"),
+                 ("relativo/perfil", "codex_home_invalid"))
+        for caminho, motivo in casos:
+            prov, cli = self._prov(codex_home=caminho)
+            self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls), (motivo, []),
+                             caminho)
+        for sujeira in ("AGENTS.md", "AGENTS.override.md", os.path.join("skills", "minha-skill")):
+            alvo = os.path.join(self.perfil, sujeira)
+            if sujeira.startswith("skills"):
+                os.makedirs(alvo)
+            else:
+                open(alvo, "w").close()
+            prov, cli = self._prov()
+            self.assertEqual((prov.generate(_m1d2_payload()).error, cli.calls),
+                             ("codex_home_not_clean", []), sujeira)
+            (os.rmdir if sujeira.startswith("skills") else os.remove)(alvo)
+
+    def test_falhas_da_geracao_viram_estados(self):
+        from core.brain_provider_openai import estado_operacional
+        casos = (("unexpected status 401 Unauthorized: Unauthorized, url: http://x/v1/responses",
+                  "unavailable", "auth_rejected", "auth_required"),
+                 ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                  "visit https://chatgpt.com/settings/usage to purchase more credits or try again "
+                  "later.", "rate_limited", "usage_exhausted", "usage_exhausted"),
+                 ("We’re currently experiencing high demand, which may cause temporary errors.",
+                  "rate_limited", "rate_limited", "rate_limited"),
+                 ("Rate limit reached for requests", "rate_limited", "rate_limited",
+                  "rate_limited"),
+                 ("stream disconnected before completion: stream closed before "
+                  "response.completed", "server_error", "provider_error", "unavailable"))
+        for mensagem, status, codigo, estado in casos:
+            prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_falha(mensagem), rc=1, ultima=None))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.status, r.error, r.dispatched, r.text), (status, codigo, True, None),
+                             codigo)
+            self.assertEqual(estado_operacional(r.error), estado, codigo)
+            self.assertNotIn("chatgpt.com", repr(r))           # o texto do CLI não é guardado
+
+    def test_timeout_da_geracao(self):
+        from core.brain_provider_openai import estado_operacional
+        prov, cli = self._prov(cli=_M1D2CLI(tempo_em="exec"), timeout_s=42)
+        r = prov.generate(_m1d2_payload())
+        self.assertEqual((r.status, r.error, r.dispatched, estado_operacional(r.error)),
+                         ("timeout", "timeout", True, "timeout"))
+        self.assertEqual(cli.calls[-1]["timeout"], 42.0)
+
+    def test_jsonl_invalido_incompleto_e_processo_nao_zero(self):
+        ok = _m1d2_ok()
+        sem_fim = "".join(l + "\n" for l in ok.splitlines()[:-1])
+        casos = ((ok + "isto não é json\n", 0, "malformed_jsonl", True),
+                 (ok + "[1, 2]\n", 0, "malformed_jsonl", True),
+                 ('{"sem_tipo": 1}\n', 0, "malformed_jsonl", True),
+                 (sem_fim, 0, "incomplete_output", True),
+                 (_m1d2_jsonl({"type": "thread.started"}), 0, "incomplete_output", False),
+                 ("", 0, "incomplete_output", False),
+                 ("", 1, "process_error", False),
+                 (ok, 1, "process_error", True))
+        for jsonl, rc, motivo, enviado in casos:
+            prov, cli = self._prov(cli=_M1D2CLI(jsonl=jsonl, rc=rc))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.status != "success", r.error, r.dispatched, r.text),
+                             (True, motivo, enviado, None), (motivo, rc))
+
+    def test_ferramenta_aviso_de_modelo_e_resposta_vazia_reprovam(self):
+        for item in ({"type": "command_execution", "command": "ls /Users"},
+                     {"type": "file_change", "changes": []}, {"type": "mcp_tool_call"},
+                     {"type": "web_search", "query": "x"}, {"type": "todo_list"}):
+            prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok("OK", {
+                "type": "item.completed", "item": item})))
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.status, r.error, r.text), ("invalid_response", "tool_attempted",
+                                                           None), item["type"])
+        aviso = {"type": "item.completed", "item": {"type": "error", "message": "Model metadata "
+                 "for `gpt-5.6-sol` not found. Defaulting to fallback metadata"}}
+        prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok("OK", aviso)))
+        self.assertEqual(prov.generate(_m1d2_payload()).error, "model_metadata_missing")
+        for ultima, texto in ((None, ""), ("   ", "  ")):
+            prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok(texto), ultima=ultima))
+            self.assertEqual(prov.generate(_m1d2_payload()).error, "empty_result")
+        raciocinio = {"type": "item.completed", "item": {"type": "reasoning", "text": "…"}}
+        prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok("OK", raciocinio)))
+        self.assertEqual(prov.generate(_m1d2_payload()).status, "success")   # não é ferramenta
+
+    def test_resposta_vem_do_arquivo_o_e_do_jsonl_como_reserva(self):
+        prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok("do jsonl"), ultima="  do -o  \n"))
+        self.assertEqual(prov.generate(_m1d2_payload()).text, "do -o")
+        prov, cli = self._prov(cli=_M1D2CLI(jsonl=_m1d2_ok("do jsonl"), ultima=None))
+        self.assertEqual(prov.generate(_m1d2_payload()).text, "do jsonl")
+
+    def test_stderr_nunca_sai_e_nada_abre_rede_ou_processo_proprio(self):
+        import socket
+        prov, cli = self._prov()
+
+        def _proibido(*_a, **_k):
+            raise AssertionError("o adapter não abre rede nem processo fora do executor")
+        with mock.patch.object(socket.socket, "connect", _proibido), \
+                mock.patch.object(subprocess, "Popen", _proibido), \
+                mock.patch.object(subprocess, "run", _proibido):
+            r = prov.generate(_m1d2_payload())
+        self.assertEqual(r.status, "success")
+        self.assertNotIn("STDERR_SENTINELA_M1D2", repr(r))
+
+    def test_estados_e_registro(self):
+        from core.brain_provider_openai import ESTADOS, estado_operacional
+        self.assertEqual(ESTADOS, ("available", "auth_required", "usage_exhausted",
+                                   "rate_limited", "unavailable", "timeout"))
+        casos = {None: "available", "not_logged_in": "auth_required",
+                 "auth_not_chatgpt": "auth_required", "auth_rejected": "auth_required",
+                 "usage_exhausted": "usage_exhausted", "quota_exhausted": "usage_exhausted",
+                 "rate_limited": "rate_limited", "timeout": "timeout",
+                 "cli_missing": "unavailable", "cli_version_mismatch": "unavailable",
+                 "catalog_unreadable": "unavailable", "provider_error": "unavailable",
+                 "codex_home_not_clean": "unavailable", "codigo_desconhecido": "unavailable",
+                 "privacy_blocked": None, "model_not_available": None}
+        for codigo, estado in casos.items():
+            self.assertEqual(estado_operacional(codigo), estado, codigo)
+        prov, _cli = self._prov()
+        self.assertEqual(prov.registro(), {
+            "modelos": ("gpt-5.6-sol", "gpt-6.1-sol", "gpt-5.6-terra", "gpt-5.6-luna"),
+            "esforcos": {m: ("low", "medium", "high") for m in prov.models},
+            "perfis": ("openai_general",)})
+        self.assertEqual((prov.name, prov.simulated, prov.billing_mode, prov.transport,
+                          prov.profile), ("openai_subscription", False, "subscription",
+                                          "codex_cli", "openai_general"))
+
+    def test_modulo_nao_busca_contexto(self):
+        import ast
+        import inspect
+        from core import brain_provider_openai
+        arvore = ast.parse(inspect.getsource(brain_provider_openai))
+        importados = set()
+        for no in ast.walk(arvore):
+            if isinstance(no, ast.ImportFrom):
+                importados.add(no.module)
+            elif isinstance(no, ast.Import):
+                importados.update(a.name for a in no.names)
+        self.assertEqual({m for m in importados if m and not m.startswith("__")} - {
+            "json", "os", "re", "shutil", "signal", "subprocess", "tempfile", "threading",
+            "time", "contextlib", "dataclasses", "datetime", "typing", "brain_contract",
+            "brain_provider"}, set())
+
+
+# Codex falso como PROCESSO REAL (script Python com shebang, executado sem shell): prova
+# stdin, ambiente, cwd e o encerramento do grupo de processos.
+_M1D2_SCRIPT = r'''#!%(python)s -B
+import json, os, signal, subprocess, sys, time
+LOG, MODO = %(log)r, open(%(modo)r).read().strip()
+def log(**k):
+    with open(LOG, "a") as f:
+        f.write(json.dumps(k) + "\n")
+a = sys.argv[1:]
+if a[:1] == ["--version"]:
+    print("codex-cli 9.9.9-fake"); sys.exit(0)
+if a[:2] == ["login", "status"]:
+    sys.stderr.write("Logged in using ChatGPT\n"); sys.exit(0)
+if a[:2] == ["debug", "models"]:
+    print(json.dumps(%(catalogo)s)); sys.exit(0)
+if a[:1] == ["exec"]:
+    entrada = sys.stdin.read()
+    log(env=dict(os.environ), cwd=os.getcwd(), entrada=entrada, argv=a,
+        home=os.listdir(os.environ["HOME"]), itens=os.listdir("."), pid=os.getpid(),
+        pgid=os.getpgid(0))
+    sys.stderr.write("STDERR_SENTINELA_REAL\n")
+    if MODO.startswith("hang"):
+        neto = subprocess.Popen([sys.executable, "-c", "import signal, time; "
+                                 "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"])
+        log(neto=neto.pid)
+        if MODO == "hang_ignora":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(120)
+    with open(a[a.index("-o") + 1], "w") as f:
+        f.write("RESPOSTA REAL SINTETICA")
+    sys.stdout.write(%(jsonl)r)
+    sys.exit(0)
+sys.exit(2)
+'''
+
+
+class TestOpenAIProcessoRealM1D2(_M1D2Base):
+    """O executor de verdade (`Popen` sem shell, sessão própria) contra um Codex falso que é um
+    processo real: stdin, ambiente e cwd do filho, stderr descartado e, no tempo máximo, o
+    GRUPO inteiro encerrado — inclusive um neto que ignora SIGTERM."""
+
+    def _script(self, modo="ok"):
+        import sys
+        self.log = os.path.join(self.pasta, "chamadas.jsonl")
+        caminho_modo = os.path.join(self.pasta, "modo.txt")
+        with open(caminho_modo, "w") as f:
+            f.write(modo)
+        script = os.path.join(self.pasta, "codex-falso")
+        with open(script, "w") as f:
+            f.write(_M1D2_SCRIPT % {"python": sys.executable, "log": self.log,
+                                    "modo": caminho_modo, "catalogo": json.dumps(_m1d2_catalogo()),
+                                    "jsonl": _m1d2_ok("RESPOSTA PELO JSONL")})
+        os.chmod(script, 0o755)
+        return script
+
+    def _registros(self):
+        with open(self.log) as f:
+            return [json.loads(l) for l in f]
+
+    def _prov_real(self, modo="ok", **kw):
+        from core.brain_provider_openai import OpenAISubscriptionProvider
+        return OpenAISubscriptionProvider(
+            executable=self._script(modo), codex_home=self.perfil, expected_version=self._ESPERADA,
+            native=lambda caminho: True, which=self._which, environ=self.pai,
+            home_real=self.home_pai, **kw)
+
+    @staticmethod
+    def _vivo(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _esperar_morte(self, pid, limite=5.0):
+        import time
+        fim = time.monotonic() + limite
+        while self._vivo(pid) and time.monotonic() < fim:
+            time.sleep(0.05)
+        return not self._vivo(pid)
+
+    def test_processo_real_stdin_ambiente_e_cwd(self):
+        from core.brain_provider_openai import render_prompt
+        prov = self._prov_real()
+        payload = _m1d2_payload()
+        r = prov.generate(payload)
+        self.assertEqual((r.status, r.text, r.input_tokens), ("success",
+                                                              "RESPOSTA REAL SINTETICA", 11))
+        (reg,) = self._registros()
+        self.assertEqual((reg["entrada"], reg["home"], reg["itens"]),
+                         (render_prompt(payload), [], []))
+        self.assertEqual(reg["env"]["HOME"] != self.home_pai, True)
+        self.assertEqual(reg["env"]["CODEX_HOME"], self.perfil)
+        for chave in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+                      "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"):
+            self.assertNotIn(chave, reg["env"])
+        self.assertEqual(reg["pid"], reg["pgid"])               # líder do próprio grupo
+        self.assertNotEqual(reg["pgid"], os.getpgid(0))
+        self.assertNotIn("STDERR_SENTINELA_REAL", repr(r))
+        self.assertFalse(os.path.exists(reg["env"]["HOME"]))
+
+    def test_tempo_maximo_encerra_o_grupo_inteiro(self):
+        for modo in ("hang", "hang_ignora"):
+            prov = self._prov_real(modo, timeout_s=1.5)
+            r = prov.generate(_m1d2_payload())
+            self.assertEqual((r.status, r.error, r.dispatched), ("timeout", "timeout", True), modo)
+            regs = self._registros()
+            lider = next(x["pid"] for x in regs if "pid" in x)
+            neto = next(x["neto"] for x in regs if "neto" in x)
+            self.assertTrue(self._esperar_morte(lider), modo)
+            self.assertTrue(self._esperar_morte(neto), modo)   # ignorava SIGTERM: SIGKILL
+            os.remove(self.log)
+
+    def test_sem_shell(self):
+        prov = self._prov_real()
+        chamadas = []
+        original = subprocess.Popen
+
+        def _espia(*a, **k):
+            chamadas.append((a, k))
+            return original(*a, **k)
+        with mock.patch.object(subprocess, "Popen", _espia):
+            self.assertEqual(prov.generate(_m1d2_payload()).status, "success")
+        self.assertEqual(len(chamadas), 4)
+        for args, kw in chamadas:
+            self.assertIsInstance(args[0], list)
+            self.assertFalse(kw.get("shell", False))
+            self.assertTrue(kw.get("start_new_session"))
+
+
+class TestOpenAIGatewayM1D2(_M1D2Base):
+    """O adapter real registrado no Gateway (M1D.1) com o CLI falso: cota diária própria e
+    independente da do Claude, circuito próprio, privacidade em três camadas, causa específica
+    disponível para o Runtime e nenhum fallback silencioso."""
+
+    def setUp(self):
+        super().setUp()
+        from core.persistence import PersistenceStore
+        self.store = PersistenceStore(os.path.join(self.pasta, "m1d2.db")).inicializar()
+
+    def _gw(self, cli=None, limite=5, circuito=None):
+        from core.brain_provider_openai import OpenAIDailyQuota
+        from core.brain_provider_claude import ClaudeDailyQuota
+        prov, cli = self._prov(cli=cli)
+        claude = _M1D1Assinatura("claude_subscription", "claude-sonnet-5-5",
+                                 texto="RESPOSTA CLAUDE SINTETICA")
+        gw, claude, _o, local = _m1d1_gateway(claude=claude, openai=prov,
+                                              cota_claude=ClaudeDailyQuota(self.store, 5),
+                                              registrar_openai=False)
+        self.cota = OpenAIDailyQuota(self.store, limite)
+        gw.registrar_provider(prov, quota=self.cota, circuit=circuito, **prov.registro())
+        return gw, prov, cli, claude, local
+
+    def test_ponta_a_ponta_pelo_gateway(self):
+        gw, prov, cli, claude, local = self._gw()
+        r = gw.think(_m1d1_pedido_openai("Compare pilhas e filas", model="gpt-6.1-sol",
+                                         reasoning_effort="high"))
+        self.assertEqual((r.status, r.provider, r.text, r.model),
+                         ("success", "openai_subscription", "RESPOSTA OPENAI SINTETICA",
+                          "gpt-6.1-sol"))
+        argv = cli.calls[-1]["argv"]
+        self.assertEqual((argv[argv.index("-m") + 1], 'model_reasoning_effort="high"' in argv),
+                         ("gpt-6.1-sol", True))
+        self.assertEqual((claude.calls, local.prompts, self.cota.used_today()), ([], [], 1))
+        obs = gw.observations[-1]
+        self.assertEqual((obs.cloud_provider, obs.cloud_profile, obs.cloud_reasoning_effort,
+                          obs.cloud_error), ("openai_subscription", "openai_general", "high", None))
+
+    def test_cota_diaria_independente_da_do_claude(self):
+        from core.brain_contract import BrainRequest, TASK_ORIGIN_USER
+        gw, prov, cli, claude, local = self._gw(limite=2)
+        for _ in range(2):
+            self.assertEqual(gw.think(_m1d1_pedido_openai()).status, "success")
+        execs = cli.cmds.count("exec")
+        r = gw.think(_m1d1_pedido_openai())
+        self.assertEqual((r.status, gw.observations[-1].cloud_gate, cli.cmds.count("exec")),
+                         ("failed", "quota_exhausted", execs))           # nenhum exec a mais
+        legado = BrainRequest(task="Explique recursão", caller="study", allow_cloud=True,
+                              task_origin=TASK_ORIGIN_USER, cloud_only=True)
+        self.assertEqual(gw.think(legado).provider, "claude_subscription")
+        self.assertEqual((self.cota.used_today(), gw.subscription_quota.used_today()), (2, 1))
+        eventos = {e["evento"]: json.loads(e["detalhe"])["provider"]
+                   for e in self.store.listar_eventos()}
+        self.assertEqual(eventos, {"brain_openai_generation": "openai_subscription",
+                                   "brain_claude_generation": "claude_subscription"})
+
+    def test_preflight_recusado_nao_gasta_cota_e_a_causa_fica_disponivel(self):
+        from core.brain_provider_openai import estado_operacional
+        gw, prov, cli, claude, local = self._gw(cli=_M1D2CLI(login=(1, "", "Not logged in\n")))
+        r = gw.think(_m1d1_pedido_openai())
+        obs = gw.observations[-1]
+        self.assertEqual((r.status, obs.cloud_error, estado_operacional(obs.cloud_error),
+                          self.cota.used_today(), self.cota.snapshot()["last_block_reason"]),
+                         ("failed", "not_logged_in", "auth_required", 0, "not_logged_in"))
+        gw, prov, cli, claude, local = self._gw(cli=_M1D2CLI(
+            jsonl=_m1d2_falha("You’ve hit your usage limit."), rc=1, ultima=None))
+        gw.think(_m1d1_pedido_openai())
+        obs = gw.observations[-1]
+        self.assertEqual((obs.cloud_error, estado_operacional(obs.cloud_error),
+                          self.cota.used_today()), ("usage_exhausted", "usage_exhausted", 1))
+        self.assertEqual((claude.calls, local.prompts), ([], []))      # sem fallback
+
+    def test_circuito_proprio(self):
+        from core.brain_provider import CircuitBreaker
+        circuito = CircuitBreaker(failure_threshold=2)
+        gw, prov, cli, claude, local = self._gw(cli=_M1D2CLI(jsonl=_m1d2_falha("erro 500"), rc=1,
+                                                             ultima=None), circuito=circuito)
+        for _ in range(2):
+            gw.think(_m1d1_pedido_openai())
+        n = len(cli.calls)
+        r = gw.think(_m1d1_pedido_openai())
+        self.assertEqual((circuito.state, gw.observations[-1].cloud_gate, len(cli.calls), r.status),
+                         ("open", "circuit_open", n, "failed"))
+        self.assertEqual((gw.circuit.state, claude.calls, local.prompts), ("closed", [], []))
+
+    def test_privacidade_em_tres_camadas_zero_subprocesso(self):
+        from core.brain_privacy import PrivacyAssessment
+        gw, prov, cli, claude, local = self._gw()
+        self.assertEqual(gw.think(_m1d1_pedido_openai(privacy_state="local_protected")).status,
+                         "failed")
+        liberado = PrivacyAssessment(sensitivity="public", cloud_eligible=True, reason="eligible",
+                                     findings=(), items_received=0, items_dropped=0,
+                                     texts_redacted=0, cloud_task="x", cloud_context=())
+        # barreira e Gateway "furados" de propósito: o pedido protegido chega ao provider, que
+        # recusa na primeira linha — nem `--version` roda
+        from core import brain_gateway
+        with mock.patch.object(gw, "_assess", return_value=liberado), \
+                mock.patch.object(brain_gateway, "PRIVACY_STANDARD", "local_protected"):
+            gw.think(_m1d1_pedido_openai(privacy_state="local_protected"))
+        self.assertEqual(gw.observations[-1].cloud_error, "privacy_blocked")
+        self.assertEqual((cli.calls, claude.calls, local.prompts, self.cota.used_today()),
+                         ([], [], [], 0))

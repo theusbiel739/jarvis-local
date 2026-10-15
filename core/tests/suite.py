@@ -266,6 +266,10 @@ def aplicar_offline(env) -> None:
                  # Sprint 2.3B: idem para o cliente OAuth do Gmail.
                  "JARVIS_GOOGLE_GMAIL_OAUTH_CLIENT_FILE"):
         env.pop(nome, None)
+    # M1D.2 (DEC-080): a suíte nunca liga o OpenAI pelo Codex CLI nem herda caminho de CLI,
+    # perfil, modelo ou limite do shell — toda variável do prefixo sai, conhecida ou não.
+    for nome in [k for k in env if k.startswith("JARVIS_BRAIN_OPENAI_")]:
+        env.pop(nome, None)
     # G0.1A (DEC-060): a suíte nunca lê o `config.json` real do usuário.
     env["JARVIS_CONFIG_FILE"] = "off"
     # M1C.5: todo estado local dos testes mora em UM espaço temporário por aplicação do
