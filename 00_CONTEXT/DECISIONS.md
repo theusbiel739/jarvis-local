@@ -5589,10 +5589,20 @@ remover`
 - **`status`:** mostra
   - o local do arquivo (como `~/…`) e o estado;
   - se está habilitado;
-  - a situação do CLI, sem o caminho: confere / não confere / não encontrado / não definido;
+  - a situação do CLI no disco, sem o caminho: existe e é arquivo regular / não encontrado /
+    ilegível / é symlink / não é arquivo regular / resolve para dentro do repositório / não
+    definido;
   - o limite;
   - se o ambiente deste shell tem variáveis do prefixo.
+
+  O `status` é somente leitura: **não calcula SHA-256 e não executa o Codex**. A integridade do
+  binário é validada somente pelo `config_openai habilitar` e pelo `OpenAISubscriptionProvider`
+  em runtime (seção 2).
 - **Regras gerais:**
+  - **os comandos que alteram (`habilitar`, `desabilitar`, `limite`, `remover`) só gravam ou
+    removem um alvo cujo basename seja exatamente `brain_openai.json`.** Qualquer outro nome é
+    recusado sem tocar no arquivo: é a proteção contra um `JARVIS_OPENAI_CONFIG_FILE` apontado
+    por engano para o `config.json` ou outro arquivo. O `status` continua somente leitura;
   - nunca imprime `cli_path` nem valor recebido;
   - erro de uso → rc 2, sem ecoar argumentos;
   - recusa editar um arquivo recusado (só `remover` passa), recusa com `off` e com override

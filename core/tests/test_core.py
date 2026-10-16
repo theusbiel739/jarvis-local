@@ -50358,3 +50358,808 @@ class TestUXFinalPaginaJSM1D5(unittest.TestCase):
         for nome in ("markdown", "local", "erro", "reaberta", "loader", "sistema"):
             self.assertTrue(c["rola_" + nome], nome)               # até o fim, rodapé incluído
         self.assertEqual(c["listaIntocada"], 7)                     # a lista nunca é rolada
+
+
+# ==============================================================================================
+# DEC-082 / 082.1 — disponibilidade persistente do OpenAI: arquivo dedicado, parser e CLI.
+# ==============================================================================================
+class _ConfigOpenAIBase(unittest.TestCase):
+    """Só pastas temporárias: o arquivo vem sempre de `JARVIS_OPENAI_CONFIG_FILE` explícito ou de
+    um HOME falso; o `brain_openai.json` real nunca é lido nem criado. O "CLI" é um arquivo
+    sintético: o pin canônico só confere quando o teste o troca pelo hash dele."""
+
+    SEGREDO = "sk-proj-SENTINELA0123456789abcdef"
+    SEM = object()
+
+    def setUp(self):
+        import shutil
+        self.pasta = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        self.arquivo = os.path.join(self.pasta, "brain_openai.json")
+        self.cli = os.path.join(self.pasta, "bin", "codex")
+        os.makedirs(os.path.dirname(self.cli))
+        with open(self.cli, "wb") as f:
+            f.write(b"\xcf\xfa\xed\xfe binario sintetico do teste")
+        os.chmod(self.cli, 0o755)
+        self.env = {"JARVIS_OPENAI_CONFIG_FILE": self.arquivo, "HOME": self.pasta}
+
+    def _doc(self, **campos):
+        doc = {"version": 1, "enabled": True, "cli_path": self.cli, "daily_limit": 5}
+        for chave, valor in campos.items():
+            if valor is self.SEM:
+                doc.pop(chave, None)
+            else:
+                doc[chave] = valor
+        return doc
+
+    def _gravar(self, conteudo, modo=0o600, caminho=None):
+        caminho = caminho or self.arquivo
+        dados = conteudo if isinstance(conteudo, (str, bytes)) else json.dumps(conteudo)
+        with open(caminho, "wb") as f:
+            f.write(dados if isinstance(dados, bytes) else dados.encode("utf-8"))
+        os.chmod(caminho, modo)
+        return caminho
+
+    def _carregar(self, conteudo=None, **kw):
+        from core import config_openai as co
+        if conteudo is not None:
+            self._gravar(conteudo)
+        return co.carregar(self.env, **kw)
+
+    def _motivo(self, conteudo, **kw):
+        return self._carregar(conteudo, **kw).reason
+
+    def _ambiente_cli(self):
+        """os.environ com HOME falso e o arquivo explícito, sem nenhuma variável do prefixo."""
+        patch = mock.patch.dict(os.environ, self.env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for chave in [k for k in os.environ if k.startswith("JARVIS_BRAIN_OPENAI_")]:
+            os.environ.pop(chave)
+        os.environ.pop("JARVIS_APP_DATA_DIR", None)
+
+    def _cli(self, *args):
+        import contextlib
+        import io
+        from core import config_openai as co
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            codigo = co.main(["config_openai"] + list(args))
+        return codigo, saida.getvalue()
+
+    def _pin(self, caminho=None):
+        import hashlib
+        with open(caminho or self.cli, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def _pin_do_teste(self):
+        return mock.patch("core.brain_provider_openai.CLI_SHA256_FIXADO", self._pin())
+
+    def _lido(self):
+        with open(self.arquivo, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _retrato(self, *raizes):
+        """Nome, modo, tamanho, mtime_ns e sha256 de cada entrada: prova de que nada mudou."""
+        import hashlib
+        import stat
+        fotos = {}
+        for raiz in raizes:
+            itens = [raiz]
+            for pasta, subpastas, arquivos in os.walk(raiz):
+                itens += [os.path.join(pasta, nome) for nome in subpastas + arquivos]
+            for caminho in itens:
+                info = os.lstat(caminho)
+                digest = None
+                if stat.S_ISREG(info.st_mode):
+                    with open(caminho, "rb") as f:
+                        digest = hashlib.sha256(f.read()).hexdigest()
+                fotos[caminho] = (info.st_mode, info.st_size, info.st_mtime_ns, digest)
+        return fotos
+
+
+class TestConfigOpenAIParser082(_ConfigOpenAIBase):
+    """082.1 — caminho, documento v1, tipos exatos, `cli_path`, segredo, permissões e resultado."""
+
+    def test_caminho_padrao_override_app_data_e_off(self):
+        from pathlib import Path as _P
+        from core import config_openai as co
+        self.assertEqual(co.caminho_openai({"HOME": self.pasta}), (
+            _P(self.pasta) / "Library" / "Application Support" / "Jarvis" / "brain_openai.json",
+            None, "default"))
+        self.assertEqual(co.caminho_openai({"JARVIS_APP_DATA_DIR": "/x/y", "HOME": self.pasta}),
+                         (_P("/x/y/brain_openai.json"), None, "override"))
+        self.assertEqual(co.caminho_openai({"JARVIS_OPENAI_CONFIG_FILE": "/a/b.json",
+                                            "JARVIS_APP_DATA_DIR": "/x/y"}),
+                         (_P("/a/b.json"), None, "override"))
+        for desligado in ("off", " OFF ", "Off"):
+            self.assertEqual(co.caminho_openai({"JARVIS_OPENAI_CONFIG_FILE": desligado}),
+                             (None, "config_off", "disabled"))
+        for relativo in ({"JARVIS_OPENAI_CONFIG_FILE": "rel/brain_openai.json"},
+                         {"JARVIS_APP_DATA_DIR": "rel"}):
+            self.assertEqual(co.caminho_openai(relativo)[:2], (None, "invalid_override"))
+            r = co.carregar(relativo)
+            self.assertEqual((r.source, r.status, r.reason, r.blocked_reason),
+                             ("none", "invalid", "invalid_override", "flag_off"))
+
+    def test_jarvis_config_file_nao_interfere(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        for valor in ("off", "OFF", "/outro/lugar/config.json"):
+            r = co.carregar(dict(self.env, JARVIS_CONFIG_FILE=valor))
+            self.assertEqual((r.source, r.status, r.blocked_reason), ("file", "valid", None), valor)
+        caminho, motivo, _ = co.caminho_openai({"HOME": self.pasta,
+                                                "JARVIS_CONFIG_FILE": "/x/config.json"})
+        self.assertEqual((caminho.parent.name, caminho.name, motivo),
+                         ("Jarvis", "brain_openai.json", None))
+
+    def test_arquivo_ausente(self):
+        r = self._carregar()
+        self.assertEqual((r.source, r.status, r.reason, r.blocked_reason, r.settings),
+                         ("none", "absent", None, "flag_off", None))
+        self.assertEqual(r.diagnostico(), {"config_source": "none", "config_status": "absent",
+                                           "config_reason": None,
+                                           "config_blocked_reason": "flag_off"})
+
+    def test_override_off_nao_abre_nada(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        with mock.patch("core.config_openai.os.open", side_effect=AssertionError("abriu")):
+            r = co.carregar({"JARVIS_OPENAI_CONFIG_FILE": "off", "HOME": self.pasta})
+        self.assertEqual((r.source, r.status, r.reason, r.blocked_reason),
+                         ("none", "disabled", "config_off", "flag_off"))
+
+    def test_documentos_validos(self):
+        r = self._carregar({"version": 1, "enabled": False})
+        self.assertEqual((r.source, r.status, r.reason, r.blocked_reason),
+                         ("file", "valid", None, "flag_off"))
+        self.assertEqual((r.settings.enabled, r.settings.cli_path, r.settings.daily_limit),
+                         (False, None, 5))
+        r = self._carregar(self._doc(daily_limit=self.SEM))
+        self.assertEqual((r.status, r.blocked_reason, r.settings.daily_limit, r.settings.cli_path),
+                         ("valid", None, 5, self.cli))
+        self.assertEqual(self._carregar(self._doc(daily_limit=12)).settings.daily_limit, 12)
+
+    def test_json_invalido(self):
+        for texto in ("", "{", '{"version": 1,}', "{'version': 1}",
+                      '﻿{"version": 1, "enabled": false}',
+                      '{"version": 1, "enabled": false} lixo'):
+            self.assertEqual(self._motivo(texto), "invalid_json", repr(texto))
+
+    def test_utf8_invalido(self):
+        self.assertEqual(self._motivo(b'{"version": 1, "enabled": false, "x": "\xff"}'),
+                         "invalid_json")
+
+    def test_nan_e_infinity(self):
+        for constante in ("NaN", "Infinity", "-Infinity"):
+            texto = '{"version": 1, "enabled": false, "daily_limit": %s}' % constante
+            self.assertEqual(self._motivo(texto), "invalid_json", constante)
+
+    def test_chave_duplicada(self):
+        self.assertEqual(self._motivo('{"version": 1, "enabled": false, "enabled": true}'),
+                         "invalid_json")
+        self.assertEqual(self._motivo('{"version": 1, "enabled": false, "x": {"a": 1, "a": 2}}'),
+                         "invalid_json")
+
+    def test_topo_nao_objeto_e_tamanho(self):
+        for texto in ("[]", '"texto"', "1", "null", "true", '[{"version": 1}]'):
+            self.assertEqual(self._motivo(texto), "invalid_document", texto)
+        base = json.dumps({"version": 1, "enabled": False})
+        self.assertEqual(self._motivo(base + " " * (4097 - len(base))), "invalid_document")
+        self.assertIsNone(self._motivo(base + " " * (4096 - len(base))))
+
+    def test_version_ausente_ou_de_outro_tipo(self):
+        for versao in ("1", 1.0, True, None, [1]):
+            self.assertEqual(self._motivo(self._doc(version=versao)), "invalid_document",
+                             repr(versao))
+        self.assertEqual(self._motivo(self._doc(version=self.SEM)), "invalid_document")
+
+    def test_version_futura_ou_anterior(self):
+        for versao in (2, 0, -1, 99):
+            self.assertEqual(self._motivo(self._doc(version=versao)), "unsupported_version",
+                             versao)
+        # as regras v1 não se aplicam a outra versão; o segredo continua valendo
+        self.assertEqual(self._motivo({"version": 2, "model": "x", "enabled": "talvez"}),
+                         "unsupported_version")
+        self.assertEqual(self._motivo({"version": 2, "token": "x"}), "forbidden_key")
+
+    def test_tipos_exatos(self):
+        for valor in (1, 0, "true", "1", None, [], {}):
+            self.assertEqual(self._motivo(self._doc(enabled=valor)), "invalid_value", repr(valor))
+        for valor in (5.0, "5", None, [5]):
+            self.assertEqual(self._motivo(self._doc(daily_limit=valor)), "invalid_value",
+                             repr(valor))
+        for valor in (1, None, [], {"a": 1}, True):
+            self.assertEqual(self._motivo(self._doc(cli_path=valor)), "invalid_value", repr(valor))
+
+    def test_bool_nao_passa_como_int(self):
+        for valor in (True, False):
+            self.assertEqual(self._motivo(self._doc(daily_limit=valor)), "invalid_value", valor)
+        self.assertEqual(self._motivo(self._doc(version=True)), "invalid_document")
+
+    def test_daily_limit_faixa(self):
+        for valor in (1, 20):
+            self.assertEqual(self._carregar(self._doc(daily_limit=valor)).settings.daily_limit,
+                             valor)
+        for valor in (0, 21, -1, 100):
+            self.assertEqual(self._motivo(self._doc(daily_limit=valor)), "invalid_value", valor)
+
+    def test_chave_desconhecida(self):
+        for chave in ("model", "reasoning_effort", "codex_home", "timeout", "models", "extra"):
+            self.assertEqual(self._motivo(dict(self._doc(), **{chave: "x"})), "unsupported_key",
+                             chave)
+
+    def test_chave_proibida(self):
+        for chave in ("token", "key", "auth", "api_key", "apiKey", "API-KEY", "secret",
+                      "password", "bearer", "cookie", "session", "private_key", "refresh_token",
+                      "credential", "oauth"):
+            self.assertEqual(self._motivo(dict(self._doc(), **{chave: "x"})), "forbidden_key",
+                             chave)
+        self.assertEqual(self._motivo(self._doc(cli_path={"token": 1})), "forbidden_key")
+
+    def test_segredo_no_valor(self):
+        segredos = (self.SEGREDO, "sk-abcdefghijklmnopqrstuvwx", "sk-svcacct-abcdefghijklmnop",
+                    "sk-admin-abcdefghijklmnopq",
+                    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJh",
+                    "Bearer abcdefghijklmnop", "bearer    XYZ123456789",
+                    "-----BEGIN PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----",
+                    "ya29.a0AfH6SM", "1//0gLxyz", "GOCSPX-abcdef")
+        for segredo in segredos:
+            self.assertEqual(self._motivo(dict(self._doc(), notas=segredo)), "forbidden_value",
+                             segredo)                                   # sob chave desconhecida
+            self.assertEqual(self._motivo(self._doc(enabled=False, cli_path=[segredo])),
+                             "forbidden_value", segredo)                # aninhado
+            self.assertEqual(self._motivo('{"version": 1, "x": "%s"' % segredo),
+                             "forbidden_value", segredo)                # JSON quebrado
+        for segredo in segredos[:5]:                                    # dentro do caminho
+            self.assertEqual(self._motivo(self._doc(enabled=False, cli_path="/opt/" + segredo)),
+                             "forbidden_value", segredo)
+        escapado = ('{"version": 1, "enabled": false, '
+                    '"cli_path": "/opt/\\u0073k-proj-abcdefghijklmnopqrst"}')
+        self.assertEqual(self._motivo(escapado), "forbidden_value")
+
+    def test_falsos_positivos_aceitos(self):
+        for caminho in ("/Users/x/desk-files/codex", "/opt/task-runner/codex",
+                        "/opt/bearer-tools/codex", "/Users/x/.local/opt/codex-cli/0.162.1/codex",
+                        "/opt/risk-assessment-tool-v2/codex"):
+            self.assertIsNone(self._motivo(self._doc(enabled=False, cli_path=caminho)), caminho)
+
+    def test_gravidade(self):
+        self.assertEqual(self._motivo(dict(self._doc(), token=self.SEGREDO)), "forbidden_key")
+        self.assertEqual(self._motivo('{"version": 1, "x": "%s"' % self.SEGREDO),
+                         "forbidden_value")
+        self.assertEqual(self._motivo({"version": 3, "extra": 1}), "unsupported_version")
+        self.assertEqual(self._motivo(self._doc(enabled="sim", extra=1)), "unsupported_key")
+        self.assertEqual(self._motivo(self._doc(version=self.SEM, daily_limit=0)),
+                         "invalid_value")
+        self.assertEqual(self._motivo(self._doc(cli_path=self.SEM)), "invalid_document")
+
+    def test_nao_ecoa_segredo(self):
+        casos = (dict(self._doc(), notas=self.SEGREDO), self._doc(cli_path="/opt/" + self.SEGREDO),
+                 '{"version": 1, "x": "%s"' % self.SEGREDO,
+                 {self.SEGREDO: 1, "version": 1, "enabled": False})
+        for caso in casos:
+            r = self._carregar(caso)
+            self.assertEqual(r.status, "invalid")
+            for texto in (repr(r), json.dumps(r.diagnostico()), str(r.reason)):
+                self.assertNotIn("SENTINELA", texto)
+                self.assertNotIn(self.pasta, texto)
+        self._ambiente_cli()
+        self._gravar(dict(self._doc(), notas=self.SEGREDO))
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 1)
+        self.assertNotIn("SENTINELA", saida)
+        os.remove(self.arquivo)
+        codigo, saida = self._cli("habilitar", "/opt/" + self.SEGREDO)
+        self.assertEqual(codigo, 1)
+        self.assertIn("forbidden_value", saida)
+        self.assertNotIn("SENTINELA", saida)
+        self.assertFalse(os.path.exists(self.arquivo))
+
+    def test_cli_path_lexico_sempre(self):
+        from core import config_openai as co
+        repo = co._RAIZES_REPO[0]
+        ruins = ("codex", "bin/codex", "~/codex", "", " /opt/codex", "/opt/codex ",
+                 "/opt/co\x00dex", "/opt/co\ndex", "/" + "a" * 1024, "//opt/codex",
+                 "/opt/../codex", "/opt/./codex", "/opt//codex", "/opt/codex/", repo,
+                 repo + "/codex", repo.upper() + "/codex")
+        for valor in ruins:
+            self.assertEqual(self._motivo(self._doc(enabled=False, cli_path=valor)),
+                             "invalid_value", repr(valor))
+            self.assertFalse(co.cli_path_lexico_valido(valor), repr(valor))
+        self.assertTrue(co.cli_path_lexico_valido("/" + "a" * 1023))
+        r = self._carregar(self._doc(enabled=False, cli_path="/opt/codex"))
+        self.assertEqual(r.settings.cli_path, "/opt/codex")              # nunca corrigido
+
+    def test_symlink_inexistente_e_nao_regular(self):
+        link = os.path.join(self.pasta, "bin", "codex-link")
+        os.symlink(self.cli, link)
+        fifo = os.path.join(self.pasta, "bin", "fifo")
+        os.mkfifo(fifo)
+        inexistente = os.path.join(self.pasta, "bin", "sumiu")
+        for valor in (link, inexistente, os.path.dirname(self.cli), fifo):
+            self.assertEqual(self._motivo(self._doc(cli_path=valor)), "invalid_value", valor)
+            r = self._carregar(self._doc(enabled=False, cli_path=valor))
+            self.assertEqual((r.status, r.settings.cli_path), ("valid", valor), valor)
+        self.assertIsNone(self._motivo(self._doc()))
+
+    def test_resolvido_dentro_do_repositorio(self):
+        from core import config_openai as co
+        atalho = os.path.join(self.pasta, "atalho-repo")
+        os.symlink(co._RAIZES_REPO[-1], atalho)
+        dentro = os.path.join(atalho, "core", "config_openai.py")      # regular, fora no texto
+        self.assertTrue(co.cli_path_lexico_valido(dentro))
+        self.assertEqual(self._motivo(self._doc(cli_path=dentro)), "invalid_value")
+        self.assertIsNone(self._motivo(self._doc(enabled=False, cli_path=dentro)))
+
+    def test_leitura_nunca_calcula_hash(self):
+        import hashlib
+        from core import config_openai as co
+        self._gravar(self._doc())
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("hash na leitura")), \
+                mock.patch("core.brain_provider_openai.sha256_do_executavel",
+                           side_effect=AssertionError("hash na leitura")):
+            r = co.carregar(self.env)
+        self.assertEqual((r.status, r.blocked_reason), ("valid", None))
+
+    def test_permissoes_inseguras_e_arquivo_nao_regular(self):
+        from core import config_openai as co
+        for modo in (0o644, 0o640, 0o604, 0o660, 0o606):
+            self._gravar(self._doc(), modo)
+            self.assertEqual(co.carregar(self.env).reason, "insecure_permissions", oct(modo))
+        os.remove(self.arquivo)
+        real = self._gravar(self._doc(), caminho=os.path.join(self.pasta, "real.json"))
+        os.symlink(real, self.arquivo)
+        self.assertEqual(co.carregar(self.env).reason, "insecure_permissions")
+        os.remove(self.arquivo)
+        self._gravar(self._doc())
+        verdadeiro = os.fstat
+
+        def fstat_de_outro_dono(fd):
+            i = verdadeiro(fd)
+            return os.stat_result((i.st_mode, i.st_ino, i.st_dev, i.st_nlink, i.st_uid + 1,
+                                   i.st_gid, i.st_size, i.st_atime, i.st_mtime, i.st_ctime))
+        with mock.patch("core.config_openai.os.fstat", fstat_de_outro_dono):
+            self.assertEqual(co.carregar(self.env).reason, "insecure_permissions")
+        os.remove(self.arquivo)
+        os.mkdir(self.arquivo)
+        self.assertEqual(co.carregar(self.env).reason, "not_regular_file")
+        os.rmdir(self.arquivo)
+        os.mkfifo(self.arquivo, 0o600)
+        self.assertEqual(co.carregar(self.env).reason, "not_regular_file")   # sem travar
+
+    def test_resultado_vocabulario_fechado_sem_caminho(self):
+        from core import config_openai as co
+        cenarios = (None, self._doc(), self._doc(enabled=False), dict(self._doc(), model="x"),
+                    self._doc(cli_path=os.path.join(self.pasta, "sumiu")), "{", "[]",
+                    {"version": 7}, dict(self._doc(), notas=self.SEGREDO))
+        for cenario in cenarios:
+            if cenario is None and os.path.exists(self.arquivo):
+                os.remove(self.arquivo)
+            r = self._carregar(cenario)
+            self.assertIn(r.source, co.FONTES)
+            self.assertIn(r.status, co.ESTADOS)
+            self.assertTrue(r.reason is None or r.reason in co.MOTIVOS, r.reason)
+            self.assertIn(r.blocked_reason, (None, "flag_off"))
+            diag = r.diagnostico()
+            self.assertEqual(sorted(diag), ["config_blocked_reason", "config_reason",
+                                            "config_source", "config_status"])
+            for texto in (repr(r), json.dumps(diag)):
+                self.assertNotIn(self.pasta, texto)
+                self.assertNotIn("codex", texto)
+        r = co.carregar({"JARVIS_OPENAI_CONFIG_FILE": "off"})
+        self.assertIn(r.reason, co.MOTIVOS)
+
+    def test_motivo_das_variaveis(self):
+        from core import config_openai as co
+        from core.brain_provider_openai import CONFIG_ENV
+        f = co.motivo_das_variaveis
+        conhecidas = ("JARVIS_BRAIN_OPENAI_SUBSCRIPTION", "JARVIS_BRAIN_OPENAI_CLI")
+        self.assertIsNone(f({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                             "JARVIS_BRAIN_OPENAI_CLI": self.cli, "OUTRA": self.SEGREDO},
+                            conhecidas))
+        self.assertEqual(f({"JARVIS_BRAIN_OPENAI_CLI": self.SEGREDO}, conhecidas),
+                         "secret_not_accepted")
+        self.assertEqual(f({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "Bearer abcdefghijkl"},
+                           conhecidas), "secret_not_accepted")
+        self.assertEqual(f({"JARVIS_BRAIN_OPENAI_FOO": self.SEGREDO}, conhecidas),
+                         "secret_not_accepted")
+        for nome in ("JARVIS_BRAIN_OPENAI_API_KEY", "JARVIS_BRAIN_OPENAI_SESSION",
+                     "JARVIS_BRAIN_OPENAI_BEARER"):
+            self.assertEqual(f({nome: "x"}, conhecidas), "api_key_not_accepted", nome)
+        self.assertEqual(f({"JARVIS_BRAIN_OPENAI_FOO": ""}, conhecidas), "unknown_setting")
+        self.assertIsNone(f({nome: "" for nome in CONFIG_ENV}, CONFIG_ENV))
+
+    def test_modulo_isolado(self):
+        import ast
+        import inspect
+        from core import config_openai as co
+        arvore = ast.parse(inspect.getsource(co))
+        topo, todos = set(), set()
+        for no in arvore.body:
+            if isinstance(no, ast.Import):
+                topo |= {a.name.split(".")[0] for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                topo.add((no.module or "").split(".")[0])
+        for no in ast.walk(arvore):
+            if isinstance(no, ast.Import):
+                todos |= {a.name for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                todos.add("." * no.level + (no.module or ""))
+        self.assertEqual(topo, {"__future__", "errno", "json", "os", "re", "stat", "sys",
+                                "tempfile", "dataclasses", "pathlib", "typing"})
+        tardios = todos - topo - {"__future__", "dataclasses", "pathlib", "typing"}
+        self.assertEqual(tardios, {".brain_provider_openai"})          # só o pin, no habilitar
+        fonte = inspect.getsource(co)
+        for proibido in ("config_local", "Popen", "os.system", "os.exec", "posix_spawn",
+                         "keychain", "auth.json"):
+            self.assertNotIn(proibido, fonte, proibido)
+
+
+class TestConfigOpenAIEscrita082(_ConfigOpenAIBase):
+    """082.1 — escrita atômica: temporário 0600 na mesma pasta, fsync, rename e pasta segura."""
+
+    def test_escrita_atomica_temporario_0600_mesma_pasta_e_fsync(self):
+        import stat
+        from pathlib import Path as _P
+        from core import config_openai as co
+        self._gravar({"version": 1, "enabled": False, "daily_limit": 3})
+        vistos, fsyncs = [], []
+        replace_real, fsync_real = os.replace, os.fsync
+
+        def replace_espiao(origem, destino):
+            with open(origem, encoding="utf-8") as f:
+                novo = json.load(f)                      # completo ANTES do rename
+            with open(destino, encoding="utf-8") as f:
+                antigo = json.load(f)                    # e o destino ainda é o antigo
+            vistos.append((os.path.dirname(origem), os.path.basename(origem),
+                           stat.S_IMODE(os.lstat(origem).st_mode), novo, antigo))
+            return replace_real(origem, destino)
+
+        def fsync_espiao(fd):
+            fsyncs.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            return fsync_real(fd)
+        with mock.patch("core.config_openai.os.replace", replace_espiao), \
+                mock.patch("core.config_openai.os.fsync", fsync_espiao):
+            co.escrever(_P(self.arquivo), co.documento(False, None, 9))
+        (pasta, nome, modo, novo, antigo), = vistos
+        self.assertEqual(pasta, self.pasta)
+        self.assertTrue(nome.startswith(".brain_openai.") and nome.endswith(".tmp"), nome)
+        self.assertEqual(modo, 0o600)
+        self.assertEqual(novo, {"version": 1, "enabled": False, "daily_limit": 9})
+        self.assertEqual(antigo["daily_limit"], 3)
+        self.assertEqual(fsyncs, [False, True])          # o arquivo antes do rename; a pasta depois
+        self.assertEqual(stat.S_IMODE(os.stat(self.arquivo).st_mode), 0o600)
+        self.assertEqual(sorted(os.listdir(self.pasta)), ["bin", "brain_openai.json"])
+
+    def test_falha_no_rename_preserva_original_sem_temporario(self):
+        from pathlib import Path as _P
+        from core import config_openai as co
+        self._gravar({"version": 1, "enabled": False, "daily_limit": 3})
+        with open(self.arquivo, "rb") as f:
+            antes = f.read()
+        with mock.patch("core.config_openai.os.replace", side_effect=OSError("disco")):
+            with self.assertRaises(OSError):
+                co.escrever(_P(self.arquivo), co.documento(False, None, 9))
+        with open(self.arquivo, "rb") as f:
+            self.assertEqual(f.read(), antes)
+        self.assertEqual(sorted(os.listdir(self.pasta)), ["bin", "brain_openai.json"])
+
+    def test_falha_durante_a_escrita_preserva_original(self):
+        from pathlib import Path as _P
+        from core import config_openai as co
+        self._gravar({"version": 1, "enabled": False, "daily_limit": 3})
+        with open(self.arquivo, "rb") as f:
+            antes = f.read()
+        with mock.patch("core.config_openai.os.fsync", side_effect=OSError("fsync")):
+            with self.assertRaises(OSError):
+                co.escrever(_P(self.arquivo), co.documento(False, None, 9))
+        with open(self.arquivo, "rb") as f:
+            self.assertEqual(f.read(), antes)
+        self.assertEqual(sorted(os.listdir(self.pasta)), ["bin", "brain_openai.json"])
+
+    def test_pasta_nova_0700_e_pasta_insegura_recusada(self):
+        import stat
+        from pathlib import Path as _P
+        from core import config_openai as co
+        nova = os.path.join(self.pasta, "nova", "Jarvis")
+        co.escrever(_P(nova) / "brain_openai.json", co.documento(False, None, 5))
+        self.assertEqual(stat.S_IMODE(os.stat(nova).st_mode), 0o700)
+        aberta = os.path.join(self.pasta, "aberta")
+        os.mkdir(aberta)
+        os.chmod(aberta, 0o777)
+        with self.assertRaises(PermissionError):
+            co.escrever(_P(aberta) / "brain_openai.json", co.documento(False, None, 5))
+        self.assertEqual(os.listdir(aberta), [])
+        real = os.path.join(self.pasta, "real")
+        os.mkdir(real, 0o700)
+        link = os.path.join(self.pasta, "link")
+        os.symlink(real, link)
+        with self.assertRaises(PermissionError):
+            co.escrever(_P(link) / "brain_openai.json", co.documento(False, None, 5))
+        self.assertEqual(os.listdir(real), [])
+
+    def test_escrever_recusa_documento_invalido_e_nunca_corrige(self):
+        from pathlib import Path as _P
+        from core import config_openai as co
+        for doc in ({"version": 1, "enabled": False, "model": "x"},
+                    co.documento(True, "/opt/../codex", 5), co.documento(True, None, 5),
+                    co.documento(False, None, 21), co.documento(False, None, 0),
+                    co.documento(False, "/opt/" + self.SEGREDO, 5)):
+            with self.assertRaises(ValueError) as ctx:
+                co.escrever(_P(self.arquivo), doc)
+            self.assertNotIn("SENTINELA", str(ctx.exception))
+            self.assertFalse(os.path.exists(self.arquivo), doc)
+
+
+class TestConfigOpenAICLI082(_ConfigOpenAIBase):
+    """082.1 — CLI `python3 -m core.config_openai`: status só leitura, habilitar com SHA-256 sem
+    executar o Codex, desabilitar com o CLI ausente, limite 1–20 e remover isolado."""
+
+    def setUp(self):
+        super().setUp()
+        self._ambiente_cli()
+
+    def test_status_ausente_e_valido_sem_caminho_do_cli(self):
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 0)
+        for trecho in ("estado: absent", "nenhuma variável JARVIS_BRAIN_OPENAI_*", "082.2"):
+            self.assertIn(trecho, saida)
+        self._gravar(self._doc(daily_limit=7))
+        codigo, saida = self._cli()
+        self.assertEqual(codigo, 0)
+        for trecho in ("estado: valid", "habilitado: sim", "existe, arquivo regular, sem symlink",
+                       "limite diário: 7"):
+            self.assertIn(trecho, saida)
+        self.assertNotIn(self.cli, saida)
+        self.assertNotIn("bin/codex", saida)
+
+    def test_status_somente_leitura_sem_hash(self):
+        import hashlib
+        self._gravar(self._doc())
+        antes = self._retrato(self.pasta)
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("hash no status")), \
+                mock.patch("core.brain_provider_openai.sha256_do_executavel",
+                           side_effect=AssertionError("hash no status")):
+            codigo, _saida = self._cli("status")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(self._retrato(self.pasta), antes)
+
+    def test_status_recusado_binario_sumido_ambiente_off_e_override(self):
+        self._gravar(dict(self._doc(), model="x"))
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 1)
+        self.assertIn("estado: invalid (unsupported_key)", saida)
+        self._gravar(self._doc())
+        os.remove(self.cli)
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 1)
+        for trecho in ("estado: invalid (invalid_value)", "habilitado: sim",
+                       "CLI: definido · não encontrado"):
+            self.assertIn(trecho, saida)
+        os.environ["JARVIS_BRAIN_OPENAI_SUBSCRIPTION"] = "1"
+        self.assertIn("1 variável(is) JARVIS_BRAIN_OPENAI_*", self._cli("status")[1])
+        os.environ.pop("JARVIS_BRAIN_OPENAI_SUBSCRIPTION")
+        os.environ["JARVIS_OPENAI_CONFIG_FILE"] = "off"
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 0)
+        self.assertIn("desligada", saida)
+        os.environ["JARVIS_OPENAI_CONFIG_FILE"] = "rel/brain_openai.json"
+        codigo, saida = self._cli("status")
+        self.assertEqual(codigo, 1)
+        self.assertIn("invalid_override", saida)
+
+    def test_habilitar_com_hash_correto(self):
+        import stat
+        from core import config_openai as co
+        with self._pin_do_teste():
+            codigo, saida = self._cli("habilitar", self.cli)
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(self._lido(), {"version": 1, "enabled": True, "cli_path": self.cli,
+                                        "daily_limit": 5})
+        self.assertEqual(stat.S_IMODE(os.stat(self.arquivo).st_mode), 0o600)
+        self.assertNotIn(self.cli, saida)
+        self.assertIn("082.2", saida)
+        r = co.carregar(self.env)
+        self.assertEqual((r.source, r.status, r.blocked_reason), ("file", "valid", None))
+
+    def test_habilitar_com_hash_errado_nada_gravado(self):
+        codigo, saida = self._cli("habilitar", self.cli)                # o pin canônico real
+        self.assertEqual(codigo, 1)
+        self.assertIn("não confere", saida)
+        self.assertFalse(os.path.exists(self.arquivo))
+        with mock.patch("core.brain_provider_openai.CLI_SHA256_FIXADO", "0" * 64):
+            self.assertEqual(self._cli("habilitar", self.cli)[0], 1)
+        self.assertFalse(os.path.exists(self.arquivo))
+        self._gravar({"version": 1, "enabled": False, "cli_path": self.cli, "daily_limit": 4})
+        antes = self._retrato(self.pasta)
+        with mock.patch("core.brain_provider_openai.CLI_SHA256_FIXADO", "f" * 64):
+            self.assertEqual(self._cli("habilitar")[0], 1)
+        for pin in ("", "ABC", None):
+            with mock.patch("core.brain_provider_openai.CLI_SHA256_FIXADO", pin):
+                codigo, saida = self._cli("habilitar", self.cli)
+            self.assertEqual(codigo, 1)
+            self.assertIn("pin do CLI inválido", saida)
+        self.assertEqual(self._retrato(self.pasta), antes)
+
+    def test_habilitar_recusa_caminho_invalido_sem_gravar(self):
+        from core import config_openai as co
+        link = os.path.join(self.pasta, "bin", "codex-link")
+        os.symlink(self.cli, link)
+        atalho = os.path.join(self.pasta, "atalho-repo")
+        os.symlink(co._RAIZES_REPO[-1], atalho)
+        ruins = (link, os.path.join(self.pasta, "bin", "sumiu"), os.path.dirname(self.cli),
+                 "bin/codex", self.pasta + "/bin/../bin/codex", "/" + self.cli,
+                 co._RAIZES_REPO[0] + "/core/config_openai.py",
+                 os.path.join(atalho, "core", "config_openai.py"))
+        with self._pin_do_teste():                           # o symlink apontaria para o hash certo
+            for valor in ruins:
+                codigo, saida = self._cli("habilitar", valor)
+                self.assertEqual(codigo, 1, valor)
+                self.assertIn("invalid_value", saida)
+                self.assertNotIn(valor, saida)
+                self.assertFalse(os.path.exists(self.arquivo), valor)
+
+    def test_habilitar_nao_executa_codex(self):
+        marcador = os.path.join(self.pasta, "EXECUTOU")
+        with open(self.cli, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\n" % marcador)
+        os.chmod(self.cli, 0o755)
+        proibido = AssertionError("tentou executar o CLI")
+        with self._pin_do_teste(), \
+                mock.patch("subprocess.Popen", side_effect=proibido), \
+                mock.patch("os.system", side_effect=proibido), \
+                mock.patch("os.posix_spawn", side_effect=proibido), \
+                mock.patch("os.execv", side_effect=proibido), \
+                mock.patch("os.execve", side_effect=proibido):
+            codigo, saida = self._cli("habilitar", self.cli)
+        self.assertEqual(codigo, 0, saida)
+        self.assertTrue(self._lido()["enabled"])
+        self.assertFalse(os.path.exists(marcador))
+
+    def test_habilitar_sem_caminho_reusa_o_gravado_e_reconfere(self):
+        self._gravar({"version": 1, "enabled": False, "cli_path": self.cli, "daily_limit": 8})
+        with self._pin_do_teste():
+            codigo, saida = self._cli("habilitar")
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(self._lido(), {"version": 1, "enabled": True, "cli_path": self.cli,
+                                        "daily_limit": 8})
+        pin_antigo = self._pin_do_teste()
+        with open(self.cli, "ab") as f:
+            f.write(b" trocado depois")
+        self._gravar({"version": 1, "enabled": False, "cli_path": self.cli, "daily_limit": 8})
+        with pin_antigo:
+            codigo, _ = self._cli("habilitar")
+        self.assertEqual(codigo, 1)
+        self.assertFalse(self._lido()["enabled"])
+        self._gravar({"version": 1, "enabled": False})
+        codigo, saida = self._cli("habilitar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("nenhum caminho", saida)
+
+    def test_desabilitar_com_cli_ausente(self):
+        from core import config_openai as co
+        self._gravar(self._doc(daily_limit=6))
+        os.remove(self.cli)
+        self.assertEqual(co.carregar(self.env).reason, "invalid_value")     # leitura normal recusa
+        codigo, saida = self._cli("desabilitar")
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(self._lido(), {"version": 1, "enabled": False, "cli_path": self.cli,
+                                        "daily_limit": 6})
+        r = co.carregar(self.env)
+        self.assertEqual((r.status, r.blocked_reason, r.settings.cli_path),
+                         ("valid", "flag_off", self.cli))
+
+    def test_desabilitar_sem_arquivo_ou_ja_desabilitado_nao_grava(self):
+        codigo, _ = self._cli("desabilitar")
+        self.assertEqual(codigo, 0)
+        self.assertFalse(os.path.exists(self.arquivo))
+        self._gravar({"version": 1, "enabled": False})
+        antes = self._retrato(self.pasta)
+        self.assertEqual(self._cli("desabilitar")[0], 0)
+        self.assertEqual(self._retrato(self.pasta), antes)
+
+    def test_limite(self):
+        for bruto in ("0", "21", "05", "-1", "x", "1.5", "", " 5", "100"):
+            codigo, _ = self._cli("limite", bruto)
+            self.assertEqual(codigo, 1, repr(bruto))
+            self.assertFalse(os.path.exists(self.arquivo), repr(bruto))
+        self.assertEqual(self._cli("limite", "1")[0], 0)
+        self.assertEqual(self._lido(), {"version": 1, "enabled": False, "daily_limit": 1})
+        self.assertEqual(self._cli("limite", "20")[0], 0)
+        self.assertEqual(self._lido()["daily_limit"], 20)
+        self._gravar(self._doc())
+        self.assertEqual(self._cli("limite", "9")[0], 0)
+        self.assertEqual(self._lido(), self._doc(daily_limit=9))
+
+    def test_remover_isolado_config_json_banco_e_codex_home_intactos(self):
+        app = os.path.join(self.pasta, "Library", "Application Support", "Jarvis")
+        codex_home = os.path.join(self.pasta, ".codex-jarvis-general")
+        codex_normal = os.path.join(self.pasta, ".codex")
+        for pasta in (app, codex_home, codex_normal):
+            os.makedirs(pasta)
+        os.chmod(app, 0o755)                                # independe da umask do processo
+        self._gravar({"version": 1, "env": {"JARVIS_BRIEFING_NEWS": "1"}},
+                     caminho=os.path.join(app, "config.json"))
+        self._gravar(b"SQLite format 3\x00 sintetico", caminho=os.path.join(app,
+                                                                         "jarvis_operational.db"))
+        for pasta in (codex_home, codex_normal):
+            self._gravar('{"tokens": "SINTETICO"}', caminho=os.path.join(pasta, "auth.json"))
+        self._gravar("model = 'x'\n", caminho=os.path.join(codex_home, "config.toml"))
+        protegidos = [os.path.join(app, "config.json"), os.path.join(app, "jarvis_operational.db"),
+                      codex_home, codex_normal]
+        antes = self._retrato(*protegidos)
+        os.environ.pop("JARVIS_OPENAI_CONFIG_FILE")                  # o caminho padrão do HOME
+        dedicado = os.path.join(app, "brain_openai.json")
+        with self._pin_do_teste():
+            for args in (("status",), ("limite", "7"), ("habilitar", self.cli), ("desabilitar",),
+                         ("habilitar",), ("status",)):
+                codigo, saida = self._cli(*args)
+                self.assertEqual(codigo, 0, (args, saida))
+                self.assertEqual(self._retrato(*protegidos), antes, args)
+        with open(dedicado, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"version": 1, "enabled": True, "cli_path": self.cli,
+                                            "daily_limit": 7})
+        self.assertEqual(self._cli("remover")[0], 0)
+        self.assertFalse(os.path.exists(dedicado))
+        self.assertEqual(sorted(os.listdir(app)), ["config.json", "jarvis_operational.db"])
+        self.assertEqual(self._retrato(*protegidos), antes)
+
+    def test_remover_recusa_pasta_e_outro_nome_e_symlink_so_o_link(self):
+        alvo = self._gravar({"version": 1, "env": {}}, caminho=os.path.join(self.pasta,
+                                                                            "config.json"))
+        os.environ["JARVIS_OPENAI_CONFIG_FILE"] = alvo
+        for args in (("remover",), ("desabilitar",), ("limite", "3"), ("habilitar", self.cli)):
+            codigo, saida = self._cli(*args)
+            self.assertEqual(codigo, 1, args)
+            self.assertIn("brain_openai.json", saida)
+        with open(alvo, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"version": 1, "env": {}})
+        os.environ["JARVIS_OPENAI_CONFIG_FILE"] = self.arquivo
+        os.mkdir(self.arquivo)
+        self.assertEqual(self._cli("remover")[0], 1)
+        self.assertTrue(os.path.isdir(self.arquivo))
+        os.rmdir(self.arquivo)
+        real = self._gravar(self._doc(), caminho=os.path.join(self.pasta, "real.json"))
+        os.symlink(real, self.arquivo)
+        self.assertEqual(self._cli("remover")[0], 0)
+        self.assertFalse(os.path.lexists(self.arquivo))
+        self.assertTrue(os.path.exists(real))
+        codigo, saida = self._cli("remover")
+        self.assertEqual(codigo, 0)
+        self.assertIn("nenhum arquivo", saida)
+
+    def test_edicao_recusa_arquivo_recusado_mas_remover_passa(self):
+        self._gravar(dict(self._doc(enabled=False), model="x"))
+        antes = self._retrato(self.pasta)
+        with self._pin_do_teste():
+            for args in (("habilitar", self.cli), ("desabilitar",), ("limite", "3")):
+                codigo, saida = self._cli(*args)
+                self.assertEqual(codigo, 1, args)
+                self.assertIn("unsupported_key", saida)
+        self.assertEqual(self._retrato(self.pasta), antes)
+        self._gravar(self._doc(enabled=False), 0o644)
+        codigo, saida = self._cli("limite", "3")
+        self.assertEqual(codigo, 1)
+        self.assertIn("insecure_permissions", saida)
+        self.assertEqual(self._cli("remover")[0], 0)
+        self.assertFalse(os.path.exists(self.arquivo))
+
+    def test_off_e_override_relativo_recusam_escrita(self):
+        for valor, trecho in (("off", "desligada"), ("rel/brain_openai.json", "absolutos")):
+            os.environ["JARVIS_OPENAI_CONFIG_FILE"] = valor
+            for args in (("habilitar", self.cli), ("desabilitar",), ("limite", "3"),
+                         ("remover",)):
+                codigo, saida = self._cli(*args)
+                self.assertEqual(codigo, 1, (valor, args))
+                self.assertIn(trecho, saida)
+        self.assertEqual(sorted(os.listdir(self.pasta)), ["bin"])
+
+    def test_uso_invalido_rc2_sem_ecoar(self):
+        for args in (("apagar",), ("limite",), ("limite", "1", "2"), ("habilitar", "a", "b"),
+                     ("desabilitar", self.SEGREDO), ("status", self.SEGREDO), (self.SEGREDO,)):
+            codigo, saida = self._cli(*args)
+            self.assertEqual(codigo, 2, args)
+            self.assertIn("uso:", saida)
+            self.assertNotIn("SENTINELA", saida)
+        self.assertFalse(os.path.exists(self.arquivo))
