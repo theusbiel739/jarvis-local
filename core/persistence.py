@@ -20,12 +20,13 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
+from . import apresentacao as _apresentacao
 from .proveniencia import USER_INPUT as PROV_USER_INPUT
 from .proveniencia import VOCABULARIO as VOCABULARIO_PROVENIENCIA
 from .attachment_contract import (DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES,
                                   PRIVACY_LOCAL_PROTECTED, PRIVACY_STANDARD, READY, UPLOADING)
 
-SCHEMA_VERSION = 13  # v13: messages.proveniencia (DEC-081 — proveniência interna da mensagem, aditivo, ALTER); v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 14  # v14: messages.formato_texto/cerebro_exibicao/modelo_solicitado/esforco_solicitado (M1D.5 — apresentação da resposta, aditivo, ALTER, server-written); v13: messages.proveniencia (DEC-081 — proveniência interna da mensagem, aditivo, ALTER); v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -60,6 +61,23 @@ _COL_ATTACHMENT_DERIVED = ("attachment_derived INTEGER NOT NULL DEFAULT 0 "
 # (`NULL` = desconhecida = inelegível para o histórico da cloud). Nunca sai em API nem na UI.
 _COL_PROVENIENCIA = ("proveniencia TEXT CHECK (proveniencia IS NULL OR proveniencia IN ("
                      + ", ".join("'%s'" % v for v in VOCABULARIO_PROVENIENCIA) + "))")
+
+
+def _col_fechada(nome, valores) -> str:
+    return "%s TEXT CHECK (%s IS NULL OR %s IN (%s))" % (nome, nome, nome, _lista_sql(valores))
+
+
+# v14 (M1D.5) — APRESENTAÇÃO da resposta do assistant: formato do texto, cérebro de exibição e
+# modelo/esforço SOLICITADOS ao OpenAI. Vocabulário fechado, nullable, SEM default, gravado só pelo
+# servidor no INSERT do turno; histórico antigo fica NULL. Não autoriza cloud, não roteia, não vai
+# ao histórico da cloud, não é proveniência nem privacidade (`core/apresentacao.py`).
+_COLS_APRESENTACAO = (
+    _col_fechada("formato_texto", _apresentacao.FORMATOS),
+    _col_fechada("cerebro_exibicao", _apresentacao.CEREBROS),
+    _col_fechada("modelo_solicitado", _apresentacao.MODELOS),
+    _col_fechada("esforco_solicitado", _apresentacao.ESFORCOS),
+)
+assert tuple(c.split()[0] for c in _COLS_APRESENTACAO) == _apresentacao.COLUNAS
 # Campos PÚBLICOS da conversa que são colunas: a leitura nunca usa `SELECT *`. O objeto público
 # sai sempre de `_conversa_publica` (DEC-079), que acrescenta `privacy_state`.
 _CAMPOS_CONVERSA = ("conversation_id", "titulo", "origem", "status", "criado_em", "atualizado_em",
@@ -137,8 +155,12 @@ _SCHEMA = (
         status           TEXT,
         criado_em        TEXT,
         %s,
+        %s,
+        %s,
+        %s,
+        %s,
         FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id)
-    )""" % _COL_PROVENIENCIA,
+    )""" % ((_COL_PROVENIENCIA,) + _COLS_APRESENTACAO),
     "CREATE INDEX IF NOT EXISTS ix_messages_conv ON messages(conversation_id, id)",
     # Sprint 9.3 — planos de estudo por conversa. Aditivo: nenhuma tabela existente
     # é alterada. Um plano pertence a uma conversa; as etapas (com a flag `concluida`)
@@ -499,6 +521,13 @@ class PersistenceStore:
                 if "proveniencia" not in cols_msg:
                     with conn:
                         conn.execute("ALTER TABLE messages ADD COLUMN " + _COL_PROVENIENCIA)
+                # v14 (M1D.5) — apresentação da resposta. Bases v13- recebem as quatro colunas via
+                # ALTER (só metadado da tabela no SQLite); toda mensagem existente fica NULL.
+                # Idempotente: cada coluna só é criada se ainda não existir.
+                for coluna in _COLS_APRESENTACAO:
+                    if coluna.split()[0] not in cols_msg:
+                        with conn:
+                            conn.execute("ALTER TABLE messages ADD COLUMN " + coluna)
                 # Sprint 5 — índice FTS5 do conteúdo ingerido. É OPCIONAL: se a build do
                 # SQLite não tiver FTS5, degradamos para busca LIKE (o app NUNCA deixa de
                 # iniciar por isso). Feito FORA da transação de schema para isolar a falha.
@@ -796,7 +825,11 @@ class PersistenceStore:
             % _COLS_CONVERSA, (int(limite),))
         return [_conversa_publica(r) for r in rows]
 
-    def buscar_conversa(self, conversation_id, com_mensagens: bool = True) -> dict:
+    def buscar_conversa(self, conversation_id, com_mensagens: bool = True,
+                        apresentacao: bool = False) -> dict:
+        """A conversa pública e, com `com_mensagens`, as mensagens. M1D.5: só com `apresentacao`
+        (a rota HTTP do detalhe, para a página) cada mensagem traz o objeto `apresentacao`;
+        memória, contexto e roteamento leem a projeção de sempre, sem esses campos."""
         row = self._consultar_um(
             "SELECT %s FROM conversations WHERE conversation_id = ?" % _COLS_CONVERSA,
             (conversation_id,))
@@ -807,13 +840,15 @@ class PersistenceStore:
             msgs = self._consultar(
                 "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC",
                 (conversation_id,))
-            conv["mensagens"] = [_linha_mensagem(m) for m in msgs]
+            conv["mensagens"] = [_linha_mensagem(m, apresentacao) for m in msgs]
         return conv
 
     @staticmethod
     def _insert_mensagem(conn, conversation_id, role, texto, request_id, status,
-                         proveniencia=None) -> None:
+                         proveniencia=None, apresentacao=None) -> None:
         agora = _agora()
+        # v14 (M1D.5): só o vocabulário fechado chega ao INSERT (o resto vira NULL).
+        extra = _apresentacao.valida(apresentacao)
         # Bloqueador 2 (9.1.1): a mensagem guarda SÓ o histórico textual — role,
         # texto exibido, request_id (link p/ a execution), status e timestamp.
         # Nada de candidatura/currículo/match/fontes/blobs.
@@ -821,9 +856,11 @@ class PersistenceStore:
         # fora do vocabulário). `request_id` segue só para observabilidade.
         conn.execute(
             """INSERT INTO messages
-                 (conversation_id, role, texto, request_id, status, criado_em, proveniencia)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (conversation_id, role, texto, request_id, status, agora, proveniencia))
+                 (conversation_id, role, texto, request_id, status, criado_em, proveniencia,
+                  formato_texto, cerebro_exibicao, modelo_solicitado, esforco_solicitado)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (conversation_id, role, texto, request_id, status, agora, proveniencia)
+            + tuple(extra[c] for c in _apresentacao.COLUNAS))
         # título automático: a 1ª mensagem do usuário nomeia a conversa (se ainda sem título)
         if role == "user" and (texto or "").strip():
             conn.execute(
@@ -845,11 +882,13 @@ class PersistenceStore:
 
     def registrar_turno_conversa(self, conversation_id, texto_usuario, texto_resposta,
                                  proveniencia_resposta, *, request_id=None, status=None,
-                                 origem="dashboard") -> None:
+                                 origem="dashboard", apresentacao=None) -> None:
         """DEC-081 — o turno conversacional numa ÚNICA transação: a conversa (idempotente), a
         mensagem do usuário (`user_input`) e a do assistant, com a proveniência já decidida
         pelo chamador. Falha em qualquer INSERT desfaz as duas — não existe mensagem órfã.
-        `request_id` é gravado só para observabilidade; não decide nada."""
+        `request_id` é gravado só para observabilidade; não decide nada. M1D.5: `apresentacao`
+        (formato, cérebro de exibição, modelo/esforço solicitados) vai só na mensagem do
+        assistant, no mesmo INSERT; a do usuário fica NULL."""
         if proveniencia_resposta is not None and (
                 proveniencia_resposta not in VOCABULARIO_PROVENIENCIA
                 or proveniencia_resposta == PROV_USER_INPUT):
@@ -866,7 +905,7 @@ class PersistenceStore:
             self._insert_mensagem(conn, conversation_id, "user", texto_usuario, request_id,
                                   None, PROV_USER_INPUT)
             self._insert_mensagem(conn, conversation_id, "jarvis", texto_resposta, request_id,
-                                  status, proveniencia_resposta)
+                                  status, proveniencia_resposta, apresentacao)
         self._transacao(_op)
 
     def mensagens_para_historico(self, conversation_id) -> list:
@@ -1843,11 +1882,16 @@ def _linha_evidencia(row) -> dict:
     return d
 
 
-def _linha_mensagem(row) -> dict:
+def _linha_mensagem(row, apresentacao: bool = False) -> dict:
     # Sem blobs (9.1.1): a mensagem é só histórico textual. DEC-081: a proveniência é interna e
-    # nunca entra na projeção pública da mensagem.
+    # nunca entra na projeção pública da mensagem. M1D.5: as colunas de apresentação nunca saem
+    # soltas; só com `apresentacao` elas viram o objeto público `apresentacao` (ou None).
     linha = dict(row)
     linha.pop("proveniencia", None)
+    for coluna in _apresentacao.COLUNAS:
+        linha.pop(coluna, None)
+    if apresentacao:
+        linha["apresentacao"] = _apresentacao.publica(row)
     return linha
 
 

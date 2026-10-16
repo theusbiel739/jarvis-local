@@ -9716,8 +9716,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
-        self.assertEqual(self._store().health()["schema_versao"], 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(self._store().health()["schema_versao"], 14)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9943,8 +9943,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(st2.health()["schema_versao"], 14)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9953,7 +9953,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(st2.health()["schema_versao"], 14)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -10180,13 +10180,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(st2.health()["schema_versao"], 14)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(st2.health()["schema_versao"], 14)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10781,8 +10781,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(st.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(st.health()["schema_versao"], 14)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10807,15 +10807,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(st2.health()["schema_versao"], 14)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 13)
+            self.assertEqual(st2.health()["schema_versao"], 14)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -11420,8 +11420,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(store.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(store.health()["schema_versao"], 14)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11736,8 +11736,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(st.health()["schema_versao"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(st.health()["schema_versao"], 14)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11974,7 +11974,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -12110,7 +12110,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12620,7 +12620,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12901,7 +12901,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -13305,7 +13305,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13632,7 +13632,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13982,7 +13982,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -14162,7 +14162,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -14303,7 +14303,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -14504,7 +14504,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14721,7 +14721,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14977,7 +14977,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -15473,7 +15473,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15664,7 +15664,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
 
 class _RelogioFake:
@@ -15964,22 +15964,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 13)
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(st2.health()["schema_versao"], 14)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 13)
-        self.assertEqual(st.health()["schema_versao"], 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(st.health()["schema_versao"], 14)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -16357,7 +16357,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 13)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 14)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -17068,7 +17068,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -18745,7 +18745,7 @@ class TestConversationMode(unittest.TestCase):
         conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
         conn.commit(); conn.close()
         st = PersistenceStore(db).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 13)
+        self.assertEqual(st.health()["schema_versao"], 14)
         self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
         self.assertEqual(st.conversa_modo("old"), "automatic")
 
@@ -26901,12 +26901,12 @@ class TestBrainBudgetSprint13(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao = 9")
         conn.commit(); conn.close()
         st2 = PersistenceStore(self._db).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (13, 13))
+        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (14, 14))
         self.assertEqual(st2.buscar_conversa("c-antiga")["titulo"], "conversa v9")
         self.assertEqual(st2.buscar_execucao("req-antiga")["status"], "sucesso")
         self.assertTrue(self._cheap(self._budget(store=st2)).allowed)
         PersistenceStore(self._db).inicializar()        # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
 
     # 15
     def test_privacy_restricted_nunca_chega_ao_orcamento(self):
@@ -28816,7 +28816,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                                 detalhe=json.dumps(diag))
             (linha,) = store.listar_eventos(r.request_id)
             self.assertEqual(json.loads(linha["detalhe"]), diag)
-            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (13, 13))
+            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (14, 14))
         finally:
             store.fechar()
 
@@ -29125,7 +29125,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(resumo["sections"][0]["items"], 2)        # só a contagem
         self.assertEqual(resumo["request_id"], d["briefing"]["request_id"])
         self.assertEqual(store.health()["schema_versao"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 13)                       # nenhuma tabela nova
+        self.assertEqual(SCHEMA_VERSION, 14)                       # nenhuma tabela nova
 
     def test_execucao_nao_muta_nada_alem_do_evento(self):
         srv = self._servidor()
@@ -36711,7 +36711,7 @@ class TestTruthfulnessM1B1(unittest.TestCase):
 
     def test_schema_inalterado(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
 
 # DOM mínimo para o JS da página: só o que card, fila, Histórico, reabertura, Operações e
@@ -36784,6 +36784,11 @@ function reconciliarConversa() {}
 async function atualizarPainelPlano() {}
 function anexosAoMudarModo() {}     // M1C.4: os anexos da conversa têm harness próprio (página
 function prepararAnexos() {}        // inteira no node); aqui a prateleira não existe
+function cerebroAoMudarModo() {}    // M1D.5: idem para o cérebro e o rodapé da resposta
+function marcarCerebro() {}         // (TestMultiBrainPaginaJSM1D5); aqui eles não existem
+// M1D.5: a mensagem reaberta com formato e rodapé gravados (schema v14) tem harness próprio;
+// aqui ela é a bolha de texto de sempre.
+function mostrarMensagemSalva(m) { return addMsg(m.texto || "", m.role === "user" ? "user" : "jarvis"); }
 function abrirCandidatura() { throw new Error("candidatura inesperada"); }
 function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
                     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
@@ -37585,7 +37590,7 @@ class TestTruthfulnessM1B3(unittest.TestCase):
     def test_nenhuma_capability_nova(self):
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(sorted(JarvisCore().especialistas), ["career", "job_hunter", "research", "study"])
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_textos_p3_da_dec069(self):
         # cabeçalho: "Jarvis local ativo" (não "Online", que sugere internet)
@@ -37862,7 +37867,7 @@ class TestTruthfulnessM1B4(unittest.TestCase):
         # DEC-069: nenhuma rota nova; exceção B usa a rota que já existia; exceção C rejeitada
         from core import web_boundary as w
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         dashboard = {r.padrao for r in w.ROTAS_DASHBOARD}
         self.assertIn("/agents", dashboard)
         self.assertFalse([p for p in dashboard if "proposals" in p])    # sem proxy de propostas
@@ -39650,13 +39655,21 @@ class TestAnexoLifecycleM1C1(_AnexosM1C1):
 
 def _ddl_historico(versao):
     """DDL que o `inicializar` de uma versão ANTERIOR rodava: o `_SCHEMA` de hoje sem o que veio
-    depois. v12 = sem a coluna `messages.proveniencia` (v13, DEC-081); v11 = v12 sem a coluna
+    depois. v13 = sem as quatro colunas de apresentação de `messages` (v14, M1D.5); v12 = v13 sem
+    a coluna `messages.proveniencia` (v13, DEC-081); v11 = v12 sem a coluna
     `conversations.attachment_derived` (v12, DEC-078); v10 = v11 sem os objetos de anexos
     (M1C.1). Fixtures históricas ficam na versão delas."""
     from core import persistence
+    ddl = list(persistence._SCHEMA)
+    for coluna in persistence._COLS_APRESENTACAO:                  # as colunas v14 saem
+        trecho = "\n        " + coluna + ","
+        assert sum(trecho in d for d in ddl) == 1
+        ddl = [d.replace(trecho, "") for d in ddl]
+    if versao >= 13:
+        return ddl
     col_v13 = "\n        " + persistence._COL_PROVENIENCIA + ","
-    assert sum(col_v13 in d for d in persistence._SCHEMA) == 1       # a coluna v13 foi retirada
-    ddl = [d.replace(col_v13, "") for d in persistence._SCHEMA]
+    assert sum(col_v13 in d for d in ddl) == 1                    # a coluna v13 foi retirada
+    ddl = [d.replace(col_v13, "") for d in ddl]
     if versao >= 12:
         return ddl
     coluna = ",\n        " + persistence._COL_ATTACHMENT_DERIVED
@@ -39754,11 +39767,11 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
         self._popular_v10(caminho)
         antes = self._despejo(caminho)
         st = PersistenceStore(caminho).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 13)
+        self.assertEqual(st.health()["schema_versao"], 14)
         depois = self._despejo(caminho)
-        self.assertEqual(depois["schema_info"], [(13,)])
+        self.assertEqual(depois["schema_info"], [(14,)])
         antes["conversations"] = [linha + (0,) for linha in antes["conversations"]]   # coluna v12
-        antes["messages"] = [linha + (None,) for linha in antes["messages"]]   # v13: NULL
+        antes["messages"] = [linha + (None,) * 5 for linha in antes["messages"]]   # v13 + v14: NULL
         for tabela in antes:
             if tabela != "schema_info":
                 self.assertEqual(depois[tabela], antes[tabela], tabela)
@@ -39792,7 +39805,7 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
             con.execute("DELETE FROM conversations WHERE conversation_id = 'c2'")
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
         self.assertEqual(AttachmentStore(st2, os.path.join(self.pasta, "anexos"))
                          .ler("c1", aid).valor, b"sintetico")
 
@@ -42988,10 +43001,11 @@ class TestMigracaoV12DEC078(unittest.TestCase):
         st = PersistenceStore(caminho).inicializar()
         depois = self._despejo(caminho)
         self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"], depois["schema_info"]),
-                         (13, 13, [(13,)]))
+                         (14, 14, [(14,)]))
         self.assertEqual(self._colunas(caminho)[-1], ("attachment_derived", "INTEGER", 1, "0"))
         self.assertEqual(depois["conversations"], [linha + (0,) for linha in antes["conversations"]])
-        self.assertEqual(depois["messages"], [linha + (None,) for linha in antes["messages"]])
+        self.assertEqual(depois["messages"],                       # v13 + v14 (M1D.5): NULL
+                         [linha + (None,) * 5 for linha in antes["messages"]])
         for tabela in ("executions", "attachments", "preferences"):
             self.assertEqual(depois[tabela], antes[tabela], tabela)
         self.assertEqual((st.conversa_derivada("c1"), st.conversa_derivada("c2")), (False, False))
@@ -43035,7 +43049,7 @@ class TestMigracaoV12DEC078(unittest.TestCase):
                          [("c1", 1), ("c2", 0)])                    # a marca fica guardada
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
         self.assertEqual((st2.conversa_derivada("c1"), st2.conversa_derivada("c2")), (True, False))
         self.assertEqual(len(self._colunas(caminho)), 8)            # sem coluna duplicada
 
@@ -43272,7 +43286,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
         dono.liberar()
         s = self._subir()                                         # agora sobe, migra e reconcilia
         self.assertEqual((s.jarvis_store.health()["schema_versao"], os.path.exists(orfao)),
-                         (13, False))
+                         (14, False))
 
     def test_falha_parcial_de_startup_solta_a_trava_e_o_socket(self):
         import socket
@@ -43314,7 +43328,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
                 runtime.criar_servidor("127.0.0.1", 0, db_path=apelido)
         b = self._subir(os.path.join(self.pasta, "outro.db"))     # outro banco: permitido
         self.assertNotEqual(b.jarvis_trava_banco.caminho, trava.caminho)
-        self.assertEqual(a.jarvis_store.health()["schema_versao"], 13)
+        self.assertEqual(a.jarvis_store.health()["schema_versao"], 14)
         a.server_close()                                          # shutdown solta
         self.assertEqual((trava.ativa, a.jarvis_trava_banco, os.path.isfile(trava.caminho)),
                          (False, None, True))                     # arquivo fica, sem instância
@@ -43479,7 +43493,7 @@ class TestUmRuntimePorBancoProcessosDEC078(unittest.TestCase):
         status, corpo = self._health(self._porta(r))
         self.assertEqual((status, os.path.exists(orfao)), (200, False))   # agora migra e reconcilia
         con = sqlite3.connect(db)
-        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 13)
+        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 14)
         con.close()
 
 
@@ -44318,7 +44332,10 @@ _M1C4_CENARIOS_JS = r"""
   });
   const local = () => ({ visivel: !privacidadeLocal.classList.contains("oculto"),
                          rotulo: privacidadeLocal.textContent, ajuda: privacidadeAjuda.textContent });
-  const bolhas = () => conversa.children.map((c) => c.textContent);
+  // M1D.5: o rodapé do cérebro (`.msg-cerebro`) não é o texto da mensagem e fica fora daqui — o
+  // que a bolha mostra continua igual ao histórico; TestMultiBrainPaginaJSM1D5 verifica o rodapé.
+  const bolhas = () => conversa.children.map((c) => c._texto + c.children
+    .filter((f) => !f.classList.contains("msg-cerebro")).map((f) => f.textContent).join(""));
   const pedidos = (f) => T.srv.pedidos.filter(f || (() => true)).map((p) => p.metodo + " " + p.url);
   const uploads = () => T.srv.pedidos.filter((p) => p.metodo === "POST" && /\/attachments$/.test(p.url));
   const enviados = () => T.srv.pedidos.filter((p) => p.url === "/process").map((p) => JSON.parse(p.corpo));
@@ -46135,9 +46152,9 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         from core.persistence import SCHEMA_VERSION, PersistenceStore
         caminho = os.path.join(self.pasta, "novo.db")
         st = PersistenceStore(caminho).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"]), (13, 13))
+        self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"]), (14, 14))   # M1D.5: v14
         # (nome, tipo, notnull, default): nullable e SEM default — ausência nunca vira local_plain
-        self.assertEqual(self._colunas_msg(caminho)[-1], ("proveniencia", "TEXT", 0, None))
+        self.assertIn(("proveniencia", "TEXT", 0, None), self._colunas_msg(caminho))
 
     def test_v12_sobe_para_v13_preservando_tudo_e_antigas_ficam_null(self):
         from core.historico_cloud import montar_historico
@@ -46147,8 +46164,9 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         antes = self._despejo(caminho)
         st = PersistenceStore(caminho).inicializar()
         depois = self._despejo(caminho)
-        self.assertEqual((st.health()["schema_versao"], depois["schema_info"]), (13, [(13,)]))
-        self.assertEqual(depois["messages"], [linha + (None,) for linha in antes["messages"]])
+        self.assertEqual((st.health()["schema_versao"], depois["schema_info"]), (14, [(14,)]))
+        # a proveniência (v13) e as quatro colunas de apresentação (v14, M1D.5) entram NULL
+        self.assertEqual(depois["messages"], [linha + (None,) * 5 for linha in antes["messages"]])
         for tabela in ("conversations", "executions", "attachments", "preferences"):
             self.assertEqual(depois[tabela], antes[tabela], tabela)
         self.assertEqual([m["proveniencia"] for m in st.mensagens_para_historico("c1")],
@@ -46167,7 +46185,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         st2 = PersistenceStore(caminho).inicializar()               # "restart"
         self.assertEqual((self._despejo(caminho), self._objetos(caminho)), (depois, objetos))
         self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
 
     def test_codigo_v12_abre_o_banco_v13_e_a_volta_nao_duplica_a_coluna(self):
         import sqlite3
@@ -46185,7 +46203,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
                         "criado_em) VALUES ('c1', 'jarvis', 'escrita pela v12', NULL, NULL, 't')")
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 13)
+        self.assertEqual(st2.health()["schema_versao"], 14)
         self.assertEqual([m["proveniencia"] for m in st2.mensagens_para_historico("c1")],
                          ["user_input", "local_plain", None])       # a da v12 fica NULL
         self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
@@ -46311,10 +46329,11 @@ class TestTurnoAtomicoM1D1(unittest.TestCase):
         self.st.criar_conversa("c2")
         antes = self.st.buscar_conversa("c2", com_mensagens=False)
 
-        def _segundo_recusado_pelo_banco(conn, cid, role, texto, rid, status, prov=None):
+        def _segundo_recusado_pelo_banco(conn, cid, role, texto, rid, status, prov=None,
+                                         apresentacao=None):     # M1D.5: + apresentação (v14)
             if role == "jarvis":                    # o CHECK do próprio SQLite recusa
                 prov = "valor_fora_do_vocabulario"
-            return original(conn, cid, role, texto, rid, status, prov)
+            return original(conn, cid, role, texto, rid, status, prov, apresentacao)
         with mock.patch.object(PersistenceStore, "_insert_mensagem",
                                staticmethod(_segundo_recusado_pelo_banco)):
             for cid in ("c1", "c2"):
@@ -48234,7 +48253,9 @@ class TestOpenAIRuntimeM1D4(_M1D4Base):
             self.assertEqual(res["cerebro"], {"solicitado": "openai", "usado": "openai",
                                               "estado": "available",
                                               "provider": "openai_subscription",
-                                              "modelo": "gpt-5.6-sol"})
+                                              "modelo": "gpt-5.6-sol",
+                                              # M1D.5: o esforço SOLICITADO também é informado
+                                              "reasoning_effort": "medium"})
             self.assertEqual((env["solicitacao"]["modulo"], res["formato_texto"]),
                              (modulo, "markdown"))
             self.assertTrue(res["conteudo"].startswith("**RESPOSTA OPENAI** SINTETICA M1D4"))
@@ -48636,3 +48657,1704 @@ class TestOpenAIRuntimeRealM1D4(_AnexosProcessM1C3):
         core.brain.local = _M1D1Local("RESPOSTA LOCAL SINTETICA M1D4")
         core.developer._ollama = None
         return core
+
+
+# ===========================================================================
+# M1D.5 (DEC-080) — Multi-Brain na página: Markdown seguro só onde o Runtime declara
+# `formato_texto`, rodapé discreto do cérebro em nome de produto, escolha Automático / Local /
+# OpenAI que vale UMA mensagem e estado do OpenAI lido só de `brain_openai`. A página inteira roda
+# no node (harness da M1C.4) alimentada pelos corpos que a pilha real (Dashboard → Runtime → Core,
+# OpenAI e Claude falsos — nunca conta real —, web bloqueada) devolveu.
+# ===========================================================================
+_M1D5_MD = "\n".join([
+    "## Recursão x iteração",
+    "",
+    "**Recursão** chama a si mesma; *iteração* repete com um laço; ***ambas*** resolvem. "
+    "Use `minha_var_longa` e snake_case_sem_italico.",
+    "",
+    "1. Caso base",
+    "2. Passo recursivo",
+    "   - pilha de chamadas",
+    "   - **custo** de memória",
+    "",
+    "- [Documentação](https://docs.python.org/3/tutorial/)",
+    "- [perigo](javascript:alert(1))",
+    "- ![imagem](https://exemplo.test/x.png)",
+    "",
+    "```python",
+    "def fat(n):",
+    "    return 1 if n <= 1 else n * fat(n - 1)  # <script>alert(1)</script>",
+    "```",
+    "",
+    "<script>alert(\"xss\")</script> <img src=x onerror=\"alert(1)\"> "
+    "<iframe src=\"https://exemplo.test\"></iframe>",
+    "<a href=\"javascript:alert(1)\" onclick=\"alert(2)\">clique</a>",
+])
+_M1D5_LOCAL_MARCAS = ("**não é markdown** <b>negrito?</b> [link](javascript:alert(1)) `codigo`\n"
+                      "- item que não vira lista")
+_M1D5_TEXTOS = {
+    "local": "Só esta mensagem: responde o modelo local, sem OpenAI nem Claude.",
+    "openai": "Só esta mensagem vai ao OpenAI; depois volta para Automático. O OpenAI não "
+              "acessa a web.",
+    "modo": "OpenAI está disponível em Automático e Estudos.",
+    "protegida": "Esta conversa é protegida: nada sai da máquina.",
+    "desabilitado": "OpenAI não está habilitado neste Jarvis.",
+    "semDiagnostico": "Não foi possível verificar o estado do OpenAI agora.",
+    "localComMarcador": "Local está selecionado: tire o @openai/@claude do começo da mensagem "
+                        "ou escolha OpenAI.",
+    "openaiComClaude": "OpenAI está selecionado: tire o @claude do começo da mensagem.",
+    "pedido": "Pedido ao OpenAI",
+}
+_M1D5_MODELOS = {"gpt-5.6-sol": "GPT-5.6 Sol", "gpt-6.1-sol": "GPT-6.1 Sol",
+                 "gpt-5.6-terra": "GPT-5.6 Terra", "gpt-5.6-luna": "GPT-5.6 Luna"}
+_M1D5_ESFORCOS = {"low": "Low", "medium": "Medium", "high": "High"}
+# Rodapé esperado de cada desfecho real (None = sem rodapé: pendência de aprovação).
+_M1D5_RODAPES = {
+    "local": "Local", "local_marcas": "Local",
+    "openai": "OpenAI · GPT-5.6 Sol · Medium", "openai_estudos": "OpenAI · GPT-5.6 Sol · Medium",
+    "openai_escolha": "OpenAI · GPT-6.1 Sol · High",
+    "modelo_recusado": "Local · OpenAI não usado (modelo indisponível)",
+    "esforco_recusado": "Local · OpenAI não usado (raciocínio indisponível)",
+    "pesquisa": "Pesquisa · OpenAI não usado (sem acesso à web)",
+    "pesquisa_ok": "Pesquisa · OpenAI não usado (sem acesso à web)",
+    "vagas": "Vagas · OpenAI não usado (sem acesso à web)",
+    "modo": "Pesquisa · OpenAI não usado (só em Automático e Estudos)",
+    "privacidade": "Local · OpenAI não usado (dado que não sai da máquina)",
+    "anexos": "Local · OpenAI não usado (pedido com anexos)",
+    "protegida": "Local · OpenAI não usado (conversa protegida)",
+    "auth": "Local · OpenAI não usado (login necessário)",
+    "uso": "Local · OpenAI não usado (limite atingido)",
+    "demanda": "Local · OpenAI não usado (alta demanda)",
+    "timeout": "Local · OpenAI não usado (sem resposta a tempo)",
+    "indisponivel": "Local · OpenAI não usado (indisponível)",
+    "cota": "Local · OpenAI não usado (limite diário do Jarvis)",
+    "claude": "Claude", "claude_nao": "Local · Claude não usado",
+    "pendente": None,
+}
+# `brain_openai` com tudo que a página NÃO pode mostrar: modelo fora da allowlist, esforço acima
+# de high e os campos internos (provider, transporte, perfil, motivo de configuração, caminho).
+_M1D5_DIAG_HOSTIL = {"enabled": True, "estado": "available", "used_today": 1, "daily_limit": 5,
+                     "remaining": 4, "model": "gpt-6-astra", "reasoning_effort": "xhigh",
+                     "provider": "openai_subscription", "transport": "codex_cli",
+                     "profile": "openai_general", "config_blocked_reason": "invalid_codex_home",
+                     "last_block_reason": "auth_rejected",
+                     "codex_home": "/Users/alguem/.codex-jarvis-general"}
+_M1D5_INTERNOS = ("openai_subscription", "openai_general", "derived_blocked", "codex",
+                  "CODEX_HOME", "config_blocked_reason", "last_block_reason", "gpt-6-astra",
+                  "astra", "xhigh", "XHigh", "Ultra", "ultra", "/Users/", "auth_rejected",
+                  "gpt-5.6-sol", "claude-sonnet")
+_M1D5_REAL = {}
+
+
+def _m1d5_real():
+    """Corpos REAIS da pilha (Dashboard → Runtime → Core) para a página no node: conversa, health,
+    anexo e um `/process` por desfecho de cérebro — OpenAI e Claude FALSOS (nunca conta real), web
+    bloqueada — e o `brain_openai` do `/diagnostics` depois de cada estado do OpenAI."""
+    if _M1D5_REAL:
+        return _M1D5_REAL
+    import http.client
+    import shutil
+    from urllib.parse import quote
+    from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+    from core.contract import Resposta
+    pasta = os.path.realpath(tempfile.mkdtemp(prefix="m1d5-real-"))
+    p = _M1C3Pilha(pasta).iniciar()
+
+    def req(metodo, caminho, corpo=None, bruto=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", p.pds, timeout=60)     # sempre pelo Dashboard
+        try:
+            h = dict(headers or {})
+            if corpo is not None:
+                bruto, h["Content-Type"] = json.dumps(corpo), "application/json"
+            c.request(metodo, caminho, body=bruto, headers=h)
+            r = c.getresponse()
+            return r.status, json.loads(r.read().decode("utf-8"))
+        finally:
+            c.close()
+
+    def upload(cid, nome, dados):
+        return req("POST", "/conversations/%s/attachments" % cid, bruto=dados,
+                   headers={"Content-Type": "application/octet-stream",
+                            "X-Filename": quote(nome, safe="-_.!~*'()")})
+
+    def nova(modo="automatic"):
+        cid = req("POST", "/conversations", {"origem": "dashboard"})[1]["conversation_id"]
+        if modo != "automatic":
+            req("PATCH", "/conversations/" + cid, {"mode": modo})
+        return cid
+    brain = p.core.brain
+    openai = _M1D4OpenAI(texto=_M1D5_MD)
+
+    def turno(texto, modo="automatic", cid=None, ids=None, escolha=None):
+        cid = cid or nova(modo)
+        corpo = {"texto": texto, "origem": "dashboard", "conversation_id": cid}
+        if ids:
+            corpo["attachment_ids"] = ids
+        if escolha is not None:                         # M1D.5: o campo `openai` do contrato
+            corpo["openai"] = escolha
+        antes = len(openai.calls)
+        status, env = req("POST", "/process", corpo)
+        conv = req("GET", "/conversations/" + cid)[1]
+        ultima = (conv["mensagens"] or [{}])[-1]
+        return {"status": status, "env": env, "privacy": conv["privacy_state"],
+                "historico": ultima.get("texto") if ultima.get("role") != "user" else None,
+                "salva": ultima if ultima.get("role") != "user" else None,
+                "chamadas_openai": len(openai.calls) - antes,
+                "payload": ([openai.calls[-1].model, openai.calls[-1].reasoning_effort]
+                            if len(openai.calls) > antes else None)}
+
+    def diag():
+        return req("GET", "/diagnostics")[1]["brain_openai"]
+
+    def registrar(roteiro=("success", None), modelos=ALLOWLIST_V1, esforcos=ESFORCOS_V1):
+        openai.roteiro = [roteiro]                       # circuito novo a cada caso
+        brain.registrar_provider(openai, modelos=modelos,
+                                 esforcos={m: esforcos for m in modelos},
+                                 perfis=("openai_general",), quota=brain.openai_quota)
+
+    class _Pesquisa:                                      # a Pesquisa respondeu (web simulada)
+        def atender(self, sol, texto=""):
+            return Resposta(id=sol.id, status="sucesso", confianca="media", fontes=[], lacunas=[],
+                            proxima_acao_sugerida={},
+                            resultado={"tipo": "pesquisa_web",
+                                       "conteudo": "SINTESE WEB SINTETICA M1D5"})
+    try:
+        real = {"health": req("GET", "/health")[1]}
+        real["conversa_nova"] = req("POST", "/conversations", {"origem": "dashboard"})[1]
+        cid = real["conversa_nova"]["conversation_id"]
+        real["anexo_pronto"] = upload(cid, "nota.txt", b"texto sintetico M1D5")[1]
+        status, corpo = upload("conv-nao-existe", "a.txt", b"x")
+        real["recusas"] = {"conversa_nao_encontrada": {"status": status, "corpo": corpo}}
+        aid = real["anexo_pronto"]["attachment_id"]
+        real["delete_ok"] = req("DELETE", "/conversations/%s/attachments/%s" % (cid, aid))[1]
+        real["delete_404"] = req("DELETE", "/conversations/%s/attachments/%s" % (cid, aid))[1]
+        d = real["diag"] = {"desligado": diag()}
+        proc = real["process"] = {"local": turno("Explique o que é recursão em programação")}
+        proc["sem_anexos"] = proc["local"]                 # o `/process` padrão do servidor falso
+        p.local.resposta = _M1D5_LOCAL_MARCAS
+        proc["local_marcas"] = turno("Explique o que é recursão em programação")
+        p.local.resposta = _M1C3_RESPOSTA
+        registrar()
+        d["inicial"] = diag()
+        brain.openai_quota.daily_limit = 50                # os casos abaixo não esbarram na cota
+        proc["openai"] = turno("@openai Compare recursão e iteração")
+        d["sucesso"] = diag()
+        proc["openai_estudos"] = turno("@openai Compare recursão e iteração", "study")
+        # M1D.5 — escolha por mensagem: válida chega ao provider; o Gateway revalida (registro
+        # mais estreito que a allowlist: modelo ou esforço fora dele não sai, sem trocar nada).
+        proc["openai_escolha"] = turno("@openai Compare recursão e iteração",
+                                       escolha={"model": "gpt-6.1-sol", "reasoning_effort": "high"})
+        registrar(modelos=("gpt-5.6-sol",))
+        # (pergunta que a rota local de sempre leva ao Estudo: sem OpenAI, "Compare…" iria à
+        # Pesquisa — o desfecho dela já tem casos próprios acima)
+        proc["modelo_recusado"] = turno("@openai Explique o que é recursão em programação",
+                                        escolha={"model": "gpt-6.1-sol"})
+        registrar(esforcos=("low", "medium"))
+        proc["esforco_recusado"] = turno("@openai Explique o que é recursão em programação",
+                                         escolha={"reasoning_effort": "high"})
+        registrar()
+        proc["pesquisa"] = turno("@openai pesquise sobre a linguagem Rust")
+        original = p.core.especialistas["research"]
+        p.core.especialistas["research"] = _Pesquisa()
+        try:
+            proc["pesquisa_ok"] = turno("@openai pesquise sobre a linguagem Rust")
+        finally:
+            p.core.especialistas["research"] = original
+        proc["vagas"] = turno("@openai procure vagas de python remoto")
+        proc["modo"] = turno("@openai Explique o que é recursão", "research")
+        proc["privacidade"] = turno("@openai meu CPF é 529.982.247-25, explique o que é CPF")
+        cid = nova()
+        aid = upload(cid, "nota.txt", b"texto sintetico M1D5")[1]["attachment_id"]
+        proc["anexos"] = turno("@openai resuma o anexo", cid=cid, ids=[aid])
+        proc["protegida"] = turno("@openai Explique o que é recursão", cid=cid)
+        for nome, roteiro in (("auth", ("unavailable", "auth_rejected")),
+                              ("uso", ("rate_limited", "usage_exhausted")),
+                              ("demanda", ("rate_limited", "rate_limited")),
+                              ("timeout", ("timeout", "timeout")),
+                              ("indisponivel", ("server_error", "provider_error"))):
+            registrar(roteiro)
+            proc[nome] = turno("@openai Explique o que é recursão em programação")
+            d[nome] = diag()
+        registrar()
+        brain.openai_quota.daily_limit = brain.openai_quota.used_today()
+        proc["cota"] = turno("@openai Explique o que é recursão em programação")
+        d["cota"] = diag()
+        proc["claude_nao"] = turno("@claude Explique o que é recursão em programação", "study")
+        brain.cloud_provider = _M1D1Assinatura("claude_subscription", "claude-sonnet-5-5",
+                                               texto="RESPOSTA CLAUDE SINTETICA M1D5")
+        proc["claude"] = turno("@claude Explique o que é recursão em programação", "study")
+        proc["pendente"] = turno("enviar minha candidatura para a vaga")
+    finally:
+        p.encerrar()
+        shutil.rmtree(pasta, True)
+    _M1D5_REAL.update(real)
+    return _M1D5_REAL
+
+
+_M1D5_EXTRA_JS = r"""
+// M1D.5: o que o Markdown e o cérebro usam além do DOM da M1C.4 — nó de texto, `/diagnostics`
+// com o corpo REAL que o cenário escolhe, e o registro de TODA escrita de HTML cru.
+document.createTextNode = (t) => { const n = new T.El("#text"); n._texto = String(t); return n; };
+T.htmlCru = [];
+{
+  // Leitura: um elemento só com texto devolve o texto ESCAPADO, como o navegador — é o que o
+  // `esc()` da página usa para montar a bolha de erro (o DOM da M1C.4 devolvia vazio).
+  const d = Object.getOwnPropertyDescriptor(T.El.prototype, "innerHTML");
+  const escapar = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  Object.defineProperty(T.El.prototype, "innerHTML", { configurable: true,
+    get() { return d.get.call(this) || (this.children.length ? "" : escapar(this._texto)); },
+    set(v) { T.htmlCru.push(String(v)); d.set.call(this, v); } });
+}
+T.diag = { status: 200, corpo: {} };
+T.rotaM1C4 = T.rota;
+T.rota = async (metodo, url, opts) => (url === "/diagnostics" && metodo === "GET")
+  ? T.resposta(T.diag.status, T.diag.corpo) : T.rotaM1C4(metodo, url, opts);
+// Serialização canônica de um nó: tag, classe, atributos (ordenados), title, texto e filhos.
+T.ser = (e) => {
+  if (e.tagName === "#TEXT") return e._texto;
+  const tag = e.tagName.toLowerCase();
+  const attrs = Object.keys(e.attrs).sort().map((k) => " " + k + "=" + JSON.stringify(e.attrs[k])).join("");
+  return "<" + tag + (e.className ? " class=" + JSON.stringify(e.className) : "") + attrs +
+         (e.title ? " title=" + JSON.stringify(e.title) : "") + ">" + e._texto +
+         e.children.map(T.ser).join("") + "</" + tag + ">";
+};
+"""
+
+_M1D5_CENARIOS_JS = r"""
+(async () => {
+  const saida = {};
+  const conv = () => estado.conversationId;
+  const enviados = () => T.srv.pedidos.filter((p) => p.url === "/process").map((p) => JSON.parse(p.corpo));
+  const diags = () => T.srv.pedidos.filter((p) => p.url === "/diagnostics").length;
+  const ehRodape = (c) => (c.className || "").split(" ").includes("msg-cerebro");
+  const rodapeDe = (b) => { const f = b.children.find(ehRodape); return f ? f.textContent : null; };
+  const corpoDe = (b) => b._texto + b.children.filter((c) => !ehRodape(c)).map((c) => c.textContent).join("");
+  const bolhas = () => conversa.children.map((b) => ({ classe: b.className, texto: corpoDe(b),
+    rodape: rodapeDe(b), naoUsado: !!b.children.find((c) => ehRodape(c) && c.classList.contains("nao-usado")),
+    papel: b.getAttribute("role") }));
+  const escolha = () => ({ escolha: cerebroUI.escolha,
+    marcados: Object.keys(cerebroRadios).filter((k) => cerebroRadios[k].checked),
+    ativos: Object.keys(cerebroRadios).filter((k) => cerebroRadios[k].parentNode.classList.contains("ativo")),
+    openaiDesabilitado: cerebroRadios.openai.disabled, ajuda: cerebroAjuda.textContent,
+    estado: openaiEstado.textContent, bloqueio: openaiBloqueio.textContent,
+    titulo: cerebroRadios.openai.parentNode.title, aviso: cerebroAviso.textContent });
+  const seletores = () => ({ visivel: !openaiEscolha.classList.contains("oculto"),
+    modelos: openaiModelo.children.map((o) => [o.value, o.textContent]), modelo: openaiModelo.value,
+    esforcos: openaiEsforco.children.map((o) => [o.value, o.textContent]), esforco: openaiEsforco.value,
+    estado: openaiEstado.textContent });
+  const mudarSeletor = async (select, valor) => { select.value = valor; select.dispatch("change");
+                                                  await T.assentar(); };
+  const escolher = async (valor) => {                // um radio desabilitado não recebe a escolha
+    const r = cerebroRadios[valor];
+    if (r.disabled) return;
+    r.checked = true; r.dispatch("change"); await T.assentar();
+  };
+  const teclarEnter = () => entrada.dispatch("keydown", { key: "Enter", shiftKey: false });
+  const digitar = async (texto) => { entrada.value = texto; teclarEnter(); await T.assentar(); };
+  const mudarModo = async (modo) => { modoSelect.value = modo;
+    await modoSelect.dispatch("change").pronto; await T.assentar(); };
+  const recarregar = async () => {                   // F5: nada do estado da página sobrevive
+    estado.conversationId = null; estado.conversas = []; estado.aba = "conversas";
+    conversa.innerHTML = ""; entrada.value = ""; ocupado = false; btnEnviar.disabled = false;
+    anexosUI.lote = false; cerebroUI.openai = null; cerebroUI.protegida = false;
+    prepararAnexos(null, false); setModoSelect("automatic"); trocarView("conversa"); entrada.focus();
+    await iniciarChat(); await atualizarEstadoOpenAI(); await T.assentar();
+  };
+  const diagDe = (nome) => ({ status: 200, corpo: { brain_openai: M1D5.diag[nome] } });
+  async function cenario(nome, fn) {
+    T.zerar();
+    T.diag = diagDe("inicial");
+    await recarregar();
+    T.srv.pedidos = []; T.htmlCru = [];
+    try { saida[nome] = await fn(); }
+    catch (e) { saida[nome] = { excecao: String((e && e.stack) || e) }; }
+    await T.assentar();
+  }
+
+  await cenario("textos", async () => ({ TEXTO_CEREBRO, MODELOS_OPENAI, ESFORCOS_OPENAI,
+    ESTADO_OPENAI, MODOS_COM_OPENAI, MOTIVO_OPENAI, CEREBRO_MODULO, CEREBRO_PEDIDO,
+    inicial: escolha(), armazenamento: T.armazenamento.slice() }));
+
+  await cenario("md_casos", async () => {
+    const out = {};
+    for (const [nome, texto] of MD_CASOS) out[nome] = T.ser(mdBloco(texto));
+    out.htmlCru = T.htmlCru.length;
+    return out;
+  });
+
+  await cenario("md_resposta", async () => {
+    mostrarResposta(M1D5.process.openai.env);
+    const b = conversa.children[conversa.children.length - 1];
+    const corpo = b.children.find((c) => c.className === "md-corpo");
+    const todos = b.descendentes().filter((e) => e.tagName !== "#TEXT");
+    const plano = () => { conversa.innerHTML = ""; T.htmlCru = [];
+      mostrarResposta(M1D5.process.local_marcas.env); return conversa.children[0]; };
+    const bolhaPlana = plano();
+    return { classe: b.className, rodape: rodapeDe(b), html: corpo ? T.ser(corpo) : null,
+             tags: Array.from(new Set(todos.map((e) => e.tagName))).sort(),
+             atributos: Array.from(new Set([].concat(...todos.map((e) => Object.keys(e.attrs))))).sort(),
+             links: todos.filter((e) => e.tagName === "A").map((a) => ({ href: a.attrs.href,
+               target: a.attrs.target, rel: a.attrs.rel, title: a.title, texto: a.textContent })),
+             htmlCru: T.htmlCru.length,
+             plana: { classe: bolhaPlana.className, texto: corpoDe(bolhaPlana),
+                      filhos: bolhaPlana.children.map((c) => c.className), rodape: rodapeDe(bolhaPlana),
+                      htmlCru: T.htmlCru.length } };
+  });
+
+  await cenario("rodapes", async () => {
+    const out = {};
+    for (const nome of Object.keys(M1D5.process)) {
+      conversa.innerHTML = "";
+      mostrarResposta(M1D5.process[nome].env);
+      out[nome] = bolhas().filter((b) => b.classe.startsWith("msg jarvis"));
+    }
+    return out;
+  });
+
+  await cenario("openai_uma_mensagem", async () => {
+    const antes = escolha();
+    await escolher("openai");
+    const escolhido = Object.assign(escolha(), { diags: diags() });
+    const portao = T.adiado();
+    T.srv.process.push({ status: 200, env: M1D5.process.openai.env, portao });
+    entrada.value = "Compare recursão e iteração"; teclarEnter(); await T.assentar();
+    const durante = { escolha: escolha(), entrada: entrada.value, bolhas: bolhas(),
+                      loader: conversa.children[conversa.children.length - 1].innerHTML };
+    portao.ok(); await T.assentar();
+    const depois = { escolha: escolha(), bolhas: bolhas(), diags: diags() };
+    await digitar("e agora, em uma frase?");
+    const proxima = { escolha: escolha(), bolhas: bolhas().slice(-2) };
+    const outraConversa = conv();
+    await novaConversa(true); await T.assentar();
+    await digitar("Explique o que é recursão em programação");
+    return { antes, escolhido, durante, depois, proxima, enviados: enviados(),
+             trocouDeConversa: conv() !== outraConversa, armazenamento: T.armazenamento.slice(),
+             urls: T.srv.pedidos.map((p) => p.url) };
+  });
+
+  await cenario("pesquisa_com_openai", async () => {
+    const out = {};
+    for (const nome of ["pesquisa", "pesquisa_ok", "vagas"]) {
+      conversa.innerHTML = "";
+      await escolher("openai");
+      const portao = T.adiado();
+      T.srv.process.push({ status: 200, env: M1D5.process[nome].env, portao });
+      const texto = nome === "vagas" ? "procure vagas de python remoto" : "pesquise sobre a linguagem Rust";
+      entrada.value = texto; teclarEnter(); await T.assentar();
+      const loader = conversa.children[conversa.children.length - 1].innerHTML;  // o loader é HTML
+      portao.ok(); await T.assentar();
+      const ultima = conversa.children[conversa.children.length - 1];
+      out[nome] = { loader, bolhas: bolhas(), escolha: escolha().escolha,
+                    erroHtml: ultima.innerHTML, enviado: enviados().slice(-1)[0].texto };
+    }
+    return out;
+  });
+
+  await cenario("local", async () => {
+    await escolher("local");
+    const escolhido = escolha();
+    entrada.value = "@openai Explique recursão"; teclarEnter(); await T.assentar();
+    const bloqueado = { escolha: escolha(), entrada: entrada.value, process: enviados().length,
+                        bolhas: conversa.children.length };
+    entrada.value = "  @Claude explique"; teclarEnter(); await T.assentar();
+    const bloqueadoClaude = { escolha: escolha().escolha, aviso: escolha().aviso,
+                              entrada: entrada.value, process: enviados().length };
+    await digitar("Explique o que é recursão em programação");
+    return { escolhido, bloqueado, bloqueadoClaude, enviados: enviados(), depois: escolha(),
+             bolhas: bolhas() };
+  });
+
+  await cenario("openai_com_marcador", async () => {
+    await escolher("openai");
+    entrada.value = "@claude Explique recursão"; teclarEnter(); await T.assentar();
+    const bloqueado = { escolha: escolha(), entrada: entrada.value, process: enviados().length };
+    await digitar("@openai Compare recursão e iteração");
+    return { bloqueado, enviados: enviados(), bolhas: bolhas(), depois: escolha() };
+  });
+
+  await cenario("troca", async () => {
+    const out = {};
+    await escolher("openai");
+    await novaConversa(true); await T.assentar();
+    out.nova = escolha().escolha;
+    const alvo = T.novaConversa().conversation_id;
+    await escolher("openai");
+    await abrirConversa(alvo); await T.assentar();
+    out.aberta = escolha().escolha;
+    await escolher("local");
+    await excluirConversa(conv(), "x"); await T.assentar();
+    out.excluida = escolha().escolha;
+    await escolher("openai");
+    await recarregar();
+    out.reload = escolha();
+    out.armazenamento = T.armazenamento.slice();
+    return out;
+  });
+
+  await cenario("modo", async () => {
+    const out = {};
+    await escolher("openai");
+    for (const modo of ["research", "study", "career", "documents", "automatic"]) {
+      await mudarModo(modo);
+      out[modo] = escolha();
+      await escolher("openai");
+      out[modo + "_tentativa"] = escolha().escolha;
+    }
+    return out;
+  });
+
+  await cenario("protegida", async () => {
+    const c = T.novaConversa({ privacy_state: "local_protected" });
+    await escolher("openai");
+    await abrirConversa(c.conversation_id); await T.assentar();
+    const aberta = escolha();
+    escolherCerebro("openai"); await T.assentar();      // nem a chamada direta escolhe
+    const forcada = escolha();
+    entrada.value = "Explique recursão"; teclarEnter(); await T.assentar();
+    const enviado = enviados().slice(-1)[0].texto;
+    await novaConversa(false); await T.assentar();
+    return { aberta, forcada, enviado, normal: escolha() };
+  });
+
+  await cenario("anexos_com_openai", async () => {
+    T.novoAnexo(conv(), {});
+    await abrirConversa(conv()); await T.assentar();
+    alternarAnexo(anexosUI.itens[0].id);
+    await escolher("openai");
+    const real = M1D5.process.anexos;
+    T.srv.process.push({ status: 200, env: real.env, privacy: real.privacy, historico: real.historico });
+    await digitar("resuma o anexo");
+    return { enviado: enviados().slice(-1)[0], bolhas: bolhas(), depois: escolha(),
+             local: !privacidadeLocal.classList.contains("oculto") };
+  });
+
+  await cenario("estados", async () => {
+    const out = {};
+    const ler = async (diag) => {
+      T.diag = diag; resetarCerebro(); await atualizarEstadoOpenAI();
+      await escolher("openai");
+      return Object.assign(escolha(), { tituloSemEscolha: cerebroRadios.openai.parentNode.title });
+    };
+    for (const nome of Object.keys(M1D5.diag)) out[nome] = await ler(diagDe(nome));
+    out.sem_diagnostico = await ler({ status: 502, corpo: { erro: "runtime_indisponivel", executions: [] } });
+    out.sem_bloco = await ler({ status: 200, corpo: {} });
+    out.hostil = await ler({ status: 200, corpo: { brain_openai: HOSTIL } });
+    out.armazenamento = T.armazenamento.slice();
+    return out;
+  });
+
+  await cenario("escolha_modelo", async () => {
+    const out = { auto: seletores() };
+    await escolher("openai");
+    out.openai = seletores();
+    T.srv.process.push({ status: 200, env: M1D5.process.openai.env });
+    await digitar("Compare recursão e iteração");           // padrão intacto: o campo não sai
+    out.padrao = { enviado: enviados().slice(-1)[0], depois: seletores(), escolha: cerebroUI.escolha,
+                   usuario: bolhas().slice(-2)[0] };
+    await escolher("openai");
+    await mudarSeletor(openaiModelo, "gpt-6.1-sol");
+    await mudarSeletor(openaiEsforco, "high");
+    out.escolhido = seletores();
+    T.srv.process.push({ status: 200, env: M1D5.process.openai_escolha.env });
+    await digitar("Compare recursão e iteração");
+    out.explicito = { enviado: enviados().slice(-1)[0], bolhas: bolhas().slice(-2), depois: seletores(),
+                      escolha: cerebroUI.escolha, valores: [cerebroUI.modelo, cerebroUI.esforco] };
+    await digitar("e agora?");                               // a seguinte não leva escolha
+    out.seguinte = enviados().slice(-1)[0];
+    await escolher("openai");
+    out.reaberto = seletores();                              // de volta ao padrão canônico
+    await mudarSeletor(openaiModelo, "gpt-5.6-luna");
+    await novaConversa(true); await T.assentar();
+    await escolher("openai");
+    out.outraConversa = seletores();
+    await mudarSeletor(openaiModelo, "gpt-6.1-sol");
+    T.srv.process.push({ status: 200, env: M1D5.process.modelo_recusado.env });
+    await digitar("Compare recursão e iteração");
+    out.recusado = { enviado: enviados().slice(-1)[0], bolhas: bolhas().slice(-2) };
+    out.armazenamento = T.armazenamento.slice();
+    out.urls = T.srv.pedidos.map((p) => p.url);
+    return out;
+  });
+
+  await cenario("diag_listas", async () => {
+    const ler = async (b) => {
+      T.diag = { status: 200, corpo: { brain_openai: b } }; resetarCerebro();
+      await atualizarEstadoOpenAI(); await escolher("openai");
+      return Object.assign(seletores(), { opcoes: textoParaCerebro("x").opcoes });
+    };
+    const base = M1D5.diag.inicial;
+    return {
+      subconjunto: await ler(Object.assign({}, base, { models: ["gpt-5.6-sol", "gpt-5.6-luna"],
+        reasoning_efforts: ["low", "medium"], default_model: "gpt-5.6-luna",
+        default_reasoning_effort: "low" })),
+      hostil: await ler(Object.assign({}, base, {
+        models: ["gpt-5.6-sol", "gpt-6-astra", "GPT-5.6-SOL", 7, "gpt-5.6-sol", "<b>x</b>"],
+        reasoning_efforts: ["low", "xhigh", "ultra", "high", "max", "High"],
+        default_model: "gpt-5.6-sol", default_reasoning_effort: "high" })),
+      padrao_fora: await ler(Object.assign({}, base, { default_model: "gpt-6-astra" })),
+      esforco_padrao_fora: await ler(Object.assign({}, base, { default_reasoning_effort: "xhigh" })),
+      sem_listas: await ler(Object.assign({}, base, { models: null, reasoning_efforts: null })),
+      armazenamento: T.armazenamento.slice() };
+  });
+
+  await cenario("reaberta", async () => {
+    const out = {};
+    const abrirCom = async (mensagens) => {
+      const c = T.novaConversa();
+      T.srv.mensagens[c.conversation_id] = mensagens;
+      await abrirConversa(c.conversation_id); await T.assentar();
+      const b = conversa.children[conversa.children.length - 1];
+      return { classe: b.className, rodape: rodapeDe(b), texto: corpoDe(b),
+               naoUsado: !!b.children.find((x) => ehRodape(x) && x.classList.contains("nao-usado")),
+               usuario: corpoDe(conversa.children[conversa.children.length - 2]) };
+    };
+    for (const nome of Object.keys(M1D5.process)) {
+      const caso = M1D5.process[nome];
+      if (caso.salva) out[nome] = await abrirCom([{ role: "user", texto: "pergunta" }, caso.salva]);
+    }
+    out.antiga = await abrirCom([{ role: "user", texto: "antiga" },
+                                 { role: "jarvis", texto: "**antiga** <b>sem</b> metadado" }]);
+    out.hostil = await abrirCom([{ role: "user", texto: "x" }, { role: "jarvis", texto: "**x**",
+      apresentacao: { formato_texto: "html", cerebro: "gpt", modelo: "gpt-6-astra",
+                      reasoning_effort: "xhigh" } }]);
+    out.htmlCru = T.htmlCru.filter((h) => h !== "");
+    return out;
+  });
+
+  await cenario("ux_final", async () => {
+    const out = {};
+    const vista = document.getElementById("view-conversa");
+    const textos = () => conversa.children.map((c) => c.className + "|" + corpoDe(c));
+    // 1 — "Conversa vazia" sai na primeira mensagem (e só nela)
+    const c = T.novaConversa();
+    await abrirConversa(c.conversation_id); await T.assentar();
+    out.vaziaAberta = textos();
+    addMsg("aviso do sistema", "sistema");
+    out.vaziaComSistema = textos();
+    const portao = T.adiado();
+    T.srv.process.push({ status: 200, env: M1D5.process.local.env, portao });
+    entrada.value = "primeira mensagem"; teclarEnter(); await T.assentar();
+    out.vaziaDuranteResposta = textos();
+    // 4 — Enter com uma resposta em andamento: nada sai, nada é apagado
+    await escolher("local");
+    entrada.value = "segunda mensagem digitada antes da resposta";
+    const ev = teclarEnter(); await T.assentar();
+    const cliqueNoEnviar = btnEnviar.click();             // desabilitado: o clique não acontece
+    await T.assentar();
+    out.ocupado = { entrada: entrada.value, process: enviados().length, bolhas: textos().length,
+                    escolha: cerebroUI.escolha, padraoEvitado: ev.defaultPrevented,
+                    enviarDesabilitado: btnEnviar.disabled, cliqueNoEnviar };
+    // 2 — rolagem no contêiner visível: a vista, nunca a lista
+    vista.scrollHeight = 4321; vista.scrollTop = 0; conversa.scrollTop = 7;
+    portao.ok(); await T.assentar();
+    out.depoisDaResposta = { vista: vista.scrollTop, lista: conversa.scrollTop, entrada: entrada.value,
+                             enviarDesabilitado: btnEnviar.disabled, bolhas: textos() };
+    // …e o texto preservado sai normalmente depois
+    vista.scrollHeight = 9876;
+    await digitar(entrada.value);
+    out.enviadoDepois = { process: enviados().map((e) => e.texto), entrada: entrada.value,
+                          vista: vista.scrollTop, escolha: cerebroUI.escolha };
+    // A altura da vista cresce com o conteúdo: o que entra DEPOIS de rolar (o rodapé do cérebro)
+    // tem de rolar de novo, senão o fim da última bolha fica abaixo da dobra.
+    Object.defineProperty(vista, "scrollHeight", { configurable: true,
+      get: () => JSON.stringify(conversa.children.map((b) => b.textContent)).length });
+    for (const [nome, fn] of [["markdown", () => mostrarResposta(M1D5.process.openai.env)],
+                              ["local", () => mostrarResposta(M1D5.process.local.env)],
+                              ["erro", () => mostrarResposta(M1D5.process.pesquisa.env)],
+                              ["reaberta", () => mostrarMensagemSalva(M1D5.process.openai.salva)],
+                              ["loader", () => criarLoader("pensando")],
+                              ["sistema", () => addMsg("x", "sistema")]]) {
+      vista.scrollTop = 0;
+      fn();
+      out["rola_" + nome] = vista.scrollTop === vista.scrollHeight;
+    }
+    out.listaIntocada = conversa.scrollTop;
+    // conversa com mensagens não ganha o aviso; resposta reconciliada também o retira
+    const outra = T.novaConversa();
+    await abrirConversa(outra.conversation_id); await T.assentar();
+    addMsg("resposta recuperada", "jarvis");
+    out.vaziaComJarvis = textos();
+    return out;
+  });
+
+  process.stdout.write(JSON.stringify(saida));
+})();
+"""
+
+_M1D5_MD_CASOS = [
+    ["paragrafos", "primeira linha\nsegunda linha\n\nnovo parágrafo"],
+    ["enfase", "**negrito** *itálico* __sublinhado__ _também_ ***ambos*** a*b*c"],
+    ["sem_italico", "snake_case_var e 2 * 3 * 4 e * solto e ** solto"],
+    ["listas", "- a\n- b\n  - b1\n- c\n\n3. três\n4. quatro"],
+    ["lista_e_continuacao", "1. passo\ncontinua o passo\n2. outro"],
+    ["titulo_e_regua", "# Título\n### C#\n---\ntexto"],
+    ["codigo_inline", "use `a < b && c` e ``x ` y``"],
+    ["bloco", "```js\nconst x = \"<b>\";\n  recuo\n```\ndepois"],
+    ["bloco_sem_fecho", "~~~\nsem fecho <i>"],
+    ["escape", "\\*literal\\* e \\`crase\\`"],
+    ["links", "[ok](https://exemplo.test/a?b=1) [http](http://exemplo.test) "
+              "[js](javascript:alert(1)) [JS](JaVaScRiPt:alert(1)) [data](data:text/html,x) "
+              "[vb](vbscript:x) [rel](/conversations) [proto](//exemplo.test) "
+              "[mail](mailto:a@b.test) ![img](https://exemplo.test/i.png) [**forte**](https://exemplo.test)"],
+    ["html", "<script>alert(1)</script><img src=x onerror=alert(1)><iframe src=\"x\"></iframe>"
+             "<a href=\"javascript:alert(1)\" onclick=\"y\">a</a><style>*{}</style>"],
+    ["vazio", ""],
+]
+
+
+def _m1d5_node(cenarios, dados):
+    """A página inteira no node: DOM e servidor falso da M1C.4 + o que a M1D.5 acrescenta."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                "(os invariantes estáticos seguem em TestMultiBrainPaginaM1D5)")
+    from core.dashboard import INDEX_HTML
+    js = "\n".join([
+        "const ARVORE = %s;" % json.dumps(_m1c4_arvore(INDEX_HTML), ensure_ascii=False),
+        "".join("const %s = %s;\n" % (k, json.dumps(v, ensure_ascii=False)) for k, v in dados.items()),
+        _M1C4_DOM_JS, _M1C4_SERVIDOR_JS, _M1D5_EXTRA_JS,
+        'document.getElementById("entrada").focus();        // autofocus do markup',
+        _m1c4_script(INDEX_HTML),
+        cenarios])
+    with tempfile.TemporaryDirectory() as tmp:
+        arquivo = os.path.join(tmp, "m1d5.js")
+        with open(arquivo, "w", encoding="utf-8") as f:
+            f.write(js)
+        r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError("a página falhou no node:\n" + r.stderr[-4000:])
+    return json.loads(r.stdout)
+
+
+class TestMultiBrainRealM1D5(unittest.TestCase):
+    """M1D.5 — o que a pilha REAL devolve e a página lê: `resultado.cerebro`, o módulo da
+    Solicitação, `formato_texto` e o `brain_openai` do diagnóstico (com os campos internos que a
+    página precisa filtrar). Fixa as premissas dos cenários no node; nenhuma conta real."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.real = _m1d5_real()
+
+    def _res(self, nome):
+        return (self.real["process"][nome]["env"]["resposta"].get("resultado") or {})
+
+    def test_openai_usado_so_quando_pedido_e_com_markdown_declarado(self):
+        for nome, modulo in (("openai", "core"), ("openai_estudos", "study")):
+            caso = self.real["process"][nome]
+            res = self._res(nome)
+            self.assertEqual((caso["status"], caso["chamadas_openai"], res["formato_texto"],
+                              caso["env"]["solicitacao"]["modulo"]), (200, 1, "markdown", modulo))
+            self.assertEqual(res["cerebro"], {"solicitado": "openai", "usado": "openai",
+                                              "estado": "available",
+                                              "provider": "openai_subscription",
+                                              "modelo": "gpt-5.6-sol", "reasoning_effort": "medium"})
+            self.assertTrue(res["conteudo"].startswith(_M1D5_MD))
+        for nome in ("local", "local_marcas", "claude", "claude_nao", "pendente"):
+            self.assertEqual(self.real["process"][nome]["chamadas_openai"], 0, nome)
+            self.assertNotIn("formato_texto", self._res(nome), nome)       # texto puro
+        self.assertNotIn("cerebro", self._res("local"))
+        self.assertEqual(self._res("local_marcas")["conteudo"], _M1D5_LOCAL_MARCAS)
+
+    def test_recusas_e_redirecionamentos_nao_chamam_o_openai(self):
+        esperado = {"pesquisa": ("research", "pedido_de_pesquisa"),
+                    "pesquisa_ok": ("research", "pedido_de_pesquisa"),
+                    "vagas": ("job_hunter", "pedido_de_vagas"),
+                    "modo": ("research", "modo_nao_suportado"),
+                    "privacidade": (None, "privacy_blocked"),
+                    "anexos": (None, "pedido_com_anexos"),
+                    "protegida": (None, "conversa_protegida"),
+                    "cota": (None, "quota_exhausted")}
+        for nome, (modulo, causa) in esperado.items():
+            caso = self.real["process"][nome]
+            cerebro = self._res(nome)["cerebro"]
+            self.assertEqual((cerebro["solicitado"], cerebro["usado"], cerebro["causa"]),
+                             ("openai", "local", causa), nome)
+            self.assertEqual(caso["chamadas_openai"], 0, nome)
+            if modulo:
+                self.assertEqual(caso["env"]["solicitacao"]["modulo"], modulo, nome)
+        self.assertEqual(self.real["process"]["protegida"]["privacy"], "local_protected")
+        self.assertIn("o pedido seguiu para Pesquisa", self._res("pesquisa_ok")["conteudo"])
+
+    def test_falhas_do_openai_viram_estado_no_envelope_e_no_diagnostico(self):
+        for nome, estado in (("auth", "auth_required"), ("uso", "usage_exhausted"),
+                             ("demanda", "rate_limited"), ("timeout", "timeout"),
+                             ("indisponivel", "unavailable"), ("cota", "usage_exhausted")):
+            self.assertEqual(self._res(nome)["cerebro"]["estado"], estado, nome)
+            self.assertEqual(self.real["diag"][nome]["estado"], estado, nome)
+        d = self.real["diag"]
+        self.assertEqual((d["desligado"]["enabled"], d["desligado"]["estado"]), (False, None))
+        self.assertEqual((d["inicial"]["enabled"], d["inicial"]["estado"],
+                          d["inicial"]["used_today"], d["inicial"]["daily_limit"]),
+                         (True, "available", 0, 5))
+        self.assertEqual((d["cota"]["used_today"], d["cota"]["remaining"]),
+                         (d["cota"]["daily_limit"], 0))
+        # o diagnóstico canônico traz campos internos — a página é que não os mostra
+        for campo in ("provider", "transport", "profile", "config_blocked_reason",
+                      "last_block_reason"):
+            self.assertIn(campo, d["inicial"])
+
+    def test_escolha_por_mensagem_chega_ao_provider_e_o_gateway_revalida(self):
+        caso = self.real["process"]["openai_escolha"]
+        self.assertEqual((caso["status"], caso["chamadas_openai"], caso["payload"]),
+                         (200, 1, ["gpt-6.1-sol", "high"]))
+        self.assertEqual({k: self._res("openai_escolha")["cerebro"][k] for k in
+                          ("usado", "modelo", "reasoning_effort")},
+                         {"usado": "openai", "modelo": "gpt-6.1-sol", "reasoning_effort": "high"})
+        # registro do Gateway mais estreito: nada sai, nada é trocado pelo padrão, estado intacto
+        for nome, causa, modelo, esforco in (
+                ("modelo_recusado", "model_not_allowed", "gpt-6.1-sol", "medium"),
+                ("esforco_recusado", "effort_not_allowed", "gpt-5.6-sol", "high")):
+            cerebro = self._res(nome)["cerebro"]
+            self.assertEqual((self.real["process"][nome]["chamadas_openai"], cerebro["usado"],
+                              cerebro["causa"], cerebro["estado"], cerebro["modelo"],
+                              cerebro["reasoning_effort"]),
+                             (0, "local", causa, None, modelo, esforco), nome)
+            self.assertIn("— Respondido localmente. OpenAI não foi usado:",
+                          self._res(nome)["conteudo"], nome)
+
+    def test_diagnostico_declara_allowlist_e_padroes_canonicos(self):
+        from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+        for nome in ("desligado", "inicial", "cota"):
+            d = self.real["diag"][nome]
+            self.assertEqual((d["models"], d["reasoning_efforts"], d["default_model"],
+                              d["default_reasoning_effort"]),
+                             (list(ALLOWLIST_V1), list(ESFORCOS_V1), "gpt-5.6-sol", "medium"), nome)
+
+    def test_apresentacao_gravada_pelo_servidor_por_desfecho(self):
+        sol, md = "gpt-5.6-sol", "markdown"
+        esperado = {
+            "local": (None, "local", None, None), "sem_anexos": (None, "local", None, None),
+            "local_marcas": (None, "local", None, None),
+            "openai": (md, "openai", sol, "medium"), "openai_estudos": (md, "openai", sol, "medium"),
+            "openai_escolha": (md, "openai", "gpt-6.1-sol", "high"),
+            "modelo_recusado": (None, "local", "gpt-6.1-sol", "medium"),
+            "esforco_recusado": (None, "local", sol, "high"),
+            "pesquisa": (None, "pesquisa", sol, "medium"),
+            "pesquisa_ok": (None, "pesquisa", sol, "medium"),
+            "vagas": (None, "vagas", sol, "medium"), "modo": (None, "pesquisa", sol, "medium"),
+            "privacidade": (None, "local", sol, "medium"), "anexos": (None, "local", sol, "medium"),
+            "protegida": (None, "local", sol, "medium"), "auth": (None, "local", sol, "medium"),
+            "uso": (None, "local", sol, "medium"), "demanda": (None, "local", sol, "medium"),
+            "timeout": (None, "local", sol, "medium"), "indisponivel": (None, "local", sol, "medium"),
+            "cota": (None, "local", sol, "medium"), "claude": (None, "claude", None, None),
+            "claude_nao": (None, "local", None, None)}
+        chaves = ("formato_texto", "cerebro", "modelo", "reasoning_effort")
+        self.assertEqual(set(esperado) | {"pendente"}, set(self.real["process"]))
+        for nome, valores in esperado.items():
+            salva = self.real["process"][nome]["salva"]
+            self.assertEqual(salva["apresentacao"], dict(zip(chaves, valores)), nome)
+            self.assertNotIn("proveniencia", salva)             # interna, nunca na API
+            for coluna in ("formato_texto", "cerebro_exibicao", "modelo_solicitado",
+                           "esforco_solicitado"):
+                self.assertNotIn(coluna, salva, nome)           # nunca soltas
+        self.assertIsNone(self.real["process"]["pendente"]["salva"]["apresentacao"])
+
+    def test_claude_usado_e_pendencia(self):
+        self.assertEqual(self._res("claude")["cerebro"]["usado"], "claude")
+        self.assertEqual(self._res("claude_nao")["cerebro"],
+                         {"solicitado": "claude", "usado": "local",
+                          "estado": "claude_desabilitado"})
+        self.assertEqual(self.real["process"]["pendente"]["env"]["status"], "pendente_aprovacao")
+
+
+class TestMultiBrainPaginaM1D5(unittest.TestCase):
+    """M1D.5 — invariantes estáticos da página: o controle do cérebro no composer, a allowlist e
+    o teto de esforço, nada de nome interno na página e nenhum HTML cru no Markdown, no rodapé
+    ou no cérebro."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+        self.script = _m1c4_script(INDEX_HTML)
+
+    def _secao(self, inicio, fim):
+        return self.script.split(inicio, 1)[1].split(fim, 1)[0]
+
+    def test_controle_do_cerebro_no_composer(self):
+        rodape = self.html.split("<footer>")[1].split("</footer>")[0]
+        for trecho in ('<fieldset id="cerebro-escolha" class="cerebro-escolha" '
+                       'aria-describedby="cerebro-ajuda">',
+                       '<legend class="so-leitor">Cérebro da próxima mensagem</legend>',
+                       '<input type="radio" name="cerebro" id="cerebro-auto" value="auto" checked>'
+                       'Automático</label>',
+                       '<input type="radio" name="cerebro" id="cerebro-local" value="local">'
+                       'Local</label>',
+                       '<input type="radio" name="cerebro" id="cerebro-openai" value="openai" '
+                       'aria-describedby="openai-bloqueio">OpenAI</label>',
+                       '<span id="openai-estado" class="cerebro-info" role="status" '
+                       'aria-live="polite"></span>',
+                       '<span id="cerebro-aviso" class="cerebro-aviso" role="alert"></span>'):
+            self.assertIn(trecho, rodape)
+        self.assertEqual(rodape.count('name="cerebro"'), 3)          # só três escolhas
+        for trecho in ('<span id="openai-escolha" class="openai-escolha oculto">',
+                       '<select id="openai-modelo" aria-label="Modelo do OpenAI para esta '
+                       'mensagem"></select>',
+                       '<select id="openai-esforco" aria-label="Raciocínio do OpenAI para esta '
+                       'mensagem"></select>'):
+            self.assertIn(trecho, rodape)                            # opções vêm do backend
+        self.assertLess(rodape.index('id="cerebro-escolha"'), rodape.index('id="entrada"'))
+
+    def test_allowlist_e_teto_de_esforco(self):
+        from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+        self.assertEqual(set(_M1D5_MODELOS), set(ALLOWLIST_V1))
+        self.assertEqual(set(_M1D5_ESFORCOS), set(ESFORCOS_V1))
+        for fora in ("xhigh", "XHigh", "Ultra", "ultra", '"max"', "gpt-6-astra", "Astra"):
+            self.assertNotIn(fora, self.html)
+
+    def test_nenhum_nome_interno_na_pagina(self):
+        for interno in ("openai_subscription", "openai_general", "derived_blocked", "codex",
+                        "CODEX_HOME", "config_blocked_reason", "last_block_reason"):
+            self.assertNotIn(interno, self.html)
+        cerebro = self._secao("// ---- Cérebro da próxima mensagem (M1D.5, DEC-080)",
+                              "// ---- Anexos da conversa (M1C.4, DEC-079)")
+        for leitura in (".provider", ".transport", ".profile", "proveniencia"):
+            self.assertNotIn(leitura, cerebro)
+
+    def test_markdown_rodape_e_cerebro_sem_html_cru(self):
+        trechos = (self._secao("// ---- Markdown seguro (M1D.5)", "\nfunction mostrarResposta("),
+                   self._secao("// ---- Cérebro da próxima mensagem (M1D.5, DEC-080)",
+                               "// ---- Anexos da conversa (M1C.4, DEC-079)"),
+                   _m1b1_trechos(self.html, "mostrarResposta", "enviarDaEntrada"))
+        for trecho in trechos:
+            for proibido in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                             "eval(", "new Function", "javascript:", "setTimeout",
+                             "setInterval", "on\" +", "srcdoc"):
+                self.assertNotIn(proibido, trecho)
+        enviar = _m1b1_trechos(self.html, "enviar")
+        self.assertIn('pedido.className = "msg-cerebro"; pedido.textContent = envio.rotulo;',
+                      enviar)
+        self.assertNotIn("innerHTML", enviar.split("criarLoader(texto)")[0])
+
+
+class TestMultiBrainPaginaJSM1D5(unittest.TestCase):
+    """M1D.5 — a PÁGINA REAL (markup + script inteiro) num node com DOM mínimo, alimentada pelos
+    corpos que a pilha real devolveu: Markdown seguro, rodapé em nome de produto, OpenAI que vale
+    uma mensagem, Local que não manda marcador de nuvem, estado do OpenAI e truthfulness da
+    Pesquisa. Nenhuma conta real; nenhuma geração."""
+
+    s = real = None
+
+    _CACHE = {}
+
+    @classmethod
+    def _saida(cls):
+        """Uma execução do node para as duas classes da página (M1D.5 e emendas)."""
+        import shutil
+        if not shutil.which("node"):
+            raise unittest.SkipTest("node ausente: o comportamento do JS da página não roda aqui "
+                                    "(os invariantes estáticos seguem em TestMultiBrainPaginaM1D5)")
+        if not cls._CACHE:
+            real = _m1d5_real()
+            cls._CACHE.update(_m1d5_node(_M1D5_CENARIOS_JS, {
+                "REAL": real, "M1D5": real, "NOMES": {}, "MD_CASOS": _M1D5_MD_CASOS,
+                "HOSTIL": _M1D5_DIAG_HOSTIL}))
+        return cls._CACHE
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = cls._saida()
+        cls.real = _m1d5_real()
+
+    def _c(self, nome):
+        c = self.s[nome]
+        self.assertNotIn("excecao", c, c.get("excecao") if isinstance(c, dict) else None)
+        return c
+
+    def _escolha(self, escolha="auto", desabilitado=False, ajuda="", estado="", bloqueio="",
+                 aviso=""):
+        return {"escolha": escolha, "marcados": [escolha], "ativos": [escolha],
+                "openaiDesabilitado": desabilitado, "ajuda": ajuda, "estado": estado,
+                "bloqueio": bloqueio, "titulo": bloqueio, "aviso": aviso}
+
+    # -- textos e tabelas -----------------------------------------------------------------
+    def test_textos_tabelas_e_estado_inicial(self):
+        t = self._c("textos")
+        self.assertEqual(t["TEXTO_CEREBRO"], _M1D5_TEXTOS)
+        self.assertEqual((t["MODELOS_OPENAI"], t["ESFORCOS_OPENAI"]), (_M1D5_MODELOS, _M1D5_ESFORCOS))
+        self.assertEqual(t["ESTADO_OPENAI"], {
+            "available": "disponível", "auth_required": "login necessário",
+            "usage_exhausted": "limite atingido", "rate_limited": "alta demanda",
+            "unavailable": "indisponível", "timeout": "não respondeu a tempo"})
+        from core.brain_provider_openai import ESTADOS
+        self.assertEqual(set(t["ESTADO_OPENAI"]), set(ESTADOS))      # todo estado da DEC-080
+        self.assertEqual(t["MODOS_COM_OPENAI"], ["automatic", "study"])
+        from core.openai_general import MODOS_OPENAI, _CAUSAS
+        self.assertEqual(tuple(t["MODOS_COM_OPENAI"]), MODOS_OPENAI)
+        self.assertLessEqual(set(_CAUSAS), set(t["MOTIVO_OPENAI"]))  # toda causa tem motivo curto
+        self.assertEqual((t["CEREBRO_MODULO"], t["CEREBRO_PEDIDO"]),
+                         ({"research": "Pesquisa", "job_hunter": "Vagas"},
+                          {"openai": "OpenAI", "claude": "Claude"}))
+        self.assertEqual((t["inicial"], t["armazenamento"]), (self._escolha(), []))
+
+    # -- Markdown seguro ------------------------------------------------------------------
+    def test_markdown_seguro_por_elemento(self):
+        c = self._c("md_casos")
+        a = ('<a href="%s" rel="noopener noreferrer" target="_blank" title="%s">%s</a>')
+        self.assertEqual(c, {
+            "paragrafos": '<div class="md-corpo"><p>primeira linha<br></br>segunda linha</p>'
+                          '<p>novo parágrafo</p></div>',
+            "enfase": '<div class="md-corpo"><p><strong>negrito</strong> <em>itálico</em> '
+                      '<strong>sublinhado</strong> <em>também</em> <strong><em>ambos</em>'
+                      '</strong> a<em>b</em>c</p></div>',
+            "sem_italico": '<div class="md-corpo"><p>snake_case_var e 2 * 3 * 4 e * solto e '
+                           '** solto</p></div>',
+            "listas": '<div class="md-corpo"><ul><li>a</li><li>b<ul><li>b1</li></ul></li>'
+                      '<li>c</li></ul><ol start="3"><li>três</li><li>quatro</li></ol></div>',
+            "lista_e_continuacao": '<div class="md-corpo"><ol><li>passo<br></br>continua o '
+                                   'passo</li><li>outro</li></ol></div>',
+            "titulo_e_regua": '<div class="md-corpo"><p class="md-titulo">Título</p>'
+                              '<p class="md-titulo">C#</p><hr></hr><p>texto</p></div>',
+            "codigo_inline": '<div class="md-corpo"><p>use <code>a < b && c</code> e '
+                             '<code>x ` y</code></p></div>',
+            "bloco": '<div class="md-corpo"><pre><code>const x = "<b>";\n  recuo</code></pre>'
+                     '<p>depois</p></div>',
+            "bloco_sem_fecho": '<div class="md-corpo"><pre><code>sem fecho <i></code></pre></div>',
+            "escape": '<div class="md-corpo"><p>*literal* e `crase`</p></div>',
+            "links": '<div class="md-corpo"><p>' +
+                     a % ("https://exemplo.test/a?b=1", "https://exemplo.test/a?b=1", "ok") + " " +
+                     a % ("http://exemplo.test/", "http://exemplo.test/", "http") +
+                     " js JS data vb rel proto mail " +
+                     a % ("https://exemplo.test/i.png", "https://exemplo.test/i.png", "img") + " " +
+                     a % ("https://exemplo.test/", "https://exemplo.test/", "<strong>forte</strong>") +
+                     "</p></div>",
+            # HTML do texto é TEXTO: nenhum <script>/<img>/<iframe>/<a>/<style> vira elemento
+            "html": '<div class="md-corpo"><p><script>alert(1)</script><img src=x '
+                    'onerror=alert(1)><iframe src="x"></iframe><a href="javascript:alert(1)" '
+                    'onclick="y">a</a><style>*{}</style></p></div>',
+            "vazio": '<div class="md-corpo"></div>',
+            "htmlCru": 0})
+
+    def test_resposta_markdown_do_openai(self):
+        c = self._c("md_resposta")
+        self.assertEqual((c["classe"], c["rodape"], c["htmlCru"]),
+                         ("msg jarvis md", "OpenAI · GPT-5.6 Sol · Medium", 0))
+        # só os elementos do Markdown seguro existem; os únicos atributos são os do link
+        self.assertEqual(c["tags"], ["A", "BR", "CODE", "DIV", "EM", "LI", "OL", "P", "PRE",
+                                     "STRONG", "UL"])
+        self.assertEqual(c["atributos"], ["href", "rel", "target"])
+        self.assertEqual([(l["href"], l["texto"]) for l in c["links"]],
+                         [("https://docs.python.org/3/tutorial/", "Documentação"),
+                          ("https://exemplo.test/x.png", "imagem")])       # imagem vira link
+        for link in c["links"]:
+            self.assertEqual((link["target"], link["rel"], link["title"]),
+                             ("_blank", "noopener noreferrer", link["href"]))
+        self.assertIn("<li>perigo</li>", c["html"])                       # javascript: sem link
+        self.assertIn('<pre><code>def fat(n):\n    return 1 if n <= 1 else n * fat(n - 1)  '
+                      '# <script>alert(1)</script></code></pre>', c["html"])
+        self.assertIn('<p>— Respondido por OpenAI (gpt-5.6-sol, assinatura ChatGPT).</p>',
+                      c["html"])                                         # o texto do Runtime fica
+
+    def test_resposta_sem_formato_markdown_continua_texto_puro(self):
+        plana = self._c("md_resposta")["plana"]
+        self.assertEqual(plana, {"classe": "msg jarvis", "texto": _M1D5_LOCAL_MARCAS,
+                                 "filhos": ["msg-cerebro"], "rodape": "Local", "htmlCru": 0})
+
+    # -- rodapé ---------------------------------------------------------------------------
+    def test_rodape_em_nome_de_produto_para_cada_desfecho_real(self):
+        c = self._c("rodapes")
+        self.assertEqual(set(c), set(self.real["process"]))
+        for nome, bolhas in c.items():
+            self.assertEqual(len(bolhas), 1, nome)
+            b = bolhas[0]
+            esperado = _M1D5_RODAPES.get(nome, _M1D5_RODAPES["local"] if nome == "sem_anexos" else "?")
+            self.assertEqual(b["rodape"], esperado, nome)
+            self.assertEqual(b["naoUsado"], "não usado" in (esperado or ""), nome)
+            for interno in _M1D5_INTERNOS:
+                self.assertNotIn(interno, b["rodape"] or "", nome)
+        self.assertEqual([b["classe"] for b in c["openai"] + c["openai_estudos"]],
+                         ["msg jarvis md", "msg jarvis md"])
+        for nome in ("pesquisa", "vagas", "modo"):                  # bolha de erro com rodapé
+            self.assertEqual(c[nome][0]["papel"], "alert", nome)
+
+    def test_pesquisa_com_openai_nao_e_apresentada_como_resposta_do_openai(self):
+        c = self._c("pesquisa_com_openai")
+        for nome, enviado in (("pesquisa", "@openai pesquise sobre a linguagem Rust"),
+                              ("pesquisa_ok", "@openai pesquise sobre a linguagem Rust"),
+                              ("vagas", "@openai procure vagas de python remoto")):
+            caso = c[nome]
+            self.assertEqual((caso["enviado"], caso["escolha"]), (enviado, "auto"), nome)
+            usuario, resposta = caso["bolhas"]
+            self.assertEqual(usuario["rodape"], "Pedido ao OpenAI", nome)   # o que foi PEDIDO
+            self.assertFalse(resposta["rodape"].startswith("OpenAI"), nome)  # nunca "OpenAI · …"
+            self.assertTrue(resposta["naoUsado"], nome)
+            self.assertTrue(caso["loader"].startswith("<span>Jarvis está "), nome)
+            self.assertNotIn("OpenAI", caso["loader"], nome)                # a UI não promete
+        self.assertIn("<span>Jarvis está pesquisando</span>", c["pesquisa"]["loader"])
+        for nome in ("pesquisa", "vagas"):              # web falhou: erro honesto da Pesquisa
+            self.assertIn("Não foi possível concluir a pesquisa agora porque a fonte externa não "
+                          "respondeu.", c[nome]["erroHtml"], nome)
+            self.assertNotIn("Respondido por OpenAI", c[nome]["erroHtml"], nome)
+        self.assertIn("SINTESE WEB SINTETICA M1D5", c["pesquisa_ok"]["bolhas"][1]["texto"])
+        self.assertIn("o pedido seguiu para Pesquisa", c["pesquisa_ok"]["bolhas"][1]["texto"])
+
+    # -- escolha do cérebro ---------------------------------------------------------------
+    def test_openai_vale_uma_mensagem_e_volta_para_automatico(self):
+        c = self._c("openai_uma_mensagem")
+        estado = "OpenAI · disponível · hoje 0 / 5"            # modelo e esforço nos seletores
+        self.assertEqual(c["antes"], self._escolha())
+        self.assertEqual(c["escolhido"], dict(self._escolha("openai", ajuda=_M1D5_TEXTOS["openai"],
+                                                            estado=estado), diags=1))
+        self.assertEqual(c["durante"]["escolha"], self._escolha())     # voltou ao sair
+        self.assertEqual(c["durante"]["entrada"], "")
+        self.assertEqual(c["durante"]["bolhas"][0], {"classe": "msg user",
+                                                     "texto": "Compare recursão e iteração",
+                                                     "rodape": "Pedido ao OpenAI",
+                                                     "naoUsado": False, "papel": None})
+        self.assertEqual(c["durante"]["loader"],
+                         "<span>Jarvis está pensando</span><span class='dots'><i></i><i></i><i></i></span>")
+        self.assertEqual([b["rodape"] for b in c["depois"]["bolhas"]],
+                         ["Pedido ao OpenAI", "OpenAI · GPT-5.6 Sol · Medium"])
+        self.assertEqual(c["depois"]["diags"], 2)                      # cota relida depois
+        self.assertEqual([b["rodape"] for b in c["proxima"]["bolhas"]], [None, "Local"])
+        self.assertEqual([e["texto"] for e in c["enviados"]],
+                         ["@openai Compare recursão e iteração", "e agora, em uma frase?",
+                          "Explique o que é recursão em programação"])
+        for corpo in c["enviados"]:                                    # nada além do contrato
+            self.assertLessEqual(set(corpo), {"texto", "origem", "conversation_id"})
+        self.assertTrue(c["trocouDeConversa"])
+        self.assertEqual(c["armazenamento"], [])
+        for url in c["urls"]:
+            self.assertNotIn("openai", url)
+            self.assertNotIn("cerebro", url)
+
+    def test_selecao_volta_na_troca_de_conversa_e_no_reload(self):
+        c = self._c("troca")
+        self.assertEqual((c["nova"], c["aberta"], c["excluida"]), ("auto", "auto", "auto"))
+        self.assertEqual((c["reload"], c["armazenamento"]), (self._escolha(), []))
+
+    def test_local_nao_envia_marcador_de_nuvem(self):
+        c = self._c("local")
+        self.assertEqual(c["escolhido"], self._escolha("local", ajuda=_M1D5_TEXTOS["local"]))
+        self.assertEqual(c["bloqueado"], {
+            "escolha": self._escolha("local", ajuda=_M1D5_TEXTOS["local"],
+                                     aviso=_M1D5_TEXTOS["localComMarcador"]),
+            "entrada": "@openai Explique recursão", "process": 0, "bolhas": 0})
+        self.assertEqual(c["bloqueadoClaude"], {"escolha": "local",
+                                                "aviso": _M1D5_TEXTOS["localComMarcador"],
+                                                "entrada": "  @Claude explique", "process": 0})
+        self.assertEqual([e["texto"] for e in c["enviados"]],
+                         ["Explique o que é recursão em programação"])
+        self.assertEqual(c["depois"], self._escolha())
+        self.assertEqual([b["rodape"] for b in c["bolhas"]], [None, "Local"])
+
+    def test_openai_nao_duplica_nem_mistura_marcador(self):
+        c = self._c("openai_com_marcador")
+        self.assertEqual((c["bloqueado"]["escolha"]["aviso"], c["bloqueado"]["entrada"],
+                          c["bloqueado"]["process"]),
+                         (_M1D5_TEXTOS["openaiComClaude"], "@claude Explique recursão", 0))
+        self.assertEqual([e["texto"] for e in c["enviados"]],
+                         ["@openai Compare recursão e iteração"])        # um marcador só
+        self.assertEqual(c["depois"], self._escolha())
+
+    def test_openai_so_nos_modos_que_o_aceitam(self):
+        c = self._c("modo")
+        for modo in ("research", "career", "documents"):
+            self.assertEqual(c[modo], self._escolha(desabilitado=True, bloqueio=_M1D5_TEXTOS["modo"]),
+                             modo)
+            self.assertEqual(c[modo + "_tentativa"], "auto", modo)
+        for modo in ("study", "automatic"):
+            self.assertEqual(c[modo], self._escolha(), modo)
+            self.assertEqual(c[modo + "_tentativa"], "openai", modo)
+
+    def test_conversa_protegida_nao_oferece_openai(self):
+        c = self._c("protegida")
+        protegida = self._escolha(desabilitado=True, bloqueio=_M1D5_TEXTOS["protegida"])
+        self.assertEqual((c["aberta"], c["forcada"]), (protegida, protegida))
+        self.assertEqual(c["enviado"], "Explique recursão")
+        self.assertEqual(c["normal"], self._escolha())
+        a = self._c("anexos_com_openai")
+        self.assertEqual(a["enviado"]["texto"], "@openai resuma o anexo")
+        self.assertEqual(len(a["enviado"]["attachment_ids"]), 1)
+        self.assertEqual(a["bolhas"][-1]["rodape"], "Local · OpenAI não usado (pedido com anexos)")
+        self.assertIn("pedidos com anexos são sempre locais", a["bolhas"][-1]["texto"])
+        self.assertEqual((a["depois"], a["local"]), (protegida, True))   # o backend protegeu
+
+    # -- estado do OpenAI -----------------------------------------------------------------
+    def test_estado_do_openai_lido_so_de_brain_openai(self):
+        c = self._c("estados")
+        esperado = {
+            "inicial": "disponível", "sucesso": "disponível",
+            "auth": "último bloqueio: login necessário",
+            "uso": "último bloqueio: limite atingido",
+            "demanda": "último bloqueio: alta demanda",
+            "timeout": "último bloqueio: não respondeu a tempo",
+            "indisponivel": "último bloqueio: indisponível",
+            "cota": "limite diário do Jarvis atingido"}
+        for nome, meio in esperado.items():
+            d = self.real["diag"][nome]                # a cota é a do diagnóstico real
+            self.assertEqual(c[nome]["estado"], "OpenAI · %s · hoje %d / %d" % (
+                meio, d["used_today"], d["daily_limit"]), nome)
+            self.assertEqual((c[nome]["escolha"], c[nome]["openaiDesabilitado"]),
+                             ("openai", False), nome)
+        for nome in ("desligado", "sem_bloco"):                 # sem OpenAI habilitado
+            self.assertEqual((c[nome]["escolha"], c[nome]["openaiDesabilitado"],
+                              c[nome]["bloqueio"], c[nome]["tituloSemEscolha"]),
+                             ("auto", True, _M1D5_TEXTOS["desabilitado"],
+                              _M1D5_TEXTOS["desabilitado"]), nome)
+        # sem diagnóstico, o Runtime decide: a escolha continua possível e a página diz que não sabe
+        self.assertEqual((c["sem_diagnostico"]["escolha"], c["sem_diagnostico"]["estado"]),
+                         ("openai", _M1D5_TEXTOS["semDiagnostico"]))
+        self.assertEqual(c["hostil"]["estado"], "OpenAI · disponível · hoje 1 / 5")
+        for nome, caso in c.items():
+            if nome == "armazenamento":
+                continue
+            for interno in _M1D5_INTERNOS:
+                self.assertNotIn(interno, json.dumps(caso, ensure_ascii=False), (nome, interno))
+        self.assertEqual(c["armazenamento"], [])
+
+
+class TestEscolhaOpenAIPaginaJSM1D5(unittest.TestCase):
+    """M1D.5 (emendas) — a página REAL no node: seletores de modelo e raciocínio só com o que
+    `brain_openai` declara (listas e padrões canônicos), campo `openai` só com uma escolha
+    diferente do padrão e só junto do opt-in, rodapé "OpenAI · modelo · esforço" só quando o
+    OpenAI RESPONDEU, e a conversa reaberta com o formato e o cérebro que o servidor gravou."""
+
+    s = real = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = TestMultiBrainPaginaJSM1D5._saida()
+        cls.real = _m1d5_real()
+
+    def _c(self, nome):
+        c = self.s[nome]
+        self.assertNotIn("excecao", c, c.get("excecao") if isinstance(c, dict) else None)
+        return c
+
+    _MODELOS = [["gpt-5.6-sol", "GPT-5.6 Sol"], ["gpt-6.1-sol", "GPT-6.1 Sol"],
+                ["gpt-5.6-terra", "GPT-5.6 Terra"], ["gpt-5.6-luna", "GPT-5.6 Luna"]]
+    _ESFORCOS = [["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+
+    def _sel(self, visivel=True, modelo="gpt-5.6-sol", esforco="medium",
+             estado="OpenAI · disponível · hoje 0 / 5"):
+        return {"visivel": visivel, "modelos": self._MODELOS, "modelo": modelo,
+                "esforcos": self._ESFORCOS, "esforco": esforco, "estado": estado}
+
+    def test_seletores_partem_do_padrao_canonico_e_valem_uma_mensagem(self):
+        c = self._c("escolha_modelo")
+        self.assertFalse(c["auto"]["visivel"])                    # só com OpenAI escolhido
+        self.assertEqual(c["openai"], self._sel())
+        # padrão intacto: o campo `openai` nem sai — o padrão é do servidor
+        self.assertEqual(c["padrao"]["enviado"], {"texto": "@openai Compare recursão e iteração",
+                                                  "origem": "dashboard",
+                                                  "conversation_id": "conv-m1c4-1"})
+        self.assertEqual((c["padrao"]["escolha"], c["padrao"]["depois"]["visivel"]), ("auto", False))
+        self.assertEqual(c["padrao"]["usuario"]["rodape"], "Pedido ao OpenAI")
+        self.assertEqual(c["escolhido"], self._sel(modelo="gpt-6.1-sol", esforco="high"))
+        self.assertEqual(c["explicito"]["enviado"]["openai"],
+                         {"model": "gpt-6.1-sol", "reasoning_effort": "high"})
+        self.assertEqual(c["explicito"]["enviado"]["texto"], "@openai Compare recursão e iteração")
+        self.assertEqual([b["rodape"] for b in c["explicito"]["bolhas"]],
+                         ["Pedido ao OpenAI · GPT-6.1 Sol · High", "OpenAI · GPT-6.1 Sol · High"])
+        self.assertEqual((c["explicito"]["escolha"], c["explicito"]["valores"],
+                          c["explicito"]["depois"]["visivel"]), ("auto", [None, None], False))
+        self.assertNotIn("openai", c["seguinte"])                  # a seguinte não leva escolha
+        self.assertEqual(c["seguinte"]["texto"], "e agora?")
+        self.assertEqual(c["reaberto"], self._sel(estado=c["reaberto"]["estado"]))   # padrão de novo
+        self.assertEqual((c["outraConversa"]["modelo"], c["outraConversa"]["esforco"]),
+                         ("gpt-5.6-sol", "medium"))                # troca de conversa zera
+        self.assertEqual(c["armazenamento"], [])
+        for url in c["urls"]:
+            self.assertNotIn("model", url)
+
+    def test_modelo_recusado_nunca_vira_cerebro_que_respondeu(self):
+        c = self._c("escolha_modelo")["recusado"]
+        self.assertEqual(c["enviado"]["openai"], {"model": "gpt-6.1-sol", "reasoning_effort": "medium"})
+        usuario, resposta = c["bolhas"]
+        self.assertEqual(usuario["rodape"], "Pedido ao OpenAI · GPT-6.1 Sol · Medium")
+        self.assertEqual((resposta["rodape"], resposta["naoUsado"]),
+                         ("Local · OpenAI não usado (modelo indisponível)", True))
+        self.assertNotIn("GPT-6.1", resposta["rodape"])
+
+    def test_listas_do_diagnostico_filtradas_sem_padrao_fixo_na_pagina(self):
+        c = self._c("diag_listas")
+        sub = c["subconjunto"]
+        self.assertEqual((sub["visivel"], sub["modelos"], sub["modelo"], sub["esforcos"], sub["esforco"],
+                          sub["opcoes"]),
+                         (True, [["gpt-5.6-sol", "GPT-5.6 Sol"], ["gpt-5.6-luna", "GPT-5.6 Luna"]],
+                          "gpt-5.6-luna", [["low", "Low"], ["medium", "Medium"]], "low", None))
+        hostil = c["hostil"]                                       # fora do vocabulário: some
+        self.assertEqual((hostil["modelos"], hostil["esforcos"], hostil["esforco"]),
+                         ([["gpt-5.6-sol", "GPT-5.6 Sol"]], [["low", "Low"], ["high", "High"]], "high"))
+        for nome in ("padrao_fora", "esforco_padrao_fora", "sem_listas"):   # sem padrão: sem seletor
+            self.assertEqual((c[nome]["visivel"], c[nome]["opcoes"]), (False, None), nome)
+        for nome, caso in c.items():
+            texto = json.dumps(caso, ensure_ascii=False)
+            for fora in ("astra", "xhigh", "XHigh", "ultra", "Ultra", "max", "<b>", "GPT-5.6-SOL"):
+                self.assertNotIn(fora, texto, (nome, fora))
+        self.assertEqual(c["armazenamento"], [])
+
+    def test_conversa_reaberta_preserva_formato_e_cerebro_gravados(self):
+        import re
+        c = self._c("reaberta")
+        vivos = TestMultiBrainPaginaJSM1D5._saida()["rodapes"]
+        for nome, caso in self.real["process"].items():
+            if not caso.get("salva"):
+                continue
+            reaberta = c[nome]
+            ao_vivo = vivos[nome][0]["rodape"]
+            esperado = re.sub(r" \([^)]*\)$", "", ao_vivo) if ao_vivo else None   # motivo: no texto
+            if nome == "claude_nao":                   # só o pedido de OpenAI fica gravado
+                esperado = "Local"
+            self.assertEqual(reaberta["rodape"], esperado, nome)
+            self.assertEqual(reaberta["naoUsado"], "não usado" in (esperado or ""), nome)
+            self.assertEqual(reaberta["classe"],
+                             "msg jarvis md" if nome.startswith("openai") else "msg jarvis", nome)
+            viva = vivos[nome][0]
+            if viva["papel"] != "alert":               # a bolha de erro ao vivo é outra (M1B.4)
+                self.assertEqual(reaberta["texto"], viva["texto"], nome)   # o que se via, de novo
+        self.assertEqual(c["antiga"]["rodape"], None)              # histórico antigo: NULL
+        self.assertEqual((c["antiga"]["classe"], c["antiga"]["texto"]),
+                         ("msg jarvis", "**antiga** <b>sem</b> metadado"))
+        self.assertEqual((c["hostil"]["classe"], c["hostil"]["rodape"]), ("msg jarvis", None))
+        self.assertEqual(c["htmlCru"], [])
+
+
+# ===========================================================================
+# M1D.5 (emendas aprovadas) — contrato `openai` do `/process` (modelo e esforço por mensagem, só
+# junto do opt-in) e persistência v14 dos metadados de apresentação. OpenAI sempre falso.
+# ===========================================================================
+_M1D5_ESCOLHAS_INVALIDAS = (
+    (None, "openai_opcoes_invalidas"), ([], "openai_opcoes_invalidas"),
+    ("gpt-5.6-sol", "openai_opcoes_invalidas"), ({}, "openai_opcoes_invalidas"),
+    ({"model": None}, "openai_opcoes_invalidas"), ({"model": 5}, "openai_opcoes_invalidas"),
+    ({"model": "gpt-5.6-sol", "provider": "claude"}, "openai_opcoes_invalidas"),
+    ({"reasoning_effort": ["high"]}, "openai_opcoes_invalidas"),
+    ({"model": "gpt-6-astra"}, "openai_modelo_invalido"),
+    ({"model": "GPT-5.6-SOL"}, "openai_modelo_invalido"),
+    ({"model": " gpt-5.6-sol"}, "openai_modelo_invalido"),
+    ({"model": "gpt-5.6-sol "}, "openai_modelo_invalido"),
+    ({"model": "claude-sonnet-5-5"}, "openai_modelo_invalido"),
+    ({"model": "qwen2.5:7b"}, "openai_modelo_invalido"), ({"model": ""}, "openai_modelo_invalido"),
+    ({"model": "x\"; rm -rf /"}, "openai_modelo_invalido"),
+    ({"reasoning_effort": "xhigh"}, "openai_esforco_invalido"),
+    ({"reasoning_effort": "max"}, "openai_esforco_invalido"),
+    ({"reasoning_effort": "ultra"}, "openai_esforco_invalido"),
+    ({"reasoning_effort": "High"}, "openai_esforco_invalido"),
+    ({"reasoning_effort": "minimal"}, "openai_esforco_invalido"),
+    ({"reasoning_effort": 'high" -c x=1'}, "openai_esforco_invalido"),
+)
+
+
+class TestEscolhaOpenAIContratoM1D5(_M1D4Base):
+    """O campo `openai` do `/process`: vocabulário fechado, nada corrigido, 400 sem nenhum efeito;
+    vale só junto do `@openai` e só para aquela mensagem; o padrão é o da configuração canônica;
+    Gateway e provider conferem de novo; Claude e IA local não mudam; proveniência intacta."""
+
+    def _efeitos(self):
+        return (len(self.st.listar_execucoes(1000)), len(self.st.mensagens_para_historico("c1")),
+                len(self.local.prompts))
+
+    def _bruto(self, corpo, core=None):
+        from core import runtime
+        return runtime.processar_requisicao(core or self.core, json.dumps(corpo).encode(),
+                                            store=self.st)
+
+    def test_invalidos_dao_400_sem_nenhum_efeito_e_sem_ecoar_o_valor(self):
+        prov = self._openai()
+        self.st.criar_conversa("c1", mode="automatic")
+        antes = self._efeitos()
+        for valor, codigo in _M1D5_ESCOLHAS_INVALIDAS:
+            env, http = self._bruto({"texto": "@openai Explique recursão", "conversation_id": "c1",
+                                     "origem": "dashboard", "openai": valor})
+            self.assertEqual((http, env["status"], env["resposta"]["erro"]), (400, "erro", codigo),
+                             valor)
+            texto = json.dumps(env, ensure_ascii=False)
+            for pedaco in ("astra", "GPT-5.6-SOL", "claude-sonnet", "qwen", "rm -rf", "xhigh",
+                           "ultra", "minimal", "x=1"):
+                self.assertNotIn(pedaco, texto, valor)          # a recusa nunca repete o valor
+        self.assertEqual((self._efeitos(), prov.calls), (antes, []))   # nada gravado nem chamado
+
+    def test_sem_opt_in_ou_com_candidatura_da_400(self):
+        prov = self._openai()
+        escolha = {"model": "gpt-6.1-sol", "reasoning_effort": "high"}
+        for texto in ("Explique recursão", "@claude Explique recursão", "explique @openai x",
+                      "@openaix Explique recursão"):
+            env, http = self._bruto({"texto": texto, "conversation_id": "c1", "origem": "dashboard",
+                                     "openai": escolha})
+            self.assertEqual((http, env["resposta"]["erro"]), (400, "openai_sem_opt_in"), texto)
+        env, http = self._bruto({"texto": "@openai analise", "origem": "dashboard", "openai": escolha,
+                                 "metadados": {"fluxo": "assisted_application"}})
+        self.assertEqual((http, env["resposta"]["erro"]), (400, "openai_com_fluxo"))
+        self.assertEqual(prov.calls, [])
+
+    def test_os_doze_pares_chegam_assim_ao_provider_e_ao_cerebro(self):
+        from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+        prov = self._openai()
+        for n, (modelo, esforco) in enumerate((m, e) for m in ALLOWLIST_V1 for e in ESFORCOS_V1):
+            cid = "par%d" % n
+            env = self._turno("@openai Compare recursão e iteração", cid, modo="study",
+                              openai={"model": modelo, "reasoning_effort": esforco})
+            payload, cerebro = prov.calls[-1], self._res(env)["cerebro"]
+            self.assertEqual((payload.model, payload.reasoning_effort), (modelo, esforco))
+            self.assertEqual((cerebro["usado"], cerebro["modelo"], cerebro["reasoning_effort"]),
+                             ("openai", modelo, esforco))
+            self.assertEqual(self._prov(cid), "openai_general")     # proveniência: a mesma
+        self.assertEqual(len(prov.calls), 12)
+
+    def test_padrao_da_configuracao_canonica_e_escolha_parcial(self):
+        from core.brain_provider_openai import OpenAISubscriptionSettings
+        prov = self._openai()
+        self.core.brain.openai_settings = OpenAISubscriptionSettings.from_env({
+            "JARVIS_BRAIN_OPENAI_MODEL": "gpt-5.6-luna",
+            "JARVIS_BRAIN_OPENAI_REASONING_EFFORT": "low"})
+        for cid, escolha, esperado in (("a", None, ("gpt-5.6-luna", "low")),
+                                       ("b", {"model": "gpt-6.1-sol"}, ("gpt-6.1-sol", "low")),
+                                       ("c", {"reasoning_effort": "high"}, ("gpt-5.6-luna", "high"))):
+            extra = {"openai": escolha} if escolha else {}
+            self._turno("@openai Compare recursão e iteração", cid, modo="automatic", **extra)
+            self.assertEqual((prov.calls[-1].model, prov.calls[-1].reasoning_effort), esperado, cid)
+
+    def test_escolha_vale_so_para_aquela_mensagem(self):
+        prov = self._openai()
+        self._turno("@openai Compare recursão e iteração", "c1", modo="automatic",
+                    openai={"model": "gpt-6.1-sol", "reasoning_effort": "high"})
+        self._turno("@openai e iteração?", "c1")                    # a seguinte: o padrão
+        self._turno("Explique o que é iteração", "c1")               # sem opt-in: nada sai
+        reiniciado = self._core()
+        self._openai(core=reiniciado, prov=prov)
+        self._turno("@openai e recursão?", "c1", core=reiniciado)    # restart: nada lembrado
+        self.assertEqual([(p.model, p.reasoning_effort) for p in prov.calls],
+                         [("gpt-6.1-sol", "high"), ("gpt-5.6-sol", "medium"),
+                          ("gpt-5.6-sol", "medium")])
+
+    def test_gateway_revalida_sem_chamada_sem_cota_e_sem_trocar_pelo_padrao(self):
+        from core.brain_provider_openai import ESFORCOS_V1
+        prov = _M1D4OpenAI()
+        cota = _M1D1Cota()
+        self.core.brain.registrar_provider(
+            prov, modelos=("gpt-5.6-sol",), esforcos={"gpt-5.6-sol": ("low", "medium")},
+            perfis=("openai_general",), quota=cota)
+        for cid, escolha, causa in (("m", {"model": "gpt-6.1-sol"}, "model_not_allowed"),
+                                    ("e", {"reasoning_effort": "high"}, "effort_not_allowed")):
+            env = self._turno("@openai Explique o que é recursão em programação", cid,
+                              modo="study", openai=escolha)
+            cerebro = self._res(env)["cerebro"]
+            self.assertEqual((cerebro["usado"], cerebro["causa"], cerebro["estado"]),
+                             ("local", causa, None), cid)
+            self.assertIn("OpenAI não foi usado:", self._res(env)["conteudo"])
+        self.assertEqual(prov.calls, [])
+        self.assertEqual(cota.registros, [])                         # nada contou na cota
+        from core.brain_provider_openai import estado_operacional
+        for codigo in ("model_not_allowed", "effort_not_allowed"):  # recusa do pedido
+            self.assertIsNone(estado_operacional(codigo))
+
+    def test_claude_e_ia_local_nao_leem_a_escolha(self):
+        claude = _M1D1Assinatura("claude_subscription", "claude-sonnet-5-5")
+        self.core.brain.cloud_provider = claude
+        prov = _M1D4OpenAI()
+        self.core.brain.registrar_provider(    # registro estreito: o turno cai na rota local
+            prov, modelos=("gpt-5.6-sol",), esforcos={"gpt-5.6-sol": ("medium",)},
+            perfis=("openai_general",))
+        env, http = self._bruto({"texto": "@claude Explique recursão", "conversation_id": "k",
+                                 "origem": "dashboard", "openai": {"model": "gpt-6.1-sol"}})
+        self.assertEqual((http, env["resposta"]["erro"]), (400, "openai_sem_opt_in"))
+        env = self._turno("@openai Explique o que é recursão em programação", "p",
+                          modo="study", openai={"model": "gpt-6.1-sol"})
+        self.assertEqual(self._res(env)["cerebro"]["usado"], "local")
+        self.assertEqual((claude.calls, prov.calls), ([], []))     # nem Claude nem OpenAI
+        self.assertTrue(self.local.prompts)                         # a IA local respondeu…
+        for prompt in self.local.prompts:                          # …sem nunca ver a escolha
+            self.assertNotIn("gpt-", prompt)
+            self.assertNotIn("reasoning", prompt)
+
+    def test_conversa_protegida_ignora_a_escolha(self):
+        prov = self._openai()
+        self.st.criar_conversa("pr", mode="automatic")
+        self.st.conversa_marcar_derivada("pr")
+        env = self._turno("@openai Explique recursão", "pr", openai={"model": "gpt-6.1-sol"})
+        cerebro = self._res(env)["cerebro"]
+        self.assertEqual((cerebro["causa"], cerebro["modelo"], prov.calls),
+                         ("conversa_protegida", "gpt-6.1-sol", []))
+
+    def test_contexto_e_historico_iguais_com_e_sem_escolha(self):
+        prov = self._openai()
+        for cid in ("x1", "x2"):
+            self._turno("Explique o que é recursão em programação", cid, modo="study")
+        self._turno("@openai Compare recursão e iteração", "x1")
+        self._turno("@openai Compare recursão e iteração", "x2",
+                    openai={"model": "gpt-5.6-terra", "reasoning_effort": "low"})
+        a, b = prov.calls
+        self.assertEqual((a.task, a.context, a.profile, a.privacy_state),
+                         (b.task, b.context, b.profile, b.privacy_state))
+        self.assertEqual(((a.model, a.reasoning_effort), (b.model, b.reasoning_effort)),
+                         (("gpt-5.6-sol", "medium"), ("gpt-5.6-terra", "low")))
+
+
+class TestEscolhaOpenAIProviderM1D5(_M1D2Base):
+    """O provider confere de novo, ANTES de qualquer processo, o que o Runtime e o Gateway já
+    conferiram; e o argv leva exatamente o par pedido (o CLI não valida nada, DEC-080)."""
+
+    def test_par_valido_vai_exato_no_argv(self):
+        from core.brain_provider_openai import ALLOWLIST_V1, ESFORCOS_V1
+        for modelo in ALLOWLIST_V1:
+            for esforco in ESFORCOS_V1:
+                prov, cli = self._prov()
+                r = prov.generate(_m1d2_payload(model=modelo, reasoning_effort=esforco))
+                self.assertEqual(r.status, "success", (modelo, esforco))
+                argv = [c for c in cli.calls if c["cmd"] == "exec"][0]["argv"]
+                self.assertEqual(argv[argv.index("-m") + 1], modelo)
+                self.assertIn('model_reasoning_effort="%s"' % esforco, argv)
+
+    def test_fora_do_vocabulario_recusado_antes_de_qualquer_processo(self):
+        for kw, erro in (({"model": "gpt-6-astra"}, "model_not_available"),
+                         ({"model": "x\" -c y=1"}, "model_not_available"),
+                         ({"reasoning_effort": "xhigh"}, "effort_not_supported"),
+                         ({"reasoning_effort": "high\" -c x=1"}, "effort_not_supported")):
+            prov, cli = self._prov()
+            r = prov.generate(_m1d2_payload(**kw))
+            self.assertEqual((r.status, r.error, cli.calls), ("unavailable", erro, []), kw)
+        prov, cli = self._prov(models=("gpt-5.6-sol",))             # allowlist do provider
+        r = prov.generate(_m1d2_payload(model="gpt-6.1-sol"))
+        self.assertEqual((r.error, cli.calls), ("model_not_available", []))
+
+    def test_catalogo_do_cli_decide_na_geracao(self):
+        cli = _M1D2CLI(catalogo=_m1d2_catalogo(esforcos=("low", "medium")))
+        prov, cli = self._prov(cli=cli)
+        r = prov.generate(_m1d2_payload(reasoning_effort="high"))
+        self.assertEqual((r.error, [c["cmd"] for c in cli.calls if c["cmd"] == "exec"]),
+                         ("effort_not_supported", []))
+
+
+class TestApresentacaoPersistenciaM1D5(unittest.TestCase):
+    """Schema v14: quatro colunas de apresentação em `messages`, nullable, sem default, com
+    vocabulário fechado; migração v13→v14 aditiva e idempotente; histórico antigo NULL; só a
+    resposta do assistant é gravada; nunca na projeção interna nem no histórico da cloud."""
+
+    _COLUNAS = ("formato_texto", "cerebro_exibicao", "modelo_solicitado", "esforco_solicitado")
+
+    def setUp(self):
+        self.pasta = _m1a4_pasta(self, "m1d5-v14-")
+
+    def _criar_v13(self, nome="v13.db"):
+        import sqlite3
+        caminho = os.path.join(self.pasta, nome)
+        con = sqlite3.connect(caminho)
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            for ddl in _ddl_historico(13):
+                con.execute(ddl)
+            if con.execute("SELECT COUNT(*) FROM schema_info").fetchone()[0] == 0:
+                con.execute("INSERT INTO schema_info(versao) VALUES (13)")
+            else:
+                con.execute("UPDATE schema_info SET versao = 13")
+            con.execute("INSERT INTO conversations (conversation_id, titulo) VALUES ('c1', 'A')")
+            for role, texto, prov in (("user", "pergunta antiga", "user_input"),
+                                      ("jarvis", "**resposta** antiga", "local_plain")):
+                con.execute("INSERT INTO messages (conversation_id, role, texto, request_id, "
+                            "status, criado_em, proveniencia) VALUES ('c1', ?, ?, 'r', 'sucesso', "
+                            "'2026-10-01', ?)", (role, texto, prov))
+        con.close()
+        return caminho
+
+    @staticmethod
+    def _sql(caminho, consulta, args=()):
+        import sqlite3
+        con = sqlite3.connect(caminho)
+        try:
+            return con.execute(consulta, args).fetchall()
+        finally:
+            con.close()
+
+    def test_v13_sobe_para_v14_preservando_tudo_e_antigas_ficam_null(self):
+        from core.persistence import PersistenceStore
+        caminho = self._criar_v13()
+        antes = self._sql(caminho, "SELECT * FROM messages ORDER BY id")
+        st = PersistenceStore(caminho).inicializar()
+        self.assertEqual((st.health()["schema_versao"],
+                          self._sql(caminho, "SELECT versao FROM schema_info")), (14, [(14,)]))
+        depois = self._sql(caminho, "SELECT * FROM messages ORDER BY id")
+        self.assertEqual(depois, [linha + (None,) * 4 for linha in antes])
+        colunas = [tuple(r[1:5]) for r in self._sql(caminho, "PRAGMA table_info(messages)")]
+        for nome in self._COLUNAS:                         # nullable e SEM default
+            self.assertIn((nome, "TEXT", 0, None), colunas)
+        st.inicializar()                                   # idempotente
+        st.fechar()
+        PersistenceStore(caminho).inicializar().fechar()   # "restart"
+        nomes = [r[1] for r in self._sql(caminho, "PRAGMA table_info(messages)")]
+        self.assertEqual([nomes.count(c) for c in self._COLUNAS], [1, 1, 1, 1])
+        conv = PersistenceStore(caminho).buscar_conversa("c1", apresentacao=True)
+        self.assertEqual([m["apresentacao"] for m in conv["mensagens"]], [None, None])
+
+    def test_check_recusa_valor_fora_do_vocabulario(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        caminho = os.path.join(self.pasta, "novo.db")
+        PersistenceStore(caminho).inicializar().criar_conversa("c1")
+        for coluna, valor in (("formato_texto", "html"), ("cerebro_exibicao", "gpt"),
+                              ("modelo_solicitado", "gpt-6-astra"), ("esforco_solicitado", "xhigh")):
+            con = sqlite3.connect(caminho)
+            try:
+                with self.assertRaises(sqlite3.IntegrityError, msg=coluna):
+                    with con:
+                        con.execute("INSERT INTO messages (conversation_id, role, texto, %s) "
+                                    "VALUES ('c1', 'jarvis', 'x', ?)" % coluna, (valor,))
+            finally:
+                con.close()
+
+    def test_codigo_v13_abre_o_banco_v14_e_a_volta_nao_duplica(self):
+        import sqlite3
+        from core.persistence import PersistenceStore
+        caminho = os.path.join(self.pasta, "v14.db")
+        st = PersistenceStore(caminho).inicializar()
+        st.registrar_turno_conversa("c1", "pergunta", "resposta", "local_plain",
+                                    apresentacao={"cerebro_exibicao": "local"})
+        st.fechar()
+        con = sqlite3.connect(caminho)                     # o `inicializar` e o INSERT da v13
+        with con:
+            for ddl in _ddl_historico(13):
+                con.execute(ddl)
+            con.execute("UPDATE schema_info SET versao = 13")
+            con.execute("INSERT INTO messages (conversation_id, role, texto, request_id, status, "
+                        "criado_em, proveniencia) VALUES ('c1', 'jarvis', 'da v13', NULL, NULL, "
+                        "'t', 'local_plain')")
+        con.close()
+        st2 = PersistenceStore(caminho).inicializar()
+        self.assertEqual(st2.health()["schema_versao"], 14)
+        conv = st2.buscar_conversa("c1", apresentacao=True)
+        self.assertEqual([m["apresentacao"] for m in conv["mensagens"]],
+                         [None, {"formato_texto": None, "cerebro": "local", "modelo": None,
+                                 "reasoning_effort": None}, None])
+
+    def test_so_o_servidor_grava_so_na_resposta_e_so_o_vocabulario(self):
+        from core.persistence import PersistenceStore
+        st = PersistenceStore(os.path.join(self.pasta, "w.db")).inicializar()
+        st.registrar_turno_conversa("c1", "@openai pergunta", "**resposta**", "openai_general",
+                                    apresentacao={"formato_texto": "markdown",
+                                                  "cerebro_exibicao": "openai",
+                                                  "modelo_solicitado": "gpt-6.1-sol",
+                                                  "esforco_solicitado": "high"})
+        st.registrar_turno_conversa("c1", "pergunta", "resposta", "local_plain",
+                                    apresentacao={"formato_texto": "<script>",
+                                                  "cerebro_exibicao": "openai_subscription",
+                                                  "modelo_solicitado": "gpt-6-astra",
+                                                  "esforco_solicitado": "xhigh", "extra": "x"})
+        publica = st.buscar_conversa("c1", apresentacao=True)["mensagens"]
+        self.assertEqual([m["apresentacao"] for m in publica], [
+            None, {"formato_texto": "markdown", "cerebro": "openai", "modelo": "gpt-6.1-sol",
+                   "reasoning_effort": "high"}, None, None])      # fora do vocabulário → NULL
+        interna = st.buscar_conversa("c1")["mensagens"]
+        for m in interna + publica:                          # nunca soltas, nunca proveniência
+            for chave in self._COLUNAS + ("proveniencia",):
+                self.assertNotIn(chave, m)
+        self.assertTrue(all("apresentacao" not in m for m in interna))
+        self.assertEqual([sorted(m) for m in st.mensagens_para_historico("c1")],
+                         [["proveniencia", "role", "texto"]] * 4)   # o histórico da cloud não muda
+        self.assertEqual([m["proveniencia"] for m in st.mensagens_para_historico("c1")],
+                         ["user_input", "openai_general", "user_input", "local_plain"])
+
+    def test_apresentacao_do_turno_regra_de_atribuicao(self):
+        from core.apresentacao import do_turno
+        sol = {"modulo": "research"}
+
+        def res(cerebro=None, **kw):
+            r = dict(kw)
+            if cerebro is not None:
+                r["cerebro"] = cerebro
+            return {"resultado": r}
+        usado = {"solicitado": "openai", "usado": "openai", "modelo": "gpt-6.1-sol",
+                 "reasoning_effort": "high"}
+        self.assertEqual(do_turno("sucesso", {"modulo": "core"},
+                                  res(usado, formato_texto="markdown", conteudo="**x**"), "**x**"),
+                         {"formato_texto": "markdown", "cerebro_exibicao": "openai",
+                          "modelo_solicitado": "gpt-6.1-sol", "esforco_solicitado": "high"})
+        nao = dict(usado, usado="local", causa="pedido_de_pesquisa")
+        self.assertEqual(do_turno("erro", sol, res(nao), "falhou")["cerebro_exibicao"], "pesquisa")
+        # texto exibido diferente do conteúdo (erro, aviso): nunca Markdown
+        self.assertIsNone(do_turno("sucesso", {}, res(usado, formato_texto="markdown",
+                                                      conteudo="**x**"), "outro")["formato_texto"])
+        self.assertEqual(do_turno("pendente_aprovacao", {}, res(usado), "x"),
+                         dict.fromkeys(self._COLUNAS))
+        self.assertEqual(do_turno("sucesso", {"modulo": "job_hunter"}, res(), "x")["cerebro_exibicao"],
+                         "vagas")
+        hostil = {"solicitado": "openai", "usado": "openai", "modelo": "gpt-6-astra",
+                  "reasoning_effort": "xhigh"}
+        self.assertEqual(do_turno("sucesso", {}, res(hostil), "x"),
+                         {"formato_texto": None, "cerebro_exibicao": "openai",
+                          "modelo_solicitado": None, "esforco_solicitado": None})
+
+
+class TestUXFinalPaginaM1D5(unittest.TestCase):
+    """M1D.5 (último gate de UX) — invariantes do markup: "Operações" no cabeçalho, fora do
+    composer e sem posição fixa sobre ele; o aviso de conversa vazia marcado para sair."""
+
+    def setUp(self):
+        from core.dashboard import INDEX_HTML
+        self.html = INDEX_HTML
+
+    def test_operacoes_no_cabecalho_nunca_sobre_o_composer(self):
+        cabecalho = self.html.split("<header>")[1].split("</header>")[0]
+        self.assertIn('<button id="ops-open" class="ops-btn" onclick="opsToggle(true)" '
+                      'aria-haspopup="dialog">🛰️ Operações</button>', cabecalho)
+        self.assertEqual(self.html.count('id="ops-open"'), 1)        # um botão só
+        rodape = self.html.split("<footer>")[1].split("</footer>")[0]
+        self.assertNotIn("ops-open", rodape)
+        self.assertIn('<button id="enviar">Enviar</button>', rodape)
+        regra = self.html.split("#ops-open{")[1].split("}")[0]
+        self.assertNotIn("position", regra)                         # no fluxo, não flutuando
+        self.assertIn("margin-left:auto", regra)
+        arvore = _m1c4_arvore(self.html)
+        pais = []
+
+        def achar(no, pai):
+            if isinstance(no, dict):
+                if no["attrs"].get("id") == "ops-open":
+                    pais.append(pai["tag"])
+                for f in no["filhos"]:
+                    achar(f, no)
+        achar(arvore, None)
+        self.assertEqual(pais, ["header"])
+
+    def test_rolagem_e_aviso_no_codigo(self):
+        rolar = _m1b1_trechos(self.html, "rolar")
+        self.assertIn('document.getElementById("view-conversa")', rolar)
+        self.assertNotIn("conversa.scrollTop", rolar)
+        self.assertIn('addMsg("Conversa vazia. Escreva a primeira mensagem.", "sistema")'
+                      '.classList.add("conversa-vazia");', self.html)
+
+
+class TestUXFinalPaginaJSM1D5(unittest.TestCase):
+    """M1D.5 (último gate de UX) — a página REAL no node: "Conversa vazia" sai na primeira
+    mensagem; a rolagem age na vista visível (`#view-conversa`); Enter com uma resposta em
+    andamento não apaga nem envia o texto, que sai depois, intacto."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = TestMultiBrainPaginaJSM1D5._saida()
+
+    def _c(self):
+        c = self.s["ux_final"]
+        self.assertNotIn("excecao", c, c.get("excecao") if isinstance(c, dict) else None)
+        return c
+
+    _VAZIA = "msg sistema conversa-vazia|Conversa vazia. Escreva a primeira mensagem."
+
+    def test_conversa_vazia_sai_na_primeira_mensagem(self):
+        c = self._c()
+        self.assertEqual(c["vaziaAberta"], [self._VAZIA])
+        self.assertEqual(c["vaziaComSistema"], [self._VAZIA, "msg sistema|aviso do sistema"])
+        self.assertEqual(c["vaziaDuranteResposta"][:2],                # sai JÁ, antes da resposta
+                         ["msg sistema|aviso do sistema", "msg user|primeira mensagem"])
+        self.assertNotIn(self._VAZIA, c["vaziaDuranteResposta"])
+        self.assertEqual(c["vaziaComJarvis"], ["msg jarvis|resposta recuperada"])
+
+    def test_enter_com_resposta_em_andamento_nao_apaga_nem_envia(self):
+        c = self._c()
+        self.assertEqual(c["ocupado"], {
+            "entrada": "segunda mensagem digitada antes da resposta", "process": 1,
+            "bolhas": 3, "escolha": "local", "padraoEvitado": True,
+            "enviarDesabilitado": True, "cliqueNoEnviar": None})
+        self.assertEqual((c["depoisDaResposta"]["entrada"], c["depoisDaResposta"]["enviarDesabilitado"]),
+                         ("segunda mensagem digitada antes da resposta", False))
+        self.assertEqual(c["enviadoDepois"]["process"],
+                         ["primeira mensagem", "segunda mensagem digitada antes da resposta"])
+        self.assertEqual((c["enviadoDepois"]["entrada"], c["enviadoDepois"]["escolha"]), ("", "auto"))
+
+    def test_rolagem_age_na_vista_visivel(self):
+        c = self._c()
+        self.assertEqual((c["depoisDaResposta"]["vista"], c["depoisDaResposta"]["lista"]), (4321, 7))
+        self.assertEqual(c["enviadoDepois"]["vista"], 9876)
+        for nome in ("markdown", "local", "erro", "reaberta", "loader", "sistema"):
+            self.assertTrue(c["rola_" + nome], nome)               # até o fim, rodapé incluído
+        self.assertEqual(c["listaIntocada"], 7)                     # a lista nunca é rolada

@@ -18,6 +18,11 @@ O pedido leva SÓ: a mensagem atual sem o marcador, o histórico ELEGÍVEL da me
 modo atual. Nada de MKB, anexos, Fontes/Grafo, ferramentas, arquivos ou contexto implícito. A
 Privacy Barrier confere tudo de novo no Gateway e o provider recusa conversa protegida por dentro.
 
+M1D.5 — modelo e esforço POR MENSAGEM (campo opcional `openai` do `/process`, só junto do opt-in):
+`validar_escolha` é a única leitura do campo (vocabulário fechado, sem correção). O que faltar é o
+padrão da configuração. Vale só para esta mensagem: nada fica na memória, na conversa ou em outro
+pedido. Gateway e provider validam de novo (registro, allowlist do provider e catálogo do CLI).
+
 OpenAI pedido e não usado → a resposta é a LOCAL de sempre, com o motivo visível e a causa
 específica em `resultado.cerebro` — nunca outro cérebro (Claude) no lugar.
 
@@ -30,8 +35,8 @@ from typing import Optional, Tuple
 
 from .brain_contract import (PROFILE_OPENAI_GENERAL, PROVIDER_OPENAI_SUBSCRIPTION,
                              TASK_ORIGIN_USER, BrainRequest)
-from .brain_provider_openai import (DEFAULT_EFFORT, DEFAULT_MODEL, STATE_UNAVAILABLE,
-                                    USAGE_EXHAUSTED, estado_operacional)
+from .brain_provider_openai import (ALLOWLIST_V1, DEFAULT_EFFORT, DEFAULT_MODEL, ESFORCOS_V1,
+                                    STATE_UNAVAILABLE, USAGE_EXHAUSTED, estado_operacional)
 from .contract import Resposta, Solicitacao
 from .historico_cloud import ROLE_USER, item_modo, montar_historico
 from .proveniencia import PRODUTOR_OPENAI, SYSTEM_FLOW, Linhagem
@@ -66,6 +71,16 @@ _CAUSAS = {
                                          "OpenAI foi atingido."),
     "usage_exhausted": (USAGE_EXHAUSTED, "OpenAI não foi usado: o limite de uso da conta ChatGPT "
                                          "foi atingido."),
+    # M1D.5 — modelo ou esforço recusado (Gateway: fora do registro; provider: fora da allowlist ou
+    # do catálogo do CLI). Recusa do PEDIDO: o OpenAI continua disponível; nada é trocado.
+    "model_not_allowed": (None, "OpenAI não foi usado: o modelo escolhido não está disponível "
+                                "neste Jarvis."),
+    "model_not_available": (None, "OpenAI não foi usado: o modelo escolhido não está disponível "
+                                  "neste Jarvis."),
+    "effort_not_allowed": (None, "OpenAI não foi usado: o nível de raciocínio escolhido não está "
+                                 "disponível para esse modelo."),
+    "effort_not_supported": (None, "OpenAI não foi usado: o nível de raciocínio escolhido não "
+                                   "está disponível para esse modelo."),
 }
 _POR_ESTADO = {
     "auth_required": "OpenAI não foi usado: o login do ChatGPT no perfil do Jarvis precisa ser "
@@ -83,6 +98,40 @@ def extrair_opt_in_openai(texto) -> Tuple[bool, str]:
     texto = texto if isinstance(texto, str) else ""
     m = MARCADOR_RE.match(texto)
     return (True, texto[m.end():]) if m else (False, texto)
+
+
+# -- escolha por mensagem (M1D.5) ------------------------------------------------------------
+ESCOLHA_CHAVES = ("model", "reasoning_effort")
+ERRO_ESCOLHA = "openai_opcoes_invalidas"
+ERRO_MODELO = "openai_modelo_invalido"
+ERRO_ESFORCO = "openai_esforco_invalido"
+
+
+def validar_escolha(valor):
+    """(escolha, None) ou (None, código). Objeto com `model` e/ou `reasoning_effort`, strings
+    EXATAS do vocabulário (allowlist v1; low/medium/high). Nada é aparado nem corrigido: `null`,
+    `{}`, chave desconhecida ou valor fora do vocabulário é recusado."""
+    if not isinstance(valor, dict) or not valor or any(k not in ESCOLHA_CHAVES for k in valor):
+        return None, ERRO_ESCOLHA
+    model, effort = valor.get("model"), valor.get("reasoning_effort")
+    if any(v is not None and not isinstance(v, str) for v in (model, effort)) or \
+            any(k in valor and valor[k] is None for k in ESCOLHA_CHAVES):
+        return None, ERRO_ESCOLHA
+    if model is not None and model not in ALLOWLIST_V1:
+        return None, ERRO_MODELO
+    if effort is not None and effort not in ESFORCOS_V1:
+        return None, ERRO_ESFORCO
+    return {"model": model, "reasoning_effort": effort}, None
+
+
+def escolha_efetiva(gateway, escolha=None) -> Tuple[str, str]:
+    """(modelo, esforço) pedidos nesta mensagem: o escolhido; o que faltar, o padrão da
+    configuração canônica (`openai_settings`); sem configuração, o padrão do código."""
+    cfg = getattr(gateway, "openai_settings", None)
+    escolha = escolha or {}
+    return (escolha.get("model") or getattr(cfg, "model", None) or DEFAULT_MODEL,
+            escolha.get("reasoning_effort") or getattr(cfg, "reasoning_effort", None)
+            or DEFAULT_EFFORT)
 
 
 def estado_e_texto(causa: str) -> Tuple[Optional[str], str]:
@@ -113,15 +162,15 @@ def _segredos(gateway):
         return ()
 
 
-def responder(core, store, conversation_id, texto: str, modo: str, request_id=None):
+def responder(core, store, conversation_id, texto: str, modo: str, request_id=None,
+              escolha=None):
     """(Interacao do OpenAI, None) ou (None, causa). Uma chamada; só cloud (`cloud_only`): se o
-    OpenAI não responder, quem chamou segue o caminho local de sempre e anota a causa."""
+    OpenAI não responder, quem chamou segue o caminho local de sempre e anota a causa. `escolha`
+    (já validada) vale só para esta mensagem; o Gateway e o provider a conferem de novo."""
     gateway = getattr(core, "brain", None)
     if gateway is None or PROVIDER_OPENAI_SUBSCRIPTION not in gateway.providers():
         return None, "openai_desabilitado"
-    cfg = getattr(gateway, "openai_settings", None)
-    model = getattr(cfg, "model", None) or DEFAULT_MODEL
-    effort = getattr(cfg, "reasoning_effort", None) or DEFAULT_EFFORT
+    model, effort = escolha_efetiva(gateway, escolha)
     mensagens = []
     if store is not None and conversation_id:
         mensagens = [dict(m, texto=sem_marcador_cerebro(m.get("texto")))
@@ -142,11 +191,11 @@ def responder(core, store, conversation_id, texto: str, modo: str, request_id=No
     if resultado.status != "success" or not resultado.text:
         obs = gateway.observations[-1] if gateway.observations else None
         return None, _causa_da_observacao(obs)
-    return _interacao(texto, modo, resultado.model or model, resultado.text,
+    return _interacao(texto, modo, model, effort, resultado.text,
                       relatorio.pares_incluidos), None
 
 
-def _interacao(texto: str, modo: str, model: str, gerado: str, pares: int):
+def _interacao(texto: str, modo: str, model: str, effort: str, gerado: str, pares: int):
     from .jarvis_core import Interacao
     sol = Solicitacao(intencao="conversa_openai_general", contexto_autorizado={},
                       modulo="study" if modo == "study" else "core",
@@ -162,8 +211,10 @@ def _interacao(texto: str, modo: str, model: str, gerado: str, pares: int):
         "mensagem": "Resposta gerada pelo OpenAI (%s)." % model,
         # Markdown: o OpenAI formata com negrito, listas e código (renderização na M1D.5).
         "formato_texto": "markdown",
+        # M1D.5: modelo e esforço são os SOLICITADOS (o `exec` não informa o efetivo, DEC-080).
         "cerebro": {"solicitado": "openai", "usado": "openai", "estado": "available",
-                    "provider": PROVIDER_OPENAI_SUBSCRIPTION, "modelo": model},
+                    "provider": PROVIDER_OPENAI_SUBSCRIPTION, "modelo": model,
+                    "reasoning_effort": effort},
     }
     resposta = Resposta(
         id=sol.id, status="sucesso", confianca="media", fontes=[], evidencias=[],
@@ -175,15 +226,17 @@ def _interacao(texto: str, modo: str, model: str, gerado: str, pares: int):
     return Interacao(sol, resposta)
 
 
-def anotar_nao_usado(inter, causa: str, model: Optional[str] = None) -> None:
+def anotar_nao_usado(inter, causa: str, model: Optional[str] = None,
+                     effort: Optional[str] = None) -> None:
     """OpenAI pedido e não usado: a resposta é a local de sempre + o motivo visível + a causa
     específica em `resultado.cerebro`. Não troca o conteúdo nem chama outro cérebro."""
     resposta = getattr(inter, "resposta", None)
     if resposta is not None:
-        anotar_resposta(resposta, causa, model)
+        anotar_resposta(resposta, causa, model, effort)
 
 
-def anotar_resposta(resposta, causa: str, model: Optional[str] = None):
+def anotar_resposta(resposta, causa: str, model: Optional[str] = None,
+                    effort: Optional[str] = None):
     from .specialists import _com_texto_do_sistema
     estado, texto = estado_e_texto(causa)
     if not isinstance(resposta.resultado, dict):
@@ -193,6 +246,8 @@ def anotar_resposta(resposta, causa: str, model: Optional[str] = None):
                       "causa": causa, "provider": PROVIDER_OPENAI_SUBSCRIPTION}
     if model:
         res["cerebro"]["modelo"] = model
+    if effort:                                       # M1D.5: o esforço SOLICITADO
+        res["cerebro"]["reasoning_effort"] = effort
     nota = "\n\n— Respondido localmente. " + texto
     for chave in ("conteudo", "mensagem"):
         if isinstance(res.get(chave), str):

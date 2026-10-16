@@ -43,7 +43,8 @@ from .memory_engine import MemoryEngine
 from .jarvis_core import JarvisCore
 from .proveniencia import FONTE_ANEXO, FONTE_MEMORY_ENGINE, decidir_seguro
 from .openai_general import (MODOS_OPENAI, anotar_nao_usado as anotar_openai_nao_usado,
-                             extrair_opt_in_openai, responder as responder_openai)
+                             escolha_efetiva as escolha_openai_efetiva, extrair_opt_in_openai,
+                             responder as responder_openai, validar_escolha as validar_escolha_openai)
 from .roteamento_conversa import exige_web
 from .persistence import PersistenceStore, PersistenceError
 from .raizes_locais import (banco_customizado, raiz_anexos, raiz_anexos_do_banco, raiz_uploads,
@@ -62,6 +63,15 @@ CHAVE_FLUXO = "fluxo"
 FLUXO_CANDIDATURA = "assisted_application"
 # M1C.3 (DEC-077) — mensagens fixas dos erros HTTP de um `/process` com anexos. Uma só para
 # todo anexo inválido: a resposta não diz qual id falhou nem por quê.
+ERRO_OPENAI_SEM_OPT_IN = "openai_sem_opt_in"
+ERRO_OPENAI_COM_FLUXO = "openai_com_fluxo"
+_MSG_OPENAI = {                    # M1D.5 — textos fixos: nunca ecoam o valor recebido
+    "openai_opcoes_invalidas": "'openai' deve ser um objeto com 'model' e/ou 'reasoning_effort'.",
+    "openai_modelo_invalido": "'openai.model' não é um modelo OpenAI aceito por este Jarvis.",
+    "openai_esforco_invalido": "'openai.reasoning_effort' só aceita low, medium ou high.",
+    ERRO_OPENAI_SEM_OPT_IN: "'openai' só vale numa mensagem que começa com @openai.",
+    ERRO_OPENAI_COM_FLUXO: "O fluxo de candidatura não aceita 'openai'.",
+}
 _MSG_ANEXOS = {
     ERRO_ANEXO_INVALIDO: "Um ou mais anexos desta mensagem são inválidos ou não estão disponíveis.",
     ERRO_MODO_SEM_ANEXOS: "Anexos não são suportados neste modo nesta versão.",
@@ -134,10 +144,23 @@ def validar_entrada(dados):
     if fluxo is not None and conversation_id is not None:
         return False, {"erro": "fluxo_com_conversa",
                        "mensagem": f"O fluxo '{FLUXO_CANDIDATURA}' não aceita 'conversation_id'."}
+    # M1D.5 — campo ADITIVO opcional `openai` ({model, reasoning_effort}): modelo e esforço SÓ
+    # desta mensagem e SÓ junto do opt-in `@openai` no começo do texto. Vocabulário fechado, nada
+    # corrigido; erro → 400 antes de qualquer turno (nada é gravado). A mensagem de erro nunca
+    # repete o valor recebido. Gateway e provider conferem de novo.
+    escolha_openai = None
+    if "openai" in dados:
+        escolha_openai, erro = validar_escolha_openai(dados["openai"])
+        if erro is None and fluxo is not None:
+            erro = ERRO_OPENAI_COM_FLUXO
+        if erro is None and not extrair_opt_in_openai(texto)[0]:
+            erro = ERRO_OPENAI_SEM_OPT_IN
+        if erro is not None:
+            return False, {"erro": erro, "mensagem": _MSG_OPENAI[erro]}
     return True, {"texto": texto, "request_id": _rid_de(dados),
                   "origem": origem.strip(), "metadados": metadados,
                   "conversation_id": conversation_id.strip() if conversation_id else None,
-                  "fluxo": fluxo, "attachment_ids": attachment_ids}
+                  "fluxo": fluxo, "attachment_ids": attachment_ids, "openai": escolha_openai}
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +249,25 @@ def _resumo_resposta(status, resposta: dict) -> str:
     texto = _texto_exibido(status, resposta)
     aviso = ((resposta or {}).get("proxima_acao_sugerida") or {}).get("aviso_anexos")
     return f"{texto}\n\n{aviso}" if aviso else texto
+
+
+def _apresentacao_do_turno(status, solicitacao: dict, resposta: dict) -> dict:
+    """M1D.5 (schema v14) — como a página mostra esta resposta: formato, cérebro de exibição e
+    modelo/esforço SOLICITADOS. Decidido aqui, pelo servidor, do que o turno devolveu; nunca do
+    cliente. Não autoriza cloud nem entra no histórico da cloud (`core/apresentacao.py`)."""
+    from . import apresentacao
+    return apresentacao.do_turno(status, solicitacao, resposta, _texto_exibido(status, resposta))
+
+
+def _completar_escolha_openai(inter, core, escolha) -> None:
+    """M1D.5 — turno com anexos e `@openai`: o Study já anotou que o OpenAI não foi usado;
+    aqui entram o modelo e o esforço SOLICITADOS, como no caminho sem anexos."""
+    res = getattr(getattr(inter, "resposta", None), "resultado", None)
+    cerebro = res.get("cerebro") if isinstance(res, dict) else None
+    if isinstance(cerebro, dict) and cerebro.get("solicitado") == "openai":
+        modelo, esforco = escolha_openai_efetiva(getattr(core, "brain", None), escolha)
+        cerebro.setdefault("modelo", modelo)
+        cerebro.setdefault("reasoning_effort", esforco)
 
 
 def _texto_exibido(status, resposta: dict) -> str:
@@ -555,6 +597,7 @@ def _turno_com_anexos(core: JarvisCore, campos: dict, store, anexos, t0: float):
     hist = getattr(core, "history", None)
     ev_antes = len(hist) if hist is not None else 0
     inter = core.processar_com_anexos(campos["texto"], extraidos)
+    _completar_escolha_openai(inter, core, campos["openai"])
     status, resposta = inter.resposta.status, inter.resposta.to_dict()
     dur_ms = round((perf_counter() - t0) * 1000, 3)
     if store is not None:
@@ -571,7 +614,9 @@ def _turno_com_anexos(core: JarvisCore, campos: dict, store, anexos, t0: float):
             store.registrar_turno_conversa(conv_id, campos["texto"],
                                            _resumo_resposta(status, resposta), inter.proveniencia,
                                            request_id=rid, status=status,
-                                           origem=campos["origem"])
+                                           origem=campos["origem"],
+                                           apresentacao=_apresentacao_do_turno(
+                                               status, inter.solicitacao.to_dict(), resposta))
         except PersistenceError:
             pass
     return _envelope(rid, status, inter.solicitacao.to_dict(), resposta, dur_ms,
@@ -664,7 +709,8 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
                     modo_forcado = "automatic" if vagas else "research"
                 else:
                     inter_openai, causa_openai = responder_openai(
-                        core, store, conv_id, texto_turno, modo_pedido, rid)
+                        core, store, conv_id, texto_turno, modo_pedido, rid,
+                        escolha=campos["openai"])
             else:
                 texto_turno = campos["texto"]
 
@@ -729,9 +775,9 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
                 if usou_engine and not protegida:
                     engine.registrar_apos_core(conv_id, inter, origem)
             if pediu_openai and inter_openai is None:   # OpenAI pedido e não usado: às claras
-                anotar_openai_nao_usado(inter, causa_openai, getattr(
-                    getattr(core.brain, "openai_settings", None), "model", None)
-                    if getattr(core, "brain", None) is not None else None)
+                # M1D.5: modelo e esforço SOLICITADOS nesta mensagem (escolha ou padrão).
+                anotar_openai_nao_usado(inter, causa_openai, *escolha_openai_efetiva(
+                    getattr(core, "brain", None), campos["openai"]))
 
             if anexos_nao_usados:           # dito às claras, na resposta e na conversa
                 inter.resposta.lacunas.append(LACUNA_ANEXOS_NAO_USADOS)
@@ -770,11 +816,14 @@ def processar_requisicao(core: JarvisCore, body: bytes, lock=None, store=None, a
                     inter, protegida=protegida, memoria=memoria_no_turno)
                 if conv_id:
                     try:
+                        resposta_dict = inter.resposta.to_dict()
                         store.registrar_turno_conversa(
                             conv_id, campos["texto"],
-                            _resumo_resposta(inter.resposta.status, inter.resposta.to_dict()),
+                            _resumo_resposta(inter.resposta.status, resposta_dict),
                             inter.proveniencia, request_id=rid, status=inter.resposta.status,
-                            origem=origem)
+                            origem=origem, apresentacao=_apresentacao_do_turno(
+                                inter.resposta.status, inter.solicitacao.to_dict(),
+                                resposta_dict))
                     except PersistenceError:
                         pass
     except PersistenceError:
@@ -1049,7 +1098,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif _ROTA_ANEXOS.fullmatch(caminho) and store is not None:
                 self._anexos_get(_ROTA_ANEXOS.fullmatch(caminho).group(1), store)
             elif caminho.startswith("/conversations/") and store is not None:
-                conv = store.buscar_conversa(caminho[len("/conversations/"):])
+                # M1D.5: só aqui, para a página, as mensagens trazem `apresentacao`.
+                conv = store.buscar_conversa(caminho[len("/conversations/"):], apresentacao=True)
                 if conv:
                     self._responder(200, conv)
                 else:
@@ -1401,11 +1451,16 @@ class _Handler(BaseHTTPRequestHandler):
                 from .brain_provider_openai import estado_operacional
                 snap = oquota.snapshot()
                 habilitado = "openai_subscription" in brain.providers()
+                # M1D.5: a allowlist CONFIGURADA, os esforços aceitos e os padrões canônicos —
+                # a página oferece só isso e nunca fixa padrão; o catálogo do CLI decide na geração.
+                from .brain_provider_openai import ESFORCOS_V1
                 d["brain_openai"] = dict(
                     snap, enabled=habilitado,
                     config_blocked_reason=ocfg.blocked_reason, provider="openai_subscription",
                     transport="codex_cli", profile="openai_general", model=ocfg.model,
-                    reasoning_effort=ocfg.reasoning_effort,
+                    reasoning_effort=ocfg.reasoning_effort, models=list(ocfg.models),
+                    reasoning_efforts=list(ESFORCOS_V1), default_model=ocfg.model,
+                    default_reasoning_effort=ocfg.reasoning_effort,
                     estado=(estado_operacional(snap.get("last_block_reason")) if habilitado
                             else None))
         # Sprint 2.1 — Morning Briefing: estado da última execução manual (sem conteúdo).

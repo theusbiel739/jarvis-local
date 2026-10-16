@@ -174,8 +174,10 @@ _ESTADO_DO_CODIGO = {
     "version_check_timeout": STATE_TIMEOUT, "catalog_timeout": STATE_TIMEOUT,
 }
 # Recusas do PEDIDO, não estado do provider: o cérebro continua disponível para outro pedido.
+# M1D.5: os portões do Gateway para modelo/esforço fora do registro também são do pedido.
 _RECUSAS_DO_PEDIDO = ("privacy_blocked", "profile_not_allowed", "output_format_not_supported",
-                      "model_not_available", "effort_not_supported")
+                      "model_not_available", "effort_not_supported", "model_not_allowed",
+                      "effort_not_allowed")
 
 
 def estado_operacional(codigo: Optional[str]) -> Optional[str]:

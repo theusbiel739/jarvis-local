@@ -84,7 +84,7 @@ INDEX_HTML = """<!DOCTYPE html>
          background: #0f1115; color: #e6e6e6;
          font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
   header { padding: 12px 16px; border-bottom: 1px solid #23262d; background: #12141a;
-           display: flex; align-items: baseline; gap: 12px; }
+           display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   #status { font-size: 13px; color: #9aa0a6; }
   #app { flex: 1; display: flex; min-height: 0; }
@@ -261,12 +261,52 @@ INDEX_HTML = """<!DOCTYPE html>
   #enviar { border: 0; border-radius: 10px; padding: 0 18px; height: 44px; font-size: 14px;
             font-weight: 600; background: #1f6feb; color: #fff; cursor: pointer; }
   #enviar:disabled { opacity: .5; cursor: default; }
+  /* M1D.5 (DEC-080) — cérebro da próxima mensagem, rodapé discreto da resposta e Markdown seguro. */
+  .cerebro-area { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .cerebro-escolha { display: inline-flex; gap: 2px; margin: 0; padding: 2px; min-width: 0;
+                     border: 1px solid #2b2f38; border-radius: 999px; background: #0b0d11; }
+  .cerebro-op { position: relative; font-size: 12px; padding: 4px 11px; border-radius: 999px;
+                color: #c9ced6; cursor: pointer; white-space: nowrap; user-select: none; }
+  .cerebro-op input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .cerebro-op.ativo { background: #1f6feb; color: #fff; font-weight: 600; }
+  .cerebro-op.indisponivel { opacity: .45; cursor: default; }
+  .cerebro-op:focus-within { outline: 2px solid #79c0ff; outline-offset: 1px; }
+  .openai-escolha { display: inline-flex; gap: 6px; }
+  .openai-escolha.oculto { display: none; }
+  .openai-escolha select { background: #12141a; color: #e6e6e6; border: 1px solid #262a33;
+                           border-radius: 8px; padding: 3px 6px; font-size: 12px; cursor: pointer; }
+  .openai-escolha select:focus-visible { outline: 2px solid #79c0ff; outline-offset: 1px; }
+  .cerebro-info, .cerebro-ajuda { font-size: 12px; color: #8a9099; }
+  .cerebro-aviso { font-size: 12px; color: #f2cc60; }
+  .cerebro-info:empty, .cerebro-ajuda:empty, .cerebro-aviso:empty { display: none; }
+  .msg-cerebro { margin-top: 6px; font-size: 11px; line-height: 1.3; color: #8a9099;
+                 white-space: normal; }
+  .msg-cerebro.nao-usado { color: #d6b45a; }
+  .user .msg-cerebro { color: #dbe7ff; }
+  .msg.md { white-space: normal; max-width: min(780px, 100%); }
+  .md-corpo p, .md-corpo pre, .md-corpo ul, .md-corpo ol { margin: 0 0 8px; }
+  .md-corpo > :last-child { margin-bottom: 0; }
+  .md-corpo ul, .md-corpo ol { padding-left: 22px; }
+  .md-corpo li { margin: 2px 0; }
+  .md-corpo li > ul, .md-corpo li > ol { margin: 2px 0; }
+  .md-corpo .md-titulo { font-weight: 600; margin: 10px 0 6px; }
+  .md-corpo > .md-titulo:first-child { margin-top: 0; }
+  .md-corpo code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px;
+                   background: #0b0d11; border: 1px solid #23262d; border-radius: 4px; padding: 0 4px; }
+  .md-corpo pre { background: #0b0d11; border: 1px solid #23262d; border-radius: 8px;
+                  padding: 10px 12px; overflow-x: auto; max-width: 100%; white-space: pre; }
+  .md-corpo pre code { background: none; border: 0; padding: 0; }
+  .md-corpo a { color: #79c0ff; }
+  .md-corpo hr { border: 0; border-top: 1px solid #2b2f38; margin: 10px 0; }
+  .md-aviso { margin: 10px 0 0; white-space: pre-wrap; }
 </style>
 </head>
 <body>
   <header>
     <h1>Jarvis Local</h1>
     <span id="status">verificando…</span>
+    <!-- M1D.5: Operações mora no cabeçalho, no fluxo da página — nunca sobre o composer. -->
+    <button id="ops-open" class="ops-btn" onclick="opsToggle(true)" aria-haspopup="dialog">🛰️ Operações</button>
   </header>
   <div id="app">
     <aside id="sidebar" aria-label="Painel lateral">
@@ -344,6 +384,22 @@ INDEX_HTML = """<!DOCTYPE html>
           <div id="anexos-anuncio" class="so-leitor" role="status" aria-live="polite"></div>
           <div id="anexos-erro" class="so-leitor" role="alert"></div>
         </div>
+        <div id="cerebro-area" class="cerebro-area">
+          <fieldset id="cerebro-escolha" class="cerebro-escolha" aria-describedby="cerebro-ajuda">
+            <legend class="so-leitor">Cérebro da próxima mensagem</legend>
+            <label class="cerebro-op ativo"><input type="radio" name="cerebro" id="cerebro-auto" value="auto" checked>Automático</label>
+            <label class="cerebro-op"><input type="radio" name="cerebro" id="cerebro-local" value="local">Local</label>
+            <label class="cerebro-op" id="cerebro-openai-rotulo"><input type="radio" name="cerebro" id="cerebro-openai" value="openai" aria-describedby="openai-bloqueio">OpenAI</label>
+          </fieldset>
+          <span id="openai-escolha" class="openai-escolha oculto">
+            <select id="openai-modelo" aria-label="Modelo do OpenAI para esta mensagem"></select>
+            <select id="openai-esforco" aria-label="Raciocínio do OpenAI para esta mensagem"></select>
+          </span>
+          <span id="openai-estado" class="cerebro-info" role="status" aria-live="polite"></span>
+          <span id="cerebro-ajuda" class="cerebro-ajuda"></span>
+          <span id="cerebro-aviso" class="cerebro-aviso" role="alert"></span>
+          <span id="openai-bloqueio" class="so-leitor"></span>
+        </div>
         <div class="composer">
           <button id="btn-anexar" type="button" aria-label="Anexar arquivo" aria-controls="file-anexos"
                   aria-describedby="anexar-ajuda anexos-aviso" aria-disabled="false">📎 Anexar arquivo</button>
@@ -362,6 +418,191 @@ const conversa = document.getElementById("conversa");
 const entrada = document.getElementById("entrada");
 const btnEnviar = document.getElementById("enviar");
 const modoSelect = document.getElementById("modo-conversa");
+
+// ---- Cérebro da próxima mensagem (M1D.5, DEC-080) ----------------------
+// Automático / Local / OpenAI no composer. A escolha vale SÓ para a próxima mensagem: não vai para
+// o banco, para a URL nem para o armazenamento do navegador, e volta para Automático depois do
+// envio, na troca de conversa e no reload. OpenAI vira o opt-in da DEC-080 (`@openai` no começo do
+// texto ENVIADO; a bolha mostra o texto digitado). Local recusa enviar um marcador de cérebro na
+// nuvem. Quem decide de verdade é o Runtime: se o OpenAI foi usado, por que não foi e se o pedido
+// seguiu para Pesquisa vêm da resposta — a página não repete regra de roteamento.
+// Modelo e raciocínio do OpenAI (M1D.5, contrato `openai` do `/process`): a página só oferece o
+// que `brain_openai` declara (`models`, `reasoning_efforts`) e parte dos padrões canônicos
+// (`default_model`, `default_reasoning_effort`) — nada fixado aqui. A escolha vale para a mesma
+// mensagem do opt-in e volta ao padrão depois do envio; o Runtime, o Gateway e o provider validam.
+const cerebroRadios = { auto: document.getElementById("cerebro-auto"),
+                        local: document.getElementById("cerebro-local"),
+                        openai: document.getElementById("cerebro-openai") };
+const openaiEstado = document.getElementById("openai-estado");
+const openaiEscolha = document.getElementById("openai-escolha");
+const openaiModelo = document.getElementById("openai-modelo");
+const openaiEsforco = document.getElementById("openai-esforco");
+const openaiBloqueio = document.getElementById("openai-bloqueio");
+const cerebroAjuda = document.getElementById("cerebro-ajuda");
+const cerebroAviso = document.getElementById("cerebro-aviso");
+const MODOS_COM_OPENAI = ["automatic", "study"];   // só conforto: quem recusa de verdade é o Runtime
+const MARCADOR_CEREBRO = /^\\s*@(openai|claude)\\b/i;   // o opt-in por mensagem (DEC-051, DEC-080)
+const MODELOS_OPENAI = { "gpt-5.6-sol": "GPT-5.6 Sol", "gpt-6.1-sol": "GPT-6.1 Sol",
+                         "gpt-5.6-terra": "GPT-5.6 Terra", "gpt-5.6-luna": "GPT-5.6 Luna" };
+const ESFORCOS_OPENAI = { low: "Low", medium: "Medium", high: "High" };
+const ESTADO_OPENAI = { available: "disponível", auth_required: "login necessário",
+                        usage_exhausted: "limite atingido", rate_limited: "alta demanda",
+                        unavailable: "indisponível", timeout: "não respondeu a tempo" };
+const TEXTO_CEREBRO = {
+  local: "Só esta mensagem: responde o modelo local, sem OpenAI nem Claude.",
+  openai: "Só esta mensagem vai ao OpenAI; depois volta para Automático. O OpenAI não acessa a web.",
+  modo: "OpenAI está disponível em Automático e Estudos.",
+  protegida: "Esta conversa é protegida: nada sai da máquina.",
+  desabilitado: "OpenAI não está habilitado neste Jarvis.",
+  semDiagnostico: "Não foi possível verificar o estado do OpenAI agora.",
+  localComMarcador: "Local está selecionado: tire o @openai/@claude do começo da mensagem ou escolha OpenAI.",
+  openaiComClaude: "OpenAI está selecionado: tire o @claude do começo da mensagem.",
+  pedido: "Pedido ao OpenAI"
+};
+// openai: null = ainda não verificado (o Runtime decide); senão a leitura de `brain_openai`.
+// modelo/esforco: o que o usuário escolheu nos seletores (null = o padrão canônico).
+const cerebroUI = { escolha: "auto", openai: null, protegida: false, modelo: null, esforco: null };
+const temChave = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+
+// `brain_openai` do diagnóstico canônico — e só ele. Fica o que o usuário pode ler: habilitado,
+// estado, cota diária local, modelo e raciocínio. Provider, transporte, perfil, caminho e motivo
+// de configuração nunca saem daqui; modelo fora da allowlist e esforço acima de high somem.
+function openaiDoDiagnostico(d) {
+  const b = d && d.brain_openai;
+  if (!b || typeof b !== "object") return { habilitado: false, modelos: [], esforcos: [] };
+  const inteiro = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+  // Listas do backend ∩ vocabulário da página: valor desconhecido nunca vira opção.
+  const lista = (v, mapa) => (Array.isArray(v) ? v : [])
+    .filter((x, i, arr) => typeof x === "string" && temChave(mapa, x) && arr.indexOf(x) === i);
+  const modelos = lista(b.models, MODELOS_OPENAI), esforcos = lista(b.reasoning_efforts, ESFORCOS_OPENAI);
+  return { habilitado: b.enabled === true, modelos, esforcos,
+           padraoModelo: modelos.includes(b.default_model) ? b.default_model : null,
+           padraoEsforco: esforcos.includes(b.default_reasoning_effort) ? b.default_reasoning_effort : null,
+           estado: Object.prototype.hasOwnProperty.call(ESTADO_OPENAI, b.estado) ? b.estado : null,
+           usadas: inteiro(b.used_today), limite: inteiro(b.daily_limit),
+           modelo: Object.prototype.hasOwnProperty.call(MODELOS_OPENAI, b.model) ? MODELOS_OPENAI[b.model] : null,
+           esforco: Object.prototype.hasOwnProperty.call(ESFORCOS_OPENAI, b.reasoning_effort)
+             ? ESFORCOS_OPENAI[b.reasoning_effort] : null };
+}
+// O `estado` do diagnóstico é o do ÚLTIMO bloqueio registrado (`available` = nenhum desde o
+// início do Runtime) — a página diz isso, sem prometer o estado de agora.
+// Seletores só com tudo declarado pelo backend: listas e padrões canônicos.
+function escolhaOpenAIDisponivel(o) {
+  return !!(o && o.habilitado && o.modelos.length && o.esforcos.length && o.padraoModelo &&
+            o.padraoEsforco);
+}
+function textoEstadoOpenAI(o) {
+  if (!o) return TEXTO_CEREBRO.semDiagnostico;
+  if (!o.habilitado) return TEXTO_CEREBRO.desabilitado;
+  const partes = [];
+  if (!escolhaOpenAIDisponivel(o)) {          // sem seletores: o que a configuração usa
+    if (o.modelo) partes.push(o.modelo);
+    if (o.esforco) partes.push("raciocínio " + o.esforco);
+  }
+  const esgotado = o.usadas !== null && o.limite !== null && o.usadas >= o.limite;
+  if (esgotado) partes.push("limite diário do Jarvis atingido");
+  else if (o.estado === "available") partes.push("disponível");
+  else if (o.estado) partes.push("último bloqueio: " + ESTADO_OPENAI[o.estado]);
+  if (o.usadas !== null && o.limite !== null) partes.push("hoje " + o.usadas + " / " + o.limite);
+  return "OpenAI · " + partes.join(" · ");
+}
+function bloqueioOpenAI() {
+  if (cerebroUI.protegida) return TEXTO_CEREBRO.protegida;
+  if (!MODOS_COM_OPENAI.includes(modoSelect ? modoSelect.value : "")) return TEXTO_CEREBRO.modo;
+  if (cerebroUI.openai && !cerebroUI.openai.habilitado) return TEXTO_CEREBRO.desabilitado;
+  return "";
+}
+function renderCerebro() {
+  const bloqueio = bloqueioOpenAI();
+  if (bloqueio && cerebroUI.escolha === "openai") cerebroUI.escolha = "auto";
+  Object.keys(cerebroRadios).forEach((valor) => {
+    const radio = cerebroRadios[valor];
+    radio.checked = cerebroUI.escolha === valor;
+    if (valor === "openai") radio.disabled = !!bloqueio;
+    radio.parentNode.classList.toggle("ativo", radio.checked);
+    radio.parentNode.classList.toggle("indisponivel", radio.disabled);
+  });
+  // Por que o OpenAI não está disponível: no rótulo (passar o mouse) e para o leitor de tela.
+  openaiBloqueio.textContent = bloqueio;
+  cerebroRadios.openai.parentNode.title = bloqueio;
+  cerebroAjuda.textContent = cerebroUI.escolha === "openai" ? TEXTO_CEREBRO.openai
+                           : cerebroUI.escolha === "local" ? TEXTO_CEREBRO.local : "";
+  openaiEstado.textContent = cerebroUI.escolha === "openai" ? textoEstadoOpenAI(cerebroUI.openai) : "";
+  const o = cerebroUI.openai, comEscolha = cerebroUI.escolha === "openai" && escolhaOpenAIDisponivel(o);
+  openaiEscolha.classList.toggle("oculto", !comEscolha);
+  if (comEscolha) {
+    preencherOpcoes(openaiModelo, o.modelos, MODELOS_OPENAI, modeloEscolhido(o));
+    preencherOpcoes(openaiEsforco, o.esforcos, ESFORCOS_OPENAI, esforcoEscolhido(o));
+  }
+}
+function preencherOpcoes(select, valores, rotulos, atual) {
+  select.textContent = "";                         // opções só por textContent, nunca HTML
+  valores.forEach((v) => {
+    const op = document.createElement("option");
+    op.value = v; op.textContent = rotulos[v];
+    select.appendChild(op);
+  });
+  select.value = atual;
+}
+// A escolha só vale se o backend a declarou; senão, o padrão canônico.
+function modeloEscolhido(o) { return o.modelos.includes(cerebroUI.modelo) ? cerebroUI.modelo : o.padraoModelo; }
+function esforcoEscolhido(o) { return o.esforcos.includes(cerebroUI.esforco) ? cerebroUI.esforco : o.padraoEsforco; }
+async function atualizarEstadoOpenAI() {
+  let info = null;
+  try {
+    const r = await fetch("/diagnostics");
+    if (r.ok) info = openaiDoDiagnostico(await r.json());
+  } catch (e) { info = null; }
+  cerebroUI.openai = info;
+  renderCerebro();
+}
+function escolherCerebro(valor) {
+  cerebroUI.escolha = Object.prototype.hasOwnProperty.call(cerebroRadios, valor) ? valor : "auto";
+  cerebroAviso.textContent = "";
+  renderCerebro();                                   // OpenAI bloqueado volta para Automático
+  if (cerebroUI.escolha === "openai") atualizarEstadoOpenAI();   // cota e estado de agora
+}
+function resetarCerebro() {
+  cerebroUI.escolha = "auto"; cerebroUI.modelo = null; cerebroUI.esforco = null;
+  cerebroAviso.textContent = ""; renderCerebro();
+}
+function cerebroAoMudarModo() { renderCerebro(); }   // modo sem OpenAI: a escolha volta sozinha
+function protegerCerebro(protegida) { cerebroUI.protegida = !!protegida; renderCerebro(); }
+// O que sai no `/process` para a escolha atual: { texto, rotulo, openai, opcoes } — ou { erro }
+// quando a escolha contradiz o marcador digitado (nada sai no `/process` e o texto fica na
+// caixa). `opcoes` (o campo `openai` do contrato) só existe com OpenAI escolhido e um par
+// diferente do padrão canônico: o padrão é do servidor, não da página.
+function textoParaCerebro(t) {
+  const m = MARCADOR_CEREBRO.exec(t);
+  const marcador = m ? m[1].toLowerCase() : "";
+  if (cerebroUI.escolha === "local" && marcador) return { erro: TEXTO_CEREBRO.localComMarcador };
+  if (cerebroUI.escolha === "openai") {
+    if (marcador === "claude") return { erro: TEXTO_CEREBRO.openaiComClaude };
+    const o = cerebroUI.openai;
+    let opcoes = null;
+    if (escolhaOpenAIDisponivel(o)) {
+      const modelo = modeloEscolhido(o), esforco = esforcoEscolhido(o);
+      if (modelo !== o.padraoModelo || esforco !== o.padraoEsforco)
+        opcoes = { model: modelo, reasoning_effort: esforco };
+    }
+    return { texto: marcador === "openai" ? t : "@openai " + t, openai: true, opcoes,
+             rotulo: TEXTO_CEREBRO.pedido +
+                     (opcoes ? rotuloModeloEsforco(opcoes.model, opcoes.reasoning_effort) : "") };
+  }
+  return { texto: t, rotulo: "", openai: marcador === "openai", opcoes: null };
+}
+function rotuloModeloEsforco(modelo, esforco) {
+  return (temChave(MODELOS_OPENAI, modelo) ? " · " + MODELOS_OPENAI[modelo] : "") +
+         (temChave(ESFORCOS_OPENAI, esforco) ? " · " + ESFORCOS_OPENAI[esforco] : "");
+}
+Object.keys(cerebroRadios).forEach((valor) => {
+  cerebroRadios[valor].addEventListener("change", () => {
+    if (cerebroRadios[valor].checked) escolherCerebro(valor);
+  });
+});
+openaiModelo.addEventListener("change", () => { cerebroUI.modelo = openaiModelo.value; renderCerebro(); });
+openaiEsforco.addEventListener("change", () => { cerebroUI.esforco = openaiEsforco.value; renderCerebro(); });
+renderCerebro();
 
 // ---- Anexos da conversa (M1C.4, DEC-079) -------------------------------
 // A prateleira mostra os attachments da CONVERSA, na ordem em que o servidor os lista. A seleção
@@ -445,6 +686,7 @@ function mostrarPrivacidade(conv) {
   const local = !!conv && conv.privacy_state === "local_protected";
   privacidadeLocal.classList.toggle("oculto", !local);
   privacidadeAjuda.textContent = local ? TEXTO_ANEXOS.local : "";
+  protegerCerebro(local);                          // M1D.5: conversa protegida não oferece OpenAI
 }
 
 async function atualizarPrivacidade() {
@@ -464,6 +706,7 @@ function prepararAnexos(conv, carregar) {
   anexosUI.itens = [];
   anexosUI.selecionados.clear();
   anunciarAnexos(""); narrarAnexo("");
+  resetarCerebro();                                // M1D.5: a escolha do cérebro segue a mesma regra
   mostrarPrivacidade(conv);
   renderAnexos();
   if (conv && carregar) carregarAnexos();
@@ -727,6 +970,7 @@ function setModoSelect(mode){
   modoSelect.value = mode;
   if (modoAjuda) modoAjuda.textContent = AJUDA_MODO[mode] || "";
   anexosAoMudarModo();                                   // DEC-079: 📎 e chips seguem o modo
+  cerebroAoMudarModo();                                  // M1D.5: OpenAI só onde o modo aceita
 }
 setModoSelect(modoSelect && modoSelect.value);   // ajuda visível desde o carregamento
 if (modoSelect) modoSelect.addEventListener("change", async () => {
@@ -865,10 +1109,17 @@ async function decidirAprovacao(sid, decisao, opts) {
   checarStatus();
 }
 
-function rolar() { conversa.scrollTop = conversa.scrollHeight; }
+// M1D.5: quem rola é a vista da conversa (`#view-conversa`, overflow-y: auto), não a lista.
+function rolar() {
+  const vista = document.getElementById("view-conversa") || conversa;
+  vista.scrollTop = vista.scrollHeight;
+}
 function esc(s){ const d=document.createElement("div"); d.textContent = s==null?"":String(s); return d.innerHTML; }
 
 function addMsg(texto, classe) {
+  // M1D.5: "Conversa vazia" sai assim que a primeira mensagem (de qualquer lado) entra.
+  const vazia = classe !== "sistema" ? conversa.querySelector(".conversa-vazia") : null;
+  if (vazia) vazia.remove();
   const div = document.createElement("div");
   div.className = "msg " + classe;
   div.textContent = texto;
@@ -944,6 +1195,7 @@ function bolhaErro(env, causa, tecnico){
     extra.className = "aviso-anexos"; extra.textContent = aviso;
     div.appendChild(extra);
   }
+  marcarCerebro(div, env);                       // M1D.5: quem respondeu, também no erro
   conversa.appendChild(div); rolar(); return div;
 }
 // M1C.4 (DEC-079): o aviso estruturado do backend (`proxima_acao_sugerida.aviso_anexos`) vai na
@@ -953,6 +1205,258 @@ function avisoDeAnexos(env, txt) {
   const aviso = (((env || {}).resposta || {}).proxima_acao_sugerida || {}).aviso_anexos;
   return (typeof aviso === "string" && aviso && !String(txt).includes(aviso)) ? aviso : "";
 }
+// ---- Markdown seguro (M1D.5) -------------------------------------------
+// Só na resposta que o Runtime marca com `resultado.formato_texto === "markdown"` (hoje, a do
+// OpenAI). Nenhum trecho do texto vira HTML: tudo entra por textContent/createTextNode em elementos
+// criados aqui — parágrafo, título, negrito, itálico, listas, link, código e bloco de código. HTML
+// do texto aparece como texto; link só http/https absoluto, aberto fora do Jarvis sem referrer;
+// imagem nunca carrega (vira link). Texto ou linha grande demais segue em texto puro.
+const MD_MAX = 60000, MD_MAX_LINHA = 4000;
+const MD_PALAVRA = /[0-9A-Za-zÀ-ɏ]/, MD_ESPACO = /\\s/;
+function mdLink(href) {
+  try {
+    const u = new URL(String(href || "").trim());
+    return (u.protocol === "https:" || u.protocol === "http:") ? u.href : null;
+  } catch (e) { return null; }
+}
+function mdTexto(pai, t) { if (t) pai.appendChild(document.createTextNode(t)); }
+// Fecho da ênfase: corrida de exatamente k marcas, colada ao texto, na mesma linha; `_` não fecha
+// no meio de palavra (snake_case continua texto). A busca é limitada: sem custo quadrático.
+function mdFecho(s, de, c, k) {
+  for (let p = de + 1, n = 0; n < 64; n++) {
+    const j = s.indexOf(c, p);
+    if (j === -1) return -1;
+    let e = j;
+    while (s[e] === c) e++;
+    if (e - j === k && !MD_ESPACO.test(s[j - 1]) && !(c === "_" && MD_PALAVRA.test(s[e] || "")))
+      return j;
+    p = e;
+  }
+  return -1;
+}
+function mdInline(pai, s, comLink) {
+  let buf = "", i = 0;
+  const solta = () => { mdTexto(pai, buf); buf = ""; };
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "\\\\" && i + 1 < s.length && "\\\\`*_[]()#+-.!>~|{}".includes(s[i + 1])) {
+      buf += s[i + 1]; i += 2; continue;                 // escape: a marca vira texto
+    }
+    if (c === "`") {                                     // código: o conteúdo é literal
+      let k = 1;
+      while (s[i + k] === "`") k++;
+      let fim = -1;
+      for (let j = s.indexOf("`", i + k); j !== -1; ) {
+        let e = j;
+        while (s[e] === "`") e++;
+        if (e - j === k) { fim = j; break; }
+        j = s.indexOf("`", e);
+      }
+      if (fim === -1) { buf += s.slice(i, i + k); i += k; continue; }
+      solta();
+      let dentro = s.slice(i + k, fim);
+      if (dentro.length > 2 && dentro[0] === " " && dentro[dentro.length - 1] === " ")
+        dentro = dentro.slice(1, -1);
+      pai.appendChild(document.createElement("code")).textContent = dentro;
+      i = fim + k; continue;
+    }
+    if (comLink && (c === "[" || (c === "!" && s[i + 1] === "["))) {
+      const ini = c === "!" ? i + 1 : i;
+      const meio = s.indexOf("](", ini + 1);
+      let fim = -1;                                      // o ")" que fecha, com parênteses aninhados
+      for (let j = meio === -1 ? s.length : meio + 2, nivel = 0; j < s.length; j++) {
+        if (s[j] === "(") nivel++;
+        else if (s[j] === ")" && nivel-- === 0) { fim = j; break; }
+      }
+      const rotulo = meio === -1 ? "" : s.slice(ini + 1, meio);
+      if (fim !== -1 && rotulo && !/[\\[\\]]/.test(rotulo)) {
+        solta();
+        const url = mdLink(s.slice(meio + 2, fim).trim().split(/\\s+/)[0].replace(/^<(.*)>$/, "$1"));
+        if (url) {
+          const a = document.createElement("a");
+          a.setAttribute("href", url);
+          a.setAttribute("target", "_blank");
+          a.setAttribute("rel", "noopener noreferrer");
+          a.title = url;
+          mdInline(a, rotulo, false);
+          pai.appendChild(a);
+        } else {
+          mdInline(pai, rotulo, false);                  // destino recusado: só o texto
+        }
+        i = fim + 1; continue;
+      }
+    }
+    if (c === "*" || c === "_") {                        // ênfase: * ou _, simples, dupla ou tripla
+      let k = 1;
+      while (s[i + k] === c && k < 3) k++;
+      const depois = s[i + k];
+      const abre = depois !== undefined && !MD_ESPACO.test(depois) &&
+                   !(c === "_" && i > 0 && MD_PALAVRA.test(s[i - 1]));
+      const fim = abre ? mdFecho(s, i + k, c, k) : -1;
+      if (fim === -1) { buf += s.slice(i, i + k); i += k; continue; }
+      solta();
+      let alvo = pai;
+      if (k >= 2) alvo = alvo.appendChild(document.createElement("strong"));
+      if (k !== 2) alvo = alvo.appendChild(document.createElement("em"));
+      mdInline(alvo, s.slice(i + k, fim), comLink);
+      i = fim + k; continue;
+    }
+    buf += c; i++;
+  }
+  solta();
+}
+function mdBloco(texto) {
+  const raiz = document.createElement("div");
+  raiz.className = "md-corpo";
+  const novo = (tag, classe) => { const e = document.createElement(tag);
+                                  if (classe) e.className = classe; return e; };
+  const inline = (alvo, t) => (t.length > MD_MAX_LINHA ? mdTexto(alvo, t) : mdInline(alvo, t, true));
+  const linhas = String(texto).replace(/\\r\\n?/g, "\\n").split("\\n");
+  let par = null, listas = [];                  // listas: pilha { recuo, ordenada, el, ultimo }
+  for (let i = 0; i < linhas.length; i++) {
+    const linha = linhas[i].replace(/^\\t+/, (m) => "    ".repeat(m.length));
+    if (!linha.trim()) { par = null; listas = []; continue; }
+    const longa = linha.length > MD_MAX_LINHA;  // linha enorme: só texto, sem regra de bloco
+    const cerca = longa ? null : /^( *)(`{3,}|~{3,})(.*)$/.exec(linha);
+    if (cerca && !(cerca[2][0] === "`" && cerca[3].includes("`"))) {
+      par = null; listas = [];
+      const corpo = [];
+      let j = i + 1;
+      for (; j < linhas.length; j++) {
+        const f = /^ *(`{3,}|~{3,}) *$/.exec(linhas[j]);
+        if (f && f[1][0] === cerca[2][0] && f[1].length >= cerca[2].length) break;
+        corpo.push(linhas[j].startsWith(cerca[1]) ? linhas[j].slice(cerca[1].length) : linhas[j]);
+      }
+      raiz.appendChild(novo("pre")).appendChild(novo("code")).textContent = corpo.join("\\n");
+      i = j; continue;                          // bloco sem cerca de fecho vai até o fim
+    }
+    const titulo = longa ? null : /^ {0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$/.exec(linha);
+    if (titulo) {
+      par = null; listas = [];
+      inline(raiz.appendChild(novo("p", "md-titulo")), titulo[2]);
+      continue;
+    }
+    if (!longa && /^ {0,3}([-*_])( *\\1){2,} *$/.test(linha)) {
+      par = null; listas = [];
+      raiz.appendChild(novo("hr"));
+      continue;
+    }
+    const item = longa ? null : /^( *)([-*+]|\\d{1,9}[.)])[ ]+(.*)$/.exec(linha);
+    if (item) {
+      par = null;
+      const recuo = item[1].length, ordenada = !"-*+".includes(item[2]);
+      while (listas.length && listas[listas.length - 1].recuo > recuo) listas.pop();
+      let topo = listas[listas.length - 1];
+      if (topo && topo.recuo === recuo && topo.ordenada !== ordenada) {
+        listas.pop(); topo = listas[listas.length - 1];
+      }
+      if (!topo || topo.recuo !== recuo) {      // lista nova: na raiz ou dentro do último item
+        const lista = novo(ordenada ? "ol" : "ul");
+        const n = parseInt(item[2], 10);
+        if (ordenada && n !== 1) lista.setAttribute("start", String(n));
+        (topo && topo.ultimo ? topo.ultimo : raiz).appendChild(lista);
+        topo = { recuo, ordenada, el: lista, ultimo: null };
+        listas.push(topo);
+      }
+      topo.ultimo = topo.el.appendChild(novo("li"));
+      inline(topo.ultimo, item[3]);
+      continue;
+    }
+    if (listas.length) {                        // linha seguida a um item: continua o item
+      const ultimo = listas[listas.length - 1].ultimo;
+      ultimo.appendChild(novo("br"));
+      inline(ultimo, linha.trim());
+      continue;
+    }
+    if (par) par.appendChild(novo("br"));
+    else par = raiz.appendChild(novo("p"));
+    inline(par, linha.trim());
+  }
+  return raiz;
+}
+function addMarkdown(texto, aviso) {
+  if (String(texto).length > MD_MAX)            // grande demais: texto puro, como antes
+    return addMsg(aviso ? texto + "\\n\\n" + aviso : texto, "jarvis");
+  const div = document.createElement("div");
+  div.className = "msg jarvis md";
+  div.appendChild(mdBloco(texto));
+  if (aviso) {
+    const p = div.appendChild(document.createElement("p"));
+    p.className = "md-aviso"; p.textContent = aviso;
+  }
+  conversa.appendChild(div);
+  rolar();
+  return div;
+}
+
+// ---- Rodapé do cérebro (M1D.5, DEC-080) ---------------------------------
+// Quem respondeu, em nome de produto, lido SÓ do que o Runtime devolveu: `resultado.cerebro` (o
+// pedido explícito de OpenAI ou Claude e o que foi usado) e o módulo da Solicitação (Pesquisa e
+// Vagas usam a web). Sem `cerebro`, a resposta é do Jarvis local. Nunca nome interno (provider,
+// perfil, proveniência), caminho ou detalhe técnico; o motivo completo já vem no texto do Runtime.
+const CEREBRO_PEDIDO = { openai: "OpenAI", claude: "Claude" };
+const CEREBRO_MODULO = { research: "Pesquisa", job_hunter: "Vagas" };
+// Conversa reaberta (schema v14): o cérebro de exibição que o SERVIDOR gravou com a resposta.
+const CEREBRO_EXIBICAO = { local: "Local", openai: "OpenAI", claude: "Claude", pesquisa: "Pesquisa",
+                           vagas: "Vagas" };
+const MOTIVO_OPENAI = {
+  model_not_allowed: "modelo indisponível", model_not_available: "modelo indisponível",
+  effort_not_allowed: "raciocínio indisponível", effort_not_supported: "raciocínio indisponível",
+  modo_nao_suportado: "só em Automático e Estudos", conversa_protegida: "conversa protegida",
+  pedido_com_anexos: "pedido com anexos", confirmacao_pendente: "confirmação pendente",
+  mensagem_vazia: "mensagem vazia", pedido_de_pesquisa: "sem acesso à web",
+  pedido_de_vagas: "sem acesso à web", openai_desabilitado: "não habilitado",
+  privacy_blocked: "dado que não sai da máquina", quota_exhausted: "limite diário do Jarvis",
+  auth_required: "login necessário", usage_exhausted: "limite atingido",
+  rate_limited: "alta demanda", timeout: "sem resposta a tempo", unavailable: "indisponível"
+};
+function rotuloDoCerebro(env) {
+  const tem = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+  const res = ((env && env.resposta) || {}).resultado || {};
+  const sol = (env && env.solicitacao) || {};
+  const c = res.cerebro && typeof res.cerebro === "object" ? res.cerebro : {};
+  const pedido = tem(CEREBRO_PEDIDO, c.solicitado) ? c.solicitado : "";
+  if (pedido && c.usado === pedido) {         // só o cérebro USADO leva modelo e esforço
+    const detalhe = pedido === "openai" ? rotuloModeloEsforco(c.modelo, c.reasoning_effort) : "";
+    return { texto: CEREBRO_PEDIDO[pedido] + detalhe, naoUsado: false };
+  }
+  const nome = tem(CEREBRO_MODULO, sol.modulo) ? CEREBRO_MODULO[sol.modulo] : "Local";
+  if (!pedido) return { texto: nome, naoUsado: false };
+  const chave = [c.causa, c.estado].find((k) => tem(MOTIVO_OPENAI, k));
+  const motivo = pedido === "openai" && chave ? " (" + MOTIVO_OPENAI[chave] + ")" : "";
+  return { texto: nome + " · " + CEREBRO_PEDIDO[pedido] + " não usado" + motivo, naoUsado: true };
+}
+function marcarCerebro(div, env) {
+  if (!div || !env || env.status === "pendente_aprovacao") return;
+  anexarRodape(div, rotuloDoCerebro(env));
+}
+function anexarRodape(div, rotulo) {
+  if (!div || !rotulo) return;
+  const p = div.appendChild(document.createElement("div"));
+  p.className = "msg-cerebro" + (rotulo.naoUsado ? " nao-usado" : "");
+  p.textContent = rotulo.texto;
+  rolar();                                       // o rodapé também precisa ficar à vista
+}
+// Mesma regra para a conversa reaberta: OpenAI com modelo e esforço só quando ele RESPONDEU; o
+// modelo pedido e não usado vira o aviso "OpenAI não usado" (o motivo está no texto gravado).
+// Mensagem antiga (sem `apresentacao`) continua sem rodapé e em texto puro.
+function rotuloDaApresentacao(a) {
+  if (!a || typeof a !== "object" || !temChave(CEREBRO_EXIBICAO, a.cerebro)) return null;
+  if (a.cerebro === "openai")
+    return { texto: "OpenAI" + rotuloModeloEsforco(a.modelo, a.reasoning_effort), naoUsado: false };
+  const pediuOpenAI = temChave(MODELOS_OPENAI, a.modelo);
+  return { texto: CEREBRO_EXIBICAO[a.cerebro] + (pediuOpenAI ? " · OpenAI não usado" : ""),
+           naoUsado: pediuOpenAI };
+}
+function mostrarMensagemSalva(m) {
+  if (m.role === "user") return addMsg(m.texto || "", "user");
+  const a = m.apresentacao && typeof m.apresentacao === "object" ? m.apresentacao : null;
+  const div = a && a.formato_texto === "markdown" ? addMarkdown(m.texto || "", "")
+                                                  : addMsg(m.texto || "", "jarvis");
+  anexarRodape(div, rotuloDaApresentacao(a));
+  return div;
+}
+
 function mostrarResposta(env){
   const txt = textoDaResposta(env);
   // dispara para QUALQUER status não concluído (inclui 'parcial', ex.: busca ok mas Ollama
@@ -960,7 +1464,14 @@ function mostrarResposta(env){
   const causa = causaDoErro(env, txt);
   if (causa) { bolhaErro(env, causa, txt); return; }
   const aviso = avisoDeAnexos(env, txt);
-  addMsg(aviso ? txt + "\\n\\n" + aviso : txt, "jarvis");
+  // M1D.5: Markdown só quando o Runtime declara `formato_texto` E o texto exibido é o conteúdo
+  // gerado — aprovação, erro, aviso e todo o resto seguem em texto puro, como sempre.
+  const res = ((env || {}).resposta || {}).resultado || {};
+  const div = res.formato_texto === "markdown" && typeof res.conteudo === "string" &&
+              txt === res.conteudo
+    ? addMarkdown(txt, aviso)
+    : addMsg(aviso ? txt + "\\n\\n" + aviso : txt, "jarvis");
+  marcarCerebro(div, env);
 }
 
 function cardAprovacao(sid) {
@@ -987,13 +1498,15 @@ function cardAprovacao(sid) {
 }
 
 // ---- Chamada única ao Runtime -----------------------------------------
-async function processarTexto(texto, anexoIds) {
+async function processarTexto(texto, anexoIds, openai) {
   // Sprint 9.1: toda mensagem pertence à conversa ativa (garante uma se faltar).
   if (!estado.conversationId) await novaConversa(false);
   const corpo = { texto: texto, origem: "dashboard", conversation_id: estado.conversationId };
   // M1C.4 (DEC-079): só os ids dos anexos selecionados, na ordem da prateleira. Sem seleção o
   // campo nem existe; nome, caminho, conteúdo ou sha nunca vão no pedido.
   if (anexoIds && anexoIds.length) corpo.attachment_ids = anexoIds;
+  // M1D.5: modelo/esforço desta mensagem, só junto do opt-in (o Runtime recusa o resto).
+  if (openai) corpo.openai = openai;
   const resp = await fetch("/process", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(corpo)
@@ -1030,16 +1543,22 @@ function criarLoader(texto){
 }
 function removerLoader(el){ if (el && el.parentNode) el.parentNode.removeChild(el); }
 
-async function enviar(texto, anexoIds) {
+async function enviar(texto, anexoIds, envio) {
   if (ocupado || !texto.trim()) return;
   ocupado = true; btnEnviar.disabled = true;
   conversa.setAttribute("aria-busy", "true");
   trocarView("conversa");
-  addMsg(texto, "user");
+  const bolha = addMsg(texto, "user");
+  if (envio && envio.rotulo) {                   // M1D.5: o que foi PEDIDO (o que houve vem depois)
+    const pedido = bolha.appendChild(document.createElement("div"));
+    pedido.className = "msg-cerebro"; pedido.textContent = envio.rotulo;
+  }
   const loader = criarLoader(texto);            // indicador enquanto o Jarvis trabalha
   let recebido = null;
   try {
-    const env = recebido = await processarTexto(texto, anexoIds);
+    // M1D.5: com OpenAI escolhido, sai o texto com o opt-in da DEC-080; a bolha fica com o digitado.
+    const env = recebido = await processarTexto((envio && envio.texto) || texto, anexoIds,
+                                                (envio && envio.opcoes) || null);
     removerLoader(loader);                       // some ao concluir
     mostrarResposta(env);                        // render automático + scroll (via rolar())
     if (env.status === "pendente_aprovacao")
@@ -1058,6 +1577,7 @@ async function enviar(texto, anexoIds) {
     entrada.focus();
     atualizarSidebar();   // atualiza a aba ativa sem recarregar a página
     atualizarPainelPlano(estado.conversationId);   // 9.3: cria/atualiza o painel do plano
+    if (envio && envio.openai) atualizarEstadoOpenAI();   // M1D.5: cota e estado do OpenAI mudaram
     // M1C.4: pedido com anexos → seleção, prateleira e 🔒 Local voltam do backend.
     if (anexoIds && anexoIds.length) await depoisDoEnvioComAnexos(recebido, anexoIds);
   }
@@ -1076,7 +1596,7 @@ async function reconciliarConversa(){
     const papel = ultima && (ultima.role || ultima.papel);         // coluna real: role
     const conteudo = ultima && (ultima.texto || ultima.conteudo);  // coluna real: texto
     if (ultima && papel && papel !== "user" && conteudo) {
-      addMsg(String(conteudo), "jarvis");        // exibe a resposta recuperada, sem F5
+      mostrarMensagemSalva(Object.assign({}, ultima, { role: papel, texto: String(conteudo) }));
     }
   } catch (e) { /* silencioso: reconciliação é best-effort */ }
 }
@@ -1084,11 +1604,19 @@ async function reconciliarConversa(){
 function enviarDaEntrada() {
   const t = entrada.value;
   if (!t.trim()) return;
+  // M1D.5: com uma resposta em andamento nada sai e o texto fica intacto na caixa, para sair
+  // depois (antes, a caixa era esvaziada e a mensagem se perdia em silêncio).
+  if (ocupado) return;
   // M1C.4 (DEC-079): com upload em curso a mensagem não sai — nada é tratado como anexado
   // antes de estar pronto. O texto digitado fica onde está.
   if (anexosUI.lote) { anunciarAnexos(TEXTO_ANEXOS.aguarde); return; }
+  // M1D.5: a escolha do cérebro vale para ESTA mensagem. Contradição com o marcador digitado não
+  // sai (o texto fica na caixa); a escolha só volta para Automático quando a mensagem sai.
+  const envio = textoParaCerebro(t);
+  if (envio.erro) { cerebroAviso.textContent = envio.erro; return; }
   entrada.value = "";
-  enviar(t, anexosParaEnvio()).then(atualizarEnvio);
+  resetarCerebro();
+  enviar(t, anexosParaEnvio(), envio).then(atualizarEnvio);
 }
 
 btnEnviar.addEventListener("click", enviarDaEntrada);
@@ -1451,11 +1979,9 @@ async function abrirConversa(id) {
     conversa.innerHTML = "";
     // A mensagem guarda apenas o texto exibido (9.1.1); os detalhes do turno
     // continuam reconstruíveis pela execution (request_id → Biblioteca).
-    (conv.mensagens || []).forEach((m) => {
-      addMsg(m.texto || "", m.role === "user" ? "user" : "jarvis");
-    });
+    (conv.mensagens || []).forEach(mostrarMensagemSalva);   // M1D.5: formato e rodapé gravados
     if (!(conv.mensagens || []).length)
-      addMsg("Conversa vazia. Escreva a primeira mensagem.", "sistema");
+      addMsg("Conversa vazia. Escreva a primeira mensagem.", "sistema").classList.add("conversa-vazia");
     await atualizarPainelPlano(conv.conversation_id);   // 9.3: plano ativo (se houver)
     if (estado.aba === "conversas") renderConversas(estado.conversas);   // destaca a ativa
   } catch (e) {
@@ -1479,7 +2005,8 @@ async function abrirExecucao(exec) {
     trocarView("conversa");
     conversa.innerHTML = "";
     addMsg(rec.texto || "(sem texto)", "user");
-    mostrarResposta({ status: rec.status, request_id: rec.request_id, resposta: rec.resposta || {} });
+    mostrarResposta({ status: rec.status, request_id: rec.request_id, resposta: rec.resposta || {},
+                      solicitacao: rec.solicitacao || null });      // M1D.5: o rodapé lê o módulo
     // M1B.1 (DEC-069): execução reaberta é SÓ LEITURA — nunca cria card: a pendência
     // pertence à conversa de origem, e daqui a decisão iria para a conversa ativa.
     // Estado LOCAL (aprovState, só o que o Core confirmou) antes do persistido (Bug 2).
@@ -2035,6 +2562,7 @@ document.getElementById("grafo-canvas").innerHTML = "<div class='hint'>Informe o
 
 checarStatus();
 iniciarChat();
+atualizarEstadoOpenAI();          // M1D.5: OpenAI habilitado? (só `brain_openai` do diagnóstico)
 </script>
 </body>
 </html>
@@ -2081,7 +2609,7 @@ SPRINT11_HTML = """
 .ops-empty,.ops-loading,.ops-error{padding:16px;color:var(--s11-muted);text-align:center}
 .ops-error{color:var(--s11-danger)}
 .ops-corr{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:#10141b;padding:2px 6px;border-radius:6px}
-#ops-open{position:fixed;right:16px;bottom:16px;z-index:9000}
+#ops-open{margin-left:auto;flex:none;align-self:center}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 @media (max-width:760px){#ops-overlay{grid-template-columns:1fr}#ops-nav{display:none}}
 /* Preview A4 do currículo adaptado (Sprint 11) */
@@ -2100,7 +2628,6 @@ SPRINT11_HTML = """
 .oculto{display:none}
 </style>
 
-<button id="ops-open" class="ops-btn" onclick="opsToggle(true)" aria-haspopup="dialog">🛰️ Operações</button>
 
 <div id="ops-overlay" role="dialog" aria-modal="true" aria-label="Painel operacional do Jarvis">
   <nav id="ops-nav" role="navigation" aria-label="Navegação do painel">

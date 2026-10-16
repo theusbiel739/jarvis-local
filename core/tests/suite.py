@@ -208,6 +208,13 @@ INTEGRACAO_LOCAL = frozenset({
     # M1D.4 — `@openai` e o domínio ativo pelo núcleo do Runtime (banco temporário) e pela pilha
     # real (flag, diagnóstico, anexos), sempre com OpenAI falso.
     "TestDominioAtivoM1D4", "TestOpenAIRuntimeM1D4", "TestOpenAIRuntimeRealM1D4",
+    # M1D.5 — Multi-Brain na página: corpos da pilha real (Dashboard → Runtime → Core, OpenAI e
+    # Claude falsos, web bloqueada) e a página inteira num node alimentada por eles.
+    "TestMultiBrainRealM1D5", "TestMultiBrainPaginaJSM1D5", "TestEscolhaOpenAIPaginaJSM1D5",
+    # M1D.5 (emendas) — contrato `openai` do `/process` pelo núcleo do Runtime (banco temporário).
+    "TestEscolhaOpenAIContratoM1D5",
+    # M1D.5 (último gate de UX) — a página inteira no node, com os corpos da pilha real.
+    "TestUXFinalPaginaJSM1D5",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"
