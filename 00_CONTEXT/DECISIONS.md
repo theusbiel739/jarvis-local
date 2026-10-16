@@ -2021,6 +2021,10 @@ reconciliação dos bancos e cutover); base `main @ 6c9f531`; QA real PASS em 20
 operacional" abaixo); checkpoint de código pendente do commit humano. Sprint 2 segue ativa: o
 Product Utility Gate não começou e o G0.2–G0.4 continuam pendentes.
 
+**Referência (DEC-082, 16/10/2026):** a disponibilidade persistente do OpenAI **não** usa este
+arquivo: ela mora em `brain_openai.json` (DEC-082). Esta allowlist continua com as mesmas 6
+chaves e sem nenhuma de Brain/cloud. `JARVIS_CONFIG_FILE` não afeta aquele arquivo.
+
 **Problema:** o Runtime lia a configuração das integrações só do ambiente do processo. Aberto pelo
 Jarvis.app (Finder ou LaunchAgent, via `/usr/bin/open -a Jarvis`), ele não recebe os `export` do
 shell, e agenda, e-mails, clima e notícias ficariam `not_configured` — o que distorceria o
@@ -4992,6 +4996,12 @@ Contrato por pedido: `provider`, `model`, `reasoning_effort`.
   `JARVIS_BRAIN_OPENAI_CLI` e `JARVIS_BRAIN_OPENAI_CODEX_HOME`. Nomes finais na M1D.1.
 - Limite conhecido: o `exec` não informa o modelo efetivamente usado; registra-se o solicitado.
 
+**Referência (DEC-082, 16/10/2026):** a flag, o caminho do CLI e o limite diário também podem
+vir do arquivo dedicado `brain_openai.json`, com precedência em bloco: qualquer
+`JARVIS_BRAIN_OPENAI_*` no ambiente faz o grupo vir só do ambiente. Modelo e esforço continuam
+padrões canônicos mais a escolha por mensagem. `from_env()` passa a recusar também valores com
+padrão de segredo.
+
 ### 7. Routing v1 e emenda à DEC-069
 
 | Modo | Mensagem | Cérebro |
@@ -5357,6 +5367,332 @@ caminhos (seções 1, 4 e 7) → montagem do histórico (seções 5 e 6) → con
 DEC-080 (`BrainRequest`, registry, Privacy Barrier, `CloudPayload`, provider falso), com a
 gravação atômica do turno (seção 4). O isolamento da DEC-080 passa a incluir o requisito
 produtivo da seção 8. Nada disso foi implementado nesta decisão.
+
+## JARVIS-DEC-082 — Persistent OpenAI Subscription Availability
+
+**Status:** Aceita · **Data:** 16/10/2026 — microcontrato aprovado pelo dono, depois de uma
+proposta que comparou seis opções sobre `main @ c3944d2` (escolhida a de arquivo dedicado).
+Somente documentação (etapa 082.0): nenhum código, teste, configuração real ou geração.
+Implementação em 082.1 a 082.3, cada uma com gate humano. **Complementa a DEC-080** (seção 6) e
+**convive com a DEC-060 sem alterá-la**.
+
+**Problema:** `OpenAISubscriptionSettings.from_env()` lê só o ambiente do processo do Runtime, e
+`runtime._configurar_servidor` a chama sem argumento. O Jarvis.app aberto pelo Finder, pelo
+LaunchAgent (`/usr/bin/open -a Jarvis`) ou por "Reiniciar Jarvis" não recebe variáveis, e o
+RuntimeManager só repassa o próprio `os.environ`. O `config.json` da DEC-060 aceita só 6 chaves
+e exclui de propósito qualquer flag de Brain/cloud: uma chave a mais recusa o arquivo inteiro.
+Hoje o OpenAI só liga por lançamento (`open --env JARVIS_BRAIN_OPENAI_SUBSCRIPTION=1 --env
+JARVIS_BRAIN_OPENAI_CLI=<binário fixado>`), e reabrir o app o desliga.
+
+**Alternativas rejeitadas:**
+- **ampliar a allowlist do `config.json`:** um valor OpenAI inválido recusaria o arquivo inteiro
+  e derrubaria briefing e OAuth; um build anterior recusaria o `config.json` com chaves que não
+  conhece;
+- **seção própria no `config.json` com `version: 2`:** o build anterior recusaria o arquivo
+  inteiro, mesmo com o OpenAI desligado;
+- **`LSEnvironment`, `EnvironmentVariables` no LaunchAgent, `launchctl setenv`, UserDefaults:**
+  os motivos da DEC-060; o `LSEnvironment` ainda seria apagado a cada instalação do bundle;
+- **ativação só por sessão, pelo menu:** não é persistente;
+- **toggle no Dashboard ou no banco:** a página local passaria a poder ligar cloud.
+
+### 1. Arquivo dedicado e localização
+
+`brain_openai.json`, na pasta de dados do app, ao lado do `config.json` e independente dele. É
+lido pelo Runtime e pela CLI da seção 6. O caminho é resolvido nesta ordem:
+
+1. `JARVIS_OPENAI_CONFIG_FILE=off` (sem distinção de maiúsculas, espaços aparados) → desligado;
+   nada é lido.
+2. `JARVIS_OPENAI_CONFIG_FILE=<caminho absoluto>` → esse arquivo. Caminho relativo → recusa
+   (`invalid_override`).
+3. `JARVIS_APP_DATA_DIR` não vazio → `<pasta>/brain_openai.json`.
+4. Padrão: `~/Library/Application Support/Jarvis/brain_openai.json`.
+
+**`JARVIS_CONFIG_FILE` não afeta este arquivo**, nem com `off` nem com outro caminho: cada
+configuração é desligada pela sua própria variável.
+
+A variável não usa o prefixo `JARVIS_BRAIN_OPENAI_` por três motivos: pela seção 4, a presença
+dela levaria o grupo para o ambiente; `aplicar_offline` a apagaria; e `from_env` a recusaria
+como desconhecida.
+
+### 2. Formato v1
+
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "cli_path": "/Users/<usuário>/.local/opt/codex-cli/0.162.1/codex",
+  "daily_limit": 5
+}
+```
+
+**Documento:**
+- texto UTF-8 e JSON válido, sem chave duplicada e sem `NaN` ou `Infinity`; senão
+  `invalid_json`;
+- objeto JSON no topo, até 4 KiB; senão `invalid_document`.
+
+**Chaves:**
+- o conjunto é fechado: `{version, enabled, cli_path, daily_limit}`;
+- outra chave → `unsupported_key` (ou `forbidden_key`, seção 3);
+- modelo, esforço, `CODEX_HOME`, allowlist e timeout **nunca** são persistidos. Valem os padrões
+  canônicos do backend e a escolha efêmera por mensagem (M1D.5).
+
+**Tipos exatos:** `type(v) is bool` e `type(v) is int`. `true` não vale como inteiro, `1` não
+vale como booleano e `1.0` não vale como inteiro.
+
+| Campo | Obrigatório | Tipo exato | Regra |
+|---|---|---|---|
+| `version` | sim | `int` | igual a 1; outro inteiro → `unsupported_version`; ausente ou de outro tipo → `invalid_document` |
+| `enabled` | sim | `bool` | — |
+| `cli_path` | sim com `enabled: true`; opcional com `false` (guardado para reabilitar) | `str` | abaixo |
+| `daily_limit` | não (ausente = 5) | `int` | 1 a 20 |
+
+**`cli_path` — validação lexical e de tipo, sempre que presente** (inclusive com
+`enabled: false`):
+- `str` de 1 a 1024 caracteres, sem espaço nas pontas e sem caractere de controle;
+- absoluto (`~` é recusado);
+- normalizado (`os.path.normpath(v) == v`);
+- **não começa por `//`**, porque o `normpath` do POSIX preserva duas barras iniciais;
+- textualmente fora do repositório.
+
+**Verificações de filesystem, obrigatórias com `enabled: true`** (na leitura e no `habilitar`):
+- fora do repositório depois de resolvido;
+- existe;
+- o próprio caminho **não é symlink** (`lstat`);
+- é **arquivo regular**.
+
+Com `enabled: false`, nenhuma delas é exigida: um `cli_path` guardado que aponte para um binário
+removido não invalida o arquivo. Falha em qualquer regra do `cli_path` → `invalid_value`.
+
+**SHA-256 do CLI fixado: a leitura normal de `brain_openai.json` nunca o calcula.** Ele é
+obrigatório só em dois pontos:
+1. no comando `config_openai habilitar`, antes de persistir `enabled: true` (seção 6);
+2. no `OpenAISubscriptionProvider`, antes de qualquer subprocesso, pelo mecanismo de integridade
+   e cache que já existe (M1D.3).
+
+| Componente | Papel |
+|---|---|
+| leitura do arquivo | validade da configuração |
+| `habilitar` | prova inicial do artefato |
+| provider | autoridade de integridade em runtime |
+
+Se o binário mudar depois da habilitação, o arquivo continua parseável e válido, e o provider
+falha fechado em `cli_hash_mismatch` antes de executar o Codex. Versão e login também continuam
+conferidos só pelo provider, antes de qualquer processo (DEC-080).
+
+A faixa de 1 a 20 e o padrão 5 são do arquivo v1. As variáveis de ambiente mantêm as faixas da
+M1D.2.
+
+### 3. Validação, segredo e permissões
+
+**Fail closed, sem aplicação parcial:** em qualquer erro, nada do arquivo é aplicado e a flag do
+OpenAI fica desligada.
+
+**Ordem da leitura:**
+1. abertura segura;
+2. tamanho;
+3. UTF-8;
+4. varredura de valores secretos **no texto bruto** (cobre JSON quebrado e aninhado);
+5. parse (`invalid_json`);
+6. nomes suspeitos, recursivamente;
+7. versão: `version` inteira diferente de 1 → `unsupported_version`, e as regras v1 dos passos
+   seguintes não se aplicam;
+8. chaves fora do conjunto;
+9. tipos e valores;
+10. estrutura.
+
+Com mais de um erro, vale o mais grave: `forbidden_key` > `forbidden_value` > `invalid_json` >
+`unsupported_version` > `unsupported_key` > `invalid_value` > `invalid_document`.
+
+**Segredo, nunca:**
+- **nomes suspeitos** (comparados em maiúsculas) → `forbidden_key`: `SECRET`, `TOKEN`, `PASSW`,
+  `PRIVATE`, `REFRESH`, `CREDENTIAL`, `API_KEY`/`APIKEY`, `KEY` como palavra, `AUTH`, `BEARER`,
+  `COOKIE`, `SESSION`;
+- **valores** (qualquer string, inclusive sob chave recusada) → `forbidden_value`:
+  - chave OpenAI `sk-…` (`sk-proj-`, `sk-svcacct-`, `sk-admin-`…), sempre com fronteira antes
+    de `sk-` (`(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}`). Sem a fronteira, `/desk-files` seria
+    recusado;
+  - JWT (`eyJ…` com dois pontos);
+  - `Bearer` (sem distinção de maiúsculas) seguido de token;
+  - material PEM ou de chave privada (`-----BEGIN`);
+  - tokens Google, por paridade com a DEC-060 (`ya29.`, `1//`, `GOCSPX-`).
+
+  Um diretório chamado `sk-` seguido de 16 ou mais caracteres no caminho do CLI é recusado.
+  É um falso positivo aceito, porque falha fechado.
+
+**Valor nunca ecoado:**
+- erro, exceção, `repr`, log, diagnóstico e CLI carregam só o código e, para chave do conjunto
+  fechado, o nome dela;
+- chave desconhecida aparece como "chave informada";
+- nenhum valor ou caminho recebido aparece.
+
+**Permissões** (as da DEC-060, em código próprio; `config_local.py` não muda):
+- **leitura:**
+  - abertura com `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` e `fstat` no próprio descritor;
+  - o arquivo precisa ser regular, do próprio usuário e sem bit de grupo ou outros (0600);
+  - symlink, outro dono ou permissão aberta → `insecure_permissions`;
+  - pasta ou FIFO → `not_regular_file`;
+- **escrita**, só pela CLI:
+  - pasta nova 0700;
+  - temporário 0600 na mesma pasta, `fsync` e `os.replace`;
+  - o temporário é apagado em caso de falha.
+
+### 4. Precedência em bloco e autoridade única
+
+- **Ambiente primeiro.** Se **qualquer** `JARVIS_BRAIN_OPENAI_*` estiver no ambiente do
+  processo, mesmo vazia, o grupo inteiro vem do ambiente e o arquivo **não é aberto**.
+- **Tradução do arquivo.** Senão, um arquivo válido com `enabled: true` vira, numa cópia do
+  ambiente:
+  - `JARVIS_BRAIN_OPENAI_SUBSCRIPTION=1`;
+  - `JARVIS_BRAIN_OPENAI_CLI=<cli_path>`;
+  - `JARVIS_BRAIN_OPENAI_DAILY_LIMIT=<n>`.
+
+  Com `enabled: false`, ou com o arquivo ausente, desligado ou recusado, nada é injetado e a
+  flag fica desligada.
+- **Uma autoridade.** `os.environ` nunca muda. A cópia é montada só por `runtime.servir` e
+  entregue a `criar_servidor(openai_env=…)`, que a passa para
+  `OpenAISubscriptionSettings.from_env(openai_env)`. `from_env` continua sendo a única
+  autoridade: padrões de modelo, esforço, perfil, allowlist e timeout. Sem o parâmetro,
+  `criar_servidor` lê só o ambiente, como hoje.
+- **Desligar por lançamento:** `open --env JARVIS_BRAIN_OPENAI_SUBSCRIPTION=0 -a
+  /Applications/Jarvis.app`.
+- **As fontes nunca se misturam.** Um `export` velho no shell com só parte do grupo também leva
+  o grupo para o ambiente, e o resultado é a flag desligada.
+
+### 5. `from_env()` — lado do ambiente
+
+Recusa, sem nunca ecoar o valor recebido, e qualquer recusa desliga o provider
+(`blocked_reason`):
+- **variável `JARVIS_BRAIN_OPENAI_*` desconhecida:** `api_key_not_accepted` quando o nome é
+  suspeito (lista da seção 3, que amplia a atual), senão `unknown_setting`;
+- **valor com padrão genérico de segredo** (seção 3) em qualquer variável do prefixo, conhecida
+  ou não: `secret_not_accepted`;
+- **valor fora do formato** de cada variável conhecida, como na M1D.2.
+
+As faixas atuais das variáveis não mudam.
+
+### 6. CLI
+
+`python3 -m core.config_openai status | habilitar [CAMINHO_DO_CLI] | desabilitar | limite N |
+remover`
+
+- **`habilitar CAMINHO`:**
+  1. valida o caminho pela seção 2, com as verificações lexicais e as de filesystem (symlink e
+     arquivo não regular são recusados);
+  2. confere o **SHA-256 completo contra `CLI_SHA256_FIXADO`**, só lendo o arquivo, **sem
+     executar o Codex**;
+  3. só então grava `enabled: true`, mantendo o `daily_limit`.
+
+  Sem caminho, reusa o gravado, revalidado e re-hasheado.
+- **`desabilitar`:** grava `enabled: false` e preserva `cli_path` e `daily_limit`.
+- **`limite N`:** de 1 a 20.
+- **`remover`:** apaga o arquivo.
+- **`status`:** mostra
+  - o local do arquivo (como `~/…`) e o estado;
+  - se está habilitado;
+  - a situação do CLI, sem o caminho: confere / não confere / não encontrado / não definido;
+  - o limite;
+  - se o ambiente deste shell tem variáveis do prefixo.
+- **Regras gerais:**
+  - nunca imprime `cli_path` nem valor recebido;
+  - erro de uso → rc 2, sem ecoar argumentos;
+  - recusa editar um arquivo recusado (só `remover` passa), recusa com `off` e com override
+    relativo;
+  - **não há importação do ambiente:** habilitar é sempre o ato explícito `habilitar`;
+  - o módulo nunca importa `subprocess`.
+
+### 7. Diagnóstico
+
+`/diagnostics.brain_openai` ganha três campos. **Nenhum caminho** aparece neles, nem
+`cli_path`, `HOME` ou valor:
+
+| Campo | Vocabulário |
+|---|---|
+| `config_source` | `none` · `file` · `env`: de onde veio a configuração aplicada |
+| `config_status` | `absent` · `valid` · `invalid` · `disabled` |
+| `config_reason` | código fechado ou `null` |
+
+| Situação | `config_source` | `config_status` | `config_reason` |
+|---|---|---|---|
+| arquivo ausente | `none` | `absent` | `null` |
+| arquivo válido (`enabled` `true` ou `false`) | `file` | `valid` | `null` |
+| arquivo recusado | `none` | `invalid` | `invalid_json` · `unsupported_version` · `invalid_document` · `not_regular_file` · `insecure_permissions` · `unsupported_key` · `forbidden_key` · `forbidden_value` · `invalid_value` · `invalid_override` |
+| ambiente vence; `JARVIS_BRAIN_OPENAI_SUBSCRIPTION` desligada (`0`, vazia ou ausente) | `env` | `disabled` | `env_precedence` |
+| ambiente vence; flag ligada e configuração efetiva recusada por `from_env` | `env` | `invalid` | `env_precedence` |
+| ambiente vence; configuração efetiva habilitada e válida | `env` | `valid` | `env_precedence` |
+| `JARVIS_OPENAI_CONFIG_FILE=off`, sem variável do prefixo | `none` | `disabled` | `config_off` |
+| Runtime criado sem a resolução (testes, chamadores antigos), sem variável do prefixo | `none` | `disabled` | `not_loaded` |
+
+Com qualquer variável do prefixo no ambiente, vale sempre uma das três linhas "ambiente vence",
+inclusive com `JARVIS_OPENAI_CONFIG_FILE=off` e no Runtime criado sem a resolução. A causa exata
+de uma recusa do ambiente fica em `config_blocked_reason`: sempre um código fechado (por exemplo
+`secret_not_accepted`, `unknown_setting`, `invalid_model`), que nunca ecoa o valor recebido.
+
+- **Campos existentes continuam:** `enabled` diz se o provider está registrado, e
+  `config_blocked_reason` continua vindo de `from_env`.
+- **Inalterados:** `/diagnostics.config_local` e a UI normal, que não lê nem mostra a origem.
+- **Log de início do Runtime:** só `config_source`.
+
+### 8. Suíte e hermeticidade
+
+- **`aplicar_offline`:** define explicitamente `JARVIS_CONFIG_FILE=off` **e**
+  `JARVIS_OPENAI_CONFIG_FILE=off`, além de remover todo `JARVIS_BRAIN_OPENAI_*`.
+- **Testes do recurso:** usam HOME falso e override para pastas temporárias, nunca o
+  `~/Library` real.
+- **Controle positivo obrigatório:**
+  - o arquivo plantado é lido sem o contrato e fica desligado com ele;
+  - o provider não é registrado;
+  - o CLI falso não roda nenhum subprocesso.
+- **Runtime iniciado à mão contra dados reais** (scratch, QA) precisa de
+  `JARVIS_OPENAI_CONFIG_FILE=off`, porque o arquivo real agora pode habilitar cloud.
+
+### 9. Mantido
+
+- **Habilitado não é usado.** Todo uso continua exigindo:
+  - `@openai` explícito no Automático ou em Estudos (DEC-080, seção 7);
+  - a Privacy Barrier, com 🔒 Local absoluto (seção 8);
+  - a cota local;
+  - o CLI fixado por versão e SHA-256.
+- **Credenciais:** a seção 9 da DEC-080 não muda. O arquivo guarda só um caminho de executável,
+  um booleano e um inteiro.
+- **`config.json`:** o da DEC-060 continua com as mesmas 6 chaves, sem nenhuma de Brain/cloud.
+
+### 10. Rollback e compatibilidade
+
+- **Build anterior:** ignora `brain_openai.json` (o OpenAI volta a depender só do ambiente) e
+  continua lendo o mesmo `config.json`. Não há passo de rollback.
+- **Arquivo com `version` inteira diferente de 1:** `unsupported_version`.
+- **Troca da versão fixada do CLI:** continua sendo um gate próprio. Um `cli_path` para outro
+  binário falha de forma visível no adapter (`cli_hash_mismatch`/`cli_version_mismatch`).
+
+### Riscos
+
+- **P2 — habilitação persistente:** com o arquivo ligado, todo início do app, inclusive o
+  LaunchAgent no login, começa com o OpenAI habilitado. Mitigações: ligar só por `habilitar`
+  explícito com hash conferido, uso só com `@openai`, cota local e `config_source` no
+  diagnóstico.
+- **P2 — escrita pelo mesmo usuário:** qualquer processo do usuário pode gravar o arquivo (o
+  0600 só barra outros usuários). É o mesmo modelo de ameaça do `config.json`.
+- **P3 — falso positivo de `sk-`** no caminho do CLI (falha fechado).
+- **P3 — duas cópias da leitura segura** (DEC-060 e esta), de propósito, para não tocar o código
+  da DEC-060. Cada cópia tem seus próprios testes.
+- **P3 — Runtime manual contra dados reais** passa a poder habilitar cloud pelo arquivo
+  (seção 8).
+
+### Plano (cada etapa com gate humano)
+
+- **082.0 — documentação:** esta DEC e as referências curtas na DEC-060 e na DEC-080.
+- **082.1 — módulo:** `core/config_openai.py` (caminho, leitura segura, segredo, resolução, CLI),
+  com testes unitários e mutantes. Sem Runtime, provider ou suíte.
+- **082.2 — integração:** `servir`/`criar_servidor`, diagnóstico, log de início, `from_env`
+  (seção 5) e `aplicar_offline` (seção 8), com testes de integração e hermeticidade, suíte
+  completa e mutantes.
+- **082.3 — distribuição:** build, instalação com snapshot de rollback e manifesto, e QA real sem
+  geração:
+  - abrir sem `--env` → `config_source=file`;
+  - `--env JARVIS_BRAIN_OPENAI_SUBSCRIPTION=0` → desligado;
+  - digest do `config.json` real inalterado.
+
+  Nenhuma geração OpenAI sem autorização separada.
 
 ## Como registrar novas decisões
 
