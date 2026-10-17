@@ -1463,6 +1463,12 @@ class _Handler(BaseHTTPRequestHandler):
                     default_reasoning_effort=ocfg.reasoning_effort,
                     estado=(estado_operacional(snap.get("last_block_reason")) if habilitado
                             else None))
+                # DEC-082 — de onde veio a configuração: só códigos fechados, nunca caminho,
+                # `cli_path`, perfil ou valor recebido. A página normal não lê estes campos.
+                from .config_openai import resolver_openai
+                resolucao = (getattr(brain, "openai_resolucao", None)
+                             or resolver_openai(ler_arquivo=False))
+                d["brain_openai"].update(resolucao.diagnostico(ocfg.blocked_reason))
         # Sprint 2.1 — Morning Briefing: estado da última execução manual (sem conteúdo).
         brief = getattr(self.server, "jarvis_briefing", None)
         d["briefing"] = brief.diagnostics() if brief is not None else {"enabled": False,
@@ -1936,7 +1942,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
                    db_path: str = None, memory=None, ingestion=None,
                    graph=None, briefing_env=None,
-                   config_local: dict = None) -> ThreadingHTTPServer:
+                   config_local: dict = None, openai_resolucao=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local: `validar_bind`
     recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.2, DEC-068).
 
@@ -1945,7 +1951,11 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
 
     G0.1A (DEC-060): `briefing_env` é o ambiente efetivo das fontes do briefing (ambiente +
     `config.json`), montado só por `servir`; sem ele, as fontes leem `os.environ` como antes.
-    `config_local` é o diagnóstico da configuração local (só estado e nomes)."""
+    `config_local` é o diagnóstico da configuração local (só estado e nomes).
+
+    DEC-082 (082.2): `openai_resolucao` é a fonte da configuração OpenAI (ambiente OU
+    `brain_openai.json`, em bloco), montada só por `servir`; sem ela, só o ambiente — o arquivo
+    dedicado nunca é aberto aqui."""
     validar_bind(host)
     raizes_documentos()          # M1A.4: raiz de uploads inválida (`/`…) → erro antes do socket
     # M1C.1: raiz de anexos inválida, ou banco customizado sem raiz explícita → erro antes do
@@ -1963,7 +1973,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         servidor = _ServidorRuntime((host, port), _Handler)
         servidor.jarvis_trava_banco = trava
         _configurar_servidor(servidor, host, core, store, memory, ingestion, graph,
-                             briefing_env, config_local, raiz_de_anexos)
+                             briefing_env, config_local, raiz_de_anexos, openai_resolucao)
     except BaseException:                  # falha parcial de startup: solta socket e trava
         try:
             if servidor is not None:
@@ -2045,7 +2055,7 @@ class _ServidorRuntime(ThreadingHTTPServer):
 
 
 def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, briefing_env,
-                         config_local, raiz_de_anexos) -> None:
+                         config_local, raiz_de_anexos, openai_resolucao=None) -> None:
     """O resto do startup, já com a trava do banco tomada e o socket aberto."""
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -2099,8 +2109,13 @@ def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, 
     if brain is not None and getattr(brain, "openai_settings", None) is None:
         from .brain_contract import PROVIDER_OPENAI_SUBSCRIPTION
         from .brain_provider_openai import OpenAIDailyQuota, OpenAISubscriptionSettings
-        ocfg = OpenAISubscriptionSettings.from_env()
+        from .config_openai import resolver_openai
+        # DEC-082 (082.2): a configuração efetiva vem da resolução em bloco de `servir`; sem ela,
+        # só do ambiente (`not_loaded`). Configuração inválida só deixa o OpenAI desligado.
+        resolucao = openai_resolucao or resolver_openai(ler_arquivo=False)
+        ocfg = OpenAISubscriptionSettings.from_env(resolucao.ambiente)
         brain.openai_settings = ocfg
+        brain.openai_resolucao = resolucao.sem_ambiente()     # a cópia do ambiente não fica
         brain.openai_quota = OpenAIDailyQuota(servidor.jarvis_store, ocfg.daily_limit)
         if ocfg.blocked_reason is None and PROVIDER_OPENAI_SUBSCRIPTION not in brain.providers():
             prov_openai = ocfg.provider()
@@ -2188,14 +2203,19 @@ def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO, db_path: str = None
     # Jarvis.app e LaunchAgent recebem a mesma configuração; o ambiente explícito vence e
     # `os.environ` não é alterado.
     from .config_local import ambiente_efetivo, carregar, diagnostico
+    from .config_openai import resolver_openai
     config = carregar()
+    # DEC-082 (082.2): qualquer `JARVIS_BRAIN_OPENAI_*` no ambiente vence em bloco e o
+    # `brain_openai.json` nem é aberto; senão o arquivo decide. Nunca levanta exceção.
+    openai = resolver_openai()
     servidor = criar_servidor(host, port, db_path=db_path,
                               briefing_env=ambiente_efetivo(config=config),
-                              config_local=diagnostico(config))
+                              config_local=diagnostico(config), openai_resolucao=openai)
     real_host, real_port = servidor.server_address[0], servidor.server_address[1]
     print(f"[{SERVICE_NAME}] runtime {RUNTIME_VERSION} em http://{real_host}:{real_port} "
           f"(GET /health, /executions, /history; POST /process). "
           f"Banco: {servidor.jarvis_store.caminho}. Configuração local: {config.estado}. "
+          f"OpenAI: {openai.source}. "
           f"Ctrl-C para encerrar.")
     try:
         servidor.serve_forever()

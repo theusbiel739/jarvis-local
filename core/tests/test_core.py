@@ -45629,6 +45629,7 @@ class TestBuildAmbienteDeTestesM1C5(unittest.TestCase):
     temporário da execução; e o que o contrato não cita é preservado."""
 
     _FORCADAS = {"OLLAMA_HOST": "http://127.0.0.1:1", "JARVIS_CONFIG_FILE": "off",
+                 "JARVIS_OPENAI_CONFIG_FILE": "off",                        # DEC-082 (082.2)
                  "http_proxy": "http://127.0.0.1:1", "https_proxy": "http://127.0.0.1:1",
                  "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
                  "no_proxy": "127.0.0.1,localhost,::1", "NO_PROXY": "127.0.0.1,localhost,::1"}
@@ -45656,6 +45657,7 @@ class TestBuildAmbienteDeTestesM1C5(unittest.TestCase):
                 "VAR_DO_OPERADOR": "fica", "OLLAMA_MODEL": "modelo-do-operador",
                 "OLLAMA_HOST": "http://127.0.0.1:11434",
                 "JARVIS_CONFIG_FILE": "/operador/config.json",
+                "JARVIS_OPENAI_CONFIG_FILE": "/operador/brain_openai.json",
                 "JARVIS_APP_DATA_DIR": "/operador",
                 "JARVIS_DB_PATH": "/operador/jarvis_operational.db",
                 "JARVIS_PROJECT_CATALOG": "/operador/project_catalog.json",
@@ -47728,7 +47730,9 @@ class TestOpenAIProviderM1D2(_M1D2Base):
         self.assertEqual({m for m in importados if m and not m.startswith("__")} - {
             "hashlib", "json", "os", "re", "shutil", "signal", "subprocess", "tempfile", "threading",
             "time", "contextlib", "dataclasses", "datetime", "typing", "brain_contract",
-            "brain_provider"}, set())
+            "brain_provider",
+            # DEC-082 (082.2): só a detecção de segredo/nome do prefixo; módulo sem contexto
+            "config_openai"}, set())
 
 
 # Codex falso como PROCESSO REAL (script Python com shebang, executado sem shell): prova
@@ -50903,7 +50907,8 @@ class TestConfigOpenAICLI082(_ConfigOpenAIBase):
     def test_status_ausente_e_valido_sem_caminho_do_cli(self):
         codigo, saida = self._cli("status")
         self.assertEqual(codigo, 0)
-        for trecho in ("estado: absent", "nenhuma variável JARVIS_BRAIN_OPENAI_*", "082.2"):
+        for trecho in ("estado: absent", "nenhuma variável JARVIS_BRAIN_OPENAI_*",
+                       "vale a partir do próximo início do Jarvis"):
             self.assertIn(trecho, saida)
         self._gravar(self._doc(daily_limit=7))
         codigo, saida = self._cli()
@@ -50959,7 +50964,7 @@ class TestConfigOpenAICLI082(_ConfigOpenAIBase):
                                         "daily_limit": 5})
         self.assertEqual(stat.S_IMODE(os.stat(self.arquivo).st_mode), 0o600)
         self.assertNotIn(self.cli, saida)
-        self.assertIn("082.2", saida)
+        self.assertIn("vale a partir do próximo início do Jarvis", saida)
         r = co.carregar(self.env)
         self.assertEqual((r.source, r.status, r.blocked_reason), ("file", "valid", None))
 
@@ -51163,3 +51168,525 @@ class TestConfigOpenAICLI082(_ConfigOpenAIBase):
             self.assertIn("uso:", saida)
             self.assertNotIn("SENTINELA", saida)
         self.assertFalse(os.path.exists(self.arquivo))
+
+
+# ==============================================================================================
+# DEC-082 / 082.2 — Runtime: precedência em bloco, settings efetivas, registro e diagnóstico.
+# ==============================================================================================
+def _espiao_de_aberturas():
+    """(lista, patch): registra cada caminho passado a `os.open` e delega ao verdadeiro."""
+    abertos = []
+    verdadeiro = os.open
+
+    def espiao(caminho, *args, **kw):
+        abertos.append(os.fspath(caminho))
+        return verdadeiro(caminho, *args, **kw)
+    return abertos, mock.patch("os.open", espiao)
+
+
+class TestOpenAIResolucao082(_ConfigOpenAIBase):
+    """082.2 — ambiente × arquivo × nada: o grupo nunca se mistura, o arquivo só preenche flag,
+    caminho do CLI e limite, e `from_env` aplica o contrato fechado do prefixo."""
+
+    def _resolver(self, **extra):
+        from core import config_openai as co
+        return co.resolver_openai(dict(self.env, **extra))
+
+    def _settings(self, resolucao):
+        from core.brain_provider_openai import OpenAISubscriptionSettings
+        return OpenAISubscriptionSettings.from_env(resolucao.ambiente)
+
+    def test_sem_ambiente_arquivo_ausente_desligado(self):
+        r = self._resolver()
+        self.assertEqual((r.source, r.status, r.reason), ("none", "absent", None))
+        self.assertEqual(r.diagnostico(self._settings(r).blocked_reason), {
+            "config_source": "none", "config_status": "absent", "config_reason": None,
+            "config_blocked_reason": "flag_off"})
+
+    def test_sem_ambiente_override_off_nao_abre(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        abertos, espiao = _espiao_de_aberturas()
+        with espiao:
+            r = co.resolver_openai({"JARVIS_OPENAI_CONFIG_FILE": "off", "HOME": self.pasta})
+        self.assertEqual((r.source, r.status, r.reason), ("none", "disabled", "config_off"))
+        self.assertEqual(abertos, [])
+        self.assertEqual(self._settings(r).blocked_reason, "flag_off")
+
+    def test_sem_ambiente_arquivo_desabilitado(self):
+        self._gravar(self._doc(enabled=False))
+        r = self._resolver()
+        self.assertEqual((r.source, r.status, r.reason), ("file", "valid", None))
+        self.assertNotIn("JARVIS_BRAIN_OPENAI_SUBSCRIPTION", r.ambiente)
+        self.assertEqual(self._settings(r).blocked_reason, "flag_off")
+
+    def test_sem_ambiente_arquivo_habilitado_preenche_so_os_tres_campos(self):
+        from core.brain_provider_openai import ALLOWLIST_V1
+        self._gravar(self._doc(daily_limit=9))
+        r = self._resolver()
+        self.assertEqual((r.source, r.status, r.reason), ("file", "valid", None))
+        novos = {k: v for k, v in r.ambiente.items() if k not in self.env}
+        self.assertEqual(novos, {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                                 "JARVIS_BRAIN_OPENAI_CLI": self.cli,
+                                 "JARVIS_BRAIN_OPENAI_DAILY_LIMIT": "9"})
+        cfg = self._settings(r)
+        self.assertEqual((cfg.blocked_reason, cfg.flag, cfg.executable, cfg.daily_limit),
+                         (None, True, self.cli, 9))
+        self.assertEqual((cfg.model, cfg.reasoning_effort, cfg.models, cfg.timeout_s,
+                          cfg.codex_home),
+                         ("gpt-5.6-sol", "medium", ALLOWLIST_V1, 120,
+                          os.path.join(self.pasta, ".codex-jarvis-general")))
+
+    def test_qualquer_prefixo_vence_e_o_arquivo_nunca_e_aberto(self):
+        from core import config_openai as co
+        arquivos = (self._doc(daily_limit=9), "{", self._doc(), self._doc(notas=self.SEGREDO))
+        modos = (0o600, 0o600, 0o000, 0o600)                       # 0o000: sem permissão
+        ambientes = ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "0"},
+                     {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"},     # incompleto
+                     {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": ""},
+                     {"JARVIS_BRAIN_OPENAI_FOO": "x"},              # desconhecida
+                     {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                      "JARVIS_BRAIN_OPENAI_MODEL": "gpt-6-astra"},  # valor inválido
+                     {"JARVIS_BRAIN_OPENAI_DAILY_LIMIT": "2"})
+        for conteudo, modo in zip(arquivos, modos):
+            if os.path.exists(self.arquivo):
+                os.chmod(self.arquivo, 0o600)
+            self._gravar(conteudo, modo)
+            for extra in ambientes:
+                abertos, espiao = _espiao_de_aberturas()
+                with espiao:
+                    r = co.resolver_openai(dict(self.env, **extra))
+                self.assertEqual((r.source, r.reason), ("env", "env_precedence"), extra)
+                self.assertNotIn(self.arquivo, abertos, (conteudo, extra))
+                self.assertNotEqual(r.ambiente.get("JARVIS_BRAIN_OPENAI_CLI"), self.cli)
+                self.assertEqual(r.ambiente.get("JARVIS_BRAIN_OPENAI_DAILY_LIMIT"),
+                                 extra.get("JARVIS_BRAIN_OPENAI_DAILY_LIMIT"))
+                self.assertIsNone(self._settings(r).executable)          # nada veio do arquivo
+        os.chmod(self.arquivo, 0o600)
+        self._gravar(self._doc())
+        abertos, espiao = _espiao_de_aberturas()                    # controle: sem prefixo abre
+        with espiao:
+            self.assertEqual(co.resolver_openai(self.env).source, "file")
+        self.assertIn(self.arquivo, abertos)
+
+    def test_ambiente_desligado_vence_arquivo_ligado(self):
+        self._gravar(self._doc())
+        r = self._resolver(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="0")
+        cfg = self._settings(r)
+        self.assertEqual((r.source, cfg.blocked_reason), ("env", "flag_off"))
+        self.assertEqual(r.diagnostico(cfg.blocked_reason)["config_status"], "disabled")
+
+    def test_ambiente_ligado_vence_arquivo_desligado(self):
+        self._gravar(self._doc(enabled=False, daily_limit=9))
+        outro = os.path.join(self.pasta, "bin", "outro-codex")
+        r = self._resolver(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="1", JARVIS_BRAIN_OPENAI_CLI=outro)
+        cfg = self._settings(r)
+        self.assertEqual((r.source, cfg.blocked_reason, cfg.executable, cfg.daily_limit),
+                         ("env", None, outro, 5))
+        self.assertEqual(r.diagnostico(cfg.blocked_reason), {
+            "config_source": "env", "config_status": "valid", "config_reason": "env_precedence",
+            "config_blocked_reason": None})
+
+    def test_ambiente_incompleto_nao_mistura_o_arquivo(self):
+        self._gravar(self._doc(daily_limit=9))
+        cfg = self._settings(self._resolver(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="1"))
+        self.assertEqual((cfg.executable, cfg.daily_limit), (None, 5))     # nada do arquivo
+
+    def test_ambiente_invalido_nao_usa_o_arquivo(self):
+        self._gravar(self._doc())
+        r = self._resolver(JARVIS_BRAIN_OPENAI_SUBSCRIPTION="1",
+                           JARVIS_BRAIN_OPENAI_MODEL="gpt-6-astra")
+        cfg = self._settings(r)
+        self.assertEqual((cfg.blocked_reason, cfg.executable), ("invalid_model", None))
+        self.assertEqual(r.diagnostico(cfg.blocked_reason), {
+            "config_source": "env", "config_status": "invalid", "config_reason": "env_precedence",
+            "config_blocked_reason": "invalid_model"})
+
+    def test_variavel_desconhecida_invalida_o_grupo(self):
+        for extra in ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1", "JARVIS_BRAIN_OPENAI_FOO": "x"},
+                      {"JARVIS_BRAIN_OPENAI_FOO": "x"},
+                      {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "0", "JARVIS_BRAIN_OPENAI_FOO": "x"}):
+            r = self._resolver(**extra)
+            cfg = self._settings(r)
+            self.assertEqual((cfg.blocked_reason, r.diagnostico(cfg.blocked_reason)[
+                "config_status"]), ("unknown_setting", "invalid"), extra)
+        cfg = self._settings(self._resolver(JARVIS_BRAIN_OPENAI_API_TOKEN="x"))
+        self.assertEqual(cfg.blocked_reason, "api_key_not_accepted")
+
+    def test_segredo_no_ambiente_invalida_sem_eco(self):
+        casos = ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                  "JARVIS_BRAIN_OPENAI_CLI": "/opt/" + self.SEGREDO},
+                 {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                  "JARVIS_BRAIN_OPENAI_MODEL": self.SEGREDO},
+                 {"JARVIS_BRAIN_OPENAI_MODEL": "Bearer abcdefghijklmnop"},          # flag ausente
+                 {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "0",
+                  "JARVIS_BRAIN_OPENAI_NOTAS": self.SEGREDO},
+                 {"JARVIS_BRAIN_OPENAI_CODEX_HOME": "/p/-----BEGIN PRIVATE KEY-----"})
+        for extra in casos:
+            r = self._resolver(**extra)
+            cfg = self._settings(r)
+            diag = r.diagnostico(cfg.blocked_reason)
+            self.assertEqual((cfg.blocked_reason, diag["config_status"]),
+                             ("secret_not_accepted", "invalid"), extra)
+            texto = json.dumps(diag) + repr(cfg.invalid) + repr(r)
+            self.assertNotIn("SENTINELA", texto)
+            self.assertNotIn("NOTAS", texto)
+            self.assertNotIn("Bearer", texto)
+
+    def test_from_env_nao_corrige_valor(self):
+        from core.brain_provider_openai import OpenAISubscriptionSettings
+        on = {"HOME": self.pasta, "JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"}
+        casos = ((" 1", "invalid_subscription"), ("1 ", "invalid_subscription"),
+                 ("2", "invalid_subscription"), ("talvez", "invalid_subscription"))
+        for valor, motivo in casos:
+            cfg = OpenAISubscriptionSettings.from_env({"HOME": self.pasta,
+                                                       "JARVIS_BRAIN_OPENAI_SUBSCRIPTION": valor})
+            self.assertEqual((cfg.flag, cfg.blocked_reason), (False, motivo), repr(valor))
+        for valor in ("0", "off", "no", "false", "nao", ""):
+            cfg = OpenAISubscriptionSettings.from_env({"HOME": self.pasta,
+                                                       "JARVIS_BRAIN_OPENAI_SUBSCRIPTION": valor})
+            self.assertEqual(cfg.blocked_reason, "flag_off", repr(valor))
+        casos = (("JARVIS_BRAIN_OPENAI_CLI", " " + self.cli, "invalid_cli_path"),
+                 ("JARVIS_BRAIN_OPENAI_CLI", self.cli + "\n", "invalid_cli_path"),
+                 ("JARVIS_BRAIN_OPENAI_MODEL", "gpt-5.6-sol ", "invalid_model"),
+                 ("JARVIS_BRAIN_OPENAI_REASONING_EFFORT", " medium", "invalid_reasoning_effort"),
+                 ("JARVIS_BRAIN_OPENAI_DAILY_LIMIT", " 3", "invalid_daily_limit"),
+                 ("JARVIS_BRAIN_OPENAI_DAILY_LIMIT", "+3", "invalid_daily_limit"),
+                 ("JARVIS_BRAIN_OPENAI_DAILY_LIMIT", "٣", "invalid_daily_limit"),
+                 ("JARVIS_BRAIN_OPENAI_TIMEOUT", "120\n", "invalid_timeout"),
+                 ("JARVIS_BRAIN_OPENAI_CODEX_HOME", " /perfis/x", "invalid_codex_home"),
+                 ("JARVIS_BRAIN_OPENAI_MODELS", "gpt-5.6-sol,", "invalid_models"),
+                 ("JARVIS_BRAIN_OPENAI_MODELS", "gpt-5.6-sol,gpt-5.6-sol", "invalid_models"))
+        for nome, valor, motivo in casos:
+            cfg = OpenAISubscriptionSettings.from_env(dict(on, **{nome: valor}))
+            self.assertEqual(cfg.blocked_reason, motivo, (nome, valor))
+        cfg = OpenAISubscriptionSettings.from_env(dict(on, JARVIS_BRAIN_OPENAI_MODELS=
+                                                       "gpt-5.6-sol, gpt-6.1-sol"))
+        self.assertEqual((cfg.blocked_reason, cfg.models), (None, ("gpt-5.6-sol", "gpt-6.1-sol")))
+
+    def test_jarvis_openai_config_file_sozinho_nao_e_prefixo(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        self.assertFalse(co.ambiente_tem_grupo_openai({"JARVIS_OPENAI_CONFIG_FILE": "x"}))
+        r = co.resolver_openai({"JARVIS_OPENAI_CONFIG_FILE": self.arquivo, "HOME": self.pasta})
+        self.assertEqual((r.source, r.status), ("file", "valid"))
+
+    def test_jarvis_config_file_off_nao_desliga_o_arquivo_openai(self):
+        self._gravar(self._doc())
+        r = self._resolver(JARVIS_CONFIG_FILE="off")
+        self.assertEqual((r.source, self._settings(r).blocked_reason), ("file", None))
+
+    def test_resolucao_nunca_levanta_e_nao_muda_o_ambiente(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        env = dict(self.env)
+        r = co.resolver_openai(env)
+        self.assertEqual(env, self.env)                                    # cópia, nunca o original
+        self.assertIn("JARVIS_BRAIN_OPENAI_SUBSCRIPTION", r.ambiente)
+        with mock.patch.dict(os.environ, self.env):
+            for k in [k for k in os.environ if k.startswith("JARVIS_BRAIN_OPENAI_")]:
+                os.environ.pop(k)
+            antes = dict(os.environ)
+            co.resolver_openai()
+            self.assertEqual(dict(os.environ), antes)
+        with mock.patch("core.config_openai.carregar", side_effect=RuntimeError("quebrou")):
+            r = co.resolver_openai(self.env)
+        self.assertEqual((r.source, r.status, r.reason), ("none", "invalid", "invalid_document"))
+        self.assertEqual(self._settings(r).blocked_reason, "flag_off")
+        self.assertEqual((r.sem_ambiente().ambiente, repr(r.sem_ambiente()).count("ambiente")),
+                         ({}, 0))
+
+    def test_tabela_env_file_none_do_diagnostico(self):
+        from core import config_openai as co
+        casos = []                                   # (preparo, extra, esperado)
+        casos.append((None, {}, ("none", "absent", None, "flag_off")))
+        casos.append((self._doc(), {}, ("file", "valid", None, None)))
+        casos.append((self._doc(enabled=False), {}, ("file", "valid", None, "flag_off")))
+        casos.append(("{", {}, ("none", "invalid", "invalid_json", "flag_off")))
+        casos.append(({"version": 2}, {}, ("none", "invalid", "unsupported_version", "flag_off")))
+        casos.append((self._doc(), {"JARVIS_OPENAI_CONFIG_FILE": "off"},
+                      ("none", "disabled", "config_off", "flag_off")))
+        casos.append((self._doc(), {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "0"},
+                      ("env", "disabled", "env_precedence", "flag_off")))
+        casos.append((self._doc(), {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                                    "JARVIS_BRAIN_OPENAI_TIMEOUT": "9"},
+                      ("env", "invalid", "env_precedence", "invalid_timeout")))
+        casos.append((self._doc(), {"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1"},
+                      ("env", "valid", "env_precedence", None)))
+        for preparo, extra, esperado in casos:
+            if os.path.exists(self.arquivo):
+                os.remove(self.arquivo)
+            if preparo is not None:
+                self._gravar(preparo)
+            r = co.resolver_openai(dict(self.env, **extra))
+            d = r.diagnostico(self._settings(r).blocked_reason)
+            self.assertEqual((d["config_source"], d["config_status"], d["config_reason"],
+                              d["config_blocked_reason"]), esperado, (preparo, extra))
+        r = co.resolver_openai({"HOME": self.pasta}, ler_arquivo=False)
+        self.assertEqual((r.source, r.status, r.reason), ("none", "disabled", "not_loaded"))
+
+    def test_constantes_iguais_as_do_provider(self):
+        from core import brain_provider_openai as bpo
+        from core import config_openai as co
+        self.assertEqual((co.ENV_FLAG, co.ENV_CLI, co.ENV_DAILY_LIMIT),
+                         (bpo.ENV_FLAG, bpo.ENV_CLI, bpo.ENV_DAILY_LIMIT))
+        self.assertTrue(all(nome.startswith(co.PREFIXO_ENV) for nome in bpo.CONFIG_ENV))
+
+    def test_aplicar_offline_desliga_os_dois_arquivos_e_tira_o_prefixo(self):
+        from core.tests import suite
+        env = {"HOME": self.pasta, "JARVIS_CONFIG_FILE": "/operador/config.json",
+               "JARVIS_OPENAI_CONFIG_FILE": "/operador/brain_openai.json",
+               "JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1", "JARVIS_BRAIN_OPENAI_FOO": "x",
+               "JARVIS_BRAIN_OPENAI_CLI": self.cli}
+        suite.aplicar_offline(env)
+        self.assertEqual((env["JARVIS_CONFIG_FILE"], env["JARVIS_OPENAI_CONFIG_FILE"]),
+                         ("off", "off"))
+        self.assertEqual([k for k in env if k.startswith("JARVIS_BRAIN_OPENAI_")], [])
+
+    def test_suite_nunca_abre_o_brain_openai_real(self):
+        from core import config_openai as co
+        from core.tests import suite
+        app = os.path.join(self.pasta, "Library", "Application Support", "Jarvis")
+        os.makedirs(app)
+        plantado = self._gravar(self._doc(), caminho=os.path.join(app, "brain_openai.json"))
+        abertos, espiao = _espiao_de_aberturas()
+        with espiao:                                                   # controle: seria lido...
+            self.assertEqual(co.resolver_openai({"HOME": self.pasta}).source, "file")
+        self.assertIn(plantado, abertos)
+        env = {"HOME": self.pasta, "JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+               "JARVIS_OPENAI_CONFIG_FILE": plantado}
+        suite.aplicar_offline(env)
+        abertos, espiao = _espiao_de_aberturas()
+        with espiao:                                                   # ...mas não é
+            r = co.resolver_openai(env)
+        self.assertEqual((r.source, r.status, r.reason), ("none", "disabled", "config_off"))
+        self.assertNotIn(plantado, abertos)
+        self.assertEqual(self._settings(r).blocked_reason, "flag_off")
+        self.assertEqual(os.environ.get("JARVIS_OPENAI_CONFIG_FILE"), "off")  # esta própria suíte
+
+
+class TestOpenAIRuntimeConfig082(_ConfigOpenAIBase):
+    """082.2 — Runtime real: `servir` resolve e entrega; só configuração válida E habilitada
+    registra o provider; inválida nunca derruba o Runtime; diagnóstico sem caminho nem valor."""
+
+    def setUp(self):
+        super().setUp()
+        self._n = 0
+
+    def _servidor(self, resolucao=None, ambiente=None, http=True):
+        import threading
+        from core import runtime
+        self._n += 1
+        core = JarvisCore()
+        core.brain.local = _M1D1Local("RESPOSTA LOCAL SINTETICA 082")
+        core.developer._ollama = None
+        with mock.patch.dict(os.environ, ambiente or {}):
+            srv = runtime.criar_servidor("127.0.0.1", 0, core=core, openai_resolucao=resolucao,
+                                         db_path=os.path.join(self.pasta, "rt-%d.db" % self._n))
+        self.addCleanup(srv.jarvis_store.fechar)
+        self.addCleanup(srv.server_close)
+        if http:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.shutdown)
+        return srv
+
+    def _diag(self, srv):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
+        try:
+            c.request("GET", "/diagnostics", headers={"Host": "127.0.0.1"})
+            return json.loads(c.getresponse().read().decode())["brain_openai"]
+        finally:
+            c.close()
+
+    def _sem_caminhos(self, diag):
+        texto = json.dumps(diag)
+        for proibido in (self.pasta, self.cli, self.arquivo, "brain_openai.json",
+                         ".codex-jarvis-general", "SENTINELA", "auth", "token", "sha"):
+            self.assertNotIn(proibido, texto)
+
+    def _servir_capturando(self):
+        import contextlib
+        import io
+        from core import runtime
+        capturado = {}
+
+        class _Store:
+            caminho = "/tmp/x.db"
+
+            def fechar(self):
+                pass
+
+        class _Srv:
+            server_address = ("127.0.0.1", 1)
+            jarvis_store = _Store()
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+
+        def _criar(*args, **kw):
+            capturado.update(kw)
+            return _Srv()
+        saida = io.StringIO()
+        with mock.patch.object(runtime, "criar_servidor", _criar), \
+                contextlib.redirect_stdout(saida):
+            self.assertEqual(runtime.servir("127.0.0.1", 0), 0)
+        return capturado, saida.getvalue()
+
+    def test_servir_resolve_o_arquivo_e_entrega_ao_criar_servidor(self):
+        self._gravar(self._doc(daily_limit=7))
+        self._ambiente_cli()
+        antes = dict(os.environ)
+        capturado, saida = self._servir_capturando()
+        r = capturado["openai_resolucao"]
+        self.assertEqual((r.source, r.status, r.reason), ("file", "valid", None))
+        self.assertEqual(r.ambiente["JARVIS_BRAIN_OPENAI_DAILY_LIMIT"], "7")
+        self.assertEqual(dict(os.environ), antes)                        # nada mutado
+        self.assertIn("OpenAI: file.", saida)
+        self.assertNotIn(self.cli, saida)
+
+    def test_servir_com_prefixo_no_ambiente_nao_abre_o_arquivo(self):
+        self._gravar(self._doc(notas=self.SEGREDO))
+        self._ambiente_cli()
+        os.environ["JARVIS_BRAIN_OPENAI_SUBSCRIPTION"] = "0"
+        abertos, espiao = _espiao_de_aberturas()
+        with espiao:
+            capturado, saida = self._servir_capturando()
+        self.assertNotIn(self.arquivo, abertos)
+        self.assertEqual(capturado["openai_resolucao"].source, "env")
+        self.assertIn("OpenAI: env.", saida)
+
+    def test_arquivo_habilitado_registra_provider_com_cli_e_cota_do_arquivo(self):
+        from core import config_openai as co
+        self._gravar(self._doc(daily_limit=9))
+        srv = self._servidor(co.resolver_openai(self.env))
+        brain = srv.jarvis_core.brain
+        self.assertIn("openai_subscription", brain.providers())
+        cfg = brain.openai_settings
+        self.assertEqual((cfg.executable, cfg.daily_limit, cfg.model, cfg.reasoning_effort,
+                          cfg.timeout_s), (self.cli, 9, "gpt-5.6-sol", "medium", 120))
+        self.assertEqual(brain.openai_quota.daily_limit, 9)
+        self.assertEqual(brain.openai_resolucao.ambiente, {})              # a cópia não fica
+        d = self._diag(srv)
+        self.assertEqual((d["enabled"], d["config_source"], d["config_status"],
+                          d["config_reason"], d["config_blocked_reason"], d["daily_limit"],
+                          d["model"], d["reasoning_effort"]),
+                         (True, "file", "valid", None, None, 9, "gpt-5.6-sol", "medium"))
+        self._sem_caminhos(d)
+
+    def test_configuracao_que_nao_habilita_nao_registra_e_o_runtime_sobe(self):
+        from core import config_openai as co
+        casos = ((None, 0o600, ("none", "absent", None)),
+                 (self._doc(enabled=False), 0o600, ("file", "valid", None)),
+                 ("{", 0o600, ("none", "invalid", "invalid_json")),
+                 (self._doc(), 0o644, ("none", "invalid", "insecure_permissions")),
+                 (dict(self._doc(), model="gpt-6.1-sol"), 0o600,
+                  ("none", "invalid", "unsupported_key")),
+                 (self._doc(notas=self.SEGREDO), 0o600, ("none", "invalid", "forbidden_value")),
+                 (self._doc(cli_path=os.path.join(self.pasta, "sumiu")), 0o600,
+                  ("none", "invalid", "invalid_value")))
+        for conteudo, modo, esperado in casos:
+            if os.path.exists(self.arquivo):
+                os.remove(self.arquivo)
+            if conteudo is not None:
+                self._gravar(conteudo, modo)
+            srv = self._servidor(co.resolver_openai(self.env))
+            self.assertNotIn("openai_subscription", srv.jarvis_core.brain.providers(), esperado)
+            d = self._diag(srv)
+            self.assertEqual((d["enabled"], d["config_source"], d["config_status"],
+                              d["config_reason"], d["config_blocked_reason"]),
+                             (False,) + esperado + ("flag_off",))
+            self._sem_caminhos(d)
+
+    def test_resolucao_quebrada_nao_derruba_o_runtime(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        with mock.patch("core.config_openai.carregar", side_effect=RuntimeError("quebrou")):
+            r = co.resolver_openai(self.env)
+        srv = self._servidor(r)
+        self.assertNotIn("openai_subscription", srv.jarvis_core.brain.providers())
+        self.assertEqual(self._diag(srv)["config_status"], "invalid")
+
+    def test_criar_servidor_sem_resolucao_nao_abre_o_arquivo(self):
+        app = os.path.join(self.pasta, "Library", "Application Support", "Jarvis")
+        os.makedirs(app)
+        plantado = self._gravar(self._doc(), caminho=os.path.join(app, "brain_openai.json"))
+        ambiente = {"HOME": self.pasta, "JARVIS_OPENAI_CONFIG_FILE": plantado}
+        abertos, espiao = _espiao_de_aberturas()
+        with espiao:
+            srv = self._servidor(None, ambiente)
+        self.assertNotIn(plantado, abertos)
+        self.assertNotIn("openai_subscription", srv.jarvis_core.brain.providers())
+        d = self._diag(srv)
+        self.assertEqual((d["config_source"], d["config_status"], d["config_reason"]),
+                         ("none", "disabled", "not_loaded"))
+        srv = self._servidor(None, dict(ambiente, JARVIS_BRAIN_OPENAI_SUBSCRIPTION="1",
+                                        JARVIS_BRAIN_OPENAI_CLI=self.cli))
+        self.assertIn("openai_subscription", srv.jarvis_core.brain.providers())
+        d = self._diag(srv)
+        self.assertEqual((d["config_source"], d["config_status"], d["config_reason"],
+                          d["config_blocked_reason"]), ("env", "valid", "env_precedence", None))
+
+    def test_diagnostico_do_ambiente_desligado_e_invalido(self):
+        from core import config_openai as co
+        self._gravar(self._doc())
+        for extra, esperado in (
+                ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "0"}, ("disabled", "flag_off")),
+                ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1", "JARVIS_BRAIN_OPENAI_MODEL": "x"},
+                 ("invalid", "invalid_model")),
+                ({"JARVIS_BRAIN_OPENAI_SUBSCRIPTION": "1",
+                  "JARVIS_BRAIN_OPENAI_CLI": "/opt/" + self.SEGREDO},
+                 ("invalid", "secret_not_accepted"))):
+            srv = self._servidor(co.resolver_openai(dict(self.env, **extra)))
+            self.assertNotIn("openai_subscription", srv.jarvis_core.brain.providers())
+            d = self._diag(srv)
+            self.assertEqual((d["config_source"], d["config_status"], d["config_reason"],
+                              d["config_blocked_reason"]),
+                             ("env", esperado[0], "env_precedence", esperado[1]))
+            self._sem_caminhos(d)
+
+
+class TestOpenAIConsentimento082(_M1D4Base):
+    """082.2 — OpenAI configurado pelo arquivo e disponível ≠ autorização para enviar: sem
+    `@openai` (e em conversa protegida) nenhuma chamada cloud; com `@openai` em Estudos, uma."""
+
+    def test_provider_do_arquivo_disponivel_mensagem_sem_marcador_zero_cloud(self):
+        from core import config_openai as co
+        from core import runtime
+        from core.brain_provider import ProviderResponse
+        from core.brain_provider_openai import OpenAISubscriptionProvider
+        casa = os.path.join(self.pasta, "home")
+        os.makedirs(os.path.join(casa, "bin"))
+        cli = os.path.join(casa, "bin", "codex")
+        with open(cli, "wb") as f:
+            f.write(b"binario sintetico 082.2")
+        arquivo = os.path.join(self.pasta, "brain_openai.json")
+        with open(arquivo, "w") as f:
+            json.dump({"version": 1, "enabled": True, "cli_path": cli, "daily_limit": 3}, f)
+        os.chmod(arquivo, 0o600)
+        resolucao = co.resolver_openai({"JARVIS_OPENAI_CONFIG_FILE": arquivo, "HOME": casa})
+        srv = runtime.criar_servidor("127.0.0.1", 0, core=self.core, openai_resolucao=resolucao,
+                                     db_path=os.path.join(self.pasta, "rt.db"))
+        self.addCleanup(srv.jarvis_store.fechar)
+        self.addCleanup(srv.server_close)
+        self.assertIn("openai_subscription", self.core.brain.providers())
+        chamadas = []
+
+        def gerar(_prov, payload):
+            chamadas.append(payload)
+            return ProviderResponse("success", True, 0, text="RESPOSTA OPENAI SINTETICA 082",
+                                    model=payload.model)
+        with mock.patch.object(OpenAISubscriptionProvider, "generate", gerar):
+            self._turno("Explique o que é recursão", "auto", modo="automatic")
+            self._turno("Explique o que é recursão", "estudo", modo="study")
+            self.st.criar_conversa("prot", mode="study")
+            self.st.conversa_marcar_derivada("prot")
+            env = self._turno("@openai Explique o que é recursão", "prot")
+            self.assertEqual(self._res(env)["cerebro"]["causa"], "conversa_protegida")
+            self.assertEqual(chamadas, [])                              # zero cloud até aqui
+            env = self._turno("@openai Explique o que é recursão", "estudo")   # controle
+        self.assertEqual(len(chamadas), 1)
+        self.assertEqual(self._res(env)["cerebro"]["usado"], "openai")

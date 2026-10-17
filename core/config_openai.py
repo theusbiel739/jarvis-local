@@ -1,12 +1,14 @@
-"""Disponibilidade persistente do OpenAI pela assinatura — arquivo dedicado (DEC-082, etapa 082.1).
+"""Disponibilidade persistente do OpenAI pela assinatura — arquivo dedicado (DEC-082).
 
 O Jarvis.app aberto pelo Finder, pelo LaunchAgent ou por "Reiniciar Jarvis" não recebe variáveis de
 ambiente, e o `config.json` da DEC-060 recusa chaves de Brain/cloud. A disponibilidade do provider
-`openai_subscription` passa a poder morar num arquivo PRÓPRIO, independente do `config.json`:
+`openai_subscription` pode morar num arquivo PRÓPRIO, independente do `config.json`:
 `~/Library/Application Support/Jarvis/brain_openai.json`.
 
-Esta etapa entrega só o arquivo: leitura e validação, escrita atômica e a CLI. **O Runtime ainda
-não lê este arquivo** — ligação e precedência ambiente × arquivo ficam para a 082.2.
+082.1: leitura e validação, escrita atômica e a CLI. 082.2: `resolver_openai`, a precedência em
+bloco que `runtime.servir` usa — qualquer `JARVIS_BRAIN_OPENAI_*` no ambiente faz o grupo vir só
+do ambiente e o arquivo nem é aberto; senão, um arquivo válido e habilitado vira a flag, o caminho
+do CLI e o limite diário de uma CÓPIA do ambiente, entregue a `OpenAISubscriptionSettings`.
 
 Regras (DEC-082):
 - caminho: `JARVIS_OPENAI_CONFIG_FILE` (`off` desliga; caminho absoluto aponta outro arquivo),
@@ -49,6 +51,10 @@ MAX_CAMINHO = 1024
 LIMITE_MIN, LIMITE_MAX, LIMITE_PADRAO = 1, 20, 5
 CHAVES = ("version", "enabled", "cli_path", "daily_limit")
 PREFIXO_ENV = "JARVIS_BRAIN_OPENAI_"
+# As três variáveis que um arquivo habilitado preenche (= `brain_provider_openai.ENV_*`).
+ENV_FLAG = PREFIXO_ENV + "SUBSCRIPTION"
+ENV_CLI = PREFIXO_ENV + "CLI"
+ENV_DAILY_LIMIT = PREFIXO_ENV + "DAILY_LIMIT"
 
 # -- vocabulário fechado (DEC-082, seção 7) ---------------------------------------------------
 NONE, FILE, ENV = "none", "file", "env"
@@ -66,7 +72,7 @@ FORBIDDEN_VALUE = "forbidden_value"
 INVALID_VALUE = "invalid_value"
 INVALID_OVERRIDE = "invalid_override"
 CONFIG_OFF = "config_off"
-ENV_PRECEDENCE = "env_precedence"            # usados pela resolução da 082.2
+ENV_PRECEDENCE = "env_precedence"
 NOT_LOADED = "not_loaded"
 MOTIVOS = (INVALID_JSON, INVALID_DOCUMENT, UNSUPPORTED_VERSION, NOT_REGULAR_FILE,
            INSECURE_PERMISSIONS, UNSUPPORTED_KEY, FORBIDDEN_KEY, FORBIDDEN_VALUE, INVALID_VALUE,
@@ -93,7 +99,9 @@ _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _AQUI = os.path.dirname(os.path.abspath(__file__))
 _RAIZES_REPO = tuple(sorted({os.path.normpath(os.path.join(_AQUI, os.pardir)),
                              str(Path(__file__).resolve().parents[1])}))
-_NOTA_RUNTIME = "o Runtime ainda não lê este arquivo (ligação na etapa 082.2 da DEC-082)"
+_NOTA_RUNTIME = ("vale a partir do próximo início do Jarvis; qualquer variável "
+                 "JARVIS_BRAIN_OPENAI_* no lançamento faz o grupo vir do ambiente, e não deste "
+                 "arquivo")
 
 
 @dataclass(frozen=True)
@@ -357,6 +365,63 @@ def carregar(env: Optional[Mapping[str, str]] = None, conferir_cli: bool = True
     if motivo:
         return ResultadoOpenAI(NONE, INVALID, motivo)
     return ResultadoOpenAI(FILE, VALID, None, None if cfg.enabled else FLAG_OFF, cfg)
+
+
+# -- resolução da fonte (082.2) ------------------------------------------------------------------
+@dataclass(frozen=True)
+class ResolucaoOpenAI:
+    """De onde vem a configuração OpenAI do Runtime (DEC-082, seção 4). `ambiente` é a CÓPIA
+    entregue a `OpenAISubscriptionSettings.from_env` (fora do `repr`). Com `source == "env"` o
+    estado final depende das settings: `diagnostico` o calcula."""
+    source: str
+    status: str
+    reason: Optional[str]
+    ambiente: Mapping[str, str] = field(default_factory=dict, repr=False)
+
+    def sem_ambiente(self) -> "ResolucaoOpenAI":
+        """A mesma resolução sem a cópia do ambiente (o que o Runtime guarda depois de usá-la)."""
+        return ResolucaoOpenAI(self.source, self.status, self.reason)
+
+    def diagnostico(self, blocked_reason: Optional[str]) -> dict:
+        """Os quatro campos `config_*` da DEC-082 (seção 7); `blocked_reason` é o código fechado
+        das settings efetivas. Nunca caminho, `cli_path` ou valor."""
+        status = self.status
+        if self.source == ENV:
+            status = (VALID if blocked_reason is None
+                      else DISABLED if blocked_reason == FLAG_OFF else INVALID)
+        return {"config_source": self.source, "config_status": status,
+                "config_reason": self.reason, "config_blocked_reason": blocked_reason}
+
+
+def ambiente_tem_grupo_openai(env: Mapping[str, str]) -> bool:
+    """Alguma variável cujo nome começa EXATAMENTE com `JARVIS_BRAIN_OPENAI_` (mesmo vazia).
+    `JARVIS_OPENAI_CONFIG_FILE` não conta."""
+    return any(isinstance(k, str) and k.startswith(PREFIXO_ENV) for k in env)
+
+
+def resolver_openai(env: Optional[Mapping[str, str]] = None, ler_arquivo: bool = True
+                    ) -> ResolucaoOpenAI:
+    """Precedência em bloco (DEC-082, seção 4). Com qualquer variável do prefixo, o grupo inteiro
+    vem do ambiente e o arquivo NÃO é aberto — nada dele completa um ambiente incompleto. Sem
+    elas, `ler_arquivo=False` (Runtime criado sem resolução) não abre nada (`not_loaded`); senão o
+    arquivo decide e, só se válido E habilitado, preenche `enabled`, `cli_path` e `daily_limit`
+    numa cópia do ambiente. Modelo, esforço, perfil e timeout nunca vêm do arquivo. Nunca levanta
+    exceção nem calcula hash; `os.environ` nunca muda."""
+    copia = dict(os.environ if env is None else env)
+    if ambiente_tem_grupo_openai(copia):
+        return ResolucaoOpenAI(ENV, VALID, ENV_PRECEDENCE, copia)
+    if not ler_arquivo:
+        return ResolucaoOpenAI(NONE, DISABLED, NOT_LOADED, copia)
+    try:
+        resultado = carregar(copia)
+    except Exception:                                   # noqa: BLE001 — config nunca derruba
+        return ResolucaoOpenAI(NONE, INVALID, INVALID_DOCUMENT, copia)
+    cfg = resultado.settings
+    if resultado.status == VALID and cfg is not None and cfg.enabled:
+        copia[ENV_FLAG] = "1"
+        copia[ENV_CLI] = cfg.cli_path
+        copia[ENV_DAILY_LIMIT] = str(cfg.daily_limit)
+    return ResolucaoOpenAI(resultado.source, resultado.status, resultado.reason, copia)
 
 
 # -- escrita -----------------------------------------------------------------------------------

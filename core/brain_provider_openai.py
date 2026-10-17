@@ -61,6 +61,9 @@ from .brain_contract import (BILLING_MODE_SUBSCRIPTION, PRIVACY_STANDARD, PROFIL
                              PROVIDER_OPENAI_SUBSCRIPTION, REASON_QUOTA_EXHAUSTED)
 from .brain_provider import (ERROR, INVALID_RESPONSE, RATE_LIMITED, SERVER_ERROR, SUCCESS,
                              TIMEOUT, UNAVAILABLE, CloudPayload, ProviderResponse)
+# DEC-082 (seção 5): o contrato fechado do prefixo — segredo, nome suspeito, variável desconhecida.
+from .config_openai import (API_KEY_NOT_ACCEPTED, SECRET_NOT_ACCEPTED, UNKNOWN_SETTING,
+                            motivo_das_variaveis)
 
 TRANSPORT = "codex_cli"
 AUTH = "chatgpt_subscription"
@@ -101,8 +104,12 @@ ENV_TIMEOUT = "JARVIS_BRAIN_OPENAI_TIMEOUT"
 CONFIG_ENV = (ENV_FLAG, ENV_CLI, ENV_CODEX_HOME, ENV_MODEL, ENV_MODELS, ENV_EFFORT,
               ENV_DAILY_LIMIT, ENV_TIMEOUT)
 _PREFIXO_ENV = "JARVIS_BRAIN_OPENAI_"
-_ENV_CREDENCIAL = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)")
 _ON = ("1", "true", "yes", "on", "sim")
+_OFF = ("0", "false", "no", "off", "nao", "não")
+INVALID_SUBSCRIPTION = "invalid_subscription"
+# Recusas que valem mesmo com a flag desligada (DEC-082): o grupo inteiro é inválido.
+_RECUSAS_DO_GRUPO = (SECRET_NOT_ACCEPTED, API_KEY_NOT_ACCEPTED, UNKNOWN_SETTING,
+                     INVALID_SUBSCRIPTION)
 _ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,100}$")
 
 # Ambiente filho: só o mínimo. HOME, TMPDIR e CODEX_HOME são do Jarvis; PATH é fixo.
@@ -208,20 +215,30 @@ class OpenAISubscriptionSettings:
 
     @classmethod
     def from_env(cls, env=None) -> "OpenAISubscriptionSettings":
+        """Contrato fechado do prefixo (DEC-082, seção 5): nome conhecido, valor sem correção (nada
+        de aparar espaço ou adivinhar) e nenhum padrão de segredo. Toda recusa é um código
+        fechado — nunca o nome recebido nem o valor. Vazio continua sendo o padrão (M1D.2)."""
         env = os.environ if env is None else env
         invalid = []
-        estranhas = sorted(k for k in env if k.startswith(_PREFIXO_ENV) and k not in CONFIG_ENV)
-        if any(_ENV_CREDENCIAL.search(k[len(_PREFIXO_ENV):]) for k in estranhas):
-            invalid.append("api_key_not_accepted")
-        elif estranhas:
-            invalid.append("unknown_setting")
-        executavel = (env.get(ENV_CLI) or "").strip() or None
-        if executavel is not None and not os.path.isabs(executavel):
+        recusa = motivo_das_variaveis(env, CONFIG_ENV)     # segredo, nome suspeito, desconhecida
+        if recusa:
+            invalid.append(recusa)
+        flag = False
+        bruto_flag = _bruto(env, ENV_FLAG)
+        if bruto_flag is _INVALIDO or (bruto_flag is not None
+                                       and bruto_flag.lower() not in _ON + _OFF):
+            invalid.append(INVALID_SUBSCRIPTION)
+        elif bruto_flag is not None:
+            flag = bruto_flag.lower() in _ON
+        executavel = _bruto(env, ENV_CLI)
+        if executavel is _INVALIDO or (executavel is not None and not os.path.isabs(executavel)):
             invalid.append("invalid_cli_path")
             executavel = None
         home = (env.get("HOME") or "").strip()
-        bruto = (env.get(ENV_CODEX_HOME) or "").strip()
-        if not bruto:
+        bruto = _bruto(env, ENV_CODEX_HOME)
+        if bruto is _INVALIDO:
+            codex_home = None
+        elif not bruto:
             codex_home = os.path.join(home, PERFIL_DEDICADO) if home else None
         elif bruto == "~" or bruto.startswith("~/"):      # o `~` é o HOME DESTE ambiente
             codex_home = (home + bruto[1:]) if home else None
@@ -234,33 +251,41 @@ class OpenAISubscriptionSettings:
             invalid.append("codex_home_shared")
             codex_home = None
         modelos = ALLOWLIST_V1
-        lista = (env.get(ENV_MODELS) or "").strip()
-        if lista:
-            modelos = tuple(dict.fromkeys(m.strip() for m in lista.split(",") if m.strip()))
-            if not modelos or any(m not in ALLOWLIST_V1 for m in modelos):
+        lista = _bruto(env, ENV_MODELS)
+        if lista is not None:                     # `, ` separa; item vazio ou repetido recusa
+            itens = [] if lista is _INVALIDO else [m.strip() for m in lista.split(",")]
+            modelos = tuple(itens)
+            if (not itens or any(not m or m not in ALLOWLIST_V1 for m in itens)
+                    or len(set(itens)) != len(itens)):
                 invalid.append("invalid_models")
                 modelos = ()
-        modelo = (env.get(ENV_MODEL) or "").strip() or DEFAULT_MODEL
-        if modelo not in modelos:
+        modelo = _bruto(env, ENV_MODEL)
+        if modelo is _INVALIDO or (modelo or DEFAULT_MODEL) not in modelos:
             invalid.append("invalid_model")
-        esforco = (env.get(ENV_EFFORT) or "").strip() or DEFAULT_EFFORT
-        if esforco not in ESFORCOS_V1:
+        modelo = modelo if isinstance(modelo, str) else DEFAULT_MODEL
+        esforco = _bruto(env, ENV_EFFORT)
+        if esforco is _INVALIDO or (esforco or DEFAULT_EFFORT) not in ESFORCOS_V1:
             invalid.append("invalid_reasoning_effort")
-        limite = _inteiro(env.get(ENV_DAILY_LIMIT), DEFAULT_DAILY_LIMIT)
+        esforco = esforco if isinstance(esforco, str) else DEFAULT_EFFORT
+        limite = _inteiro(_bruto(env, ENV_DAILY_LIMIT), DEFAULT_DAILY_LIMIT)
         if limite is None or limite < 0:
             invalid.append("invalid_daily_limit")
             limite = 0
-        tempo = _inteiro(env.get(ENV_TIMEOUT), DEFAULT_TIMEOUT_S)
+        tempo = _inteiro(_bruto(env, ENV_TIMEOUT), DEFAULT_TIMEOUT_S)
         if tempo is None or not TIMEOUT_MIN_S <= tempo <= TIMEOUT_MAX_S:
             invalid.append("invalid_timeout")
             tempo = DEFAULT_TIMEOUT_S
-        return cls(flag=str(env.get(ENV_FLAG) or "").strip().lower() in _ON,
-                   executable=executavel, codex_home=codex_home, model=modelo, models=modelos,
-                   reasoning_effort=esforco, daily_limit=limite, timeout_s=tempo,
-                   invalid=tuple(invalid))
+        return cls(flag=flag, executable=executavel, codex_home=codex_home, model=modelo,
+                   models=modelos, reasoning_effort=esforco, daily_limit=limite,
+                   timeout_s=tempo, invalid=tuple(invalid))
 
     @property
     def blocked_reason(self) -> Optional[str]:
+        """Recusa do grupo (segredo, nome suspeito, variável desconhecida, flag ilegível) vence a
+        flag desligada; formato inválido de uma variável conhecida só aparece com a flag ligada."""
+        for codigo in self.invalid:
+            if codigo in _RECUSAS_DO_GRUPO:
+                return codigo
         if not self.flag:
             return "flag_off"
         if self.invalid:
@@ -274,14 +299,29 @@ class OpenAISubscriptionSettings:
             timeout_s=self.timeout_s, **kw)
 
 
-def _inteiro(bruto, padrao):
-    texto = (bruto or "").strip()
-    if not texto:
-        return padrao
-    try:
-        return int(texto)
-    except ValueError:
+_INVALIDO = object()
+
+
+def _bruto(env, nome):
+    """Valor da variável SEM correção: None se ausente ou vazia (= o padrão); `_INVALIDO` se não
+    é texto, tem espaço nas pontas ou caractere de controle; senão o próprio texto."""
+    valor = env.get(nome)
+    if valor is None or valor == "":
         return None
+    if (not isinstance(valor, str) or valor != valor.strip()
+            or any(ord(c) < 32 or ord(c) == 127 for c in valor)):
+        return _INVALIDO
+    return valor
+
+
+def _inteiro(bruto, padrao):
+    """`padrao` se ausente; None se não for um inteiro decimal sem sinal (sem `int()` tolerante:
+    espaço, sinal e dígitos de outros alfabetos recusam)."""
+    if bruto is None:
+        return padrao
+    if bruto is _INVALIDO or not re.fullmatch(r"[0-9]+", bruto):
+        return None
+    return int(bruto)
 
 
 def _mesmo_caminho(a: str, b: str) -> bool:

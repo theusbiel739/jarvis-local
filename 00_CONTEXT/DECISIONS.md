@@ -5560,13 +5560,26 @@ Com mais de um erro, vale o mais grave: `forbidden_key` > `forbidden_value` > `i
 
 ### 5. `from_env()` — lado do ambiente
 
-Recusa, sem nunca ecoar o valor recebido, e qualquer recusa desliga o provider
-(`blocked_reason`):
-- **variável `JARVIS_BRAIN_OPENAI_*` desconhecida:** `api_key_not_accepted` quando o nome é
-  suspeito (lista da seção 3, que amplia a atual), senão `unknown_setting`;
-- **valor com padrão genérico de segredo** (seção 3) em qualquer variável do prefixo, conhecida
-  ou não: `secret_not_accepted`;
-- **valor fora do formato** de cada variável conhecida, como na M1D.2.
+Recusa sem nunca ecoar o nome inadequado nem o valor recebido, e qualquer recusa desliga o
+provider (`blocked_reason`). **Precedência das recusas** — a primeira que se aplica decide:
+
+1. **Recusa do grupo, mesmo com `SUBSCRIPTION=0`** → configuração `invalid`:
+   - variável `JARVIS_BRAIN_OPENAI_*` desconhecida: `api_key_not_accepted` quando o nome é
+     suspeito (lista da seção 3, que amplia a atual), senão `unknown_setting`;
+   - valor com padrão genérico de segredo (seção 3) em qualquer variável do prefixo, conhecida
+     ou não: `secret_not_accepted`.
+2. **`JARVIS_BRAIN_OPENAI_SUBSCRIPTION` malformada** → `invalid_subscription`, configuração
+   `invalid`. A flag **não sofre trim nem coerção**: só valem os tokens canônicos, sem distinção
+   de maiúsculas — ligada `1`, `true`, `yes`, `on`, `sim`; desligada `0`, `false`, `no`, `off`,
+   `nao`, `não`, vazia ou ausente. Qualquer outro texto, inclusive com espaço nas pontas ou
+   caractere de controle, é malformado.
+3. **Flag canônica desligada** → `flag_off`, configuração `disabled`. Mantém a compatibilidade da
+   M1D.2: valor fora do formato de outra variável conhecida não aparece enquanto a flag está
+   desligada.
+4. **Somente com a flag ligada**, validação semântica das demais variáveis conhecidas, como na
+   M1D.2 e também sem trim → configuração `invalid` com o código da variável
+   (`invalid_cli_path`, `invalid_codex_home`, `codex_home_shared`, `invalid_models`,
+   `invalid_model`, `invalid_reasoning_effort`, `invalid_daily_limit`, `invalid_timeout`).
 
 As faixas atuais das variáveis não mudam.
 
@@ -5620,19 +5633,22 @@ remover`
 | `config_source` | `none` · `file` · `env`: de onde veio a configuração aplicada |
 | `config_status` | `absent` · `valid` · `invalid` · `disabled` |
 | `config_reason` | código fechado ou `null` |
+| `config_blocked_reason` | `null` · `flag_off` · `secret_not_accepted` · `api_key_not_accepted` · `unknown_setting` · `invalid_subscription` · `invalid_cli_path` · `invalid_codex_home` · `codex_home_shared` · `invalid_models` · `invalid_model` · `invalid_reasoning_effort` · `invalid_daily_limit` · `invalid_timeout` |
 
 | Situação | `config_source` | `config_status` | `config_reason` |
 |---|---|---|---|
 | arquivo ausente | `none` | `absent` | `null` |
 | arquivo válido (`enabled` `true` ou `false`) | `file` | `valid` | `null` |
 | arquivo recusado | `none` | `invalid` | `invalid_json` · `unsupported_version` · `invalid_document` · `not_regular_file` · `insecure_permissions` · `unsupported_key` · `forbidden_key` · `forbidden_value` · `invalid_value` · `invalid_override` |
-| ambiente vence; `JARVIS_BRAIN_OPENAI_SUBSCRIPTION` desligada (`0`, vazia ou ausente) | `env` | `disabled` | `env_precedence` |
-| ambiente vence; flag ligada e configuração efetiva recusada por `from_env` | `env` | `invalid` | `env_precedence` |
+| ambiente vence; recusa do grupo (desconhecida, nome suspeito, segredo), mesmo com `SUBSCRIPTION=0` | `env` | `invalid` | `env_precedence` |
+| ambiente vence; `JARVIS_BRAIN_OPENAI_SUBSCRIPTION` malformada (`invalid_subscription`) | `env` | `invalid` | `env_precedence` |
+| ambiente vence; flag canônica desligada (`0`, …, vazia ou ausente) e sem recusa do grupo | `env` | `disabled` | `env_precedence` |
+| ambiente vence; flag ligada e outra variável conhecida recusada por `from_env` | `env` | `invalid` | `env_precedence` |
 | ambiente vence; configuração efetiva habilitada e válida | `env` | `valid` | `env_precedence` |
 | `JARVIS_OPENAI_CONFIG_FILE=off`, sem variável do prefixo | `none` | `disabled` | `config_off` |
 | Runtime criado sem a resolução (testes, chamadores antigos), sem variável do prefixo | `none` | `disabled` | `not_loaded` |
 
-Com qualquer variável do prefixo no ambiente, vale sempre uma das três linhas "ambiente vence",
+Com qualquer variável do prefixo no ambiente, vale sempre uma das cinco linhas "ambiente vence",
 inclusive com `JARVIS_OPENAI_CONFIG_FILE=off` e no Runtime criado sem a resolução. A causa exata
 de uma recusa do ambiente fica em `config_blocked_reason`: sempre um código fechado (por exemplo
 `secret_not_accepted`, `unknown_setting`, `invalid_model`), que nunca ecoa o valor recebido.
