@@ -5720,6 +5720,251 @@ de uma recusa do ambiente fica em `config_blocked_reason`: sempre um código fec
 
   Nenhuma geração OpenAI sem autorização separada.
 
+## JARVIS-DEC-083 — M2: Dashboard v2 Foundation
+
+**Status:** Aceita — decisão humana de 2026-10-19 (M2.1 — Discovery & Contract), após
+investigação somente leitura do código e do Jarvis instalado (só GETs de metadados — `/health`,
+`/status`, `/diagnostics`, `/agents` e contagens de `/conversations` e `/study/plans` — e a página
+atual aberta sem enviar mensagem nem gerar briefing); base `main @ 96ecbeb`; somente documentação.
+Nenhum código, asset, teste, rebuild ou mudança no Jarvis.app. **Ajusta a DEC-065** (navegação,
+UX_BRIDGE_SPEC seção 5), **a DEC-066** (endereço do v2 e momento da virada da raiz), **a DEC-070**
+(título da Home, Continuar, bloco Cérebros e polling) e **as DEC-071 e DEC-072** (Integrações
+dentro de Sistema; Estudos, Carreira e Memória só entram na navegação com tela própria). As
+decisões anteriores não são editadas.
+
+**Estado de partida:** baseline declarado pelo dono em 19/10/2026 — `main @ 96ecbeb`, árvore
+limpa, M1A–M1D encerradas, DEC-082 encerrada e operacional, Jarvis instalado e funcional. Os
+documentos canônicos não tinham registro formal do PASS da M1D nem do encerramento da DEC-082 (o
+roadmap ainda dizia "próxima etapa: M1D"). Esta DEC não cria data nem evidência de PASS: registra o
+baseline como declaração do dono e deixa o registro formal como pendência documental.
+
+**Diagnóstico (M2.1):**
+- A página atual tem 3.400 linhas em `core/dashboard.py` e ≈ 156 KB montados (≈ 127 KB de JS),
+  contra 98 KB na DEC-066; 18 handlers inline, 14 atributos `style=`, 61 usos de `innerHTML` e 66
+  cores fixas, sem tokens `--jv-*`. Três navegações concorrentes (abas da sidebar, abas principais
+  e overlay Operações) e nenhuma URL: o reload sempre volta para a conversa mais recente.
+- Largura estreita quebrada: sidebar fixa de 288 px; a 375 px a área principal fica com 87 px e a
+  página rola na horizontal. Operações com até 760 px esconde a navegação inteira, inclusive
+  "Voltar à conversa": nenhum botão visível, só Esc fecha.
+- "+ Nova conversa" grava a conversa na hora, e a página atual abre sempre a mais recente — que
+  costuma estar vazia. A premissa da DEC-070 ("o legado abre exatamente a conversa do Continuar")
+  falha quando a mais recente não tem mensagens. O título nasce da primeira mensagem: `titulo`
+  vazio significa conversa sem mensagem.
+- `/diagnostics` já traz o necessário para a Home (`briefing`, `brain_openai`, `brain_claude`). A
+  página atual mostra o limite do OpenAI só depois de escolher OpenAI no composer e não mostra o
+  Claude em lugar nenhum. `brain_openai.estado = available` significa só "nenhum bloqueio desde o
+  início do Runtime" (o login é verificado na próxima geração); `used_today`/`daily_limit` é o
+  limite diário local do Jarvis, não a franquia da conta ChatGPT.
+- O status do cabeçalho da página atual não é atualizado periodicamente (só no carregamento e
+  depois de ações): o "polling existente" citado na UX_BRIDGE_SPEC (seção 9) não existe.
+- O acesso é só por loopback (DEC-068): "mobile" na G3 significa janela estreita e zoom, não
+  celular.
+- Virar a raiz no fim da M2, com só a fundação, pioraria o uso diário: o usuário abriria o
+  Dashboard num shell sem conteúdo próprio e precisaria de mais um clique para conversar.
+
+### 1. Coexistência e virada da raiz (ajusta a DEC-066)
+
+- Durante a M2 e a M3, o Dashboard v2 é servido em **`/v2/`** (`/v2` serve o mesmo documento). A
+  raiz `/` e `/index.html` continuam servindo a página atual, sem mudança.
+- A M2 cria **`/legacy`**, que serve a página atual com o mesmo conteúdo e os mesmos cabeçalhos de
+  `/`. Todo link do v2 para a página atual usa `/legacy`, antes e depois da virada.
+- A raiz só passa para o v2 **depois do PASS do gate da M3**, numa etapa própria (seção 8), com
+  testes, rebuild, QA real e rollback. A partir dela, `/` e `/v2/` servem o v2, `/index.html`
+  acompanha `/` e `/legacy` continua com a página atual até o G3 PASS. A retirada de `/v2/` fica
+  para o G3.
+- Até a virada, "Abrir Dashboard" no menu bar continua abrindo `/` (a página atual); o app não
+  muda. O v2 é aberto pelo endereço `http://127.0.0.1:3000/v2/`. A página atual não ganha link para
+  o v2: ela não é alterada nesta etapa.
+- Os testes que fazem `GET /` não mudam na M2; passam a usar `/legacy` na virada.
+
+### 2. Servidor e assets (detalha a DEC-066)
+
+- Assets em `core/dashboard_assets/` (pacote só de dados), servidos sob o prefixo `/v2/`, com
+  allowlist exata nome → MIME: `index.html` (`text/html; charset=utf-8`); `tokens.css` e `app.css`
+  (`text/css; charset=utf-8`); `app.js`, `api.js`, `orb.js`, `view_hoje.js`, `view_conversas.js`
+  e `view_sistema.js` (`text/javascript; charset=utf-8`). O `index.html` é servido só em `/v2/` e
+  `/v2`; os demais, em `/v2/<nome>`. Qualquer outro caminho sob `/v2/` — inclusive
+  `/v2/index.html`, `__init__.py`, diretório, `..` e `%2e%2e` — responde 404. Nenhum caminho de
+  arquivo é montado a partir da URL; sem listagem de diretório.
+- ES modules nativos com caminhos absolutos (`/v2/app.js`); sem build, CDN ou recurso externo.
+- `/v2/` com a CSP estrita da Design Bible (seção 10.1), mais `X-Frame-Options: DENY`, `nosniff`,
+  `no-store` e `Referrer-Policy: no-referrer`; `/` e `/legacy` mantêm os cabeçalhos atuais (CSP
+  só `frame-ancestors 'none'`).
+- Borda (`core/web_boundary.py`, `ROTAS_DASHBOARD`): `/legacy`, `/v2`, `/v2/` e cada asset só com
+  GET e sem corpo; o resto segue a regra atual.
+- O Dashboard continua só proxy: **nenhum endpoint, schema ou mudança no Runtime/Core**. A M2 lê
+  só o `GET /health` do próprio Dashboard.
+
+### 3. Navegação (ajusta a DEC-065, seção 5, e as DEC-071 e DEC-072)
+
+- Sidebar do v2 na M2: **Hoje** (`#/hoje`, tela inicial) · **Conversas** (`#/conversa`) ·
+  **Sistema** (`#/sistema`). No rodapé, o link permanente **Dashboard atual** (`/legacy`).
+- **Início e Meu Dia são uma tela só:** a Home é **Hoje** (`#/hoje`). A M2 cria a fundação dela; a
+  M3 — que continua se chamando "M3 — Meu Dia" — acrescenta os blocos da DEC-070. O `h1` da Home
+  passa de "Meu dia" para "Hoje".
+- **Integrações ficam dentro de Sistema** (M4), não como item próprio. A forma de navegar entre as
+  seções de Sistema é decidida na M4, com o hash carregando só nome de tela ou seção.
+- **Item só com tela própria:** Estudos, Carreira e Memória entram na sidebar quando tiverem tela
+  própria (M5, DEC-072); nenhum placeholder só para espelhar o roadmap. Pelo mesmo critério, Voz e
+  Casa ficam fora da sidebar da M2 (a DEC-065 os previa como "Em breve" no rodapé) e só voltam com
+  decisão própria.
+- Hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela (a exceção
+  `#/conversa/<conversation_id>` da M5 continua valendo).
+
+### 4. Conteúdo da M2 — fundação sem capability futura
+
+Nenhuma feature futura aparece como disponível, nem como "Em breve".
+- **Hoje:** `h1` "Hoje", estado do Jarvis (Orb com texto) e a faixa global quando houver; o texto
+  **"O briefing e as conversas continuam no Dashboard atual."** com o CTA **Abrir Dashboard
+  atual** (`/legacy`). Nenhum bloco de briefing, ação, continuar ou cérebros antes da M3.
+- **Conversas:** **"As conversas continuam no Dashboard atual."** com o CTA **Abrir Dashboard
+  atual**.
+- **Sistema:** estado do Runtime e da persistência (de `/health`), **"Para reiniciar: menu bar →
+  Reiniciar Jarvis"** e o link **Operações no Dashboard atual** (`/legacy`; o painel é aberto
+  lá). Sem Integrações, Saúde detalhada, Aprovações ou Capacidades antes da M4.
+- TopBar: Orb com texto; sem avatar (M6) e sem contador de aprovações (M5).
+
+### 5. Estado, Orb básico e polling
+
+- `api.js`: só chamadas à própria origem, timeout de 5 s, erro mapeado para texto fixo do
+  contrato, nunca texto de exceção.
+- `orb.js` (função pura), na M2: **Verificando estado…** (antes da primeira resposta, sem cor de
+  estado) · **Offline** (`/health` falha, expira ou traz `online == false`) · **Degradado**
+  (`online == true` e `persistencia == false`) · **Local ativo** (online e persistência ok).
+  Processando e Erro entram com as primeiras ações (M3); a derivação completa continua na M6.
+  "Local ativo" não significa modelo local pronto.
+- Faixa global só para offline ("Jarvis offline — inicie pelo menu bar") ou persistência
+  indisponível; nunca para falha histórica.
+- **Polling de `/health`:** a cada 30 s enquanto a página estiver visível
+  (`document.visibilityState === "visible"`); atualização imediata ao voltar a ficar visível e ao
+  recuperar o foco da janela; atualização depois de ações relevantes (a partir da M3: gerar
+  briefing e enviar mensagem). Com a página oculta, o polling fica suspenso. **Um único timer** na
+  página inteira (reagendar sempre cancela o anterior) e no máximo uma requisição de `/health` em
+  voo: um disparo durante uma requisição em curso não cria outra. `/diagnostics` nunca entra no
+  polling; segue a regra da DEC-071 (ao abrir as telas que o usam, depois do briefing e ao
+  recuperar o foco).
+
+### 6. Shell, responsividade e acessibilidade desde a M2
+
+O shell não repete os defeitos achados na M2.1:
+- Breakpoints da Design Bible: sidebar completa a partir de 1024 px, só ícones (com nome
+  acessível) entre 768 e 1024 px e gaveta abaixo de 768 px. Em 320 px e com zoom de 200%, nenhuma
+  rolagem horizontal da página.
+- A gaveta tem botão de fechar sempre visível, foco preso enquanto aberta, Esc fecha e o foco volta
+  ao botão que a abriu. Nenhum painel esconde a própria navegação ou a própria saída.
+- Landmarks (`nav`, `header`, `main`), skip link para o conteúdo, `aria-current` no item ativo,
+  `aria-expanded` na sidebar e na gaveta, foco visível com o token `focus`, alvos de pelo menos
+  24 × 24 px e `prefers-reduced-motion`.
+- Tokens `--jv-*` só em `tokens.css` (fonte única); nenhuma cor fixa fora dele; emojis não
+  substituem ícones.
+- `localStorage` só para o booleano "sidebar recolhida", com leitura e escrita protegidas.
+- CSP e regra DOM/XSS da Design Bible (seção 10): sem `<script>` inline, handler inline ou
+  `style=`; `innerHTML` só com markup estática da allowlist revisada.
+
+### 7. Ajustes para a M3 (ajusta a DEC-070)
+
+- **Continuar (só no v2):** o card se chama **Continuar** e mostra a conversa mais recente **com
+  mensagens** (`titulo` não vazio), na ordem de `/conversations`; conversas vazias são ignoradas. O
+  carregamento da página atual não muda nesta etapa.
+  - Enquanto não houver navegação exata e confiável até a conversa (M5), o CTA não sugere
+    continuação direta: é sempre **Abrir conversas no Dashboard atual** (`/legacy`), com a ajuda
+    fixa **"Escolha esta conversa na lista do Dashboard atual."** O CTA abre o Dashboard atual e
+    não promete que a conversa do card abre automaticamente — nem quando ela é a mais recente da
+    lista. Leva "Dashboard atual" no rótulo, como todo CTA para o legado (DEC-070).
+  - "Continuar no Dashboard atual" e qualquer CTA de continuação direta não são usados no v2 até a
+    navegação exata da M5.
+  - Sem conversa com mensagens: "Nada para continuar ainda." O plano de estudo continua aparecendo
+    só quando é da mesma conversa. A M5 pode redefinir o contrato de Conversa (navegação exata).
+- **Bloco Cérebros (novo, só no v2):** depois de Continuar e antes do estado, sobre o
+  `/diagnostics` que a M3 já carrega, lendo só `brain_openai.{enabled, estado, used_today,
+  daily_limit}` e `brain_claude.{enabled, config_blocked_reason, used_today, daily_limit}`; nunca
+  `provider`, `transport`, `profile`, `config_*`, caminho ou modelo como estado. Vocabulário:
+  - **Local:** "Modelo local — não verificado pela interface".
+  - **OpenAI:** "Desligado" (`enabled == false`); "Habilitado · nenhum bloqueio registrado"
+    (`estado == "available"`); "Habilitado" sem qualificador quando `estado` não vem;
+    "Último bloqueio: login necessário | limite atingido | alta demanda | indisponível | não
+    respondeu a tempo" (pelo `estado`); "Limite diário do Jarvis atingido"
+    (`used_today >= daily_limit`); contagem como "N de M hoje (limite do Jarvis)".
+  - **Claude:** vocabulário da DEC-071 — "Desligado" (`flag_off`), "Não configurado",
+    "Configurado" e "Indisponível" (cota diária esgotada) —, com a contagem no mesmo formato.
+  - Proibidos: "disponível agora", "online", "conectado", "cota OpenAI" e qualquer número da
+    franquia da conta.
+  - O vocabulário vale só no v2; os textos da página atual não mudam por consistência visual.
+- **Polling:** a regra da seção 5 substitui o "Polling, se houver, só de `/health`" da DEC-070.
+- **Título:** a Home é "Hoje" (`h1`); as demais regras da DEC-070 seguem valendo.
+
+### 8. Sequência (cada etapa com gate humano)
+
+- **M2.1 — Discovery & Contract:** esta DEC e a atualização dos documentos canônicos. Só
+  documentação.
+- **M2.2 — servidor:** `/legacy`, `/v2/` e allowlist de assets, MIME, cabeçalhos por página e
+  borda. Sem visual.
+- **M2.3 — tokens e AppShell:** `tokens.css` com o script de contraste; `index.html`, `app.css`,
+  `app.js` (roteador por hash), sidebar e gaveta, TopBar e as três telas da seção 4.
+- **M2.4 — estado:** `api.js`, `orb.js`, polling da seção 5, faixa global e os estados de tela que a
+  M2 usa (loading, offline e error).
+- **M2.5 — distribuição e gate da M2:** prova dos assets no bundle (presença, conteúdo não vazio,
+  SHA-256 repositório × bundle e autoverificação com o Python empacotado), instalação com rollback
+  e QA real (seção 9).
+- **M3** segue a DEC-070 com os ajustes da seção 7. **Depois do PASS do gate da M3**, vem a
+  **M3.7 — virada da raiz** (`/` → v2; testes de `GET /` migrados para `/legacy`; rebuild; QA
+  real; rollback por `/legacy`, `Jarvis.app.bak` e revert).
+
+### 9. Testes e QA da M2
+
+Política da DEC-066 mantida: JS fino em funções puras, JXA só suplementar, suíte oficial offline
+(`/usr/bin/python3 -m core.tests.suite`) e QA real. Obrigatórios:
+- allowlist × arquivos nos dois sentidos; MIME e bytes de cada asset; os 404 da seção 2;
+- cabeçalhos: CSP estrita só no v2; `/` e `/legacy` com os cabeçalhos atuais; durante a M2, `GET /`
+  idêntico a `GET /legacy`;
+- regras estáticas: nenhum `<script>` sem `src`, handler inline, `style=`, recurso externo, `eval`,
+  `new Function`, `document.write`, `insertAdjacentHTML` ou `outerHTML`; `innerHTML` só na
+  allowlist; nenhum rótulo proibido (Design Bible, seção 6);
+- navegação: só Hoje, Conversas e Sistema na sidebar; nenhum item ou texto de Estudos, Carreira,
+  Memória, Integrações, Voz ou Casa; nenhum "Em breve" na M2; todo CTA para `/legacy` com
+  "Dashboard atual";
+- acessibilidade estrutural: landmarks, skip link, nome acessível em todo botão, `aria-current`,
+  `aria-expanded`, botão de fechar da gaveta e media query de reduced-motion;
+- polling: um único ponto de agendamento, suspensão por `visibilitychange` e nenhum `setInterval`
+  paralelo (teste estático); lógica do Orb em função pura (JXA suplementar);
+- privacidade: nada pessoal em URL ou `localStorage` (só o booleano da sidebar).
+
+QA real no Jarvis.app reconstruído: `/v2/` e `/legacy`; navegação só por teclado; 320 px e zoom de
+200% sem rolagem horizontal; gaveta abre e fecha também sem Esc; VoiceOver básico; parar pelo menu
+bar → Offline e faixa em até 30 s (na hora ao recuperar o foco); reiniciar → Local ativo; página
+oculta sem chamadas a `/health`; console sem violação de CSP; `/` continua sendo a página atual;
+rollback testado.
+
+**Atualizados:** [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) (cabeçalho, seções 1, 2, 4, 5, 6, 10,
+10.1 e 12), [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md) (cabeçalho, seções 5 e 6) e `ROADMAP_CANONICO.md`
+(estado, mapa, Sprint 1, UX Bridge e sequência).
+
+**Alternativas rejeitadas:** virar a raiz no fim da M2 (shell sem utilidade diária e um clique a
+mais para conversar); Início e Meu Dia como telas separadas; sidebar com as sete áreas do canon e
+placeholders; Voz e Casa como "Em breve" na M2; mudar o carregamento da página atual para pular
+conversas vazias; adiar Continuar para a M5; CTA "Continuar no Dashboard atual" ou outro de
+continuação direta sem navegação exata; trocar os textos do OpenAI na página atual; link para o
+v2 dentro da página atual; polling de `/diagnostics`; polling contínuo sem considerar a
+visibilidade da página; cards de capability na M2.
+
+**Riscos:**
+- **P2 — duas páginas vivas por mais tempo:** a raiz segue na página atual até o PASS da M3 e
+  `/legacy` até o G3; qualquer mudança nova na página atual contradiz o canon.
+- **P2 — pouco uso real do v2 antes da M3:** ele só abre pelo endereço `/v2/`. Aceito: a M2 não tem
+  utilidade diária própria.
+- **P3 — Continuar não leva direto à conversa:** o CTA "Abrir conversas no Dashboard atual" abre o
+  Dashboard atual e o usuário escolhe a conversa na lista (um clique a mais); resolvido com a
+  navegação exata da M5.
+- **P2 — lógica JS sem executor oficial:** funções puras, testes estáticos em Python, JXA
+  suplementar e QA real.
+- **P2 — asset fora do bundle deixa o v2 em branco no app instalado:** pacote com `__init__.py`,
+  checagem no `ship` e raiz intacta até a M3.7.
+- **P3 — `auth_required` e o estado do briefing somem depois de um reinício** até o próximo
+  briefing (DEC-070; reidratação na M4).
+- **P3 — "Habilitado · nenhum bloqueio registrado" não prova o login atual**, verificado só na
+  geração.
+- **P3 — registro formal do encerramento da M1D e da DEC-082** pendente nos documentos.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:

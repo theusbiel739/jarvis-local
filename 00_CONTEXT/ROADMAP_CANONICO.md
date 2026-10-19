@@ -58,8 +58,11 @@ trilhas e registro das sub-sprints) e não decide prioridade.
   DEC-076 a DEC-079; baseline de código `main @ c1871e0`; build, instalação e QA real no
   `/Applications/Jarvis.app`; banco operacional no schema v12): anexos locais na Conversa (PDF,
   DOCX, TXT, MD, CSV, XLSX), processados só na máquina, e a conversa que os usa fica marcada como
-  somente local ("🔒 Local"). Próxima etapa: **M1D — OpenAI General via Codex CLI** (DEC-080);
-  a **M2 — fundação do Dashboard v2** vem depois dela.
+  somente local ("🔒 Local"). **M1D — OpenAI General via Codex CLI** (DEC-080) e DEC-082
+  (disponibilidade persistente do OpenAI) encerradas, conforme o baseline declarado pelo dono em
+  19/10/2026 (`main @ 96ecbeb`; registro formal do PASS pendente). Próxima etapa: **M2 — Dashboard
+  v2 Foundation** (DEC-083): v2 em `/v2/` durante a M2 e a M3; a raiz `/` só vira v2 depois do PASS
+  do gate da M3.
 
 ## 3. Mapa das Sprints
 
@@ -68,7 +71,7 @@ trilhas e registro das sub-sprints) e não decide prioridade.
 | 0 | Contextual Intelligence | Concluída / Congelada |
 | 1 | Brain Gateway híbrido | Concluída para o escopo atual |
 | 2 | Morning Briefing | **Concluída — G2 PASS em 06/10/2026** (DEC-073; decisão do Product Owner; janela de 7 dias encerrada antecipadamente; drill de revogação como checklist final) |
-| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`) · **M1C PASS em 11/10/2026** (`main @ c1871e0`); próxima: M1D — OpenAI General (DEC-080), depois M2 — fundação do Dashboard v2 |
+| — | UX Bridge (Dashboard v2) | Trilha entre Sprint 2 e 3 — não é sprint · design do G1 concluído (DEC-065 a DEC-072); implementação liberada pelo G2 PASS · **M1A PASS em 07/10/2026** (`main @ 914d89f`) · **M1B PASS em 09/10/2026** (`main @ 078e002`) · **M1C PASS em 11/10/2026** (`main @ c1871e0`) · M1D e DEC-082 encerradas (baseline declarado pelo dono: `main @ 96ecbeb`; registro formal pendente); próxima: M2 — Dashboard v2 Foundation (DEC-083) |
 | 3 | Voice Gateway | Planejada |
 | 4 | Integration Gateway | Planejada — parcialmente antecipada (Calendar/Gmail read-only) |
 | 5 | Daily Intelligence + Proatividade | Planejada — sub-gates 5A–5E |
@@ -103,13 +106,19 @@ dedicado (`~/.codex-jarvis-general`), sem API key nem API paga. Perfil `openai_g
 `@openai` explícito por mensagem no Automático e em Estudos, ao lado do `@claude` (Estudos);
 padrão local, sem fallback automático para a cloud, 🔒 Local absoluto. Implementação na **M1D**
 (M1D.1 contrato → M1D.2 adapter com CLI falso → M1D.3 canário real → M1D.4 `@openai` + Brain
-Gateway → M1D.5 UI e build/QA), não iniciada; a M2 vem depois.
+Gateway → M1D.5 UI e build/QA), encerrada conforme o baseline declarado pelo dono em 19/10/2026
+(`main @ 96ecbeb`; registro formal do PASS pendente); a M2 vem depois (DEC-083).
 
 **DEC-081 (aceita em 14/10/2026) — proveniência das mensagens:** schema v13 com
 `messages.proveniencia` (interna, gravada no próprio INSERT, vocabulário fechado; mensagens antigas
 ficam `NULL` e inelegíveis) decide que turnos podem entrar no histórico do OpenAI. A prova isolada
 das skills do Codex contra servidor falso local mostrou que elas podem ser desligadas por chaves
 oficiais `[skills]`, com `HOME` vazio no processo. Implementação na M1D.1.
+
+**DEC-082 (aceita em 16/10/2026) — disponibilidade persistente do OpenAI:** arquivo dedicado
+`brain_openai.json`, ao lado do `config.json` e independente dele (a DEC-060 não muda); sem toggle
+no Dashboard nem no banco. Implementação em 082.1 a 082.3; encerrada e operacional conforme o
+baseline declarado pelo dono em 19/10/2026 (`main @ 96ecbeb`).
 
 ### Sprint 2 — Morning Briefing · Concluída — G2 PASS (06/10/2026)
 
@@ -176,8 +185,9 @@ do `From`, só no card local (P1); refresh tokens de 7 dias com os projetos Goog
 
 **G2 PASS em 06/10/2026 (DEC-073): design do G1 concluído; implementação liberada. M1A PASS em
 07/10/2026 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); M1C PASS em 11/10/2026
-(`main @ c1871e0`); próxima etapa: M1D — OpenAI General via Codex CLI (DEC-080); M2 — fundação
-do Dashboard v2 só depois.** Especificação canônica em
+(`main @ c1871e0`); M1D (DEC-080) e DEC-082 encerradas (baseline declarado pelo dono: `main @
+96ecbeb`; registro formal pendente); próxima etapa: M2 — Dashboard v2 Foundation (DEC-083).**
+Especificação canônica em
 [`UX_BRIDGE_SPEC.md`](UX_BRIDGE_SPEC.md) e Design Bible em [`DESIGN_BIBLE.md`](DESIGN_BIBLE.md)
 (DEC-065); arquitetura do Dashboard v2 na DEC-066; Chat
 Attachments v1 na DEC-067 (rotas HTTP, limites e erros públicos na DEC-076; uso no `/process`,
@@ -281,7 +291,8 @@ saída externa bloqueada e registrada).
 persistência; "Precisa da sua ação" só com `auth_required` do briefing ("Como reconectar (método
 atual)" até a M4), sem aprovações nem contador delas até a M5 (DEC-071); briefing manual, nunca
 ao carregar, só na memória da página, com `partial`/`truncated`/`error_code` honestos; Continuar
-só com a última conversa ("Continuar no Dashboard atual"), plano só se for da mesma conversa;
+só com a última conversa — ajustado pela DEC-083: a mais recente com mensagens, com o CTA "Abrir
+conversas no Dashboard atual" até a navegação exata da M5 —, plano só se for da mesma conversa;
 modo discreto ligado (e-mail, agenda, pendências, título da conversa e tema do plano); Orb
 degradado só com sinal atual, sem `falhas_recentes`, e sem clique até a M4. Subfases: M3.1 shell +
 estados → M3.2 briefing → M3.3 Precisa da sua ação → M3.4 Continuar → M3.5 modo discreto +
@@ -338,10 +349,12 @@ boundary → M1A.4 File boundary/uploads/parsers → M1A.5 QA real. **PASS em 07
 Gates: durante G1 só design e documentação avançam; a implementação (G3) começa após G2 PASS, em
 fases **M1A** (Local Web + File Boundary Security, primeira etapa de código), **M1B** (verdade da
 interface atual, só depois da M1A PASS — DEC-069), **M1C** (Chat Attachments v1, funcional
-também no dashboard atual — DEC-067), **M2** (fundação do Dashboard v2: shell, tokens, rotas por
-hash, Orb básico, itens futuros honestos e link permanente para `/legacy`, sem portar as telas
-atuais) e **M3–M6** (migração funcional e acabamento; a M5 migra a UX de anexos para o v2), com o
-dashboard atual servido em `/legacy` como rollback até o G3 PASS. O G3 é gate humano com verdade
+também no dashboard atual — DEC-067), **M2** (Dashboard v2 Foundation — DEC-083: shell em
+`/v2/`, tokens, sidebar Hoje · Conversas · Sistema, rotas por hash, Orb básico, polling de
+`/health` só com a página visível e link permanente para `/legacy`, sem portar as telas atuais e
+sem capability futura, nem como "Em breve") e **M3–M6** (migração funcional e acabamento; a M5
+migra a UX de anexos para o v2), com o dashboard atual servido em `/legacy` como rollback até o G3
+PASS. A raiz `/` só vira v2 depois do PASS do gate da M3 (M3.7 — DEC-083). O G3 é gate humano com verdade
 da interface, paridade, estados, acessibilidade, privacidade, QA real e uso real (mínimo de 2 dias
 diferentes e pelo menos 3 sessões reais); P0 ou P1 aberto impede PASS. Só tema escuro na G3.
 
@@ -452,8 +465,9 @@ main @ 64b9c53
 → G2 — PASS (06/10/2026, decisão do Product Owner, DEC-073; checklist final: drill)
 → G3 — UX Bridge: implementação do Dashboard v2 (M1A–M1C, M2–M6; gate humano em UX_BRIDGE_SPEC.md)
        [M1A PASS em 07/10/2026 — main @ 914d89f; M1B PASS em 09/10/2026 — main @ 078e002;
-        M1C PASS em 11/10/2026 — main @ c1871e0; próxima: M1D — OpenAI General (DEC-080,
-        M1D.1–M1D.5); M2 — fundação do Dashboard v2 só depois]
+        M1C PASS em 11/10/2026 — main @ c1871e0; M1D — OpenAI General (DEC-080,
+        M1D.1–M1D.5) e DEC-082 encerradas — baseline declarado pelo dono, main @ 96ecbeb;
+        próxima: M2 — Dashboard v2 Foundation (DEC-083), M2.1 → M2.5; raiz `/` → v2 só na M3.7]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 

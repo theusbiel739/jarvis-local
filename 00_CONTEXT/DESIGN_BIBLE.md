@@ -3,12 +3,14 @@
 **Decisões:** [DEC-065](DECISIONS.md), [DEC-066](DECISIONS.md) (arquitetura, CSP e regra
 DOM/XSS), [DEC-067](DECISIONS.md) (anexos na Conversa), [DEC-068](DECISIONS.md) (perímetro web,
 cabeçalhos e arquivos), [DEC-069](DECISIONS.md) (verdade da interface atual),
-[DEC-070](DECISIONS.md) (Meu Dia), [DEC-071](DECISIONS.md) (Integrações e Sistema) e
-[DEC-072](DECISIONS.md) (Conversa, Estudos, Carreira e Memória) · **Estado:** G2 PASS em
+[DEC-070](DECISIONS.md) (Meu Dia), [DEC-071](DECISIONS.md) (Integrações e Sistema),
+[DEC-072](DECISIONS.md) (Conversa, Estudos, Carreira e Memória) e [DEC-083](DECISIONS.md)
+(Dashboard v2 Foundation) · **Estado:** G2 PASS em
 06/10/2026 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; M1A PASS em 07/10/2026
 (`main @ 914d89f`); M1B PASS em 09/10/2026 (`main @ 078e002`); M1C concluída — PASS em
-11/10/2026 (`main @ c1871e0`); próxima etapa: M1D — Multi-Brain Subscription Gateway (DEC-080);
-M2 — fundação do Dashboard v2 depois da M1D · Especificação de
+11/10/2026 (`main @ c1871e0`); M1D (DEC-080) e DEC-082 encerradas, conforme o baseline declarado
+pelo dono em 19/10/2026 (`main @ 96ecbeb`); próxima etapa: M2 — Dashboard v2 Foundation
+(DEC-083) · Especificação de
 telas e estados: [UX_BRIDGE_SPEC.md](UX_BRIDGE_SPEC.md) · Escopo: Dashboard v2 na G3 (só tema
 escuro); os componentes de anexo (seção 5) valem também para a M1C no Dashboard atual.
 
@@ -124,9 +126,9 @@ peso 600.
 
 | Componente | Regra |
 |---|---|
-| AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main` |
-| Sidebar | itens reais da navegação; "Voz" e "Casa" como ComingSoonItem no rodapé |
-| TopBar | Orb com texto, avatar; contador de aprovações só a partir da M5, contando só `decidable=true` com `conversation_id` válido e navegação exata (DEC-070, DEC-071) |
+| AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main`; skip link; sidebar completa a partir de 1024 px, só ícones (com nome acessível) entre 768 e 1024 px e gaveta abaixo de 768 px; gaveta com botão de fechar sempre visível, foco preso, Esc fecha e foco devolvido ao gatilho; nenhum painel esconde a própria navegação ou saída; sem rolagem horizontal em 320 px (DEC-083) |
+| Sidebar | só itens com tela própria (DEC-083): na M2, Hoje · Conversas · Sistema, com o link permanente "Dashboard atual" (`/legacy`) no rodapé; Estudos, Carreira e Memória entram quando tiverem tela (M5); "Voz" e "Casa" fora da M2, nem como "Em breve" (ajusta a DEC-065); `aria-current` no item ativo |
+| TopBar | Orb com texto; avatar só na M6 (DEC-083); contador de aprovações só a partir da M5, contando só `decidable=true` com `conversation_id` válido e navegação exata (DEC-070, DEC-071) |
 | Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz; a partir da M4, clicável → Sistema › Saúde, com a mesma função de estado da Saúde; estado histórico nunca o altera (DEC-071) |
 | IntegrationCard | nome de produto, estado no vocabulário da seção 6 e um qualificador com horário ("Último uso OK no briefing das HH:MM" ou "Último estado conhecido no briefing das HH:MM"); escopo em texto fiel; ajuda "Como reconectar/desconectar (método atual)" só como texto, nunca como ação; nunca token, segredo, caminho, e-mail ou lat/lon (DEC-071) |
 | ApprovalRow (Sistema) | só leitura: pendente e decidível · pendente obsoleta/órfã · aprovada · recusada · expirada; sem Aprovar, Recusar ou Abrir conversa na M4 (DEC-071); a partir da M5, "Abrir conversa" só para `decidable=true` com `conversation_id` válido, levando a `#/conversa/<id>` — a decisão continua só no ApprovalCard (DEC-072) |
@@ -139,7 +141,8 @@ peso 600.
 | StateBlock | os cinco estados da spec (seção 9) |
 | GlobalBanner (Meu Dia) | só offline ou persistência indisponível; texto fixo e ação possível ("inicie pelo menu bar"); nunca para falha histórica (DEC-070) |
 | ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)" (a partir da M4, leva a Integrações); nunca aprovação até a M5, nunca erro técnico (DEC-070, DEC-071) |
-| ContinueCard (Meu Dia) | só a última conversa, com CTA "Continuar no Dashboard atual"; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
+| ContinueCard (Hoje) | card "Continuar" com a conversa mais recente com mensagens (`titulo` não vazio; vazias ignoradas — DEC-083); até a navegação exata da M5, CTA sempre "Abrir conversas no Dashboard atual" (`/legacy`) com a ajuda "Escolha esta conversa na lista do Dashboard atual."; nunca "Continuar no Dashboard atual" nem promessa de abrir a conversa automaticamente; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
+| BrainStatus (Hoje) | bloco Cérebros, só no v2 (DEC-083): Local, OpenAI e Claude com o vocabulário da seção 6; lê só `enabled`, `estado`, `used_today`, `daily_limit` e `config_blocked_reason`; nunca provider, transporte, perfil, caminho ou origem da configuração; sem ação |
 | ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
 | ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 3"); Job Scout e Career Navigator não usam este componente na M5 — ficam fora (DEC-072) |
 | DataTable | cabeçalhos reais (`th`), rolagem própria em telas estreitas |
@@ -196,9 +199,22 @@ mesmas regras (DEC-067).
 - Fontes: **Fontes alimentam o Grafo. O chat ainda não usa Fontes diretamente nas respostas.**
 - Meu Dia (DEC-070): **Nenhuma ação pendente.**; **Não foi possível verificar agora.**; **O
   briefing de hoje ainda não foi gerado.**; **Gerando briefing…**; **Nada para continuar ainda.**;
-  CTA para o legado sempre com **Dashboard atual** (ex.: **Continuar no Dashboard atual**);
+  CTA para o legado sempre com **Dashboard atual** (ex.: **Abrir conversas no Dashboard atual** —
+  DEC-083);
   **Como reconectar (método atual)**. "Aqui está seu dia" só com briefing real; nenhum contador de
   "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas urgentes" ou aprovações.
+- Dashboard v2 (DEC-083): a Home se chama **Hoje**; na M2, **O briefing e as conversas continuam no
+  Dashboard atual.**, **As conversas continuam no Dashboard atual.**, **Abrir Dashboard atual**,
+  **Operações no Dashboard atual** e **Para reiniciar: menu bar → Reiniciar Jarvis**; Continuar
+  (M3): **Abrir conversas no Dashboard atual** e **Escolha esta conversa na lista do Dashboard
+  atual.**; Orb também
+  com **Verificando estado…** antes da primeira resposta; faixa **Jarvis offline — inicie pelo menu
+  bar**. Cérebros (só no v2): **Modelo local — não verificado pela interface**; OpenAI
+  **Desligado**, **Habilitado · nenhum bloqueio registrado**, **Habilitado**, **Último bloqueio:
+  login necessário | limite atingido | alta demanda | indisponível | não respondeu a tempo**,
+  **Limite diário do Jarvis atingido** e **N de M hoje (limite do Jarvis)**; Claude com o
+  vocabulário de integração acima. Nunca "disponível agora", "online", "conectado" ou "cota
+  OpenAI"; os textos da página atual não mudam.
 
 **Rótulos proibidos como funcionais na G3:** "Enviar candidatura", "Envio bloqueado",
 "Candidatar", "Candidatura automática", "Ouvindo", "Falando", "Transcrevendo", "Ei, Jarvis"/wake

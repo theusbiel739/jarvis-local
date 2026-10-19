@@ -7,16 +7,19 @@ Web + File Boundary Security), [DEC-069](DECISIONS.md) (M1B — verdade da inter
 [DEC-072](DECISIONS.md) (M5 — Conversa, Estudos, Carreira e Memória), [DEC-075](DECISIONS.md)
 (M1B — Candidatura em contexto isolado), [DEC-076](DECISIONS.md) (M1C — HTTP, limites e erros
 públicos dos anexos), [DEC-077](DECISIONS.md) (M1C — anexos no `/process`, extração local e
-retenção), [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado de anexos) e
-[DEC-079](DECISIONS.md) (M1C — composer, seleção, reuso e estado local protegido) ·
+retenção), [DEC-078](DECISIONS.md) (M1C — conversas com histórico derivado de anexos),
+[DEC-079](DECISIONS.md) (M1C — composer, seleção, reuso e estado local protegido) e
+[DEC-083](DECISIONS.md) (M2 — Dashboard v2 Foundation) ·
 **Estado:** G2 PASS em 06/10/2026
 ([DEC-073](DECISIONS.md)) — UX Bridge em implementação; **M1A PASS em 07/10/2026**
 (`main @ 914d89f`); **M1B PASS em 09/10/2026** (`main @ 078e002`); **M1C PASS em 11/10/2026**
-(`main @ c1871e0`); próxima etapa: M1D — OpenAI General via Codex CLI (DEC-080), depois M2 —
-fundação do Dashboard v2 · **Baseline inspecionado:**
+(`main @ c1871e0`); M1D (DEC-080) e DEC-082 encerradas — baseline declarado pelo dono em
+19/10/2026 (`main @ 96ecbeb`), registro formal do PASS pendente; próxima etapa: M2 — Dashboard v2
+Foundation (DEC-083) · **Baseline inspecionado:**
 `main @ b601e14` (DEC-065), `main @ 71e8f20` (DEC-066), `main @ f55d428` (DEC-067),
 `main @ 97eff07` (DEC-068), `main @ 7549b97` (DEC-069), `main @ 22fa31e` (DEC-070),
-`main @ 2c4782a` (DEC-071), `main @ 5fb12b1` (DEC-072) e `main @ 5cd07dc` (DEC-075) · Fonte de
+`main @ 2c4782a` (DEC-071), `main @ 5fb12b1` (DEC-072), `main @ 5cd07dc` (DEC-075) e
+`main @ 96ecbeb` (DEC-083) · Fonte de
 prioridade:
 [ROADMAP_CANONICO.md](ROADMAP_CANONICO.md) (UX Bridge) · Aparência, tokens e acessibilidade:
 [DESIGN_BIBLE.md](DESIGN_BIBLE.md).
@@ -42,8 +45,11 @@ também após build, ship e QA real no `/Applications/Jarvis.app` (baseline de c
 validada no QA real da M1B.5. A **M1C — Chat Attachments v1** (DEC-067, com os contratos das
 DEC-076 a DEC-079) terminou com **PASS em 11/10/2026**, após build, instalação e QA real no
 `/Applications/Jarvis.app` (baseline de código `main @ c1871e0`; banco operacional migrado para o
-schema v12). A próxima etapa é a **M1D — OpenAI General via Codex CLI** (DEC-080: `@openai`,
-cérebro e modelo); a **M2 — fundação do Dashboard v2** vem depois.
+schema v12). A **M1D — OpenAI General via Codex CLI** (DEC-080: `@openai`, cérebro e modelo) e a
+DEC-082 (disponibilidade persistente do OpenAI) estão encerradas, conforme o baseline declarado
+pelo dono em 19/10/2026 (`main @ 96ecbeb`); o registro formal do PASS fica pendente. A próxima
+etapa é a **M2 — Dashboard v2 Foundation**, com contrato na [DEC-083](DECISIONS.md): v2 em `/v2/`
+durante a M2 e a M3, e a raiz `/` só vira v2 depois do PASS do gate da M3.
 
 **Risco aceito durante o gate (DEC-068):** os P1 da seção 2.4 são reais, mas sem P0 nem evidência
 de exploração. A restrição de não haver código da M1A, rebuild nem mudança no candidato em uso
@@ -53,7 +59,7 @@ valeu até o G2 PASS; os P1 de segurança da seção 2.4 foram corrigidos na M1A
 ## 2. Inventário da UI atual
 
 Três superfícies, todas locais (`127.0.0.1`). Inventário do G1, atualizado no fechamento da M1B
-(09/10/2026) e no da M1C (11/10/2026) nos pontos que elas mudaram.
+(09/10/2026), no da M1C (11/10/2026) e na M2.1 (19/10/2026, DEC-083) nos pontos que mudaram.
 
 ### 2.1 Dashboard principal (`:3000`)
 
@@ -70,7 +76,7 @@ servidor só faz proxy do Runtime (`:8765`); nenhuma regra de negócio vive nele
 | 💬 Conversa | seletor de modo (Automático, Pesquisa, Estudos, Vagas & Carreira, Documentos; "Geral" só em conversas antigas, desabilitado — M1B); ☀️ Gerar briefing (manual, card efêmero); card Aprovar/Recusar (decisão; desfecho só pela resposta do Core — M1B); indicador "🔒 Local" quando a conversa tem histórico derivado de anexos (M1C) | `POST /process`, `POST /briefing/run`, `GET /conversations/{id}` (`privacy_state`) |
 | 📋 Candidatura | upload de CV/vaga, colar vaga, Analisar, Ver rascunho da candidatura, editar texto temporariamente, preview A4; sem envio (M1B); análise em contexto próprio, sem a conversa aberta (DEC-075) | `POST /upload`, `POST /process` (sem `conversation_id`, com `metadados.fluxo = "assisted_application"`) |
 | 🕸 Grafo | vizinhos por ID de entidade, só leitura | `GET /graph/*` |
-| Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha); "📎 Anexar arquivo" e prateleira de anexos da conversa, com seleção para a próxima mensagem — ativo em Automático, Estudos e Documentos (M1C) | `POST /process` (com `attachment_ids` quando há seleção), `/conversations/{id}/attachments` (GET/POST/DELETE) |
+| Rodapé | entrada de texto (Enter envia, Shift+Enter quebra linha); "📎 Anexar arquivo" e prateleira de anexos da conversa, com seleção para a próxima mensagem — ativo em Automático, Estudos e Documentos (M1C); cérebro da próxima mensagem `Automático \| Local \| OpenAI`, com modelo e raciocínio do OpenAI declarados pelo backend, estado e limite diário só depois de escolher OpenAI (M1D.5); respostas em Markdown seguro com rodapé do cérebro usado (M1D.5) | `POST /process` (com `attachment_ids` quando há seleção e `openai` quando há escolha de modelo), `/conversations/{id}/attachments` (GET/POST/DELETE), `GET /diagnostics` (`brain_openai`) |
 
 ### 2.2 Painel "🛰️ Operações" (overlay, sprint legada 11)
 
@@ -164,6 +170,14 @@ controle oficial de lifecycle (DEC-062); notificações do sistema só para life
 - Tokens só no painel Operações (`--s11-*`); o dashboard principal usa cores fixas. A regra de
   `prefers-reduced-motion` existe (injetada com o painel, vale para a página toda); a
   responsividade cobre só o overlay; emojis são usados como ícones.
+- **Achados da M2.1 (19/10/2026, DEC-083):** P2 — largura estreita quebrada (sidebar fixa de
+  288 px; a 375 px a área principal fica com 87 px e a página rola na horizontal); P2 — Operações
+  com até 760 px esconde a navegação inteira, inclusive "Voltar à conversa" (só Esc fecha); P2 —
+  "+ Nova conversa" grava a conversa na hora e a página abre sempre a mais recente, que costuma
+  estar vazia; P2 — três navegações concorrentes e nenhuma URL; P3 — `brain_openai.estado =
+  available` só significa "nenhum bloqueio desde o início do Runtime" e o "hoje N / M" é o limite
+  local do Jarvis, não a franquia da conta; P3 — o status do cabeçalho não é atualizado
+  periodicamente. A página atual não é corrigida: o v2 nasce sem esses defeitos (DEC-083).
 
 ## 3. Matriz capabilities × autoridade (o que a UI pode representar como real)
 
@@ -199,8 +213,8 @@ Limites que a UI não pode esconder:
 
 | Capability | Dependência | Tratamento na G3 |
 |---|---|---|
-| Voz (push-to-talk) | Sprint 3 | item "Voz" desabilitado, "Em breve" |
-| Jarvis Home / IoT | Sprint 9 | item "Casa" desabilitado, "Em breve" |
+| Voz (push-to-talk) | Sprint 3 | fora da sidebar, nem como "Em breve" (DEC-083, que ajusta o "Em breve" da DEC-065); volta só com decisão própria |
+| Jarvis Home / IoT | Sprint 9 | fora da sidebar, nem como "Em breve" (DEC-083, que ajusta o "Em breve" da DEC-065); volta só com decisão própria |
 | Job Scout, Career Navigator | Sprint 5 (5D, 5E) | **fora** na M5, nem "Em breve" (DEC-072, ajusta a DEC-065); sem vagas sintéticas, contadores, botões ou card na Home |
 | Projetos | sem capability de produto aprovada (Project Catalog é DEV-ONLY) | **fora** — nem "Em breve" |
 | Ouvindo, falando, transcrevendo, wake word, hands-free | Sprint 3 / bloqueado | fora: nenhum estado, ícone ou animação de voz |
@@ -221,40 +235,53 @@ Limites que a UI não pode esconder:
 
 ## 5. Navegação do Dashboard v2
 
-Shell: sidebar recolhível + barra superior (Orb com texto de estado, contador de aprovações,
-avatar). O contador de aprovações só entra na M5, contando só aprovações `decidable=true` com
-`conversation_id` válido e navegação exata; até lá, a barra superior não o exibe (DEC-070,
-DEC-071). Rotas por hash na mesma página (`#/hoje`, `#/conversa`, …), mais
-`#/conversa/<conversation_id>` a partir da M5 (DEC-072): nenhuma rota nova no servidor do Runtime.
+Contrato da navegação na [DEC-083](DECISIONS.md), que ajusta esta seção da DEC-065.
+
+Shell: sidebar recolhível + barra superior (Orb com texto de estado; contador de aprovações e
+avatar só mais tarde). O contador de aprovações só entra na M5, contando só aprovações
+`decidable=true` com `conversation_id` válido e navegação exata; até lá, a barra superior não o
+exibe (DEC-070, DEC-071). O avatar (monograma) é da M6. Rotas por hash na mesma página (`#/hoje`,
+`#/conversa`, `#/sistema`, …), mais `#/conversa/<conversation_id>` a partir da M5 (DEC-072):
+nenhuma rota nova no servidor do Runtime. Durante a M2 e a M3 o v2 fica em `/v2/`; a raiz `/` só
+vira v2 depois do PASS do gate da M3 (DEC-083).
+
+**Regra (DEC-083):** um item só entra na sidebar quando tem tela própria; nada de placeholder para
+espelhar o roadmap.
 
 ```
-Meu dia (Home)   ← tela inicial
-Conversa         lista (100 mais recentes) · conversa por id · cabeçalho + modo · mensagens
-                 com detalhes (fontes, vagas) · composer com 📎
-Estudos          planos de estudo (porta de entrada para a conversa) · Claude one-shot
-Carreira         conversar sobre carreira · candidaturas recentes (leitura) · candidatura
-                 assistida (geração no Dashboard atual)
-Memória          o que o Jarvis registrou automaticamente · Conhecimento (Fontes e Grafo
-                 no Dashboard atual)
-Integrações      contas pessoais (Agenda, Gmail) · fontes (Clima, Notícias) · IA opcional (Claude)
-                 — só estado
-Sistema          saúde · aprovações (só leitura) · capacidades · privacidade ·
+Hoje (Home)      ← tela inicial (#/hoje) — fundação na M2; blocos do Meu Dia na M3
+Conversas        #/conversa — na M2, aponta para o Dashboard atual; conversa v2 na M5: lista
+                 (100 mais recentes) · conversa por id · cabeçalho + modo · mensagens com
+                 detalhes (fontes, vagas) · composer com 📎
+Sistema          #/sistema — na M2, estado do Runtime e da persistência + menu bar; na M4: saúde ·
+                 Integrações (contas pessoais: Agenda, Gmail · fontes: Clima, Notícias · IA
+                 opcional — só estado) · aprovações (só leitura) · capacidades · privacidade ·
                  avançado (tasks, timeline, skills — links para o Dashboard atual)
 ───────
-Voz   (Em breve)
-Casa  (Em breve)
+Dashboard atual ↗  (/legacy — link permanente até o G3 PASS)
 ```
+
+Entram na sidebar só quando tiverem tela própria (M5, DEC-072): **Estudos** (planos de estudo como
+porta de entrada para a conversa · Claude one-shot), **Carreira** (conversar sobre carreira ·
+candidaturas recentes, leitura · candidatura assistida com geração no Dashboard atual) e
+**Memória** (o que o Jarvis registrou automaticamente · Conhecimento: Fontes e Grafo no Dashboard
+atual). **Voz** e **Casa** não aparecem na M2 nem como "Em breve"; voltam só com decisão própria
+(DEC-083 ajusta a DEC-065).
 
 Consolidações: uma só lista de Aprovações (em Sistema, só leitura a partir da M4), com contador
 global e bloco na Home a partir da M5, quando houver navegação exata até a conversa de origem
 (DEC-070, DEC-071); a decisão continua só no card da conversa — antes de remover a fila da
 sidebar, a G3 verifica se `/approvals` cobre as pendências do chat; um só
-Grafo (em Memória); a Home do painel Operações vira o bloco "Precisa da sua ação". Lifecycle não
-aparece como ação web: Sistema aponta para o menu bar.
+Grafo (em Memória); Integrações como seção de Sistema (DEC-083); a Home do painel Operações vira o
+bloco "Precisa da sua ação". Lifecycle não aparece como ação web: Sistema aponta para o menu bar.
 
-## 6. Home ("Meu dia")
+## 6. Home ("Hoje")
 
-Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
+Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065, com os ajustes da
+[DEC-083](DECISIONS.md): a tela se chama **Hoje** (`#/hoje`, `h1` "Hoje" — o "Meu dia" do desenho
+abaixo; a fase continua sendo "M3 — Meu Dia"), Continuar ignora conversas vazias, entra o bloco
+**Cérebros** e o polling de `/health` segue a DEC-083 (seção 5). Na M2, a tela só tem o estado do
+Jarvis e o texto "O briefing e as conversas continuam no Dashboard atual."
 
 ```
 ┌ ● Jarvis local ativo · seg, 05/10 ─────────────────────────────────── [av] ┐
@@ -289,12 +316,26 @@ Contrato da M3 na [DEC-070](DECISIONS.md), que ajusta esta seção da DEC-065.
   exibidos" (`truncated`) e o vocabulário da seção 7 pelo `error_code`. "Sem cloud" só com
   `cloud_used == false` no payload.
 - **Continuar:** só a última conversa, com o CTA "Continuar no Dashboard atual" (`/legacy`, que
-  abre exatamente a mais recente) até a M5. Plano de estudo ativo aparece no mesmo card só quando
+  abre exatamente a mais recente) até a M5 — no v2, conversa e CTA substituídos pelo ajuste da
+  DEC-083 abaixo. Plano de estudo ativo aparece no mesmo card só quando
   `plan.conversation_id == ultima_conversa.id` ("Plano de estudo · etapa n de m"); de outra
   conversa, não aparece até a M5. A partir da M5 (DEC-072), com navegação exata, Continuar abre
   `#/conversa/<id>` e pode mostrar plano ativo de outra conversa. Nunca candidatura, task ou
   execução. Sem conversa: "Nada para continuar ainda." Job Scout e Career Navigator nunca aparecem
   na Home.
+  **Ajuste da DEC-083 (só no v2):** o card Continuar mostra a conversa mais recente **com
+  mensagens** (`titulo` não vazio); conversas vazias são ignoradas e a página atual não muda o
+  carregamento. Até a navegação exata da M5, o CTA é sempre "Abrir conversas no Dashboard atual"
+  (`/legacy`), com a ajuda "Escolha esta conversa na lista do Dashboard atual." — nunca
+  "Continuar no Dashboard atual" nem promessa de que a conversa abre automaticamente. Sem conversa
+  com mensagens: "Nada para continuar ainda."
+- **Cérebros (DEC-083, só no v2):** depois de Continuar, sobre o `/diagnostics` já carregado; lê só
+  `brain_openai.{enabled, estado, used_today, daily_limit}` e `brain_claude.{enabled,
+  config_blocked_reason, used_today, daily_limit}`. Local: "Modelo local — não verificado pela
+  interface". OpenAI: "Desligado", "Habilitado · nenhum bloqueio registrado", "Último bloqueio:
+  …", "Limite diário do Jarvis atingido" e "N de M hoje (limite do Jarvis)". Claude: vocabulário
+  da seção 7. Nunca "disponível agora", "online", "conectado" ou "cota OpenAI"; os textos da
+  página atual não mudam.
 - **Contadores:** só itens realmente exibidos, "etapa n de m" e conjuntos completos de semântica
   objetiva; nunca "coisas pendentes", "falhas recentes", "e-mails importantes", "tarefas urgentes"
   ou aprovações.
@@ -411,19 +452,26 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   lifecycle → M1C.2 HTTP → M1C.3 `/process`, extração local e conversa protegida (schema v12)
   → M1C.4 página → M1C.5 build, instalação, QA real e rollback. **PASS em 11/10/2026**
   (`main @ c1871e0`).
-- **M2 — fundação do Dashboard v2 (sem portar as telas atuais):** shell do Dashboard v2 em
-  `core/dashboard_assets/`, tokens `--jv-*`, sidebar e barra superior, rotas por hash, Orb básico
-  (a derivação completa da seção 8 fica na M6), itens futuros honestos ("Voz" e "Casa" como "Em
-  breve") e link permanente para `/legacy`. Áreas ainda não migradas dizem **"Ainda disponível no
-  Dashboard atual"** e apontam para `/legacy`. A página atual passa a ser servida em `/legacy` sem
-  ser reescrita além da M1B e da M1C.
+- **M2 — Dashboard v2 Foundation (DEC-083; sem portar as telas atuais):** shell do Dashboard v2
+  em `core/dashboard_assets/`, servido em `/v2/`; tokens `--jv-*`; sidebar (Hoje · Conversas ·
+  Sistema, com o link permanente "Dashboard atual" → `/legacy`) e barra superior; rotas por hash;
+  Orb básico (Verificando estado… · Offline · Degradado · Local ativo; a derivação completa da
+  seção 8 fica na M6); polling de `/health` a cada 30 s só com a página visível, com um único
+  timer. Nenhuma capability futura, nem como "Em breve" (sem Voz e Casa na M2). Hoje e Conversas
+  dizem que o briefing e as conversas continuam no Dashboard atual e apontam para `/legacy`. A
+  página atual passa a ser servida também em `/legacy`, sem ser reescrita além da M1B e da M1C; a
+  raiz `/` continua com ela até a M3.7. Subfases: M2.1 discovery e contrato → M2.2 servidor
+  (`/legacy`, `/v2/`, allowlist, cabeçalhos, borda) → M2.3 tokens e AppShell → M2.4 estado (API,
+  Orb, polling, faixa global) → M2.5 distribuição, QA real e rollback.
 - **M3 — Meu dia (DEC-070):** Home sobre endpoints existentes (`/health`, `/diagnostics`,
   `/conversations`, `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core; briefing
   manual sobre o payload atual de `/briefing/run`; "Precisa da sua ação" só com `auth_required`
   (aprovações na M4); Continuar só com a última conversa; modo discreto. Subfases: M3.1 shell +
   carregamento independente + estados + faixa global → M3.2 briefing → M3.3 Precisa da sua ação →
   M3.4 Continuar → M3.5 modo discreto + responsividade + acessibilidade → M3.6 estado/Orb + testes
-  + rebuild + QA real.
+  + rebuild + QA real. Ajustes da DEC-083: a tela se chama Hoje; Continuar ignora conversas
+  vazias; bloco Cérebros; depois do PASS do gate da M3, **M3.7 — virada da raiz** (`/` → v2;
+  testes de `GET /` migrados para `/legacy`; rebuild; QA real; rollback).
 - **M4 — Integrações e Sistema (DEC-071):** Integrações só leitura sobre `/diagnostics` (seção
   7), com "Desligado", qualificadores de horário e reidratação dos metadados do último briefing;
   conectar, desconectar e reiniciar sem ação web. Sistema com Saúde (mesma função do Orb, agora
@@ -481,9 +529,13 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
   v2 pela DEC-068), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` e
   `Referrer-Policy: no-referrer`. Respostas JSON com `nosniff` e `no-store`; CORS nunca habilitado.
 - **Offline-first:** tudo local; a CSP impede recurso externo por engano.
-- **Rotas por hash:** o servidor só recebe `/`; `#/hoje`, `#/conversa` etc. ficam no navegador
-  (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela, nunca
-  conteúdo — com uma exceção a partir da M5 (DEC-072): `#/conversa/<conversation_id>`, com id
+- **Endereço (DEC-083):** durante a M2 e a M3 o v2 fica em `/v2/` (`/v2` serve o mesmo documento),
+  com os assets sob `/v2/<nome>` e caminhos absolutos; `/` e `/index.html` continuam com a página
+  atual, também servida em `/legacy`. Depois da M3.7, `/` e `/v2/` servem o v2; a retirada de
+  `/v2/` fica para o G3.
+- **Rotas por hash:** o servidor só recebe o endereço da página; `#/hoje`, `#/conversa` etc. ficam
+  no navegador (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela,
+  nunca conteúdo — com uma exceção a partir da M5 (DEC-072): `#/conversa/<conversation_id>`, com id
   opaco, formato fechado e limite, sempre codificado, nunca usado como caminho nem como autoridade
   (o backend decide se a conversa existe; id inexistente → "Esta conversa não existe mais.", sem
   criar conversa).
@@ -496,7 +548,7 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
   suplementar, macOS-only e pulado se indisponível — nunca requisito da suíte oficial, do build,
   do G3 ou de CI futura.
 - Os testes atuais que importam `INDEX_HTML` seguem valendo para `/legacy`; os que fazem `GET /`
-  passam a usar `/legacy` quando a M2 mudar a raiz.
+  não mudam na M2 e passam a usar `/legacy` na virada da raiz (M3.7, DEC-083).
 
 ### 10.2 M1C — Chat Attachments v1 (DEC-067)
 
@@ -736,3 +788,19 @@ Aprovações) e a decisão sobre Job Scout/Career Navigator (fora na M5). Decis�
   Preferências, propostas ou ações de memória; sem proxy de propostas.
 - Modo discreto só na Home; exclusão de conversa com o texto fiel aos efeitos; histórico de
   execuções e geração de candidatura no Dashboard atual; nenhum backend novo além da M1C e da M4.
+
+**M2 — Dashboard v2 Foundation (M2.1, DEC-083, 2026-10-19):** discovery somente leitura sobre
+`main @ 96ecbeb`; implementação em M2.2 → M2.5, cada uma com gate humano. Ajusta as DEC-065,
+DEC-066, DEC-070, DEC-071 e DEC-072. Decisões:
+- v2 em `/v2/` durante a M2 e a M3; a raiz `/` só vira v2 depois do PASS do gate da M3 (M3.7);
+  `/legacy` criado na M2; a página atual não ganha link para o v2 e não muda.
+- Início e Meu Dia fundidos em **Hoje** (`#/hoje`): a M2 cria a fundação, a M3 acrescenta o Meu
+  Dia; nenhuma feature futura apresentada como disponível na M2.
+- Sidebar da M2: Hoje · Conversas · Sistema, com Integrações dentro de Sistema; sem placeholders
+  de Estudos, Carreira, Memória, Voz ou Casa.
+- Continuar (só no v2): conversa mais recente com mensagens; CTA "Abrir conversas no Dashboard
+  atual", sem promessa de abrir a conversa até a navegação exata; o carregamento da página atual não
+  muda; a M5 pode redefinir o contrato de Conversa.
+- Vocabulário dos cérebros só no v2; os textos da página atual não mudam por consistência visual.
+- `/health` a cada 30 s com a página visível, na hora ao recuperar o foco e depois de ações
+  relevantes; suspenso com a página oculta; um único timer.
