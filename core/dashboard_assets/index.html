@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Hoje · Jarvis</title>
+<link rel="stylesheet" href="/v2/tokens.css">
+<link rel="stylesheet" href="/v2/app.css">
+<script type="module" src="/v2/app.js"></script>
+</head>
+<body>
+<a class="pular" id="pular" href="#conteudo">Pular para o conteúdo</a>
+<div class="shell">
+  <header class="topo">
+    <span class="marca">Jarvis</span>
+    <div class="estado" id="estado" role="status" aria-live="polite">
+      <span class="orb" id="orb" data-estado="verificando" aria-hidden="true"></span>
+      <span class="estado-texto" id="estado-texto">Verificando estado…</span>
+    </div>
+  </header>
+
+  <nav class="lateral" aria-label="Navegação principal">
+    <ul class="nav-lista">
+      <li><a class="nav-item" href="#/hoje" data-rota="#/hoje">Hoje</a></li>
+      <li><a class="nav-item" href="#/conversa" data-rota="#/conversa">Conversas</a></li>
+      <li><a class="nav-item" href="#/sistema" data-rota="#/sistema">Sistema</a></li>
+    </ul>
+    <div class="nav-rodape">
+      <a class="nav-externo" href="/legacy" target="_blank" rel="noopener noreferrer">Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a>
+    </div>
+  </nav>
+
+  <p class="faixa" id="faixa" hidden></p>
+
+  <main class="conteudo" id="conteudo" tabindex="-1"></main>
+</div>
+
+<template id="tpl-hoje">
+  <section class="tela" aria-labelledby="titulo-hoje">
+    <header class="tela-cabecalho">
+      <h1 id="titulo-hoje" tabindex="-1">Hoje</h1>
+      <p class="tela-sub" data-campo="data"></p>
+    </header>
+    <div class="bloco">
+      <p>O briefing e as conversas continuam no Dashboard atual.</p>
+      <a class="botao" href="/legacy" target="_blank" rel="noopener noreferrer">Abrir Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a>
+    </div>
+  </section>
+</template>
+
+<template id="tpl-conversas">
+  <section class="tela" aria-labelledby="titulo-conversas">
+    <header class="tela-cabecalho">
+      <h1 id="titulo-conversas" tabindex="-1">Conversas</h1>
+    </header>
+    <div class="bloco">
+      <p>As conversas continuam no Dashboard atual: lista, mensagens, modos, anexos e escolha do cérebro.</p>
+      <a class="botao" href="/legacy" target="_blank" rel="noopener noreferrer">Abrir conversas no Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a>
+      <p class="discreto">Abre o Dashboard atual em nova aba; lá, as conversas ficam na lista lateral.</p>
+    </div>
+  </section>
+</template>
+
+<template id="tpl-sistema">
+  <section class="tela" aria-labelledby="titulo-sistema">
+    <header class="tela-cabecalho">
+      <h1 id="titulo-sistema" tabindex="-1">Sistema</h1>
+    </header>
+    <div class="bloco">
+      <h2>Estado agora</h2>
+      <dl class="dados">
+        <div><dt>Jarvis</dt><dd data-campo="geral">Verificando estado…</dd></div>
+        <div><dt>Dashboard</dt><dd data-campo="dashboard">—</dd></div>
+        <div><dt>Runtime</dt><dd data-campo="runtime">—</dd></div>
+        <div><dt>Persistência local</dt><dd data-campo="persistencia">—</dd></div>
+        <div><dt>Versão</dt><dd data-campo="versao">—</dd></div>
+      </dl>
+      <p class="discreto" data-campo="verificado">Ainda sem resposta do Dashboard.</p>
+    </div>
+    <div class="bloco">
+      <h2>Controles</h2>
+      <p>Para reiniciar: menu bar → Reiniciar Jarvis.</p>
+      <p><a href="/legacy" target="_blank" rel="noopener noreferrer">Operações no Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a></p>
+      <p class="discreto">O painel Operações fica no cabeçalho do Dashboard atual.</p>
+    </div>
+  </section>
+</template>
+</body>
+</html>

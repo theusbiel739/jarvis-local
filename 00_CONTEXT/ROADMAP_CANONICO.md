@@ -350,7 +350,7 @@ Gates: durante G1 só design e documentação avançam; a implementação (G3) c
 fases **M1A** (Local Web + File Boundary Security, primeira etapa de código), **M1B** (verdade da
 interface atual, só depois da M1A PASS — DEC-069), **M1C** (Chat Attachments v1, funcional
 também no dashboard atual — DEC-067), **M2** (Dashboard v2 Foundation — DEC-083: shell em
-`/v2/`, tokens, sidebar Hoje · Conversas · Sistema, rotas por hash, Orb básico, polling de
+`/v2` e `/v2/`, tokens, sidebar Hoje · Conversas · Sistema, rotas por hash, Orb básico, polling de
 `/health` só com a página visível e link permanente para `/legacy`, sem portar as telas atuais e
 sem capability futura, nem como "Em breve") e **M3–M6** (migração funcional e acabamento; a M5
 migra a UX de anexos para o v2), com o dashboard atual servido em `/legacy` como rollback até o G3
@@ -467,7 +467,8 @@ main @ 64b9c53
        [M1A PASS em 07/10/2026 — main @ 914d89f; M1B PASS em 09/10/2026 — main @ 078e002;
         M1C PASS em 11/10/2026 — main @ c1871e0; M1D — OpenAI General (DEC-080,
         M1D.1–M1D.5) e DEC-082 encerradas — baseline declarado pelo dono, main @ 96ecbeb;
-        próxima: M2 — Dashboard v2 Foundation (DEC-083), M2.1 → M2.5; raiz `/` → v2 só na M3.7]
+        próxima: M2 — Dashboard v2 Foundation (DEC-083), M2.1 → Foundation Bundle (M2.2–M2.4,
+        errata da DEC-083) → M2.5; raiz `/` → v2 só na M3.7]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 

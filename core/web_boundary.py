@@ -308,6 +308,19 @@ ROTAS_RUNTIME: Tuple[Rota, ...] = (
 ROTAS_DASHBOARD: Tuple[Rota, ...] = (
     _r(r"/", **_GET),
     _r(r"/index\.html", **_GET),
+    # M2.2 (DEC-083) — a página atual também em `/legacy`; o Dashboard v2 em `/v2` e cada
+    # asset dele por nome exato (sem `index.html`), espelhando `ASSETS_V2` de core/dashboard.py.
+    _r(r"/legacy", **_GET),
+    _r(r"/v2", **_GET),
+    _r(r"/v2/", **_GET),
+    _r(r"/v2/tokens\.css", **_GET),
+    _r(r"/v2/app\.css", **_GET),
+    _r(r"/v2/app\.js", **_GET),
+    _r(r"/v2/api\.js", **_GET),
+    _r(r"/v2/orb\.js", **_GET),
+    _r(r"/v2/view_hoje\.js", **_GET),
+    _r(r"/v2/view_conversas\.js", **_GET),
+    _r(r"/v2/view_sistema\.js", **_GET),
     _r(r"/health", **_GET),
     _r(r"/uploads", **_GET),
     _r(r"/upload", POST=CORPO_UPLOAD_LEGADO),
@@ -344,16 +357,21 @@ ROTAS_DASHBOARD: Tuple[Rota, ...] = (
 
 _TABELAS = {SUPERFICIE_RUNTIME: ROTAS_RUNTIME, SUPERFICIE_DASHBOARD: ROTAS_DASHBOARD}
 
+# M2.2 (DEC-083): a entrada do Dashboard v2 aceita a barra final. É a ÚNICA exceção à regra de
+# segmento vazio — comparação exata, nada de prefixo; `/v2//x`, `/v2/x/` e afins seguem recusados.
+CAMINHOS_COM_BARRA_FINAL = frozenset({"/v2/"})
+
 
 def caminho_sano(caminho: str) -> bool:
     """Caminho de rota canônico: começa com `/`, só ASCII imprimível, sem `\\`, sem segmento
     vazio, `.` ou `..` — também quando codificado (`%2e%2e`, `%252e`) — e sem `/`, `\\` ou
-    NUL escondidos em `%`. O roteamento não decodifica; isto só fecha confusão de rota."""
+    NUL escondidos em `%`. O roteamento não decodifica; isto só fecha confusão de rota. Única
+    exceção: os caminhos exatos de `CAMINHOS_COM_BARRA_FINAL`."""
     if not isinstance(caminho, str) or not caminho.startswith("/"):
         return False
     if not caminho.isascii() or re.search(r"[\x00-\x20\x7f\\]", caminho):
         return False
-    if caminho == "/":
+    if caminho == "/" or caminho in CAMINHOS_COM_BARRA_FINAL:
         return True
     for seg in caminho[1:].split("/"):
         for variante in (seg, unquote(seg), unquote(unquote(seg))):

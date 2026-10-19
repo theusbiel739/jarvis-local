@@ -408,7 +408,7 @@ pronto".
 
 | Estado | Gatilho | Comportamento |
 |---|---|---|
-| loading | requisição em curso | esqueleto do cartão, nunca eterno (o proxy desiste em 5 s e vira `error`); no briefing, indicador único "Gerando briefing…" (DEC-070) — sem barra de progresso falsa, porque a resposta chega de uma vez; 409 vira "Já existe um briefing em execução"; `aria-busy` |
+| loading | requisição em curso | esqueleto do cartão, nunca eterno (o proxy desiste do Runtime em 5 s e vira `error`; no v2, a página só desiste em 7 s, depois do proxy, que é a autoridade sobre o timeout do Runtime — errata da DEC-083); no briefing, indicador único "Gerando briefing…" (DEC-070) — sem barra de progresso falsa, porque a resposta chega de uma vez; 409 vira "Já existe um briefing em execução"; `aria-busy` |
 | empty | `empty` ou lista vazia | "Nenhum item" + próximo passo possível |
 | degraded | "Autorização necessária", "Indisponível", `partial`, `truncated` | aviso no próprio cartão; os demais seguem; `not_configured` é neutro ("Não configurado"), não degradação |
 | offline | `/health` falha | faixa fixa "Jarvis offline — inicie pelo menu bar"; ações que dependem do Runtime desabilitadas; conteúdo já exibido marcado como desatualizado; nova tentativa pelo polling existente |
@@ -452,17 +452,17 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   lifecycle → M1C.2 HTTP → M1C.3 `/process`, extração local e conversa protegida (schema v12)
   → M1C.4 página → M1C.5 build, instalação, QA real e rollback. **PASS em 11/10/2026**
   (`main @ c1871e0`).
-- **M2 — Dashboard v2 Foundation (DEC-083; sem portar as telas atuais):** shell do Dashboard v2
-  em `core/dashboard_assets/`, servido em `/v2/`; tokens `--jv-*`; sidebar (Hoje · Conversas ·
+- **M2 — Dashboard v2 Foundation (DEC-083; sem portar as telas atuais):** shell do Dashboard v2 em
+  `core/dashboard_assets/`, servido em `/v2` e `/v2/`; tokens `--jv-*`; sidebar (Hoje · Conversas ·
   Sistema, com o link permanente "Dashboard atual" → `/legacy`) e barra superior; rotas por hash;
-  Orb básico (Verificando estado… · Offline · Degradado · Local ativo; a derivação completa da
-  seção 8 fica na M6); polling de `/health` a cada 30 s só com a página visível, com um único
-  timer. Nenhuma capability futura, nem como "Em breve" (sem Voz e Casa na M2). Hoje e Conversas
-  dizem que o briefing e as conversas continuam no Dashboard atual e apontam para `/legacy`. A
-  página atual passa a ser servida também em `/legacy`, sem ser reescrita além da M1B e da M1C; a
-  raiz `/` continua com ela até a M3.7. Subfases: M2.1 discovery e contrato → M2.2 servidor
-  (`/legacy`, `/v2/`, allowlist, cabeçalhos, borda) → M2.3 tokens e AppShell → M2.4 estado (API,
-  Orb, polling, faixa global) → M2.5 distribuição, QA real e rollback.
+  Orb básico (Verificando estado… · Offline · Degradado · Local ativo; a derivação completa da seção
+  8 fica na M6); polling de `/health` a cada 30 s só com a página visível, com um único timer.
+  Nenhuma capability futura, nem como "Em breve" (sem Voz e Casa na M2). Hoje e Conversas dizem que
+  o briefing e as conversas continuam no Dashboard atual e apontam para `/legacy`. A página atual
+  passa a ser servida também em `/legacy`, sem ser reescrita além da M1B e da M1C; a raiz `/`
+  continua com ela até a M3.7. Subfases: M2.1 discovery e contrato → Foundation Bundle (M2.2
+  servidor, M2.3 tokens e AppShell e M2.4 estado, entregues juntas — errata da DEC-083) → M2.5
+  distribuição, QA real e rollback.
 - **M3 — Meu dia (DEC-070):** Home sobre endpoints existentes (`/health`, `/diagnostics`,
   `/conversations`, `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core; briefing
   manual sobre o payload atual de `/briefing/run`; "Precisa da sua ação" só com `auth_required`
@@ -529,10 +529,11 @@ rollbacks: `Jarvis.app.bak` do pipeline de build e revert por fase.
   v2 pela DEC-068), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` e
   `Referrer-Policy: no-referrer`. Respostas JSON com `nosniff` e `no-store`; CORS nunca habilitado.
 - **Offline-first:** tudo local; a CSP impede recurso externo por engano.
-- **Endereço (DEC-083):** durante a M2 e a M3 o v2 fica em `/v2/` (`/v2` serve o mesmo documento),
-  com os assets sob `/v2/<nome>` e caminhos absolutos; `/` e `/index.html` continuam com a página
-  atual, também servida em `/legacy`. Depois da M3.7, `/` e `/v2/` servem o v2; a retirada de
-  `/v2/` fica para o G3.
+- **Endereço (DEC-083 e errata):** durante a M2 e a M3 o v2 fica em `/v2` e `/v2/` (mesmo
+  documento; `/v2/index.html` responde 404), com os assets sob `/v2/<nome>`: o HTML os referencia
+  por caminho absoluto e os módulos JS importam uns aos outros por caminho relativo (`./api.js`).
+  `/` e `/index.html` continuam com a página atual, também servida em `/legacy`. Depois da M3.7,
+  `/` e `/v2/` servem o v2; a retirada de `/v2/` fica para o G3.
 - **Rotas por hash:** o servidor só recebe o endereço da página; `#/hoje`, `#/conversa` etc. ficam
   no navegador (`hashchange`); hash desconhecido leva a `#/hoje`; o hash carrega só o nome da tela,
   nunca conteúdo — com uma exceção a partir da M5 (DEC-072): `#/conversa/<conversation_id>`, com id
@@ -802,5 +803,9 @@ DEC-066, DEC-070, DEC-071 e DEC-072. Decisões:
   atual", sem promessa de abrir a conversa até a navegação exata; o carregamento da página atual não
   muda; a M5 pode redefinir o contrato de Conversa.
 - Vocabulário dos cérebros só no v2; os textos da página atual não mudam por consistência visual.
+- Errata (19/10/2026, implementação): M2.2–M2.4 entregues como Foundation Bundle; rota canônica
+  `#/conversa`; `/v2` e `/v2/` servem o v2 e `/v2/index.html` dá 404; HTML com caminhos absolutos
+  `/v2/...` e imports JS relativos; abaixo de 1024 px a navegação é horizontal nesta versão; token
+  `--jv-on-strong`; timeout da página (7 s) maior que o do proxy (5 s).
 - `/health` a cada 30 s com a página visível, na hora ao recuperar o foco e depois de ações
   relevantes; suspenso com a página oculta; um único timer.

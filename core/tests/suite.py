@@ -215,6 +215,9 @@ INTEGRACAO_LOCAL = frozenset({
     "TestEscolhaOpenAIContratoM1D5",
     # M1D.5 (último gate de UX) — a página inteira no node, com os corpos da pilha real.
     "TestUXFinalPaginaJSM1D5",
+    # M2.2 (DEC-083) — Dashboard v2: rotas e cabeçalhos no servidor HTTP real em 127.0.0.1:0
+    # (Runtime falso só com `/health`) e o JS real do v2 num node com relógio e DOM falsos.
+    "TestDashboardV2RotasM22", "TestDashboardV2JSM22",
 })
 
 LIVE_ENV = "JARVIS_LIVE_TESTS"

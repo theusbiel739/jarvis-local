@@ -5,7 +5,8 @@ terminal. Serve uma página única (HTML/CSS/JS puro, tema escuro) e faz PROXY d
 chamadas do navegador para o Runtime HTTP existente:
 
     navegador (http://127.0.0.1:3000)
-      → GET  /            → página
+      → GET  /            → página (Dashboard atual; também em /legacy)
+      → GET  /v2, /v2/<…> → Dashboard v2: assets estáticos de core/dashboard_assets (M2.2)
       → GET  /health      → proxy p/ Runtime /health (+ versão)
       → GET  /executions* → proxy p/ Runtime (histórico / biblioteca / fila)
       → POST /process     → proxy p/ Runtime /process
@@ -20,6 +21,10 @@ pipeline, ao processar `POST /process`). bind apenas em 127.0.0.1.
 M1A.3 (DEC-068/DEC-074): a borda local de `core/web_boundary.py` roda antes de TODAS as
 rotas (página, leituras, proxies e `/upload`); o proxy monta cada requisição ao Runtime no
 servidor, sem repassar Origin/Sec-Fetch-*/Referer do navegador.
+
+M2.2 (DEC-066/DEC-083): o Dashboard v2 convive com a página atual. `/` continua servindo a
+página atual, que também responde em `/legacy`; o v2 mora em `/v2` (e `/v2/`), com allowlist
+exata de assets (nome → MIME), sem caminho de arquivo montado a partir da URL e com CSP estrita.
 
 Sprint 8 — o upload grava o arquivo em disco e o pipeline o lê pelo CAMINHO
 (o binário NUNCA trafega no /process nem é gravado no SQLite). Runtime e Dashboard
@@ -42,6 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote
 
 from .runtime import RUNTIME_VERSION, CorpoLimitado
@@ -69,6 +75,46 @@ _TIMEOUT_ANEXO = 60
 _ROTA_ANEXOS = re.compile(r"/conversations/[^/]+/attachments")
 _SLOTS = ("curriculo", "vaga", "fonte")   # 'fonte': ingestão genérica pela UI (Sprint 11)
 _EXT_OK = (".pdf", ".docx", ".txt", ".md")
+
+# M2.2 (DEC-066/DEC-083) — Dashboard v2. A página atual segue em `/` e também em `/legacy`;
+# o v2 mora em `/v2` e `/v2/` (o `index.html`) e `/v2/<nome>` (os demais assets). Só os nomes
+# desta allowlist existem, cada um com MIME explícito; `/v2/index.html` e qualquer outro → 404.
+ROTA_LEGADO = "/legacy"
+ROTA_V2 = "/v2"
+PASTA_V2 = Path(__file__).resolve().parent / "dashboard_assets"
+_MIME_HTML = "text/html; charset=utf-8"
+_MIME_CSS = "text/css; charset=utf-8"
+_MIME_JS = "text/javascript; charset=utf-8"
+ASSETS_V2 = {
+    "index.html": _MIME_HTML,
+    "tokens.css": _MIME_CSS,
+    "app.css": _MIME_CSS,
+    "app.js": _MIME_JS,
+    "api.js": _MIME_JS,
+    "orb.js": _MIME_JS,
+    "view_hoje.js": _MIME_JS,
+    "view_conversas.js": _MIME_JS,
+    "view_sistema.js": _MIME_JS,
+}
+# CSP do v2 (DESIGN_BIBLE.md, seção 10.1). A página atual mantém só `frame-ancestors 'none'`.
+CSP_V2 = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+          "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+def _e_rota_v2(caminho: str) -> bool:
+    return caminho == ROTA_V2 or caminho.startswith(ROTA_V2 + "/")
+
+
+def asset_v2(caminho: str):
+    """(nome, MIME) do asset do v2 servido em `caminho`, ou None. Comparação exata contra a
+    allowlist: o nome vindo da URL só serve de chave, nunca de caminho de arquivo."""
+    if caminho in (ROTA_V2, ROTA_V2 + "/"):
+        return "index.html", ASSETS_V2["index.html"]
+    if caminho.startswith(ROTA_V2 + "/"):
+        nome = caminho[len(ROTA_V2) + 1:]
+        if nome != "index.html" and nome in ASSETS_V2:
+            return nome, ASSETS_V2[nome]
+    return None
 
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -2928,8 +2974,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # M1A.3 (DEC-068, Cabeçalhos): toda resposta final (≥ 200), inclusive as do `send_error`
     # da stdlib, sai com nosniff/no-store, sem framing e sem Referer. A CSP da página atual é
-    # SÓ `frame-ancestors 'none'`: ela usa <script>/<style> e handlers inline, e a CSP
-    # estrita é da Dashboard v2 (M2). Nenhum `Access-Control-*` (sem CORS).
+    # SÓ `frame-ancestors 'none'`: ela usa <script>/<style> e handlers inline. Sob `/v2`
+    # (M2.2, DEC-083) vale a CSP estrita `CSP_V2`. Nenhum `Access-Control-*` (sem CORS).
     _CABECALHOS_SEGURANCA = (("X-Content-Type-Options", "nosniff"),
                              ("Cache-Control", "no-store"),
                              ("X-Frame-Options", "DENY"),
@@ -2945,7 +2991,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def end_headers(self):
         if getattr(self, "_codigo_resposta", 0) >= 200:     # nunca no `100 Continue`
+            v2 = _e_rota_v2((getattr(self, "path", "") or "").split("?", 1)[0])
             for nome, valor in self._CABECALHOS_SEGURANCA:
+                if v2 and nome == "Content-Security-Policy":
+                    valor = CSP_V2
                 self.send_header(nome, valor)
         super().end_headers()
 
@@ -3005,8 +3054,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._borda_ok("GET"):
             return
         caminho = self.path.split("?", 1)[0]
-        if caminho in ("/", "/index.html"):
+        if caminho in ("/", "/index.html", ROTA_LEGADO):
+            # M2.2 (DEC-083): `/legacy` é a mesma página atual, com os mesmos cabeçalhos.
             self._responder(200, INDEX_HTML, "text/html; charset=utf-8")
+        elif _e_rota_v2(caminho):
+            self._servir_v2(caminho)
         elif caminho == "/health":
             self._responder(200, self._health())
         elif caminho == "/uploads":
@@ -3037,6 +3089,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(code, dados)
         else:
             self._responder(404, {"erro": "nao_encontrado"})
+
+    def _servir_v2(self, caminho: str) -> None:
+        """M2.2 (DEC-083): um asset do Dashboard v2, lido da pasta empacotada pelo nome da
+        allowlist. Nome fora dela — ou arquivo ausente no bundle — responde 404."""
+        alvo = asset_v2(caminho)
+        if alvo is None:
+            self._responder(404, {"erro": "nao_encontrado"})
+            return
+        nome, mime = alvo
+        try:
+            dados = (PASTA_V2 / nome).read_bytes()
+        except OSError:
+            self._responder(404, {"erro": "nao_encontrado"})
+            return
+        self._responder(200, dados, mime)
 
     # Proxy → Runtime: cada requisição é montada no servidor (urllib) só com Host do Runtime,
     # Content-Type e corpo; Origin, Sec-Fetch-*, Referer e cookies do navegador NUNCA seguem.

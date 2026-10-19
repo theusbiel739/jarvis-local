@@ -94,6 +94,7 @@ pior caso. Texto exige 4,5:1; componentes de interface e gráficos, 3:1.
 | `accent-strong` | `#2F6FEB` | fundo de botão primário (texto branco) | 4,6:1 (texto branco) |
 | `violet` | `#A78BFA` | texto/ícone de destaque | 5,9:1 |
 | `violet-strong` | `#7C4DFF` | fundo de destaque (texto branco) | 4,8:1 (texto branco) |
+| `on-strong` | `#FFFFFF` | texto sobre `accent-strong` e `violet-strong` (errata da DEC-083) | 4,6:1 (sobre `accent-strong`) |
 | `brand-yellow` | `#FFD84D` | detalhe de marca (Orb, avatar); nunca estado | 11,6:1 |
 | `success` | `#3FB950` | ok | 6,3:1 |
 | `warning` | `#FFA657` | degradado, atenção | 8,3:1 |
@@ -119,14 +120,14 @@ peso 600.
 | Raio | 6 · 10 · 16 px · pílula |
 | Duração | 120 ms (feedback) · 200 ms (transição) · 320 ms (painel) · pulso do Orb 1.600 ms |
 | Easing | `cubic-bezier(.2, .8, .2, 1)` |
-| Breakpoints | 480 · 768 · 1024 · 1280 px — sidebar vira só ícones abaixo de 1024 e gaveta abaixo de 768 |
+| Breakpoints | 480 · 768 · 1024 · 1280 px — sidebar vira só ícones abaixo de 1024 e gaveta abaixo de 768; na primeira versão do v2, abaixo de 1024 a navegação é uma barra horizontal (errata da DEC-083) |
 | Camadas | base · sticky · overlay · dialog · toast |
 
 ## 5. Componentes base
 
 | Componente | Regra |
 |---|---|
-| AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main`; skip link; sidebar completa a partir de 1024 px, só ícones (com nome acessível) entre 768 e 1024 px e gaveta abaixo de 768 px; gaveta com botão de fechar sempre visível, foco preso, Esc fecha e foco devolvido ao gatilho; nenhum painel esconde a própria navegação ou saída; sem rolagem horizontal em 320 px (DEC-083) |
+| AppShell | sidebar recolhível + barra superior + área principal; landmarks `nav`, `header`, `main`; skip link; sidebar completa a partir de 1024 px, só ícones (com nome acessível) entre 768 e 1024 px e gaveta abaixo de 768 px — nesta versão, abaixo de 1024 px a navegação é uma barra horizontal sem esconder nenhum item, e ícones e gaveta ficam para depois (errata da DEC-083); gaveta com botão de fechar sempre visível, foco preso, Esc fecha e foco devolvido ao gatilho; nenhum painel esconde a própria navegação ou saída; sem rolagem horizontal em 320 px (DEC-083) |
 | Sidebar | só itens com tela própria (DEC-083): na M2, Hoje · Conversas · Sistema, com o link permanente "Dashboard atual" (`/legacy`) no rodapé; Estudos, Carreira e Memória entram quando tiverem tela (M5); "Voz" e "Casa" fora da M2, nem como "Em breve" (ajusta a DEC-065); `aria-current` no item ativo |
 | TopBar | Orb com texto; avatar só na M6 (DEC-083); contador de aprovações só a partir da M5, contando só `decidable=true` com `conversation_id` válido e navegação exata (DEC-070, DEC-071) |
 | Orb | estados e precedência da spec (seção 8); estático, exceto pulso em `processando`; sem forma de onda, anel de escuta ou qualquer estado de voz; a partir da M4, clicável → Sistema › Saúde, com a mesma função de estado da Saúde; estado histórico nunca o altera (DEC-071) |

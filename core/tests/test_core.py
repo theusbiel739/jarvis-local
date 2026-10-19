@@ -33080,7 +33080,11 @@ class TestWebBoundaryContratoM1A1(unittest.TestCase):
         self.assertEqual([r.padrao for r in w.ROTAS_RUNTIME if r.padrao == "/upload"], [])
 
     def test_proxies_do_dashboard_existem_iguais_no_runtime(self):
-        locais = {"/", r"/index\.html", "/health", "/uploads", "/upload"}
+        from core.dashboard import ASSETS_V2
+        locais = {"/", r"/index\.html", "/health", "/uploads", "/upload",
+                  # M2.2 (DEC-083): páginas servidas pelo próprio Dashboard, nunca proxies
+                  "/legacy", "/v2", "/v2/"} | {"/v2/" + n.replace(".", r"\.")
+                                       for n in ASSETS_V2 if n != "index.html"}
         runtime = {r.padrao: dict(r.metodos) for r in self.w.ROTAS_RUNTIME}
         for r in self.w.ROTAS_DASHBOARD:
             if r.padrao in locais:
@@ -34624,7 +34628,10 @@ class TestDashboardBoundaryM1A3(unittest.TestCase):
                                 ("GET", "/process"), ("POST", "/"), ("DELETE", "/uploads"),
                                 ("PATCH", "/conversations"), ("GET", "/briefing/run"),
                                 ("POST", "/memory/proposals"), ("POST", "/developer/workspaces"),
-                                ("GET", "/legacy"), ("GET", "/graph/qualquer"),
+                                # M2.2 (DEC-083): `/legacy` passou a existir (só GET); o v2 não
+                                # serve `index.html` pelo nome
+                                ("POST", "/legacy"), ("GET", "/v2/index.html"),
+                                ("GET", "/graph/qualquer"),
                                 ("GET", f"/conversations/{self.cid}/x"),
                                 ("DELETE", f"/conversations/{self.cid}/")):
             h = self._pagina(metodo)
@@ -51690,3 +51697,850 @@ class TestOpenAIConsentimento082(_M1D4Base):
             env = self._turno("@openai Explique o que é recursão", "estudo")   # controle
         self.assertEqual(len(chamadas), 1)
         self.assertEqual(self._res(env)["cerebro"]["usado"], "openai")
+
+
+# ==============================================================================================
+# M2.2 (DEC-083) — Dashboard v2: shell, navegação, Orb e polling de `/health` em `/v2`.
+# ==============================================================================================
+_M22_PASTA = Path(__file__).resolve().parent.parent / "dashboard_assets"
+_M22_BIBLE = Path(__file__).resolve().parents[2] / "00_CONTEXT" / "DESIGN_BIBLE.md"
+# SHA-256 do `INDEX_HTML` em `main @ 0eec3a9`: a página atual não muda na M2 (DEC-083).
+_M22_LEGADO_SHA256 = "a039f528382c5f3e3ed4bfbd34250f6ceb6b29fd5b1e8b5cba8d828a310a0117"
+_M22_ASSETS = ("index.html", "tokens.css", "app.css", "app.js", "api.js", "orb.js",
+               "view_hoje.js", "view_conversas.js", "view_sistema.js")
+
+
+def _m22_ler(nome):
+    return (_M22_PASTA / nome).read_text(encoding="utf-8")
+
+
+def _m22_elementos(html):
+    """Elementos do HTML em ordem: tag, atributos, texto (com o dos descendentes) e os
+    ancestrais (tags e ids). `<template>` é percorrido como qualquer outro elemento."""
+    from html.parser import HTMLParser
+    vazios = {"meta", "link", "br", "img", "input", "hr"}
+    saida, pilha = [], []
+
+    class _P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            el = {"tag": tag, "attrs": dict(attrs), "texto": "",
+                  "pais": [p["tag"] for p in pilha], "ids_pais": [p["attrs"].get("id") for p in pilha]}
+            saida.append(el)
+            if tag not in vazios:
+                pilha.append(el)
+
+        def handle_endtag(self, tag):
+            while pilha:
+                if pilha.pop()["tag"] == tag:
+                    break
+
+        def handle_data(self, data):
+            for el in pilha:
+                el["texto"] += data
+
+    _P(convert_charrefs=True).feed(html)
+    return saida
+
+
+def _m22_runtime_falso(estado):
+    """Runtime FALSO só com `GET /health`; `estado["persistencia"]` decide a resposta."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            return
+
+        def do_GET(self):
+            if self.path == "/health":
+                dados = json.dumps({"status": "ok", "service": "falso-m22",
+                                    "persistencia": estado["persistencia"]}).encode()
+                self.send_response(200)
+            else:
+                dados = b'{"erro": "nao_encontrado"}'
+                self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(dados)))
+            self.end_headers()
+            self.wfile.write(dados)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class TestDashboardV2RotasM22(unittest.TestCase):
+    """M2.2 (DEC-083) — no servidor HTTP real em 127.0.0.1:0: `/` e `/legacy` são a página atual,
+    intacta e sem redirect; `/v2` e `/v2/<asset>` servem o v2 com MIME exato e CSP estrita;
+    qualquer outro caminho sob `/v2` dá 404; as rotas novas só aceitam GET e passam pela borda.
+    Runtime FALSO (só `/health`); nada real é lido."""
+
+    def setUp(self):
+        import shutil
+        import threading
+        from core.dashboard import criar_servidor
+        self.estado = {"persistencia": True}
+        self.rt = _m22_runtime_falso(self.estado)
+        self.addCleanup(lambda: (self.rt.shutdown(), self.rt.server_close()))
+        pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pasta, True)
+        self.dash = criar_servidor("127.0.0.1", 0,
+                                   runtime_url="http://127.0.0.1:%d" % self.rt.server_address[1],
+                                   uploads_dir=os.path.join(pasta, "uploads"))
+        threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.dash.shutdown(), self.dash.server_close()))
+        self.porta = self.dash.server_address[1]
+
+    def _req(self, metodo, caminho, headers=None, corpo=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=10)
+        try:
+            h = {"Host": "127.0.0.1:%d" % self.porta}
+            h.update(headers or {})
+            conn.request(metodo, caminho, body=corpo, headers=h)
+            r = conn.getresponse()
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+        finally:
+            conn.close()
+
+    def test_raiz_continua_a_pagina_atual_e_legacy_e_a_mesma(self):
+        import hashlib
+        from core.dashboard import INDEX_HTML
+        self.assertEqual(hashlib.sha256(INDEX_HTML.encode("utf-8")).hexdigest(), _M22_LEGADO_SHA256)
+        respostas = {c: self._req("GET", c) for c in ("/", "/index.html", "/legacy")}
+        for caminho, (status, cab, corpo) in respostas.items():
+            self.assertEqual(status, 200, caminho)
+            self.assertEqual(corpo, INDEX_HTML.encode("utf-8"), caminho)
+            self.assertEqual(cab["content-type"], "text/html; charset=utf-8", caminho)
+            self.assertEqual(cab["content-security-policy"], "frame-ancestors 'none'", caminho)
+            self.assertNotIn("location", cab, caminho)                  # nenhum redirect
+        sem_data = [{k: v for k, v in cab.items() if k != "date"} for _s, cab, _c in respostas.values()]
+        self.assertEqual(sem_data[0], sem_data[2])                       # `/legacy` ≡ `/`
+        self.assertNotIn("/v2", INDEX_HTML)                              # a página atual não linka o v2
+
+    def test_v2_e_v2_com_barra_servem_o_index_com_csp_estrita(self):
+        from core import dashboard
+        self.assertEqual(dashboard.CSP_V2,                               # Design Bible, seção 10.1
+                         "default-src 'none'; script-src 'self'; style-src 'self'; "
+                         "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+                         "form-action 'self'; frame-ancestors 'none'")
+        for caminho in ("/v2", "/v2/", "/v2?x=1", "/v2/?x=1"):
+            status, cab, corpo = self._req("GET", caminho)
+            self.assertEqual(status, 200, caminho)
+            self.assertEqual(corpo, (_M22_PASTA / "index.html").read_bytes(), caminho)
+            self.assertEqual(cab["content-type"], "text/html; charset=utf-8", caminho)
+            self.assertEqual(cab["content-security-policy"], dashboard.CSP_V2, caminho)
+            self.assertEqual((cab["x-frame-options"], cab["x-content-type-options"],
+                              cab["cache-control"], cab["referrer-policy"]),
+                             ("DENY", "nosniff", "no-store", "no-referrer"), caminho)
+            self.assertFalse([k for k in cab if k.startswith("access-control-")], caminho)
+            self.assertNotIn("location", cab, caminho)                  # nenhum redirect
+
+    def test_assets_do_v2_com_mime_e_bytes_exatos(self):
+        mimes = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
+        for nome in _M22_ASSETS[1:]:
+            status, cab, corpo = self._req("GET", "/v2/" + nome)
+            self.assertEqual(status, 200, nome)
+            self.assertEqual(corpo, (_M22_PASTA / nome).read_bytes(), nome)
+            self.assertEqual(cab["content-type"], mimes[os.path.splitext(nome)[1]], nome)
+            self.assertIn("default-src 'none'", cab["content-security-policy"], nome)
+            self.assertEqual((cab["x-content-type-options"], cab["cache-control"]),
+                             ("nosniff", "no-store"), nome)
+
+    def test_fora_da_allowlist_responde_404(self):
+        for caminho in ("/v2/index.html", "/v2//", "/V2/", "/v2/__init__.py", "/v2/dashboard_assets",
+                        "/v2/APP.JS", "/v2/app.js/extra", "/v2/app.js.map", "/v2/../dashboard.py",
+                        "/v2/%2e%2e/dashboard.py", "/v2/..%2fdashboard.py", "/v2//app.js",
+                        "/v2x", "/v2/legacy", "/legacy/", "/legacy/x", "/v3",
+                        "/v2/view_inexistente.js", "/v2/tokens.css/", "/v2/./", "/v2/%2f",
+                        "/health/", "/v3/"):
+            status, _cab, corpo = self._req("GET", caminho)
+            self.assertEqual((status, json.loads(corpo)), (404, {"erro": "nao_encontrado"}), caminho)
+
+    def test_rotas_novas_so_aceitam_get(self):
+        for caminho in ("/v2", "/v2/", "/v2/app.js", "/legacy"):
+            for metodo in ("POST", "PATCH", "DELETE"):
+                status = self._req(metodo, caminho, {"Content-Type": "application/json"}, b"{}")[0]
+                self.assertEqual(status, 404, (metodo, caminho))
+            self.assertEqual(self._req("PUT", caminho, {"Content-Type": "application/json"}, b"{}")[0],
+                             501, caminho)
+
+    def test_borda_protege_v2_e_legacy(self):
+        for caminho in ("/v2", "/v2/", "/v2/app.js", "/legacy"):
+            self.assertEqual(self._req("GET", caminho, {"Host": "evil.example:%d" % self.porta})[0],
+                             403, caminho)
+            self.assertEqual(self._req("GET", caminho, {"Origin": "http://evil.example"})[0], 403, caminho)
+            self.assertEqual(self._req("GET", caminho,
+                                       {"Origin": "http://127.0.0.1:%d" % self.porta})[0], 200, caminho)
+
+    def test_health_do_dashboard_e_o_unico_dado_do_v2(self):
+        d = json.loads(self._req("GET", "/health")[2])
+        self.assertEqual((d["online"], d["persistencia"]), (True, True))
+        self.assertIsInstance(d["versao"], str)
+        self.estado["persistencia"] = False
+        self.assertEqual(json.loads(self._req("GET", "/health")[2])["persistencia"], False)
+        self.rt.shutdown()
+        self.rt.server_close()
+        status, _cab, corpo = self._req("GET", "/health")
+        self.assertEqual((status, json.loads(corpo)["online"]), (200, False))
+
+
+class TestDashboardV2AssetsM22(unittest.TestCase):
+    """M2.2 (DEC-083) — regras estáticas do v2 (Design Bible, seções 4 a 10): allowlist fechada
+    nos dois sentidos, sem script/handler/estilo inline nem recurso externo, sidebar exata,
+    nenhum placeholder de capability futura, nenhuma promessa de abrir conversa específica,
+    tokens da Design Bible, um único agendador de polling e a página atual intacta."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = _m22_ler("index.html")
+        cls.els = _m22_elementos(cls.html)
+        cls.js = {n: _m22_ler(n) for n in _M22_ASSETS if n.endswith(".js")}
+        cls.css = {n: _m22_ler(n) for n in _M22_ASSETS if n.endswith(".css")}
+
+    def _por_id(self, ident):
+        return [e for e in self.els if e["attrs"].get("id") == ident][0]
+
+    def _textos_visiveis(self):
+        """Texto do HTML (inclusive dos templates) + literais de string do JS."""
+        import re
+        textos = [" ".join(e["texto"].split()) for e in self.els if e["tag"] in ("body",)]
+        for js in self.js.values():
+            textos += re.findall(r'"((?:[^"\\]|\\.)*)"', js)
+        return "\n".join(textos)
+
+    def test_allowlist_e_arquivos_nos_dois_sentidos(self):
+        from core import dashboard
+        self.assertEqual(tuple(dashboard.ASSETS_V2), _M22_ASSETS)
+        self.assertEqual(dashboard.PASTA_V2, _M22_PASTA)
+        arquivos = {p.name for p in _M22_PASTA.iterdir() if p.is_file()} - {"__init__.py"}
+        self.assertEqual(arquivos, set(_M22_ASSETS))
+        self.assertEqual({p.name for p in _M22_PASTA.iterdir() if p.is_dir()} - {"__pycache__"}, set())
+        for nome in _M22_ASSETS:
+            self.assertGreater((_M22_PASTA / nome).stat().st_size, 0, nome)
+        for caminho in ("/v2", "/v2/"):
+            self.assertEqual(dashboard.asset_v2(caminho), ("index.html", "text/html; charset=utf-8"))
+        for caminho in ("/v2/index.html", "/v2//", "/v2/../dashboard.py", "/v2/__init__.py", "/v2x",
+                        "/legacy", "/"):
+            self.assertIsNone(dashboard.asset_v2(caminho), caminho)
+
+    def test_borda_espelha_a_allowlist(self):
+        from core import web_boundary as w
+        rotas = [r for r in w.ROTAS_DASHBOARD if r.padrao.startswith(("/v2", "/legacy"))]
+        self.assertEqual({r.padrao.replace("\\.", ".") for r in rotas},
+                         {"/legacy", "/v2", "/v2/"} | {"/v2/" + n for n in _M22_ASSETS[1:]})
+        for r in rotas:
+            self.assertEqual(dict(r.metodos), {"GET": w.CORPO_NENHUM}, r.padrao)
+        # a barra final só vale para a entrada exata do v2 (DEC-083), nunca como prefixo
+        self.assertEqual(w.CAMINHOS_COM_BARRA_FINAL, frozenset({"/v2/"}))
+        self.assertTrue(w.caminho_sano("/v2/"))
+        for caminho in ("/v2//", "//v2/", "/v2/x/", "/legacy/", "/health/", "/v2/./", "/v2/%2e/"):
+            self.assertFalse(w.caminho_sano(caminho), caminho)
+        self.assertIsNotNone(w.localizar_rota(w.SUPERFICIE_DASHBOARD, "/v2/"))
+        self.assertIsNone(w.localizar_rota(w.SUPERFICIE_RUNTIME, "/v2/"))
+        for caminho in ("/v2/index.html", "/v2//", "/v2/x.js", "/legacy/", "/v2/app.jsx"):
+            self.assertIsNone(w.localizar_rota(w.SUPERFICIE_DASHBOARD, caminho), caminho)
+        for r in w.ROTAS_RUNTIME:                                    # o Runtime não ganha rota
+            self.assertFalse(r.padrao.startswith(("/v2", "/legacy")), r.padrao)
+
+    def test_index_sem_inline_nem_recurso_externo(self):
+        import re
+        scripts = [e for e in self.els if e["tag"] == "script"]
+        self.assertEqual([(e["attrs"].get("type"), e["attrs"].get("src"), e["texto"].strip())
+                          for e in scripts], [("module", "/v2/app.js", "")])
+        self.assertEqual([e["attrs"]["href"] for e in self.els
+                          if e["tag"] == "link" and e["attrs"].get("rel") == "stylesheet"],
+                         ["/v2/tokens.css", "/v2/app.css"])
+        self.assertFalse([e for e in self.els if e["tag"] in ("style", "iframe", "img", "form")])
+        for e in self.els:
+            self.assertFalse([k for k in e["attrs"] if k.startswith("on") or k == "style"], e)
+            for k in ("href", "src", "action"):
+                v = e["attrs"].get(k)
+                if v is not None:
+                    self.assertTrue(v.startswith(("#/", "/v2/")) or v in ("/legacy", "#conteudo"),
+                                    (k, v))
+        tudo = self.html + "".join(self.css.values()) + "".join(self.js.values())
+        self.assertIsNone(re.search(r"""["'(]\s*(?:https?:|javascript:|data:|blob:|//)""", tudo))
+        self.assertIsNone(re.search(r"@import|url\(", "".join(self.css.values())))
+
+    def test_js_sem_dom_perigoso_armazenamento_nem_mutacao(self):
+        import re
+        for nome, js in self.js.items():
+            for proibido in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                             "eval(", "new Function", "localStorage", "sessionStorage", "indexedDB",
+                             "setInterval", "XMLHttpRequest", "WebSocket", "EventSource",
+                             "sendBeacon", "postMessage", "cookie", "importScripts"):
+                self.assertNotIn(proibido, js, (nome, proibido))
+            for imp in re.findall(r'^import .* from "([^"]+)";$', js, re.M):
+                self.assertIn(imp, {"./" + n for n in _M22_ASSETS if n.endswith(".js")}, (nome, imp))
+            self.assertIsNone(re.search(r'"(?:POST|PUT|PATCH|DELETE)"', js), nome)
+        # o v2 só lê `/health`: a única URL de dado no JS é essa, e só o app.js chama fetch
+        urls = {u for js in self.js.values() for u in re.findall(r'"(/[A-Za-z][^"]*)"', js)}
+        self.assertEqual(urls, {"/health"})
+        self.assertEqual([n for n, js in self.js.items() if "fetch(" in js], ["app.js"])
+        self.assertIn('method: "GET"', self.js["app.js"])
+
+    def test_sidebar_exata_e_dashboard_atual(self):
+        nav = [e for e in self.els if e["tag"] == "nav"]
+        self.assertEqual([e["attrs"].get("aria-label") for e in nav], ["Navegação principal"])
+        itens = [e for e in self.els if "nav-item" in e["attrs"].get("class", "").split()]
+        self.assertEqual([(" ".join(e["texto"].split()), e["attrs"]["href"], e["attrs"]["data-rota"])
+                          for e in itens],
+                         [("Hoje", "#/hoje", "#/hoje"), ("Conversas", "#/conversa", "#/conversa"),
+                          ("Sistema", "#/sistema", "#/sistema")])
+        links = [e for e in self.els if e["tag"] == "a" and "nav" in e["pais"]]
+        self.assertEqual(len(links), 4)
+        self.assertEqual((links[3]["attrs"]["href"], " ".join(links[3]["texto"].split())),
+                         ("/legacy", "Dashboard atual ↗ (abre em nova aba)"))
+
+    def test_todo_link_para_o_legado_diz_dashboard_atual(self):
+        legado = [e for e in self.els if e["tag"] == "a" and e["attrs"].get("href") == "/legacy"]
+        self.assertEqual(len(legado), 4)                 # sidebar, Hoje, Conversas e Sistema
+        for e in legado:
+            texto = " ".join(e["texto"].split())
+            self.assertIn("Dashboard atual", texto)
+            self.assertTrue(texto.endswith("↗ (abre em nova aba)"), texto)
+            self.assertEqual((e["attrs"].get("target"), e["attrs"].get("rel")),
+                             ("_blank", "noopener noreferrer"))
+
+    def test_sem_placeholder_de_capability_futura_nem_rotulo_proibido(self):
+        import re
+        textos = self._textos_visiveis()
+        for proibido in ("Estudos", "Carreira", "Memória", "Voz", "Casa", "Integrações", "Em breve",
+                         "Meu Dia", "Meu dia", "Briefing de hoje", "Gerar briefing", "Continuar",
+                         "Conectado", "Online", "online", "Disponível", "disponível", "Sincronizado",
+                         "cota", "OpenAI", "Claude", "Aprovações", "Projetos", "Candidatar",
+                         "Ouvindo", "Falando", "Sempre com você", "Sempre ativo", "Enviar",
+                         "Reiniciar agora", "Conectar"):
+            self.assertIsNone(re.search(r"\b%s\b" % re.escape(proibido), textos), proibido)
+
+    def test_conversas_sem_deep_link_nem_promessa(self):
+        tpl = self._por_id("tpl-conversas")
+        texto = " ".join(tpl["texto"].split())
+        self.assertIn("As conversas continuam no Dashboard atual", texto)
+        self.assertIn("Abrir conversas no Dashboard atual ↗ (abre em nova aba)", texto)
+        links = [e for e in self.els if e["tag"] == "a" and "tpl-conversas" in e["ids_pais"]]
+        self.assertEqual([e["attrs"]["href"] for e in links], ["/legacy"])
+        tudo = self.html + "".join(self.js.values())
+        for promessa in ("#/conversa/", "conversation_id", "Continuar no Dashboard atual",
+                         "abre a conversa", "abrir a conversa", "Continuar conversa", "/conversations"):
+            self.assertNotIn(promessa, tudo, promessa)
+
+    def test_hoje_e_sistema_so_com_o_que_existe(self):
+        hoje = " ".join(self._por_id("tpl-hoje")["texto"].split())
+        self.assertIn("O briefing e as conversas continuam no Dashboard atual.", hoje)
+        sistema = " ".join(self._por_id("tpl-sistema")["texto"].split())
+        for trecho in ("Estado agora", "Jarvis", "Dashboard", "Runtime", "Persistência local", "Versão",
+                       "Para reiniciar: menu bar → Reiniciar Jarvis.",
+                       "Operações no Dashboard atual ↗ (abre em nova aba)"):
+            self.assertIn(trecho, sistema)
+        self.assertFalse([e for e in self.els if e["tag"] in ("button", "input", "select", "textarea")])
+
+    def test_acessibilidade_estrutural(self):
+        tags = [e["tag"] for e in self.els]
+        self.assertIn('<html lang="pt-BR">', self.html)
+        for marco in ("header", "nav", "main"):
+            self.assertIn(marco, tags)
+        main = [e for e in self.els if e["tag"] == "main"]
+        self.assertEqual([(e["attrs"]["id"], e["attrs"]["tabindex"]) for e in main], [("conteudo", "-1")])
+        primeiro_link = [e for e in self.els if e["tag"] == "a"][0]
+        self.assertEqual((primeiro_link["attrs"]["id"], primeiro_link["attrs"]["href"], primeiro_link["texto"]),
+                         ("pular", "#conteudo", "Pular para o conteúdo"))
+        estado = self._por_id("estado")
+        self.assertEqual((estado["attrs"]["role"], estado["attrs"]["aria-live"]), ("status", "polite"))
+        self.assertEqual(" ".join(estado["texto"].split()), "Verificando estado…")
+        self.assertEqual((self._por_id("orb")["attrs"]["aria-hidden"],
+                          self._por_id("orb")["attrs"]["data-estado"]), ("true", "verificando"))
+        self.assertIn("hidden", self._por_id("faixa")["attrs"])
+        for tpl in ("tpl-hoje", "tpl-conversas", "tpl-sistema"):
+            h1 = [e for e in self.els if e["tag"] == "h1" and tpl in e["ids_pais"]]
+            self.assertEqual([e["attrs"].get("tabindex") for e in h1], ["-1"], tpl)
+        for e in self.els:
+            if e["tag"] in ("a", "button"):
+                self.assertTrue(" ".join(e["texto"].split()) or e["attrs"].get("aria-label"), e)
+        app_css = self.css["app.css"]
+        for regra in ("@media (prefers-reduced-motion: reduce)", ":focus-visible",
+                      "@media (max-width: 1023px)", ".so-leitor"):
+            self.assertIn(regra, app_css)
+
+    def test_tokens_da_design_bible_e_css_sem_cor_fixa(self):
+        import re
+        tokens = dict(re.findall(r"--jv-([a-z0-9-]+):\s*([^;]+);", self.css["tokens.css"]))
+        bible = _M22_BIBLE.read_text(encoding="utf-8")
+        tabela = bible.split("### 4.1 Cores")[1].split("### 4.2")[0]
+        cores = dict(re.findall(r"^\| `([a-z0-9-]+)` \| `(#[0-9A-F]{6})` \|", tabela, re.M))
+        self.assertGreaterEqual(len(cores), 19)
+        for nome, valor in cores.items():
+            self.assertEqual(tokens.get(nome), valor, nome)              # fonte única: a Bible
+        app_css = self.css["app.css"]
+        self.assertIsNone(re.search(r"#[0-9A-Fa-f]{3,8}\b", app_css))
+        self.assertIsNone(re.search(r"\b(?:rgba?|hsla?)\(", app_css))
+        self.assertLessEqual(set(re.findall(r"var\(--jv-([a-z0-9-]+)\)", app_css)), set(tokens))
+
+    def test_prazo_da_pagina_maior_que_o_do_proxy(self):
+        """O proxy do Dashboard é a autoridade sobre o timeout do Runtime (5 s → `online: false`);
+        a página só desiste depois dele, com margem fixa — senão um Runtime lento apareceria como
+        "Dashboard não respondeu a tempo", com a causa errada."""
+        import inspect
+        import re
+        from core import dashboard
+        pagina_ms = int(re.search(r"export const TIMEOUT_SAUDE_MS = (\d+);", self.js["api.js"]).group(1))
+        proxy_ms = int(dashboard._TIMEOUT_HEALTH * 1000)
+        self.assertEqual((proxy_ms, pagina_ms), (5000, 7000))
+        self.assertGreaterEqual(pagina_ms - proxy_ms, 2000)
+        fonte = inspect.getsource(dashboard._Handler._health)
+        self.assertIn('urlopen(base + "/health", timeout=_TIMEOUT_HEALTH)', fonte)
+        self.assertIn("timeoutMs = TIMEOUT_SAUDE_MS", self.js["api.js"])
+        self.assertNotIn("timeoutMs:", self.js["app.js"])               # ninguém encurta o prazo
+
+    def test_polling_com_um_unico_agendador(self):
+        api, app = self.js["api.js"], self.js["app.js"]
+        self.assertIn("export const INTERVALO_SAUDE_MS = 30000;", api)
+        self.assertIn("export const TIMEOUT_SAUDE_MS = 7000;", api)
+        self.assertEqual(app.count("criarMonitorSaude({"), 1)
+        self.assertEqual(app.count("monitor.iniciar()"), 1)
+        self.assertIn('document.addEventListener("visibilitychange", () => monitor.aoMudarVisibilidade());', app)
+        self.assertIn('window.addEventListener("focus", () => monitor.aoFocar());', app)
+        self.assertIn('visivel: () => document.visibilityState === "visible",', app)
+        for nome, js in self.js.items():
+            if nome != "app.js":
+                self.assertNotIn("setTimeout", js, nome)       # timers só injetados pelo app.js
+
+    def test_legado_intacto_e_v2_sem_autoridade_nova(self):
+        import ast
+        import hashlib
+        import inspect
+        from core import dashboard, persistence, runtime
+        from core.persistence import SCHEMA_VERSION
+        self.assertEqual(hashlib.sha256(dashboard.INDEX_HTML.encode("utf-8")).hexdigest(),
+                         _M22_LEGADO_SHA256)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        relativos = {}
+        for no in ast.walk(ast.parse(inspect.getsource(dashboard))):
+            if isinstance(no, ast.ImportFrom) and no.level:
+                relativos[no.module] = sorted(a.name for a in no.names)
+        self.assertEqual(relativos, {
+            "runtime": ["CorpoLimitado", "RUNTIME_VERSION"],
+            "file_boundary": ["EXTENSOES_UPLOAD_LEGADO", "normalizar_raiz", "sanitizar_nome_legado"],
+            "raizes_locais": ["raiz_uploads"],
+            "upload_seguro": ["gravar_upload", "preparar_raiz_uploads"],
+            "web_boundary": ["HOSTS_PERMITIDOS", "SUPERFICIE_DASHBOARD", "avaliar_requisicao"]})
+        for mod in (runtime, persistence):
+            self.assertNotIn("dashboard_assets", inspect.getsource(mod))
+
+
+_M22_JS = r"""
+import { pathToFileURL } from "node:url";
+const BASE = __BASE__;
+const modulo = (nome, q = "") => import(pathToFileURL(BASE + "/" + nome).href + q);
+const api = await modulo("api.js");
+const orb = await modulo("orb.js");
+const appPuro = await modulo("app.js");          // sem document: nada de bootstrap
+const saida = {};
+const esvaziar = async () => { for (let i = 0; i < 40; i++) await null; };
+
+function criarRelogio() {
+  let agora = 0, seq = 0, max = 0;
+  const timers = new Map();
+  return {
+    agendar(fn, ms) { const id = ++seq; timers.set(id, { fn, quando: agora + ms }); max = Math.max(max, timers.size); return id; },
+    cancelar(id) { timers.delete(id); },
+    async avancar(ms) {
+      const fim = agora + ms;
+      for (;;) {
+        let prox = null;
+        for (const [id, t] of timers) if (t.quando <= fim && (!prox || t.quando < prox.t.quando)) prox = { id, t };
+        if (!prox) break;
+        agora = prox.t.quando; timers.delete(prox.id); prox.t.fn(); await esvaziar();
+      }
+      agora = fim; await esvaziar();
+    },
+    ativos: () => timers.size, max: () => max, agora: () => agora,
+    proximo() { let m = null; for (const t of timers.values()) m = m === null ? t.quando : Math.min(m, t.quando); return m === null ? null : m - agora; },
+  };
+}
+function adiado() { let resolver, rejeitar; const p = new Promise((a, b) => { resolver = a; rejeitar = b; }); return { p, resolver, rejeitar }; }
+const respostaOk = (corpo, status = 200) => ({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(corpo) });
+async function caso(nome, fn) { try { saida[nome] = await fn(); } catch (e) { saida[nome] = { excecao: String((e && e.stack) || e) }; } }
+
+await caso("rotas", () => {
+  const entradas = ["", "#", "#/", "#/hoje", "#/conversa", "#/sistema", "#/conversas", "#/HOJE", "#/hoje/",
+                    "#conteudo", "#/estudos", "#/carreira", "#/x?y", null, undefined, "#/__proto__", "#/toString",
+                    "#/conversa/conv-123", "#/conversa/"];
+  return { padrao: appPuro.ROTA_PADRAO, chaves: Object.keys(appPuro.ROTAS), saida: entradas.map((h) => appPuro.resolverRota(h)) };
+});
+
+await caso("orb", () => {
+  const ok = { tipo: "ok", dados: { online: true, persistencia: true, versao: "6.1" } };
+  const semPersistencia = { tipo: "ok", dados: { online: true, persistencia: false, versao: null } };
+  const runtimeFora = { tipo: "ok", dados: { online: false, persistencia: false, versao: "6.1" } };
+  const casos = { inicial: null, ok, semPersistencia, runtimeFora, timeout: { tipo: "timeout" }, falha: { tipo: "falha" },
+                  http: { tipo: "http", status: 403 }, invalido: { tipo: "invalido" },
+                  estranho: { tipo: "ok", dados: { online: "true", persistencia: true } } };
+  const estados = {}, detalhes = {};
+  for (const [k, v] of Object.entries(casos)) { estados[k] = orb.derivarEstado(v); detalhes[k] = orb.detalhesSaude(v); }
+  return { estados, detalhes, verificacao: orb.textoVerificacao(new Date(2026, 9, 19, 9, 5, 7)),
+           verificacaoInvalida: orb.textoVerificacao("x"), textos: orb.TEXTO_ESTADO,
+           faixas: [orb.FAIXA_OFFLINE, orb.FAIXA_PERSISTENCIA] };
+});
+
+await caso("lerSaude", async () => {
+  const r = {};
+  const rodar = async (buscarFn) => {
+    const rel = criarRelogio(); let abortos = 0, resultado = null;
+    api.lerSaude({ buscarFn, agendar: rel.agendar, cancelar: rel.cancelar,
+                   criarControlador: () => ({ signal: "sinal", abort() { abortos++; } }) }).then((x) => { resultado = x; });
+    await esvaziar();
+    return { resultado, ativos: rel.ativos(), max: rel.max(), abortos };
+  };
+  const chamadas = [];
+  r.ok = await rodar((u, s) => { chamadas.push([u, s]); return Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1", service: "x", outro: "descartado" })); });
+  r.chamadas = chamadas;
+  r.http = await rodar(() => Promise.resolve(respostaOk({}, 503)));
+  r.jsonRuim = await rodar(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new Error("x")) }));
+  r.semOnline = await rodar(() => Promise.resolve(respostaOk({ persistencia: true })));
+  r.lista = await rodar(() => Promise.resolve(respostaOk([1])));
+  r.versaoEstranha = await rodar(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "<b>6</b>" })));
+  r.rejeita = await rodar(() => Promise.reject(new TypeError("Failed to fetch")));
+  r.lanca = await rodar(() => { throw new Error("sincrono"); });
+  const rel = criarRelogio(); let abortos = 0, resultado = null; const pendente = adiado();
+  api.lerSaude({ buscarFn: () => pendente.p, agendar: rel.agendar, cancelar: rel.cancelar,
+                 criarControlador: () => ({ signal: null, abort() { abortos++; } }) }).then((x) => { resultado = x; });
+  await esvaziar();
+  const ativosNoVoo = rel.ativos(), prazo = rel.proximo();
+  await rel.avancar(6999); const antesDoPrazo = resultado;
+  await rel.avancar(1); const noPrazo = resultado;
+  pendente.resolver(respostaOk({ online: true, persistencia: true })); await esvaziar();
+  r.prazo = { ativosNoVoo, prazo, antesDoPrazo, noPrazo, depois: resultado, abortos, ativos: rel.ativos(), max: rel.max() };
+  return r;
+});
+
+await caso("monitor", async () => {
+  const rel = criarRelogio(); let visivel = true; const pedidos = [], mudancas = [];
+  const m = api.criarMonitorSaude({
+    buscar: () => { const d = adiado(); pedidos.push(d); return d.p; },
+    agendar: rel.agendar, cancelar: rel.cancelar, visivel: () => visivel,
+    aoMudar: (r, quando) => mudancas.push([r.tipo, quando]), agora: rel.agora,
+  });
+  const foto = () => Object.assign({ pedidos: pedidos.length, mudancas: mudancas.length, ativos: rel.ativos(), proximo: rel.proximo() }, m.estado());
+  const p = {};
+  p.criado = foto();
+  m.iniciar(); await esvaziar(); p.iniciado = foto();
+  m.atualizar(); m.aoFocar(); m.aoMudarVisibilidade(); m.iniciar(); await esvaziar(); p.disparosEmVoo = foto();
+  pedidos[0].resolver({ tipo: "ok", dados: { online: true, persistencia: true } }); await esvaziar(); p.primeiraResposta = foto();
+  await rel.avancar(29999); p.aos29999 = foto();
+  await rel.avancar(1); p.aos30000 = foto();
+  pedidos[1].resolver({ tipo: "timeout" }); await esvaziar(); p.segundaResposta = foto();
+  visivel = false; m.aoMudarVisibilidade(); await esvaziar(); p.oculta = foto();
+  await rel.avancar(300000); m.aoFocar(); m.atualizar(); await esvaziar(); p.oculta5min = foto();
+  visivel = true; m.aoMudarVisibilidade(); await esvaziar(); p.visivel = foto();
+  for (let i = 0; i < 5; i++) { m.aoFocar(); m.aoMudarVisibilidade(); m.atualizar(); }
+  await esvaziar(); p.tempestade = foto();
+  visivel = false; m.aoMudarVisibilidade();
+  pedidos[2].resolver({ tipo: "falha" }); await esvaziar(); p.respostaComPaginaOculta = foto();
+  visivel = true; m.aoMudarVisibilidade(); await esvaziar();
+  pedidos[3].rejeitar(new Error("rede")); await esvaziar(); p.rejeitado = foto();
+  m.parar(); await rel.avancar(100000); m.atualizar(); await esvaziar(); p.parado = foto();
+  return { p, tipos: mudancas.map((x) => x[0]), quandos: mudancas.map((x) => x[1]), max: rel.max() };
+});
+
+await caso("telaComErro", async () => {
+  const rel = criarRelogio(); let n = 0;
+  const m = api.criarMonitorSaude({ buscar: () => { n++; return Promise.resolve({ tipo: "falha" }); },
+    agendar: rel.agendar, cancelar: rel.cancelar, visivel: () => true, aoMudar: () => { throw new Error("tela"); } });
+  m.iniciar(); await esvaziar(); const ativos = rel.ativos();
+  await rel.avancar(30000);
+  return { pedidos: n, ativos, depois: rel.ativos(), max: rel.max() };
+});
+
+await caso("ocultaNoInicio", async () => {
+  const rel = criarRelogio(); let visivel = false, n = 0;
+  const m = api.criarMonitorSaude({ buscar: () => { n++; return Promise.resolve({ tipo: "falha" }); },
+    agendar: rel.agendar, cancelar: rel.cancelar, visivel: () => visivel, aoMudar: () => {} });
+  m.iniciar(); await rel.avancar(120000);
+  const oculta = { pedidos: n, ativos: rel.ativos() };
+  visivel = true; m.aoMudarVisibilidade(); await esvaziar();
+  return { oculta, visivel: { pedidos: n, ativos: rel.ativos() } };
+});
+
+await caso("integracao", async () => {
+  const rel = criarRelogio(); const fila = []; let fetches = 0; const estados = [orb.derivarEstado(null).texto];
+  const m = api.criarMonitorSaude({
+    buscar: () => api.lerSaude({ buscarFn: () => { fetches++; const c = fila.shift(); return c ? c() : new Promise(() => {}); },
+      agendar: rel.agendar, cancelar: rel.cancelar, criarControlador: () => ({ signal: null, abort() {} }) }),
+    agendar: rel.agendar, cancelar: rel.cancelar, visivel: () => true,
+    aoMudar: (r) => estados.push(orb.derivarEstado(r).texto),
+  });
+  fila.push(() => new Promise(() => {}));
+  fila.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  fila.push(() => Promise.reject(new TypeError("Failed to fetch")));
+  m.iniciar(); await esvaziar();
+  const ativosNoPrimeiroVoo = rel.ativos();
+  await rel.avancar(7000); await rel.avancar(30000); await rel.avancar(30000);
+  return { estados, fetches, ativosNoPrimeiroVoo, max: rel.max(), ativos: rel.ativos() };
+});
+
+await caso("pagina", async () => {
+  const rel = criarRelogio(); const fetches = [], respostas = [], montagens = [], historico = [];
+  const ouvintes = (alvo) => {
+    const mapa = {};
+    alvo.addEventListener = (t, f) => { (mapa[t] = mapa[t] || []).push(f); };
+    alvo.disparar = (t) => { const ev = { prevenido: false, preventDefault() { this.prevenido = true; } }; for (const f of mapa[t] || []) f(ev); return ev; };
+    return alvo;
+  };
+  const doc = ouvintes({ title: "Hoje · Jarvis", visibilityState: "visible", focado: null });
+  const el = (id, extra = {}) => ouvintes(Object.assign({ id, textContent: "", hidden: false, dataset: {}, atributos: {},
+    setAttribute(k, v) { this.atributos[k] = String(v); }, removeAttribute(k) { delete this.atributos[k]; },
+    focus() { doc.focado = this.id; } }, extra));
+  const template = (nome, iniciais) => el("tpl-" + nome, { content: { cloneNode() {
+    montagens.push(nome);
+    const campos = Object.fromEntries(iniciais.map(([n, t]) => [n, el("campo-" + n, { textContent: t })]));
+    const h1 = el("h1-" + nome);
+    return { tela: nome, campos, h1, querySelector(sel) {
+      if (sel === "h1") return h1;
+      const m = /^\[data-campo="([a-z]+)"\]$/.exec(sel);
+      return m ? campos[m[1]] || null : null;
+    } };
+  } } });
+  const conteudo = el("conteudo", { filho: null, replaceChildren(f) { this.filho = f; },
+    querySelector(sel) { return this.filho ? this.filho.querySelector(sel) : null; } });
+  const nav = ["#/hoje", "#/conversa", "#/sistema"].map((r) => el("nav" + r, { dataset: { rota: r } }));
+  const ids = {
+    pular: el("pular"), conteudo, estado: el("estado"), orb: el("orb", { dataset: { estado: "verificando" } }),
+    "estado-texto": el("estado-texto", { textContent: "Verificando estado…" }), faixa: el("faixa", { hidden: true }),
+    "tpl-hoje": template("hoje", [["data", ""]]), "tpl-conversas": template("conversas", []),
+    "tpl-sistema": template("sistema", [["geral", "Verificando estado…"], ["dashboard", "—"], ["runtime", "—"],
+      ["persistencia", "—"], ["versao", "—"], ["verificado", "Ainda sem resposta do Dashboard."]]),
+  };
+  doc.getElementById = (id) => ids[id] || null;
+  doc.querySelectorAll = (sel) => (sel === ".nav-item" ? nav : []);
+  const win = ouvintes({
+    location: { hash: "" },
+    history: { replaceState(_s, _t, url) { historico.push(url); win.location.hash = url; } },
+    setTimeout: rel.agendar, clearTimeout: rel.cancelar,
+    fetch: (url, o) => { fetches.push({ url, metodo: o.method, cache: o.cache, credenciais: o.credentials, sinal: !!o.signal });
+                         const c = respostas.shift(); return c ? c() : new Promise(() => {}); },
+  });
+  globalThis.window = win; globalThis.document = doc;
+  const topo = () => ({ estado: ids.estado.dataset.estado || null, orb: ids.orb.dataset.estado, texto: ids["estado-texto"].textContent,
+                        faixa: ids.faixa.hidden ? null : ids.faixa.textContent });
+  const ativo = () => nav.filter((n) => n.atributos["aria-current"] === "page").map((n) => n.dataset.rota);
+  const tela = () => ({ hash: win.location.hash, tela: conteudo.filho && conteudo.filho.tela, titulo: doc.title,
+                        ativo: ativo(), focado: doc.focado, montagens: montagens.length });
+  const navegar = async (hash) => { win.location.hash = hash; win.disparar("hashchange"); await esvaziar(); return tela(); };
+  const campos = () => Object.fromEntries(Object.entries(conteudo.filho.campos).map(([k, v]) => [k, v.textContent]));
+  const p = {};
+  const primeiro = adiado(); respostas.push(() => primeiro.p);
+  await modulo("app.js", "?pagina"); await esvaziar();
+  p.carregada = Object.assign(tela(), { historico: [...historico], topo: topo(), fetches: fetches.length,
+                                        ativos: rel.ativos(), dataPreenchida: conteudo.filho.campos.data.textContent.length > 0 });
+  primeiro.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
+  p.depoisDoHealth = { topo: topo(), ativos: rel.ativos(), proximo: rel.proximo(), fetches: fetches.length };
+  p.sistema = await navegar("#/sistema"); p.sistemaCampos = campos();
+  p.conversas = await navegar("#/conversa");
+  p.desconhecida = await navegar("#/inexistente");
+  p.mesmaRota = await navegar("#/hoje");
+  p.historico = [...historico];
+  const ev = ids.pular.disparar("click");
+  p.pular = { prevenido: ev.prevenido, focado: doc.focado, hash: win.location.hash };
+  await navegar("#/sistema");
+  respostas.push(() => Promise.reject(new TypeError("Failed to fetch")));
+  await rel.avancar(30000);
+  p.offline = { topo: topo(), faixaEstado: ids.faixa.dataset.estado, campos: campos(), fetches: fetches.length };
+  respostas.push(() => Promise.resolve(respostaOk({ online: true, persistencia: false, versao: "6.1" })));
+  await rel.avancar(30000);
+  p.degradado = { topo: topo(), campos: campos() };
+  doc.visibilityState = "hidden"; doc.disparar("visibilitychange"); await esvaziar();
+  const ativosOculta = rel.ativos(), fetchesOculta = fetches.length;
+  await rel.avancar(600000); win.disparar("focus"); await esvaziar();
+  p.oculta = { ativos: ativosOculta, novosFetches: fetches.length - fetchesOculta };
+  const volta = adiado(); respostas.push(() => volta.p);
+  doc.visibilityState = "visible"; doc.disparar("visibilitychange"); win.disparar("focus"); win.disparar("focus"); await esvaziar();
+  p.visivel = { novosFetches: fetches.length - fetchesOculta, ativos: rel.ativos() };
+  volta.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
+  p.final = { topo: topo(), ativos: rel.ativos(), proximo: rel.proximo(), campos: campos() };
+  await rel.avancar(10000);                         // ociosa e visível, com o timer pendente
+  const antesDoFoco = fetches.length, foco = adiado(); respostas.push(() => foco.p);
+  win.disparar("focus"); await esvaziar();          // só o foco: atualiza na hora
+  p.foco = { novosFetches: fetches.length - antesDoFoco, ativos: rel.ativos(), proximo: rel.proximo() };
+  foco.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
+  p.depoisDoFoco = { ativos: rel.ativos(), proximo: rel.proximo() };
+  p.max = rel.max(); p.fetches = fetches;
+  delete globalThis.window; delete globalThis.document;
+  return p;
+});
+
+console.log(JSON.stringify(saida));
+"""
+
+
+def _m22_node():
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("node ausente: o comportamento do JS do v2 não roda aqui "
+                                "(as regras estáticas seguem em TestDashboardV2AssetsM22)")
+    js = _M22_JS.replace("__BASE__", json.dumps(str(_M22_PASTA)))
+    with tempfile.TemporaryDirectory() as tmp:
+        arquivo = os.path.join(tmp, "m22.mjs")
+        with open(arquivo, "w", encoding="utf-8") as f:
+            f.write(js)
+        r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120, cwd=tmp)
+    if r.returncode != 0:
+        raise AssertionError("o v2 falhou no node:\n" + r.stderr[-4000:])
+    return json.loads(r.stdout)
+
+
+class TestDashboardV2JSM22(unittest.TestCase):
+    """M2.2 (DEC-083) — o JS REAL do v2 (os arquivos servidos em `/v2`) no node, com relógio,
+    fetch e DOM falsos: rotas e fallback, Orb a partir do `/health`, prazo de 5 s, polling de
+    30 s só com a página visível, no máximo um timer e um pedido em voo, e a navegação da página
+    montada pelo `app.js`. Nenhuma rede; nenhum Runtime."""
+
+    s = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = _m22_node()
+
+    def _c(self, nome):
+        c = self.s[nome]
+        self.assertNotIn("excecao", c, c.get("excecao") if isinstance(c, dict) else None)
+        return c
+
+    def test_rotas_padrao_validas_e_desconhecidas(self):
+        c = self._c("rotas")
+        self.assertEqual((c["padrao"], c["chaves"]), ("#/hoje", ["#/hoje", "#/conversa", "#/sistema"]))
+        # `#/conversa` é a rota canônica (DEC-083, DEC-072); o plural, o id (M5) e o resto → Hoje
+        self.assertEqual(c["saida"], ["#/hoje"] * 4 + ["#/conversa", "#/sistema"] + ["#/hoje"] * 13)
+
+    def test_orb_comeca_verificando_e_so_a_resposta_define_o_estado(self):
+        c = self._c("orb")
+        e = {k: (v["chave"], v["texto"], v["faixa"]) for k, v in c["estados"].items()}
+        offline = ("offline", "Offline", "Jarvis offline — inicie pelo menu bar.")
+        self.assertEqual(e, {
+            "inicial": ("verificando", "Verificando estado…", None),
+            "ok": ("local_ativo", "Local ativo", None),
+            "semPersistencia": ("degradado", "Degradado",
+                                "Persistência local indisponível agora. Para reiniciar: menu bar → "
+                                "Reiniciar Jarvis."),
+            "runtimeFora": offline, "timeout": offline, "falha": offline, "http": offline,
+            "invalido": offline, "estranho": offline})
+        self.assertEqual(c["textos"], {"verificando": "Verificando estado…", "offline": "Offline",
+                                       "degradado": "Degradado", "local_ativo": "Local ativo"})
+        d = c["detalhes"]
+        self.assertEqual(d["inicial"], {"geral": "Verificando estado…", "dashboard": "—", "runtime": "—",
+                                        "persistencia": "—", "versao": "—"})
+        self.assertEqual(d["ok"], {"geral": "Local ativo", "dashboard": "Respondendo",
+                                   "runtime": "Respondendo", "persistencia": "Ok", "versao": "6.1"})
+        self.assertEqual(d["semPersistencia"]["persistencia"], "Indisponível")
+        self.assertEqual((d["runtimeFora"]["runtime"], d["runtimeFora"]["persistencia"]), ("Sem resposta", "—"))
+        self.assertEqual(d["timeout"]["dashboard"], "Não respondeu a tempo")
+        self.assertEqual(d["falha"]["dashboard"], "Sem resposta")
+        self.assertEqual(d["http"]["dashboard"], "Resposta inesperada (HTTP 403)")
+        self.assertEqual(d["invalido"]["dashboard"], "Resposta inválida")
+        for k in ("timeout", "falha", "http", "invalido"):
+            self.assertEqual((d[k]["geral"], d[k]["runtime"], d[k]["versao"]), ("Offline", "—", "—"), k)
+        self.assertEqual((c["verificacao"], c["verificacaoInvalida"]), ("Verificado às 09:05:07", ""))
+
+    def test_ler_saude_resultados_e_prazo_de_7s(self):
+        c = self._c("lerSaude")
+        self.assertEqual(c["ok"], {"resultado": {"tipo": "ok", "dados": {"online": True, "persistencia": True,
+                                                                         "versao": "6.1"}},
+                                   "ativos": 0, "max": 1, "abortos": 0})
+        self.assertEqual(c["chamadas"], [["/health", "sinal"]])
+        self.assertEqual(c["http"]["resultado"], {"tipo": "http", "status": 503})
+        for k in ("jsonRuim", "semOnline", "lista"):
+            self.assertEqual(c[k]["resultado"], {"tipo": "invalido"}, k)
+        self.assertEqual(c["versaoEstranha"]["resultado"]["dados"]["versao"], None)
+        for k in ("rejeita", "lanca"):
+            self.assertEqual((c[k]["resultado"], c[k]["ativos"]), ({"tipo": "falha"}, 0), k)
+        self.assertEqual(c["prazo"], {"ativosNoVoo": 1, "prazo": 7000, "antesDoPrazo": None,
+                                      "noPrazo": {"tipo": "timeout"}, "depois": {"tipo": "timeout"},
+                                      "abortos": 1, "ativos": 0, "max": 1})
+
+    def test_um_timer_e_um_pedido_em_voo(self):
+        c = self._c("monitor")
+        p = c["p"]
+        f = {k: (v["pedidos"], v["mudancas"], v["ativos"], v["proximo"], v["ativo"], v["emVoo"], v["temTimer"])
+             for k, v in p.items()}
+        self.assertEqual(f["criado"], (0, 0, 0, None, False, False, False))
+        self.assertEqual(f["iniciado"], (1, 0, 0, None, True, True, False))
+        self.assertEqual(f["disparosEmVoo"], (1, 0, 0, None, True, True, False))
+        self.assertEqual(f["primeiraResposta"], (1, 1, 1, 30000, True, False, True))
+        self.assertEqual(f["aos29999"], (1, 1, 1, 1, True, False, True))
+        self.assertEqual(f["aos30000"], (2, 1, 0, None, True, True, False))
+        self.assertEqual(f["segundaResposta"], (2, 2, 1, 30000, True, False, True))
+        self.assertEqual(c["max"], 1)
+        self.assertEqual(c["tipos"], ["ok", "timeout", "falha", "falha"])
+        self.assertEqual(c["quandos"][:2], [0, 30000])
+        self.assertEqual(f["tempestade"][:3], (3, 2, 0))               # 15 disparos, nenhum pedido novo
+        self.assertEqual(f["rejeitado"][1:4], (4, 1, 30000))           # rejeição vira "falha" e segue
+        self.assertEqual(f["parado"], (4, 4, 0, None, False, False, False))
+        e = self._c("telaComErro")
+        self.assertEqual(e, {"pedidos": 2, "ativos": 1, "depois": 1, "max": 1})
+
+    def test_pagina_oculta_suspende_e_visivel_atualiza_na_hora(self):
+        p = self._c("monitor")["p"]
+        f = {k: (v["pedidos"], v["ativos"], v["temTimer"], v["emVoo"]) for k, v in p.items()}
+        self.assertEqual(f["oculta"], (2, 0, False, False))
+        self.assertEqual(f["oculta5min"], (2, 0, False, False))         # nem foco nem ação disparam
+        self.assertEqual(f["visivel"], (3, 0, False, True))             # volta: pedido na hora
+        self.assertEqual(f["respostaComPaginaOculta"], (3, 0, False, False))   # sem reagendar oculta
+        o = self._c("ocultaNoInicio")
+        self.assertEqual(o, {"oculta": {"pedidos": 0, "ativos": 0},            # nada enquanto oculta
+                             "visivel": {"pedidos": 1, "ativos": 1}})           # pedido na hora e reagenda
+
+    def test_integracao_com_ler_saude_nunca_fica_em_verificando(self):
+        c = self._c("integracao")
+        self.assertEqual(c["estados"], ["Verificando estado…", "Offline", "Local ativo", "Offline"])
+        self.assertEqual((c["fetches"], c["ativosNoPrimeiroVoo"], c["max"], c["ativos"]), (3, 1, 1, 1))
+
+    def test_pagina_monta_navega_e_mostra_o_estado(self):
+        p = self._c("pagina")
+        self.assertEqual({k: p["carregada"][k] for k in ("hash", "tela", "titulo", "ativo", "historico",
+                                                          "focado", "fetches", "ativos", "dataPreenchida")},
+                         {"hash": "#/hoje", "tela": "hoje", "titulo": "Hoje · Jarvis", "ativo": ["#/hoje"],
+                          "historico": ["#/hoje"], "focado": None, "fetches": 1, "ativos": 1,
+                          "dataPreenchida": True})
+        self.assertEqual(p["carregada"]["topo"], {"estado": None, "orb": "verificando",
+                                                 "texto": "Verificando estado…", "faixa": None})
+        self.assertEqual(p["depoisDoHealth"], {"topo": {"estado": "local_ativo", "orb": "local_ativo",
+                                                        "texto": "Local ativo", "faixa": None},
+                                               "ativos": 1, "proximo": 30000, "fetches": 1})
+        self.assertEqual(p["sistema"], {"hash": "#/sistema", "tela": "sistema", "titulo": "Sistema · Jarvis",
+                                        "ativo": ["#/sistema"], "focado": "h1-sistema", "montagens": 2})
+        self.assertEqual({k: v for k, v in p["sistemaCampos"].items() if k != "verificado"},
+                         {"geral": "Local ativo", "dashboard": "Respondendo", "runtime": "Respondendo",
+                          "persistencia": "Ok", "versao": "6.1"})
+        self.assertRegex(p["sistemaCampos"]["verificado"], r"^Verificado às \d\d:\d\d:\d\d$")
+        self.assertEqual((p["conversas"]["tela"], p["conversas"]["titulo"], p["conversas"]["ativo"]),
+                         ("conversas", "Conversas · Jarvis", ["#/conversa"]))
+        self.assertEqual((p["desconhecida"]["hash"], p["desconhecida"]["tela"], p["desconhecida"]["ativo"],
+                          p["desconhecida"]["montagens"]), ("#/hoje", "hoje", ["#/hoje"], 4))
+        self.assertEqual(p["mesmaRota"]["montagens"], 4)                  # sem render repetido
+        self.assertEqual(p["historico"], ["#/hoje", "#/hoje"])            # só replaceState, sem loop
+        self.assertEqual(p["pular"], {"prevenido": True, "focado": "conteudo", "hash": "#/hoje"})
+
+    def test_pagina_offline_degradada_oculta_e_visivel(self):
+        p = self._c("pagina")
+        self.assertEqual(p["offline"]["topo"], {"estado": "offline", "orb": "offline", "texto": "Offline",
+                                                "faixa": "Jarvis offline — inicie pelo menu bar."})
+        self.assertEqual((p["offline"]["faixaEstado"], p["offline"]["campos"]["dashboard"],
+                          p["offline"]["campos"]["runtime"], p["offline"]["fetches"]),
+                         ("offline", "Sem resposta", "—", 2))
+        self.assertEqual(p["degradado"]["topo"]["texto"], "Degradado")
+        self.assertEqual(p["degradado"]["campos"]["persistencia"], "Indisponível")
+        self.assertEqual(p["oculta"], {"ativos": 0, "novosFetches": 0})
+        self.assertEqual(p["visivel"], {"novosFetches": 1, "ativos": 1})  # 1 pedido para 3 gatilhos
+        self.assertEqual((p["final"]["topo"]["texto"], p["final"]["ativos"], p["final"]["proximo"]),
+                         ("Local ativo", 1, 30000))
+        self.assertEqual(p["foco"], {"novosFetches": 1, "ativos": 1, "proximo": 7000})   # o prazo
+        self.assertEqual(p["depoisDoFoco"], {"ativos": 1, "proximo": 30000})            # reagenda
+        self.assertEqual(p["max"], 1)
+        self.assertEqual(len(p["fetches"]), 5)
+        for chamada in p["fetches"]:
+            self.assertEqual(chamada, {"url": "/health", "metodo": "GET", "cache": "no-store",
+                                       "credenciais": "same-origin", "sinal": True})

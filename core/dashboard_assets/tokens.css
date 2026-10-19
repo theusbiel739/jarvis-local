@@ -1,0 +1,61 @@
+/* Tokens do Dashboard v2 — fonte única (DESIGN_BIBLE.md, seção 4). Só tema escuro na G3. */
+:root {
+  color-scheme: dark;
+
+  /* 4.1 Cores */
+  --jv-bg: #0A0D14;
+  --jv-surface-1: #121826;
+  --jv-surface-2: #1A2133;
+  --jv-text: #E8ECF5;
+  --jv-text-muted: #A3ADC2;
+  --jv-text-faint: #8590A6;
+  --jv-border: #2A3350;
+  --jv-border-control: #64719A;
+  --jv-accent: #5B9BFF;
+  --jv-accent-strong: #2F6FEB;
+  --jv-violet: #A78BFA;
+  --jv-violet-strong: #7C4DFF;
+  --jv-brand-yellow: #FFD84D;
+  --jv-success: #3FB950;
+  --jv-warning: #FFA657;
+  --jv-danger: #FF7B72;
+  --jv-info: #58A6FF;
+  --jv-focus: #79C0FF;
+  --jv-orb-offline: #6E7891;
+  --jv-on-strong: #FFFFFF;
+
+  /* 4.2 Tipografia */
+  --jv-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --jv-font-mono: ui-monospace, Menlo, monospace;
+  --jv-fs-12: 12px;
+  --jv-fs-13: 13px;
+  --jv-fs-14: 14px;
+  --jv-fs-16: 16px;
+  --jv-fs-20: 20px;
+  --jv-fs-24: 24px;
+  --jv-fs-32: 32px;
+  --jv-lh: 1.5;
+  --jv-fw-title: 600;
+
+  /* 4.3 Espaço, forma, movimento e camadas */
+  --jv-sp-4: 4px;
+  --jv-sp-8: 8px;
+  --jv-sp-12: 12px;
+  --jv-sp-16: 16px;
+  --jv-sp-24: 24px;
+  --jv-sp-32: 32px;
+  --jv-sp-48: 48px;
+  --jv-radius-6: 6px;
+  --jv-radius-10: 10px;
+  --jv-radius-16: 16px;
+  --jv-radius-pill: 999px;
+  --jv-dur-feedback: 120ms;
+  --jv-dur-transition: 200ms;
+  --jv-dur-panel: 320ms;
+  --jv-ease: cubic-bezier(.2, .8, .2, 1);
+  --jv-z-base: 0;
+  --jv-z-sticky: 10;
+  --jv-z-overlay: 20;
+  --jv-z-dialog: 30;
+  --jv-z-toast: 40;
+}

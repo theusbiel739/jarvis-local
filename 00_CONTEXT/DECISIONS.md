@@ -5965,6 +5965,30 @@ visibilidade da página; cards de capability na M2.
   geração.
 - **P3 — registro formal do encerramento da M1D e da DEC-082** pendente nos documentos.
 
+### Errata — implementação da M2 (Foundation Bundle, 19/10/2026)
+
+Registra só o que a implementação fixou sobre `main @ 0eec3a9`; nenhuma capability nem decisão
+nova.
+- **Foundation Bundle:** a M2.2 (servidor), a M2.3 (tokens e AppShell) e a M2.4 (estado e polling)
+  da seção 8 foram entregues juntas, num único bundle, a pedido do dono. A M2.5 (distribuição,
+  QA real e rollback) segue separada.
+- **Rota canônica `#/conversa`** (singular), como na seção 3 e na DEC-072.
+- **`/v2` e `/v2/` servem o v2; `/v2/index.html` responde 404.** A borda da M1A recusa segmento
+  vazio; `/v2/` é a única exceção, por comparação exata (`CAMINHOS_COM_BARRA_FINAL` em
+  `core/web_boundary.py`), nunca como prefixo.
+- **Caminhos (ajusta a seção 2):** o HTML referencia os assets por caminho absoluto (`/v2/...`);
+  os módulos JS importam uns aos outros por caminho relativo (`./api.js`), resolvido contra a URL
+  do próprio módulo.
+- **Navegação abaixo de 1024 px (ajusta a seção 6):** nesta versão, a sidebar vira uma barra
+  horizontal sob a barra superior, sem esconder nenhum item; a sidebar só com ícones (768–1024 px)
+  e a gaveta (abaixo de 768 px) ficam para depois.
+- **Token `--jv-on-strong`** (`#FFFFFF`): o texto branco sobre `accent-strong` e `violet-strong`
+  da Design Bible (seção 4.1) passa a ter token próprio.
+- **Timeout (ajusta a seção 5):** a página desiste de `/health` em 7 s, acima dos 5 s do proxy
+  Dashboard → Runtime. O proxy é a autoridade sobre o timeout do Runtime (responde
+  `online: false`); o prazo da página só dispara quando o próprio Dashboard não responde. Um teste
+  fixa essa relação.
+
 ## Como registrar novas decisões
 
 Uma nova decisão deve conter:
