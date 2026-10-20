@@ -142,7 +142,7 @@ peso 600.
 | StateBlock | os cinco estados da spec (seção 9) |
 | GlobalBanner (Meu Dia) | só offline ou persistência indisponível; texto fixo e ação possível ("inicie pelo menu bar"); nunca para falha histórica (DEC-070) |
 | ActionItem (Meu Dia) | só ação humana com caminho resolvível — na M3, "Autorização necessária" do último briefing, com o horário dele e o disclosure "Como reconectar (método atual)" (a partir da M4, leva a Integrações); nunca aprovação até a M5, nunca erro técnico (DEC-070, DEC-071) |
-| ContinueCard (Hoje) | card "Continuar" com a conversa mais recente com mensagens (`titulo` não vazio; vazias ignoradas — DEC-083); até a navegação exata da M5, CTA sempre "Abrir conversas no Dashboard atual" (`/legacy`) com a ajuda "Escolha esta conversa na lista do Dashboard atual."; nunca "Continuar no Dashboard atual" nem promessa de abrir a conversa automaticamente; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
+| ContinueCard (Hoje) | card "Continuar" com a conversa mais recente com mensagens (`titulo` não vazio; vazias ignoradas — DEC-083); na M2.5, sem título nem preview: só "Conversa mais recente com mensagens" e o horário da atualização (errata da DEC-083); até a navegação exata da M5, CTA sempre "Abrir conversas no Dashboard atual" (`/legacy`) com a ajuda "Escolha esta conversa na lista do Dashboard atual."; nunca "Continuar no Dashboard atual" nem promessa de abrir a conversa automaticamente; plano de estudo só se for da mesma conversa ("Plano de estudo · etapa n de m"); nunca candidatura, task ou execução (DEC-070) |
 | BrainStatus (Hoje) | bloco Cérebros, só no v2 (DEC-083): Local, OpenAI e Claude com o vocabulário da seção 6; lê só `enabled`, `estado`, `used_today`, `daily_limit` e `config_blocked_reason`; nunca provider, transporte, perfil, caminho ou origem da configuração; sem ação |
 | ApprovalCard | Aprovar/Recusar com confirmação; desabilita após decidir; estado final só pela resposta do Core ("Decisão registrada.", "Recusa registrada.", "Nada foi executado…", "Não havia aprovação pendente nesta conversa."); nunca verde de "feito"; listas de aprovação fora da conversa são só leitura até a M4 (DEC-069) |
 | ComingSoonItem | esmaecido, `aria-disabled="true"`, sem clique, uma linha com a dependência ("Depende da Sprint 3"); Job Scout e Career Navigator não usam este componente na M5 — ficam fora (DEC-072) |
@@ -207,8 +207,9 @@ mesmas regras (DEC-067).
 - Dashboard v2 (DEC-083): a Home se chama **Hoje**; na M2, **O briefing e as conversas continuam no
   Dashboard atual.**, **As conversas continuam no Dashboard atual.**, **Abrir Dashboard atual**,
   **Operações no Dashboard atual** e **Para reiniciar: menu bar → Reiniciar Jarvis**; Continuar
-  (M3): **Abrir conversas no Dashboard atual** e **Escolha esta conversa na lista do Dashboard
-  atual.**; Orb também
+  (M2.5): **Conversa mais recente com mensagens**, **Atualizada hoje/ontem/em DD/MM às HH:MM**,
+  **Abrir conversas no Dashboard atual** e **Escolha esta conversa na lista do Dashboard atual.**;
+  Orb também
   com **Verificando estado…** antes da primeira resposta; faixa **Jarvis offline — inicie pelo menu
   bar**. Cérebros (só no v2): **Modelo local — não verificado pela interface**; OpenAI
   **Desligado**, **Habilitado · nenhum bloqueio registrado**, **Habilitado**, **Último bloqueio:

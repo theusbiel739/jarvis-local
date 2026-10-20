@@ -1,5 +1,6 @@
 /* Shell do Dashboard v2 (DEC-083). Cores, tipos e espaços só pelos tokens de tokens.css. */
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* `hidden` vence qualquer `display` de componente */
 
 html, body { margin: 0; }
 body {
@@ -128,6 +129,33 @@ a:hover { color: var(--jv-text); }
 .discreto { color: var(--jv-text-muted); font-size: var(--jv-fs-13); }
 .bloco .discreto { margin-top: var(--jv-sp-12); }
 
+/* Hoje: Continuar é o card principal; Cérebros é informativo (nada nele parece clicável). */
+.bloco-principal {
+  padding: var(--jv-sp-32);
+  background: var(--jv-surface-2);
+  border-color: var(--jv-border-control);
+  border-left: 3px solid var(--jv-accent);
+}
+.bloco-principal h2 { font-size: var(--jv-fs-20); }
+.card-estado { color: var(--jv-text-muted); }
+.continuar-conversa { margin-bottom: var(--jv-sp-16); }
+.conversa-titulo {
+  font-size: var(--jv-fs-16); font-weight: var(--jv-fw-title); margin-bottom: var(--jv-sp-4);
+  overflow-wrap: anywhere;
+}
+.conversa-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--jv-sp-4) var(--jv-sp-12);
+  color: var(--jv-text-muted); font-size: var(--jv-fs-13);
+}
+.card-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--jv-sp-12); }
+.botao-secundario {
+  min-height: 36px; padding: var(--jv-sp-8) var(--jv-sp-16); cursor: pointer;
+  border: 1px solid var(--jv-border-control); border-radius: var(--jv-radius-6);
+  background: transparent; color: var(--jv-text); font: inherit;
+}
+.botao-secundario:hover { background: var(--jv-surface-2); }
+.bloco .dados + .botao-secundario, .bloco .card-estado + .botao-secundario { margin-top: var(--jv-sp-4); }
+
 .botao {
   display: inline-flex; align-items: center; gap: var(--jv-sp-8);
   min-height: 36px; padding: var(--jv-sp-8) var(--jv-sp-16);
@@ -162,7 +190,7 @@ a:hover { color: var(--jv-text); }
   .nav-rodape { border-top: 0; padding-top: 0; margin-left: auto; }
   .faixa { margin: var(--jv-sp-16) var(--jv-sp-16) 0; }
   .conteudo { padding: var(--jv-sp-24) var(--jv-sp-16); }
-  .bloco { padding: var(--jv-sp-16); }
+  .bloco, .bloco-principal { padding: var(--jv-sp-16); }
 }
 
 @media (max-width: 480px) {

@@ -5970,8 +5970,8 @@ visibilidade da página; cards de capability na M2.
 Registra só o que a implementação fixou sobre `main @ 0eec3a9`; nenhuma capability nem decisão
 nova.
 - **Foundation Bundle:** a M2.2 (servidor), a M2.3 (tokens e AppShell) e a M2.4 (estado e polling)
-  da seção 8 foram entregues juntas, num único bundle, a pedido do dono. A M2.5 (distribuição,
-  QA real e rollback) segue separada.
+  da seção 8 foram entregues juntas, num único bundle, a pedido do dono. A M2.5 é "Hoje:
+  Continuar + Cérebros" (ver a errata da M2.5, abaixo).
 - **Rota canônica `#/conversa`** (singular), como na seção 3 e na DEC-072.
 - **`/v2` e `/v2/` servem o v2; `/v2/index.html` responde 404.** A borda da M1A recusa segmento
   vazio; `/v2/` é a única exceção, por comparação exata (`CAMINHOS_COM_BARRA_FINAL` em
@@ -5988,6 +5988,29 @@ nova.
   Dashboard → Runtime. O proxy é a autoridade sobre o timeout do Runtime (responde
   `online: false`); o prazo da página só dispara quando o próprio Dashboard não responde. Um teste
   fixa essa relação.
+
+### Errata — M2.5: Hoje com Continuar e Cérebros (20/10/2026)
+
+Registra só o que a M2.5 implementou sobre `main @ cfbaf82`; nenhuma capability nem decisão nova,
+e a DEC-070 não muda.
+- **Continuar e Cérebros entraram na M2.5**, antes previstos para a M3 (seção 7), a pedido do
+  dono. A M2.5 deixou de ser só a distribuição da seção 8: entregou a tela Hoje com os dois cards e
+  foi validada com build e smoke do bundle. A instalação em `/Applications`, o QA real no
+  Jarvis.app e o rollback ainda não foram feitos.
+- **Continuar não expõe título nem preview nesta etapa:** mostra só o texto genérico "Conversa mais
+  recente com mensagens" e o horário da atualização (`atualizado_em`). A leitura da página repassa
+  à tela apenas se a conversa tem mensagens e quando foi atualizada: o texto do título não chega à
+  tela, nem oculto para revelar. É mais restrito que o modo discreto da DEC-070, que segue valendo.
+- **Ações rápidas rejeitadas por falta de contrato:** "Nova conversa" dependeria de abrir uma
+  conversa nova ou específica no Dashboard atual, o que nenhum contrato garante (a página atual só
+  abre a mais recente); "Abrir conversas" e "Sistema" repetiriam o CTA do Continuar e a sidebar,
+  sem reduzir cliques.
+- **"Local disponível" não é inferido sem evidência canônica:** o Runtime não verifica o modelo
+  local (só o RuntimeManager do menu bar sabe, sem contrato exposto); o card Cérebros mostra
+  "Modelo local — não verificado pela interface", e só quando o `/health` confirma o Jarvis ativo.
+- **Preview rejeitado por privacy-by-default:** `/conversations` não traz preview, e obtê-lo
+  exigiria ler o conteúdo da conversa; com o modo discreto ligado por padrão (DEC-070), nenhum
+  conteúdo de conversa aparece no Hoje.
 
 ## Como registrar novas decisões
 

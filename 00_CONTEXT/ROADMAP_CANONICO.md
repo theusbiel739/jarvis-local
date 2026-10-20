@@ -468,7 +468,8 @@ main @ 64b9c53
         M1C PASS em 11/10/2026 — main @ c1871e0; M1D — OpenAI General (DEC-080,
         M1D.1–M1D.5) e DEC-082 encerradas — baseline declarado pelo dono, main @ 96ecbeb;
         próxima: M2 — Dashboard v2 Foundation (DEC-083), M2.1 → Foundation Bundle (M2.2–M2.4,
-        errata da DEC-083) → M2.5; raiz `/` → v2 só na M3.7]
+        errata da DEC-083) → M2.5 Hoje (Continuar e Cérebros; build e smoke, sem instalação);
+        raiz `/` → v2 só na M3.7]
 → Sprint 3 → Sprint 4 → Sprint 5 → Sprint 6 → Sprint 7 → Sprint 8 → Sprint 9
 ```
 

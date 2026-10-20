@@ -42,10 +42,34 @@
       <h1 id="titulo-hoje" tabindex="-1">Hoje</h1>
       <p class="tela-sub" data-campo="data"></p>
     </header>
-    <div class="bloco">
-      <p>O briefing e as conversas continuam no Dashboard atual.</p>
-      <a class="botao" href="/legacy" target="_blank" rel="noopener noreferrer">Abrir Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a>
-    </div>
+
+    <section class="bloco bloco-principal" data-campo="continuar" aria-labelledby="titulo-continuar" aria-busy="true">
+      <h2 id="titulo-continuar">Continuar</h2>
+      <p class="card-estado" data-campo="continuar-estado" role="status">Carregando conversas…</p>
+      <div class="continuar-conversa" data-campo="continuar-conversa" hidden>
+        <p class="conversa-titulo">Conversa mais recente com mensagens</p>
+        <p class="conversa-meta" data-campo="continuar-meta"></p>
+      </div>
+      <div class="card-acoes">
+        <a class="botao" href="/legacy" target="_blank" rel="noopener noreferrer">Abrir conversas no Dashboard atual <span aria-hidden="true">↗</span><span class="so-leitor"> (abre em nova aba)</span></a>
+        <button type="button" class="botao-secundario" data-acao="tentar-conversas" hidden>Tentar de novo</button>
+      </div>
+      <p class="discreto" data-campo="continuar-ajuda" hidden>Escolha esta conversa na lista do Dashboard atual.</p>
+    </section>
+
+    <section class="bloco" data-campo="cerebros" aria-labelledby="titulo-cerebros" aria-busy="true">
+      <h2 id="titulo-cerebros">Cérebros</h2>
+      <p class="card-estado" data-campo="cerebros-estado" role="status">Verificando…</p>
+      <dl class="dados" data-campo="cerebros-lista" hidden>
+        <div hidden><dt>Local</dt><dd data-campo="cerebro-local"></dd></div>
+        <div hidden><dt>OpenAI</dt><dd data-campo="cerebro-openai"></dd></div>
+        <div hidden><dt>Claude</dt><dd data-campo="cerebro-claude"></dd></div>
+      </dl>
+      <button type="button" class="botao-secundario" data-acao="tentar-cerebros" hidden>Tentar de novo</button>
+      <p class="discreto">A nuvem só é usada quando você pede, na conversa.</p>
+    </section>
+
+    <p class="discreto">O briefing continua no Dashboard atual.</p>
   </section>
 </template>
 

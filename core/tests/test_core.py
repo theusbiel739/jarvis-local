@@ -51976,9 +51976,10 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
             for imp in re.findall(r'^import .* from "([^"]+)";$', js, re.M):
                 self.assertIn(imp, {"./" + n for n in _M22_ASSETS if n.endswith(".js")}, (nome, imp))
             self.assertIsNone(re.search(r'"(?:POST|PUT|PATCH|DELETE)"', js), nome)
-        # o v2 só lê `/health`: a única URL de dado no JS é essa, e só o app.js chama fetch
+        # o v2 só LÊ (GET): `/health` (estado) e, na M2.5, `/conversations` e `/diagnostics` (Hoje);
+        # nenhuma outra URL de dado, e só o app.js chama fetch
         urls = {u for js in self.js.values() for u in re.findall(r'"(/[A-Za-z][^"]*)"', js)}
-        self.assertEqual(urls, {"/health"})
+        self.assertEqual(urls, {"/health", "/conversations", "/diagnostics"})
         self.assertEqual([n for n, js in self.js.items() if "fetch(" in js], ["app.js"])
         self.assertIn('method: "GET"', self.js["app.js"])
 
@@ -52009,11 +52010,14 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         import re
         textos = self._textos_visiveis()
         for proibido in ("Estudos", "Carreira", "Memória", "Voz", "Casa", "Integrações", "Em breve",
-                         "Meu Dia", "Meu dia", "Briefing de hoje", "Gerar briefing", "Continuar",
+                         "Meu Dia", "Meu dia", "Briefing de hoje", "Gerar briefing",
                          "Conectado", "Online", "online", "Disponível", "disponível", "Sincronizado",
-                         "cota", "OpenAI", "Claude", "Aprovações", "Projetos", "Candidatar",
+                         "cota", "Aprovações", "Projetos", "Candidatar",
                          "Ouvindo", "Falando", "Sempre com você", "Sempre ativo", "Enviar",
-                         "Reiniciar agora", "Conectar"):
+                         "Reiniciar agora", "Conectar",
+                         # M2.5: nada sem evidência e nenhuma ação sem destino real
+                         "Tudo certo", "Claude disponível", "OpenAI disponível", "Última conversa",
+                         "Ações rápidas", "Nova conversa", "Pronto para usar"):
             self.assertIsNone(re.search(r"\b%s\b" % re.escape(proibido), textos), proibido)
 
     def test_conversas_sem_deep_link_nem_promessa(self):
@@ -52025,18 +52029,53 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         self.assertEqual([e["attrs"]["href"] for e in links], ["/legacy"])
         tudo = self.html + "".join(self.js.values())
         for promessa in ("#/conversa/", "conversation_id", "Continuar no Dashboard atual",
-                         "abre a conversa", "abrir a conversa", "Continuar conversa", "/conversations"):
+                         "abre a conversa", "abrir a conversa", "Continuar conversa"):
             self.assertNotIn(promessa, tudo, promessa)
 
     def test_hoje_e_sistema_so_com_o_que_existe(self):
         hoje = " ".join(self._por_id("tpl-hoje")["texto"].split())
-        self.assertIn("O briefing e as conversas continuam no Dashboard atual.", hoje)
+        for trecho in ("Continuar", "Conversa mais recente com mensagens",
+                       "Abrir conversas no Dashboard atual ↗ (abre em nova aba)",
+                       "Escolha esta conversa na lista do Dashboard atual.", "Cérebros", "Local",
+                       "OpenAI", "Claude", "A nuvem só é usada quando você pede, na conversa.",
+                       "O briefing continua no Dashboard atual."):
+            self.assertIn(trecho, hoje)
+        # ordem da tela: Continuar (principal) antes de Cérebros
+        self.assertLess(hoje.index("Continuar"), hoje.index("Cérebros"))
         sistema = " ".join(self._por_id("tpl-sistema")["texto"].split())
         for trecho in ("Estado agora", "Jarvis", "Dashboard", "Runtime", "Persistência local", "Versão",
                        "Para reiniciar: menu bar → Reiniciar Jarvis.",
                        "Operações no Dashboard atual ↗ (abre em nova aba)"):
             self.assertIn(trecho, sistema)
-        self.assertFalse([e for e in self.els if e["tag"] in ("button", "input", "select", "textarea")])
+        self.assertFalse([e for e in self.els if e["tag"] in ("input", "select", "textarea", "form")])
+        botoes = [(e["attrs"].get("type"), e["attrs"].get("data-acao"), " ".join(e["texto"].split()))
+                  for e in self.els if e["tag"] == "button"]
+        self.assertEqual(botoes, [("button", "tentar-conversas", "Tentar de novo"),
+                                  ("button", "tentar-cerebros", "Tentar de novo")])
+        principal = [e for e in self.els if "bloco-principal" in e["attrs"].get("class", "").split()]
+        self.assertEqual([e["attrs"].get("data-campo") for e in principal], ["continuar"])
+        # M2.5 (DEC-070, modo discreto): o Continuar não expõe título nem conteúdo — nem oculto
+        # para revelar; só texto genérico e o horário da atualização
+        campos_hoje = {e["attrs"].get("data-campo") for e in self.els if "tpl-hoje" in e["ids_pais"]}
+        self.assertFalse({"titulo", "titulo-oculto", "preview"} & campos_hoje)
+        import re
+        literais = " ".join(re.findall(r'"((?:[^"\\]|\\.)*)"', self.js["view_hoje.js"]))
+        for proibido in ("Título", "título", "Mostrar", "revelar", "preview"):
+            self.assertNotIn(proibido, hoje + " " + literais, proibido)
+        self.assertNotIn("titulo:", self.js["api.js"])          # o texto do título não sai da API
+
+    def test_seletores_do_js_existem_no_template(self):
+        """Todo `data-campo`/`data-acao` que as telas consultam existe no template delas."""
+        import re
+        for view, tpl in (("view_hoje.js", "tpl-hoje"), ("view_sistema.js", "tpl-sistema")):
+            js = self.js[view]
+            nomes = set()
+            for bloco in re.findall(r"const (?:CAMPOS|ACOES) = \[([^\]]*)\]", js):
+                nomes |= set(re.findall(r'"([a-z-]+)"', bloco))
+            self.assertTrue(nomes, view)
+            no_tpl = {e["attrs"].get("data-campo") or e["attrs"].get("data-acao")
+                      for e in self.els if tpl in e["ids_pais"]} - {None}
+            self.assertLessEqual(nomes, no_tpl, view)
 
     def test_acessibilidade_estrutural(self):
         tags = [e["tag"] for e in self.els]
@@ -52092,6 +52131,8 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         self.assertGreaterEqual(pagina_ms - proxy_ms, 2000)
         fonte = inspect.getsource(dashboard._Handler._health)
         self.assertIn('urlopen(base + "/health", timeout=_TIMEOUT_HEALTH)', fonte)
+        # M2.5: `/conversations` e `/diagnostics` passam pelo mesmo proxy de leitura (5 s)
+        self.assertIn("timeout=_TIMEOUT_HEALTH", inspect.getsource(dashboard._Handler._proxy_get))
         self.assertIn("timeoutMs = TIMEOUT_SAUDE_MS", self.js["api.js"])
         self.assertNotIn("timeoutMs:", self.js["app.js"])               # ninguém encurta o prazo
 
@@ -52101,12 +52142,15 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         self.assertIn("export const TIMEOUT_SAUDE_MS = 7000;", api)
         self.assertEqual(app.count("criarMonitorSaude({"), 1)
         self.assertEqual(app.count("monitor.iniciar()"), 1)
-        self.assertIn('document.addEventListener("visibilitychange", () => monitor.aoMudarVisibilidade());', app)
-        self.assertIn('window.addEventListener("focus", () => monitor.aoFocar());', app)
+        self.assertIn('document.addEventListener("visibilitychange", () => {\n    monitor.aoMudarVisibilidade();', app)
+        self.assertIn('window.addEventListener("focus", () => {\n    monitor.aoFocar();', app)
         self.assertIn('visivel: () => document.visibilityState === "visible",', app)
         for nome, js in self.js.items():
             if nome != "app.js":
                 self.assertNotIn("setTimeout", js, nome)       # timers só injetados pelo app.js
+        for proibido in ("agendar", "setInterval", "requestAnimationFrame"):
+            self.assertNotIn(proibido, self.js["view_hoje.js"])    # o Hoje não faz polling próprio
+        self.assertIn('if (document.visibilityState === "visible") voltarATela();', app)
 
     def test_legado_intacto_e_v2_sem_autoridade_nova(self):
         import ast
@@ -52143,9 +52187,14 @@ const esvaziar = async () => { for (let i = 0; i < 40; i++) await null; };
 
 function criarRelogio() {
   let agora = 0, seq = 0, max = 0;
-  const timers = new Map();
+  const timers = new Map(), maxPorMs = {};
   return {
-    agendar(fn, ms) { const id = ++seq; timers.set(id, { fn, quando: agora + ms }); max = Math.max(max, timers.size); return id; },
+    agendar(fn, ms) {
+      const id = ++seq; timers.set(id, { fn, quando: agora + ms, ms }); max = Math.max(max, timers.size);
+      const mesmos = [...timers.values()].filter((t) => t.ms === ms).length;
+      maxPorMs[ms] = Math.max(maxPorMs[ms] || 0, mesmos);
+      return id;
+    },
     cancelar(id) { timers.delete(id); },
     async avancar(ms) {
       const fim = agora + ms;
@@ -52157,7 +52206,7 @@ function criarRelogio() {
       }
       agora = fim; await esvaziar();
     },
-    ativos: () => timers.size, max: () => max, agora: () => agora,
+    ativos: () => timers.size, max: () => max, agora: () => agora, maxPorMs: () => Object.assign({}, maxPorMs),
     proximo() { let m = null; for (const t of timers.values()) m = m === null ? t.quando : Math.min(m, t.quando); return m === null ? null : m - agora; },
   };
 }
@@ -52282,8 +52331,9 @@ await caso("integracao", async () => {
   return { estados, fetches, ativosNoPrimeiroVoo, max: rel.max(), ativos: rel.ativos() };
 });
 
-await caso("pagina", async () => {
-  const rel = criarRelogio(); const fetches = [], respostas = [], montagens = [], historico = [];
+// ---- DOM falso mínimo (o suficiente para o app.js e as telas) --------------------------------
+function criarDom() {
+  const montagens = [];
   const ouvintes = (alvo) => {
     const mapa = {};
     alvo.addEventListener = (t, f) => { (mapa[t] = mapa[t] || []).push(f); };
@@ -52293,15 +52343,21 @@ await caso("pagina", async () => {
   const doc = ouvintes({ title: "Hoje · Jarvis", visibilityState: "visible", focado: null });
   const el = (id, extra = {}) => ouvintes(Object.assign({ id, textContent: "", hidden: false, dataset: {}, atributos: {},
     setAttribute(k, v) { this.atributos[k] = String(v); }, removeAttribute(k) { delete this.atributos[k]; },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.atributos, k) ? this.atributos[k] : null; },
     focus() { doc.focado = this.id; } }, extra));
-  const template = (nome, iniciais) => el("tpl-" + nome, { content: { cloneNode() {
+  // Template: elementos `[data-campo|data-acao="x"]` criados sob demanda, cada um com um pai próprio
+  // (as linhas dos Cérebros escondem o pai). `iniciais`: texto inicial, como no index.html.
+  const template = (nome, iniciais = {}) => el("tpl-" + nome, { content: { cloneNode() {
     montagens.push(nome);
-    const campos = Object.fromEntries(iniciais.map(([n, t]) => [n, el("campo-" + n, { textContent: t })]));
-    const h1 = el("h1-" + nome);
-    return { tela: nome, campos, h1, querySelector(sel) {
+    const campos = {}, acoes = {}, h1 = el("h1-" + nome);
+    return { tela: nome, campos, acoes, h1, querySelector(sel) {
       if (sel === "h1") return h1;
-      const m = /^\[data-campo="([a-z]+)"\]$/.exec(sel);
-      return m ? campos[m[1]] || null : null;
+      const m = /^\[data-(campo|acao)="([a-z-]+)"\]$/.exec(sel);
+      if (!m) return null;
+      const alvo = m[1] === "campo" ? campos : acoes;
+      if (!alvo[m[2]]) alvo[m[2]] = el(m[1] + "-" + m[2], { parentNode: el("pai-" + m[2]),
+        textContent: Object.prototype.hasOwnProperty.call(iniciais, m[2]) ? iniciais[m[2]] : "" });
+      return alvo[m[2]];
     } };
   } } });
   const conteudo = el("conteudo", { filho: null, replaceChildren(f) { this.filho = f; },
@@ -52310,20 +52366,52 @@ await caso("pagina", async () => {
   const ids = {
     pular: el("pular"), conteudo, estado: el("estado"), orb: el("orb", { dataset: { estado: "verificando" } }),
     "estado-texto": el("estado-texto", { textContent: "Verificando estado…" }), faixa: el("faixa", { hidden: true }),
-    "tpl-hoje": template("hoje", [["data", ""]]), "tpl-conversas": template("conversas", []),
-    "tpl-sistema": template("sistema", [["geral", "Verificando estado…"], ["dashboard", "—"], ["runtime", "—"],
-      ["persistencia", "—"], ["versao", "—"], ["verificado", "Ainda sem resposta do Dashboard."]]),
+    "tpl-hoje": template("hoje", { "continuar-estado": "Carregando conversas…", "cerebros-estado": "Verificando…" }),
+    "tpl-conversas": template("conversas"),
+    "tpl-sistema": template("sistema", { geral: "Verificando estado…", dashboard: "—", runtime: "—",
+      persistencia: "—", versao: "—", verificado: "Ainda sem resposta do Dashboard." }),
   };
   doc.getElementById = (id) => ids[id] || null;
   doc.querySelectorAll = (sel) => (sel === ".nav-item" ? nav : []);
-  const win = ouvintes({
+  return { doc, ids, nav, conteudo, montagens, ouvintes };
+}
+
+const CONVERSAS_OK = { conversations: [
+  { conversation_id: "c-vazia", titulo: "", atualizado_em: "2026-10-19T11:00:00+00:00", mode: "automatic" },
+  { conversation_id: "c-a", titulo: "Revisar o plano de estudos", atualizado_em: "2026-10-19T10:15:00+00:00",
+    mode: "study", privacy_state: "standard" },
+  { conversation_id: "c-b", titulo: "Mais antiga", atualizado_em: "2026-10-17T19:36:00+00:00" }] };
+const DIAG_OK = { runtime: "ok", persistencia: { ok: true, caminho: "/Users/<user>/segredo.db" },
+  brain_openai: { enabled: true, estado: "available", used_today: 2, daily_limit: 5, remaining: 3,
+    provider: "openai_subscription", transport: "codex_cli", profile: "openai_general", model: "gpt-x",
+    config_source: "file", cli_path: "/segredo/codex", codex_home: "/segredo/.codex" },
+  brain_claude: { enabled: false, config_blocked_reason: "flag_off", used_today: 0, daily_limit: 5, model: null },
+  config_local: { file: "present", keys_from_file: ["X"] } };
+
+function montarJanela(dom, rel, rotas, filaSaude, fetches) {
+  const historico = [];
+  const win = dom.ouvintes({
     location: { hash: "" },
     history: { replaceState(_s, _t, url) { historico.push(url); win.location.hash = url; } },
     setTimeout: rel.agendar, clearTimeout: rel.cancelar,
-    fetch: (url, o) => { fetches.push({ url, metodo: o.method, cache: o.cache, credenciais: o.credentials, sinal: !!o.signal });
-                         const c = respostas.shift(); return c ? c() : new Promise(() => {}); },
+    fetch: (url, o) => {
+      fetches.push({ url, metodo: o.method, cache: o.cache, credenciais: o.credentials, sinal: !!o.signal });
+      if (url !== "/health" && rotas[url]) return rotas[url]();
+      const c = url === "/health" ? filaSaude.shift() : null;
+      return c ? c() : new Promise(() => {});
+    },
   });
+  return { win, historico };
+}
+
+await caso("pagina", async () => {
+  const rel = criarRelogio(); const fetches = [], respostas = [];
+  const dom = criarDom(); const { doc, ids, nav, conteudo, montagens } = dom;
+  const rotas = { "/conversations": () => Promise.resolve(respostaOk(CONVERSAS_OK)),
+                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)) };
+  const { win, historico } = montarJanela(dom, rel, rotas, respostas, fetches);
   globalThis.window = win; globalThis.document = doc;
+  const saude = () => fetches.filter((f) => f.url === "/health").length;
   const topo = () => ({ estado: ids.estado.dataset.estado || null, orb: ids.orb.dataset.estado, texto: ids["estado-texto"].textContent,
                         faixa: ids.faixa.hidden ? null : ids.faixa.textContent });
   const ativo = () => nav.filter((n) => n.atributos["aria-current"] === "page").map((n) => n.dataset.rota);
@@ -52334,10 +52422,11 @@ await caso("pagina", async () => {
   const p = {};
   const primeiro = adiado(); respostas.push(() => primeiro.p);
   await modulo("app.js", "?pagina"); await esvaziar();
-  p.carregada = Object.assign(tela(), { historico: [...historico], topo: topo(), fetches: fetches.length,
+  p.carregada = Object.assign(tela(), { historico: [...historico], topo: topo(), fetches: saude(),
+                                        leiturasHoje: fetches.filter((f) => f.url !== "/health").map((f) => f.url),
                                         ativos: rel.ativos(), dataPreenchida: conteudo.filho.campos.data.textContent.length > 0 });
   primeiro.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
-  p.depoisDoHealth = { topo: topo(), ativos: rel.ativos(), proximo: rel.proximo(), fetches: fetches.length };
+  p.depoisDoHealth = { topo: topo(), ativos: rel.ativos(), proximo: rel.proximo(), fetches: saude() };
   p.sistema = await navegar("#/sistema"); p.sistemaCampos = campos();
   p.conversas = await navegar("#/conversa");
   p.desconhecida = await navegar("#/inexistente");
@@ -52348,28 +52437,205 @@ await caso("pagina", async () => {
   await navegar("#/sistema");
   respostas.push(() => Promise.reject(new TypeError("Failed to fetch")));
   await rel.avancar(30000);
-  p.offline = { topo: topo(), faixaEstado: ids.faixa.dataset.estado, campos: campos(), fetches: fetches.length };
+  p.offline = { topo: topo(), faixaEstado: ids.faixa.dataset.estado, campos: campos(), fetches: saude() };
   respostas.push(() => Promise.resolve(respostaOk({ online: true, persistencia: false, versao: "6.1" })));
   await rel.avancar(30000);
   p.degradado = { topo: topo(), campos: campos() };
   doc.visibilityState = "hidden"; doc.disparar("visibilitychange"); await esvaziar();
-  const ativosOculta = rel.ativos(), fetchesOculta = fetches.length;
+  const ativosOculta = rel.ativos(), fetchesOculta = saude();
   await rel.avancar(600000); win.disparar("focus"); await esvaziar();
-  p.oculta = { ativos: ativosOculta, novosFetches: fetches.length - fetchesOculta };
+  p.oculta = { ativos: ativosOculta, novosFetches: saude() - fetchesOculta };
   const volta = adiado(); respostas.push(() => volta.p);
   doc.visibilityState = "visible"; doc.disparar("visibilitychange"); win.disparar("focus"); win.disparar("focus"); await esvaziar();
-  p.visivel = { novosFetches: fetches.length - fetchesOculta, ativos: rel.ativos() };
+  p.visivel = { novosFetches: saude() - fetchesOculta, ativos: rel.ativos() };
   volta.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
   p.final = { topo: topo(), ativos: rel.ativos(), proximo: rel.proximo(), campos: campos() };
   await rel.avancar(10000);                         // ociosa e visível, com o timer pendente
-  const antesDoFoco = fetches.length, foco = adiado(); respostas.push(() => foco.p);
+  const antesDoFoco = saude(), foco = adiado(); respostas.push(() => foco.p);
   win.disparar("focus"); await esvaziar();          // só o foco: atualiza na hora
-  p.foco = { novosFetches: fetches.length - antesDoFoco, ativos: rel.ativos(), proximo: rel.proximo() };
+  p.foco = { novosFetches: saude() - antesDoFoco, ativos: rel.ativos(), proximo: rel.proximo() };
   foco.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
   p.depoisDoFoco = { ativos: rel.ativos(), proximo: rel.proximo() };
-  p.max = rel.max(); p.fetches = fetches;
+  p.maxPolling = rel.maxPorMs()[30000]; p.fetches = fetches.filter((f) => f.url === "/health");
+  p.todasGet = fetches.every((f) => f.metodo === "GET" && f.cache === "no-store" && f.credenciais === "same-origin");
+  p.urls = [...new Set(fetches.map((f) => f.url))].sort();
   delete globalThis.window; delete globalThis.document;
   return p;
+});
+
+// ---- Hoje direto: a tela com serviços falsos (pedidos controlados) ------------------------
+await caso("hojeTela", async () => {
+  const hojeMod = await modulo("view_hoje.js");
+  const dom = criarDom(); globalThis.document = dom.doc;
+  const pedidos = { conversas: [], diagnostico: [] };
+  const servicos = {
+    lerConversas: () => { const d = adiado(); pedidos.conversas.push(d); return d.p; },
+    lerDiagnostico: () => { const d = adiado(); pedidos.diagnostico.push(d); return d.p; },
+  };
+  const ok = (dados) => ({ tipo: "ok", dados });
+  const online = { tipo: "ok", dados: { online: true, persistencia: true, versao: "6.1" } };
+  const offline = { tipo: "ok", dados: { online: false, persistencia: false, versao: "6.1" } };
+  let raiz;
+  const foto = () => {
+    const c = raiz.campos, a = raiz.acoes, vis = (e) => !!e && !e.hidden;
+    return {
+      continuarEstado: vis(c["continuar-estado"]) ? c["continuar-estado"].textContent : null,
+      continuarOcupado: c.continuar.atributos["aria-busy"],
+      conversa: vis(c["continuar-conversa"]), meta: c["continuar-meta"].textContent, ajuda: vis(c["continuar-ajuda"]),
+      campos: Object.keys(c).sort(), acoes: Object.keys(a).sort(),
+      tentarConversas: vis(a["tentar-conversas"]),
+      cerebrosEstado: vis(c["cerebros-estado"]) ? c["cerebros-estado"].textContent : null,
+      cerebrosOcupado: c.cerebros.atributos["aria-busy"], lista: vis(c["cerebros-lista"]),
+      linhas: Object.fromEntries(["local", "openai", "claude"].map((n) => [n,
+        vis(c["cerebro-" + n].parentNode) ? c["cerebro-" + n].textContent : null])),
+      tentarCerebros: vis(a["tentar-cerebros"]),
+      pedidos: [pedidos.conversas.length, pedidos.diagnostico.length],
+    };
+  };
+  const p = {};
+  raiz = hojeMod.montar(null, null, servicos); await esvaziar();
+  p.carregando = foto();
+  const meta = (iso) => h.quandoAtualizada(iso, new Date());
+  const h = hojeMod;
+  pedidos.conversas[0].resolver(ok([{ temMensagens: false, atualizadoEm: "2026-10-19T11:00:00+00:00" },
+                                    { temMensagens: true, atualizadoEm: "2026-10-19T10:15:00+00:00" },
+                                    { temMensagens: true, atualizadoEm: "2026-10-17T19:36:00+00:00" }]));
+  await esvaziar(); p.conversa = foto();
+  p.metaEsperada = meta("2026-10-19T10:15:00+00:00");     // a vazia, mais nova, é pulada
+  hojeMod.atualizar(null, online);
+  pedidos.diagnostico[0].resolver(ok({ openai: { habilitado: true, estado: "available", usadas: 2, limite: 5 },
+                                       claude: { habilitado: false, bloqueio: "flag_off", usadas: 0, limite: 5 } }));
+  await esvaziar(); p.cerebros = foto();
+  for (let i = 0; i < 5; i++) hojeMod.aoVoltar();
+  await esvaziar(); p.tempestade = foto();                                // 1 pedido novo por fonte
+  pedidos.conversas[1].resolver({ tipo: "falha" }); pedidos.diagnostico[1].resolver({ tipo: "timeout" });
+  await esvaziar(); p.falhaDepoisDeBom = foto();                          // mantém o dado anterior
+  hojeMod.atualizar(null, offline); await esvaziar(); p.offline = foto(); // nenhum pedido novo
+  hojeMod.atualizar(null, online); await esvaziar(); p.voltou = foto();   // recarrega as duas fontes
+  pedidos.conversas[2].resolver(ok([])); pedidos.diagnostico[2].resolver(ok({ openai: null, claude: null }));
+  await esvaziar(); p.vazio = foto();
+  // Montagem nova com erro: estado de erro distinto e "Tentar de novo"
+  raiz = hojeMod.montar(online, null, servicos); await esvaziar();
+  pedidos.conversas[3].resolver({ tipo: "http", status: 502 }); pedidos.diagnostico[3].resolver({ tipo: "invalido" });
+  await esvaziar(); p.erro = foto();
+  raiz.acoes["tentar-conversas"].disparar("click"); raiz.acoes["tentar-cerebros"].disparar("click");
+  await esvaziar(); p.tentando = foto();
+  // Montagem velha não contamina a nova
+  const velha = pedidos.conversas[4];
+  raiz = hojeMod.montar(online, null, servicos); await esvaziar();
+  velha.resolver(ok([{ temMensagens: true, atualizadoEm: "2026-10-19T10:00:00+00:00" }]));
+  await esvaziar(); p.velha = foto();
+  // Offline sem dado: estado offline, sem "Tentar de novo"
+  raiz = hojeMod.montar(offline, null, servicos); await esvaziar();
+  pedidos.conversas[6].resolver({ tipo: "http", status: 502 }); pedidos.diagnostico[6].resolver({ tipo: "http", status: 502 });
+  await esvaziar(); p.offlineSemDado = foto();
+  delete globalThis.document;
+  return p;
+});
+
+// ---- Hoje no app: fiação real (servicos do app.js, foco/visibilidade, sem polling novo) -------
+await caso("hojeApp", async () => {
+  const rel = criarRelogio(); const fetches = [], filaSaude = [];
+  const dom = criarDom(); const { doc, conteudo } = dom;
+  const rotas = { "/conversations": () => Promise.resolve(respostaOk(CONVERSAS_OK)),
+                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)) };
+  const { win } = montarJanela(dom, rel, rotas, filaSaude, fetches);
+  globalThis.window = win; globalThis.document = doc;
+  const leituras = () => fetches.filter((f) => f.url !== "/health").map((f) => f.url);
+  const conta = () => ({ saude: fetches.filter((f) => f.url === "/health").length,
+                         conversas: fetches.filter((f) => f.url === "/conversations").length,
+                         diagnostico: fetches.filter((f) => f.url === "/diagnostics").length });
+  const c = () => conteudo.filho.campos;
+  const p = {};
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  await modulo("app.js", "?hoje"); await esvaziar();
+  p.montada = Object.assign(conta(), { tela: conteudo.filho.tela, conversa: !c()["continuar-conversa"].hidden,
+    meta: c()["continuar-meta"].textContent.slice(0, 11),
+    openai: c()["cerebro-openai"].textContent, claude: c()["cerebro-claude"].textContent,
+    local: c()["cerebro-local"].textContent });
+  // foco + visível juntos: 1 /health e no máximo 1 leitura por fonte
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  win.disparar("focus"); doc.disparar("visibilitychange"); win.disparar("focus"); await esvaziar();
+  p.voltou = conta();
+  // só o foco (janela volta ao primeiro plano sem mudar a visibilidade): também atualiza o Hoje
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  win.disparar("focus"); await esvaziar();
+  p.focoSo = conta();
+  // oculta: nada (nem /health nem leituras), por 10 minutos
+  doc.visibilityState = "hidden"; doc.disparar("visibilitychange"); await esvaziar();
+  const antes = conta(); await rel.avancar(600000);
+  p.oculta = { antes, depois: conta(), ativos: rel.ativos() };
+  // visível de novo, Jarvis offline: /health falha, leituras falham, nada de requisição extra
+  filaSaude.push(() => Promise.reject(new TypeError("Failed to fetch")));
+  rotas["/conversations"] = () => Promise.reject(new TypeError("Failed to fetch"));
+  rotas["/diagnostics"] = () => Promise.reject(new TypeError("Failed to fetch"));
+  doc.visibilityState = "visible"; doc.disparar("visibilitychange"); await esvaziar();
+  p.offline = Object.assign(conta(), { cerebros: c()["cerebros-estado"].textContent,
+    continuar: c()["continuar-estado"].textContent, conversa: !c()["continuar-conversa"].hidden });
+  // polling de 30 s com o Jarvis de volta: a transição offline → ativo recarrega o Hoje uma vez
+  rotas["/conversations"] = () => Promise.resolve(respostaOk(CONVERSAS_OK));
+  rotas["/diagnostics"] = () => Promise.resolve(respostaOk(DIAG_OK));
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  await rel.avancar(30000);
+  p.recuperou = Object.assign(conta(), { cerebros: c()["cerebros-estado"].hidden ? null : c()["cerebros-estado"].textContent });
+  // mais 2 ciclos de polling: só /health, nenhuma leitura periódica do Hoje
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
+  const antesPolling = conta(); await rel.avancar(60000);
+  p.polling = { antes: antesPolling, depois: conta() };
+  p.maxPorMs = rel.maxPorMs(); p.leituras = leituras();
+  p.semInternos = !/segredo|codex_cli|openai_general|openai_subscription|config_source|cli_path|codex_home|gpt-x|keys_from_file|Revisar o plano|Mais antiga/
+    .test(JSON.stringify(Object.fromEntries(Object.entries(c()).map(([k, v]) => [k, v.textContent]))));
+  delete globalThis.window; delete globalThis.document;
+  return p;
+});
+
+// ---- Projeções puras e filtragem da API ---------------------------------------------------
+await caso("hojePuro", async () => {
+  const h = await modulo("view_hoje.js");
+  const agora = new Date(2026, 9, 19, 9, 0, 0);
+  const local = (a, m, d, hh, mm) => new Date(a, m, d, hh, mm).toISOString();
+  const escolhas = [
+    h.escolherContinuar([]), h.escolherContinuar(null),
+    h.escolherContinuar([{ temMensagens: false }, { temMensagens: false }]),
+    h.escolherContinuar([{ temMensagens: false }, { temMensagens: true, atualizadoEm: "x" }, { temMensagens: true }]),
+    h.escolherContinuar([{ temMensagens: "true" }, null, { temMensagens: true, atualizadoEm: "t" }]),
+  ];
+  const quando = [
+    h.quandoAtualizada(local(2026, 9, 19, 8, 31), agora), h.quandoAtualizada(local(2026, 9, 18, 19, 36), agora),
+    h.quandoAtualizada(local(2026, 9, 17, 7, 5), agora), h.quandoAtualizada("lixo", agora), h.quandoAtualizada(null, agora),
+  ];
+  const o = (extra) => Object.assign({ habilitado: true, estado: "available", usadas: 2, limite: 5 }, extra);
+  const cl = (extra) => Object.assign({ habilitado: false, bloqueio: "flag_off", usadas: 0, limite: 5 }, extra);
+  const linhas = {
+    tudo: h.linhasCerebros({ openai: o(), claude: cl() }, true),
+    jarvisDesconhecido: h.linhasCerebros({ openai: o(), claude: cl() }, null),
+    jarvisOffline: h.linhasCerebros({ openai: o(), claude: cl() }, false),
+    semDiag: h.linhasCerebros(null, true),
+    openaiDesligado: h.linhasCerebros({ openai: o({ habilitado: false }) }, true).openai,
+    openaiLimite: h.linhasCerebros({ openai: o({ usadas: 5 }) }, true).openai,
+    openaiBloqueio: h.linhasCerebros({ openai: o({ estado: "auth_required" }) }, true).openai,
+    openaiSemEstado: h.linhasCerebros({ openai: o({ estado: null, usadas: null }) }, true).openai,
+    openaiEstadoEstranho: h.linhasCerebros({ openai: o({ estado: "qualquer" }) }, true).openai,
+    claudeNaoConfigurado: h.linhasCerebros({ claude: cl({ bloqueio: "model_not_configured" }) }, true).claude,
+    claudeConfigurado: h.linhasCerebros({ claude: cl({ habilitado: true, bloqueio: null, usadas: 1 }) }, true).claude,
+    claudeEsgotado: h.linhasCerebros({ claude: cl({ habilitado: true, bloqueio: null, usadas: 5 }) }, true).claude,
+    claudeIndeterminado: h.linhasCerebros({ claude: cl({ bloqueio: null }) }, true).claude,
+  };
+  // filtragem na API: só os campos usados chegam à tela
+  const rel = criarRelogio();
+  const ler = async (fn, corpo) => {
+    let r = null;
+    fn({ buscarFn: () => Promise.resolve(respostaOk(corpo)), agendar: rel.agendar, cancelar: rel.cancelar }).then((x) => { r = x; });
+    await esvaziar(); return r;
+  };
+  const conv = await ler(api.lerConversas, { conversations: [{ conversation_id: "c1", titulo: "Texto pessoal T",
+    atualizado_em: "a", mode: "study", origem: "dashboard", privacy_state: "local_protected", extra: "x" },
+    { titulo: "   ", atualizado_em: "b" }, { titulo: "", atualizado_em: "c" }, "lixo", null] });
+  const diag = await ler(api.lerDiagnostico, DIAG_OK);
+  const diagSemEnabled = await ler(api.lerDiagnostico, { brain_openai: { estado: "available" }, brain_claude: "x" });
+  const convInvalida = await ler(api.lerConversas, { conversas: [] });
+  return { escolhas, quando, linhas, conv, diag, diagSemEnabled, convInvalida, ativos: rel.ativos(), texto: h.TEXTO };
 });
 
 console.log(JSON.stringify(saida));
@@ -52501,10 +52767,11 @@ class TestDashboardV2JSM22(unittest.TestCase):
     def test_pagina_monta_navega_e_mostra_o_estado(self):
         p = self._c("pagina")
         self.assertEqual({k: p["carregada"][k] for k in ("hash", "tela", "titulo", "ativo", "historico",
-                                                          "focado", "fetches", "ativos", "dataPreenchida")},
+                                                          "focado", "fetches", "ativos", "dataPreenchida",
+                                                          "leiturasHoje")},
                          {"hash": "#/hoje", "tela": "hoje", "titulo": "Hoje · Jarvis", "ativo": ["#/hoje"],
                           "historico": ["#/hoje"], "focado": None, "fetches": 1, "ativos": 1,
-                          "dataPreenchida": True})
+                          "dataPreenchida": True, "leiturasHoje": ["/conversations", "/diagnostics"]})
         self.assertEqual(p["carregada"]["topo"], {"estado": None, "orb": "verificando",
                                                  "texto": "Verificando estado…", "faixa": None})
         self.assertEqual(p["depoisDoHealth"], {"topo": {"estado": "local_ativo", "orb": "local_ativo",
@@ -52539,8 +52806,241 @@ class TestDashboardV2JSM22(unittest.TestCase):
                          ("Local ativo", 1, 30000))
         self.assertEqual(p["foco"], {"novosFetches": 1, "ativos": 1, "proximo": 7000})   # o prazo
         self.assertEqual(p["depoisDoFoco"], {"ativos": 1, "proximo": 30000})            # reagenda
-        self.assertEqual(p["max"], 1)
+        self.assertEqual(p["maxPolling"], 1)                     # um único timer de polling
         self.assertEqual(len(p["fetches"]), 5)
+        self.assertTrue(p["todasGet"])
+        self.assertEqual(p["urls"], ["/conversations", "/diagnostics", "/health"])
         for chamada in p["fetches"]:
             self.assertEqual(chamada, {"url": "/health", "metodo": "GET", "cache": "no-store",
                                        "credenciais": "same-origin", "sinal": True})
+
+    # -- M2.5 — Hoje: Continuar e Cérebros ----------------------------------------------------
+    def test_hoje_continuar_ignora_vazia_e_escolhe_a_mais_recente_com_mensagens(self):
+        c = self._c("hojePuro")
+        self.assertEqual(c["escolhas"], [None, None, None, {"atualizadoEm": "x"}, {"atualizadoEm": "t"}])
+        self.assertEqual(c["quando"], ["Atualizada hoje às 08:31", "Atualizada ontem às 19:36",
+                                       "Atualizada em 17/10 às 07:05", "", ""])
+        t = self._c("hojeTela")
+        self.assertEqual({k: t["conversa"][k] for k in ("continuarEstado", "conversa", "ajuda")},
+                         {"continuarEstado": None, "conversa": True, "ajuda": True})
+        self.assertEqual(t["conversa"]["meta"], t["metaEsperada"])            # a vazia mais nova é pulada
+        self.assertTrue(t["conversa"]["meta"].startswith("Atualizada "))
+        # nada de título, conteúdo nem controle para revelar (DEC-070, M2.5)
+        self.assertFalse({"titulo", "titulo-oculto", "preview"} & set(t["conversa"]["campos"]))
+        self.assertEqual(t["conversa"]["acoes"], ["tentar-cerebros", "tentar-conversas"])
+
+    def test_hoje_estados_carregando_vazio_erro_e_offline_sao_distintos(self):
+        t = self._c("hojeTela")
+        self.assertEqual((t["carregando"]["continuarEstado"], t["carregando"]["continuarOcupado"],
+                          t["carregando"]["cerebrosEstado"], t["carregando"]["cerebrosOcupado"],
+                          t["carregando"]["conversa"], t["carregando"]["lista"], t["carregando"]["pedidos"]),
+                         ("Carregando conversas…", "true", "Verificando…", "true", False, False, [1, 1]))
+        self.assertEqual((t["vazio"]["continuarEstado"], t["vazio"]["conversa"], t["vazio"]["tentarConversas"]),
+                         ("Nada para continuar ainda.", False, False))
+        self.assertEqual((t["erro"]["continuarEstado"], t["erro"]["tentarConversas"], t["erro"]["cerebrosEstado"],
+                          t["erro"]["tentarCerebros"], t["erro"]["lista"]),
+                         ("Não foi possível carregar as conversas agora.", True, "Não foi possível verificar agora.",
+                          True, False))
+        self.assertEqual((t["tentando"]["continuarEstado"], t["tentando"]["cerebrosEstado"],
+                          t["tentando"]["tentarConversas"], t["tentando"]["pedidos"]),
+                         ("Carregando conversas…", "Verificando…", False, [5, 5]))
+        self.assertEqual((t["offline"]["continuarEstado"], t["offline"]["conversa"], t["offline"]["cerebrosEstado"],
+                          t["offline"]["lista"], t["offline"]["pedidos"]),
+                         ("Jarvis offline: estes dados são do último carregamento.", True,
+                          "Indisponível enquanto o Jarvis estiver offline.", False, [2, 2]))
+        self.assertEqual((t["offlineSemDado"]["continuarEstado"], t["offlineSemDado"]["tentarConversas"],
+                          t["offlineSemDado"]["cerebrosEstado"], t["offlineSemDado"]["tentarCerebros"]),
+                         ("Indisponível enquanto o Jarvis estiver offline.", False,
+                          "Indisponível enquanto o Jarvis estiver offline.", False))
+        # falha depois de um carregamento bom não apaga o card; montagem velha não contamina a nova
+        self.assertEqual((t["falhaDepoisDeBom"]["conversa"], t["falhaDepoisDeBom"]["meta"],
+                          t["falhaDepoisDeBom"]["continuarEstado"],
+                          t["falhaDepoisDeBom"]["linhas"]["openai"] is not None),
+                         (True, t["metaEsperada"], None, True))
+        self.assertEqual((t["velha"]["continuarEstado"], t["velha"]["conversa"], t["velha"]["meta"]),
+                         ("Carregando conversas…", False, ""))
+
+    def test_hoje_cerebros_so_com_dado_canonico(self):
+        c = self._c("hojePuro")
+        L = c["linhas"]
+        self.assertEqual(L["tudo"], {"local": "Modelo local — não verificado pela interface",
+                                     "openai": "Habilitado · nenhum bloqueio registrado · 2 de 5 hoje (limite do Jarvis)",
+                                     "claude": "Desligado"})
+        self.assertIsNone(L["jarvisDesconhecido"]["local"])           # sem /health, Local não aparece
+        self.assertIsNone(L["jarvisOffline"]["local"])
+        self.assertEqual(L["semDiag"], {"local": "Modelo local — não verificado pela interface",
+                                        "openai": None, "claude": None})
+        self.assertEqual(L["openaiDesligado"], "Desligado")
+        self.assertEqual(L["openaiLimite"], "Limite diário do Jarvis atingido (5 de 5 hoje)")
+        self.assertEqual(L["openaiBloqueio"],
+                         "Habilitado · último bloqueio: login necessário · 2 de 5 hoje (limite do Jarvis)")
+        self.assertEqual(L["openaiSemEstado"], "Habilitado")              # sem contagem: não inventa
+        self.assertEqual(L["openaiEstadoEstranho"], "Habilitado · 2 de 5 hoje (limite do Jarvis)")
+        self.assertEqual(L["claudeNaoConfigurado"], "Não configurado")
+        self.assertEqual(L["claudeConfigurado"], "Configurado · 1 de 5 hoje (limite do Jarvis)")
+        self.assertEqual(L["claudeEsgotado"], "Indisponível — limite diário do Jarvis atingido (5 de 5 hoje)")
+        self.assertIsNone(L["claudeIndeterminado"])                      # desligado sem motivo: oculto
+        for valor in [v for d in (L["tudo"],) for v in d.values()] + [L["openaiBloqueio"], L["claudeConfigurado"]]:
+            self.assertNotRegex(valor, r"\b[Dd]isponível\b")
+        t = self._c("hojeTela")["cerebros"]
+        self.assertEqual((t["lista"], t["cerebrosEstado"], t["linhas"]),
+                         (True, None, {"local": "Modelo local — não verificado pela interface",
+                                       "openai": "Habilitado · nenhum bloqueio registrado · 2 de 5 hoje (limite do Jarvis)",
+                                       "claude": "Desligado"}))
+        self.assertEqual(self._c("hojeTela")["vazio"]["linhas"],          # sem cérebros no diagnóstico
+                         {"local": "Modelo local — não verificado pela interface", "openai": None, "claude": None})
+
+    def test_hoje_api_entrega_so_os_campos_usados(self):
+        c = self._c("hojePuro")
+        self.assertEqual(c["conv"], {"tipo": "ok", "dados": [{"temMensagens": True, "atualizadoEm": "a"},
+                                                             {"temMensagens": False, "atualizadoEm": "b"},
+                                                             {"temMensagens": False, "atualizadoEm": "c"}]})
+        self.assertEqual(c["diag"], {"tipo": "ok", "dados": {
+            "openai": {"habilitado": True, "estado": "available", "usadas": 2, "limite": 5},
+            "claude": {"habilitado": False, "bloqueio": "flag_off", "usadas": 0, "limite": 5}}})
+        self.assertEqual(c["diagSemEnabled"], {"tipo": "ok", "dados": {"openai": None, "claude": None}})
+        self.assertEqual(c["convInvalida"], {"tipo": "invalido"})
+        self.assertEqual(c["ativos"], 0)                                   # prazos cancelados
+        texto = json.dumps([c["conv"], c["diag"]])
+        for interno in ("provider", "transport", "profile", "codex", "cli_path", "config_source", "segredo",
+                        "model", "conversation_id", "privacy_state", "keys_from_file", "titulo", "Texto pessoal"):
+            self.assertNotIn(interno, texto, interno)
+        self.assertTrue(self._c("hojeApp")["semInternos"])
+
+    def test_hoje_no_app_atualiza_sem_polling_novo(self):
+        a = self._c("hojeApp")
+        m = a["montada"]
+        self.assertEqual((m["tela"], m["saude"], m["conversas"], m["diagnostico"]), ("hoje", 1, 1, 1))
+        self.assertEqual((m["conversa"], m["meta"], m["openai"], m["claude"], m["local"]),
+                         (True, "Atualizada ",
+                          "Habilitado · nenhum bloqueio registrado · 2 de 5 hoje (limite do Jarvis)", "Desligado",
+                          "Modelo local — não verificado pela interface"))
+        self.assertEqual(a["voltou"], {"saude": 2, "conversas": 2, "diagnostico": 2})   # 3 gatilhos → 1 cada
+        self.assertEqual(a["focoSo"], {"saude": 3, "conversas": 3, "diagnostico": 3})
+        self.assertEqual((a["oculta"]["antes"], a["oculta"]["depois"], a["oculta"]["ativos"]),
+                         ({"saude": 3, "conversas": 3, "diagnostico": 3},) * 2 + (0,))
+        self.assertEqual({k: a["offline"][k] for k in ("saude", "conversas", "diagnostico")},
+                         {"saude": 4, "conversas": 4, "diagnostico": 4})
+        self.assertEqual((a["offline"]["cerebros"], a["offline"]["continuar"], a["offline"]["conversa"]),
+                         ("Indisponível enquanto o Jarvis estiver offline.",
+                          "Jarvis offline: estes dados são do último carregamento.", True))
+        self.assertEqual({k: a["recuperou"][k] for k in ("saude", "conversas", "diagnostico", "cerebros")},
+                         {"saude": 5, "conversas": 5, "diagnostico": 5, "cerebros": None})
+        self.assertEqual(a["polling"]["antes"], {"saude": 5, "conversas": 5, "diagnostico": 5})
+        self.assertEqual(a["polling"]["depois"], {"saude": 7, "conversas": 5, "diagnostico": 5})  # só /health
+        self.assertEqual(a["maxPorMs"].get("30000"), 1)
+        self.assertLessEqual(a["maxPorMs"].get("7000", 0), 3)              # um prazo por leitura em voo
+        self.assertEqual(set(a["leituras"]), {"/conversations", "/diagnostics"})
+
+
+
+_M25_JS_REAL = r"""
+import { pathToFileURL } from "node:url";
+const BASE = __BASE__;
+const CORPOS = __CORPOS__;
+const api = await import(pathToFileURL(BASE + "/api.js").href);
+const hoje = await import(pathToFileURL(BASE + "/view_hoje.js").href);
+const esvaziar = async () => { for (let i = 0; i < 40; i++) await null; };
+const ler = async (fn, corpo) => {
+  let r = null;
+  fn({ buscarFn: () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(corpo) }),
+       agendar: () => 1, cancelar: () => {} }).then((x) => { r = x; });
+  await esvaziar(); return r;
+};
+const conv = await ler(api.lerConversas, CORPOS.conversations);
+const diag = await ler(api.lerDiagnostico, CORPOS.diagnostics);
+console.log(JSON.stringify({ conv, diag, continuar: hoje.escolherContinuar(conv.dados),
+                             cerebros: hoje.linhasCerebros(diag.dados, CORPOS.health.online) }));
+"""
+
+
+class TestHojeContratoRealM25(unittest.TestCase):
+    """M2.5 — o Hoje sobre a pilha REAL (Runtime com banco temporário → Dashboard): os campos que
+    o v2 lê existem com os tipos esperados em `/conversations` e `/diagnostics`, e os corpos reais,
+    passados pelo JS real (api.js + view_hoje.js) no node, dão Continuar = a conversa mais recente
+    com mensagens (a vazia mais nova é pulada) e Cérebros no vocabulário canônico. Nada real é
+    lido: banco temporário, ambiente offline da suíte, OpenAI e Claude desligados."""
+
+    def setUp(self):
+        import shutil
+        import threading
+        import time
+        from core import runtime
+        from core.dashboard import criar_servidor as criar_dashboard
+        pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pasta, True)
+        self.rt = runtime.criar_servidor("127.0.0.1", 0, db_path=os.path.join(pasta, "r.db"))
+        threading.Thread(target=self.rt.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.rt.shutdown(), self.rt.server_close(), self.rt.jarvis_store.fechar()))
+        st = self.rt.jarvis_store
+        st.criar_conversa("c-antiga")
+        st.adicionar_mensagem("c-antiga", "user", "Mensagem de uma conversa antiga")
+        time.sleep(0.01)
+        st.criar_conversa("c-msg")
+        st.adicionar_mensagem("c-msg", "user", "Revisar o plano de estudos de Python")
+        time.sleep(0.01)
+        st.criar_conversa("c-vazia")                       # a mais nova, sem mensagem
+        self.dash = criar_dashboard("127.0.0.1", 0,
+                                    runtime_url="http://127.0.0.1:%d" % self.rt.server_address[1],
+                                    uploads_dir=os.path.join(pasta, "uploads"))
+        threading.Thread(target=self.dash.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.dash.shutdown(), self.dash.server_close()))
+
+    def _get(self, caminho):
+        import http.client
+        porta = self.dash.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", porta, timeout=10)
+        try:
+            conn.request("GET", caminho, headers={"Host": "127.0.0.1:%d" % porta})
+            r = conn.getresponse()
+            return r.status, json.loads(r.read())
+        finally:
+            conn.close()
+
+    def test_campos_que_o_hoje_le_existem_no_contrato_real(self):
+        status, conv = self._get("/conversations")
+        self.assertEqual(status, 200)
+        lista = conv["conversations"]
+        self.assertEqual([c["conversation_id"] for c in lista], ["c-vazia", "c-msg", "c-antiga"])
+        self.assertEqual([c["titulo"] for c in lista],
+                         ["", "Revisar o plano de estudos de Python", "Mensagem de uma conversa antiga"])
+        for c in lista:
+            self.assertIsInstance(c["atualizado_em"], str)
+        status, diag = self._get("/diagnostics")
+        self.assertEqual(status, 200)
+        for nome in ("brain_openai", "brain_claude"):
+            b = diag[nome]
+            self.assertIsInstance(b["enabled"], bool, nome)
+            self.assertIsInstance(b["used_today"], int, nome)
+            self.assertIsInstance(b["daily_limit"], int, nome)
+            self.assertIn("config_blocked_reason", b, nome)
+        self.assertIn("estado", diag["brain_openai"])
+        self.assertEqual(self._get("/health")[1]["online"], True)
+
+    def test_corpos_reais_no_js_real_do_hoje(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o JS do Hoje não roda aqui (o contrato segue no "
+                                    "teste anterior)")
+        corpos = {"conversations": self._get("/conversations")[1], "diagnostics": self._get("/diagnostics")[1],
+                  "health": self._get("/health")[1]}
+        js = (_M25_JS_REAL.replace("__BASE__", json.dumps(str(_M22_PASTA)))
+              .replace("__CORPOS__", json.dumps(corpos, ensure_ascii=False)))
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "m25.mjs")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=60, cwd=tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        s = json.loads(r.stdout)
+        msg = [c for c in corpos["conversations"]["conversations"] if c["conversation_id"] == "c-msg"][0]
+        self.assertEqual(s["continuar"], {"atualizadoEm": msg["atualizado_em"]})   # pula a vazia mais nova
+        for texto in ("Revisar o plano", "Mensagem de uma conversa antiga"):    # nenhum conteúdo sai do JS
+            self.assertNotIn(texto, r.stdout, texto)
+        self.assertEqual(s["cerebros"], {"local": "Modelo local — não verificado pela interface",
+                                         "openai": "Desligado", "claude": "Desligado"})
+        self.assertEqual(set(s["diag"]["dados"]["openai"]), {"habilitado", "estado", "usadas", "limite"})
+        self.assertEqual(set(s["diag"]["dados"]["claude"]), {"habilitado", "bloqueio", "usadas", "limite"})
+        self.assertEqual({k for c in s["conv"]["dados"] for k in c}, {"temMensagens", "atualizadoEm"})
+        self.assertEqual([c["temMensagens"] for c in s["conv"]["dados"]], [False, True, True])

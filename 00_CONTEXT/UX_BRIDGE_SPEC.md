@@ -328,7 +328,8 @@ Jarvis e o texto "O briefing e as conversas continuam no Dashboard atual."
   carregamento. Até a navegação exata da M5, o CTA é sempre "Abrir conversas no Dashboard atual"
   (`/legacy`), com a ajuda "Escolha esta conversa na lista do Dashboard atual." — nunca
   "Continuar no Dashboard atual" nem promessa de que a conversa abre automaticamente. Sem conversa
-  com mensagens: "Nada para continuar ainda."
+  com mensagens: "Nada para continuar ainda." Na M2.5 (errata da DEC-083), o card não expõe título
+  nem preview: só "Conversa mais recente com mensagens" e o horário da atualização.
 - **Cérebros (DEC-083, só no v2):** depois de Continuar, sobre o `/diagnostics` já carregado; lê só
   `brain_openai.{enabled, estado, used_today, daily_limit}` e `brain_claude.{enabled,
   config_blocked_reason, used_today, daily_limit}`. Local: "Modelo local — não verificado pela
@@ -462,16 +463,18 @@ decisão separada; a única decidida até aqui é a da M1C, na DEC-067). Arquite
   passa a ser servida também em `/legacy`, sem ser reescrita além da M1B e da M1C; a raiz `/`
   continua com ela até a M3.7. Subfases: M2.1 discovery e contrato → Foundation Bundle (M2.2
   servidor, M2.3 tokens e AppShell e M2.4 estado, entregues juntas — errata da DEC-083) → M2.5
-  distribuição, QA real e rollback.
+  Hoje com Continuar e Cérebros, validada com build e smoke do bundle (errata da DEC-083); a
+  instalação, o QA real no Jarvis.app e o rollback ainda não foram feitos.
 - **M3 — Meu dia (DEC-070):** Home sobre endpoints existentes (`/health`, `/diagnostics`,
   `/conversations`, `/study/plans`), sem endpoint, schema ou mudança no Runtime/Core; briefing
   manual sobre o payload atual de `/briefing/run`; "Precisa da sua ação" só com `auth_required`
   (aprovações na M4); Continuar só com a última conversa; modo discreto. Subfases: M3.1 shell +
   carregamento independente + estados + faixa global → M3.2 briefing → M3.3 Precisa da sua ação →
-  M3.4 Continuar → M3.5 modo discreto + responsividade + acessibilidade → M3.6 estado/Orb + testes
-  + rebuild + QA real. Ajustes da DEC-083: a tela se chama Hoje; Continuar ignora conversas
-  vazias; bloco Cérebros; depois do PASS do gate da M3, **M3.7 — virada da raiz** (`/` → v2;
-  testes de `GET /` migrados para `/legacy`; rebuild; QA real; rollback).
+  M3.4 Continuar → M3.5 modo discreto + responsividade + acessibilidade → M3.6 estado/Orb + testes +
+  rebuild + QA real. Ajustes da DEC-083: a tela se chama Hoje; Continuar e Cérebros adiantados para
+  a M2.5 (errata); Continuar ignora conversas vazias; bloco Cérebros; depois do PASS do gate da M3,
+  **M3.7 — virada da raiz** (`/` → v2; testes de `GET /` migrados para `/legacy`; rebuild; QA real;
+  rollback).
 - **M4 — Integrações e Sistema (DEC-071):** Integrações só leitura sobre `/diagnostics` (seção
   7), com "Desligado", qualificadores de horário e reidratação dos metadados do último briefing;
   conectar, desconectar e reiniciar sem ação web. Sistema com Saúde (mesma função do Orb, agora
@@ -803,6 +806,9 @@ DEC-066, DEC-070, DEC-071 e DEC-072. Decisões:
   atual", sem promessa de abrir a conversa até a navegação exata; o carregamento da página atual não
   muda; a M5 pode redefinir o contrato de Conversa.
 - Vocabulário dos cérebros só no v2; os textos da página atual não mudam por consistência visual.
+- Errata (20/10/2026, M2.5): Continuar e Cérebros entraram na M2.5; Continuar sem título nem
+  preview (só texto genérico e horário); Ações rápidas rejeitadas por falta de contrato; "Local
+  disponível" não é inferido sem evidência canônica; preview rejeitado por privacy-by-default.
 - Errata (19/10/2026, implementação): M2.2–M2.4 entregues como Foundation Bundle; rota canônica
   `#/conversa`; `/v2` e `/v2/` servem o v2 e `/v2/index.html` dá 404; HTML com caminhos absolutos
   `/v2/...` e imports JS relativos; abaixo de 1024 px a navegação é horizontal nesta versão; token

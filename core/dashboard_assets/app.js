@@ -1,7 +1,8 @@
 // Bootstrap do Dashboard v2 (DEC-083): roteador por hash, estado do Jarvis no topo e polling
-// de `/health`. A página não ganha autoridade nova: só lê `/health` e linka para `/legacy`.
+// de `/health`. A página não ganha autoridade nova: só faz GET (`/health`, `/conversations`,
+// `/diagnostics`) e linka para `/legacy`.
 
-import { lerSaude, criarMonitorSaude } from "./api.js";
+import { lerSaude, lerConversas, lerDiagnostico, criarMonitorSaude } from "./api.js";
 import { derivarEstado } from "./orb.js";
 import * as hoje from "./view_hoje.js";
 import * as conversas from "./view_conversas.js";
@@ -37,7 +38,7 @@ function aplicarRota({ focar }) {
   pagina.rota = rota;
   const tela = ROTAS[rota];
   const conteudo = document.getElementById("conteudo");
-  conteudo.replaceChildren(tela.montar(pagina.saude, pagina.verificadoEm));
+  conteudo.replaceChildren(tela.montar(pagina.saude, pagina.verificadoEm, servicos));
   document.title = tela.TITULO + " · Jarvis";
   for (const item of document.querySelectorAll(".nav-item")) {
     if (item.dataset.rota === rota) item.setAttribute("aria-current", "page");
@@ -66,21 +67,35 @@ function aplicarSaude(resultado, quando) {
   }
 }
 
-const monitor = typeof document === "undefined" ? null : criarMonitorSaude({
-  buscar: () => lerSaude({
-    buscarFn: (url, signal) => window.fetch(url, {
-      method: "GET", cache: "no-store", credentials: "same-origin",
-      headers: { Accept: "application/json" }, signal,
-    }),
-    agendar: (fn, ms) => window.setTimeout(fn, ms),
-    cancelar: (id) => window.clearTimeout(id),
-    criarControlador: () => new AbortController(),
+// Um só jeito de ler: GET na própria origem, sem cache, com o prazo de `lerJson`.
+const dependencias = {
+  buscarFn: (url, signal) => window.fetch(url, {
+    method: "GET", cache: "no-store", credentials: "same-origin",
+    headers: { Accept: "application/json" }, signal,
   }),
+  agendar: (fn, ms) => window.setTimeout(fn, ms),
+  cancelar: (id) => window.clearTimeout(id),
+  criarControlador: () => new AbortController(),
+};
+
+// O que as telas podem ler além do `/health` (hoje, só a tela Hoje usa).
+const servicos = Object.freeze({
+  lerConversas: () => lerConversas(dependencias),
+  lerDiagnostico: () => lerDiagnostico(dependencias),
+});
+
+const monitor = typeof document === "undefined" ? null : criarMonitorSaude({
+  buscar: () => lerSaude(dependencias),
   agendar: (fn, ms) => window.setTimeout(fn, ms),
   cancelar: (id) => window.clearTimeout(id),
   visivel: () => document.visibilityState === "visible",
   aoMudar: aplicarSaude,
 });
+
+function voltarATela() {
+  const tela = ROTAS[pagina.rota];
+  if (tela && typeof tela.aoVoltar === "function") tela.aoVoltar();
+}
 
 // Para depois de ações relevantes (a partir da M3).
 export function atualizarSaude() {
@@ -93,8 +108,16 @@ function iniciar() {
     document.getElementById("conteudo").focus();
   });
   window.addEventListener("hashchange", () => aplicarRota({ focar: true }));
-  document.addEventListener("visibilitychange", () => monitor.aoMudarVisibilidade());
-  window.addEventListener("focus", () => monitor.aoFocar());
+  // Voltar à página atualiza o estado (monitor) e, se a tela tiver dados próprios, só eles —
+  // nenhum timer novo além do polling do `/health`.
+  document.addEventListener("visibilitychange", () => {
+    monitor.aoMudarVisibilidade();
+    if (document.visibilityState === "visible") voltarATela();
+  });
+  window.addEventListener("focus", () => {
+    monitor.aoFocar();
+    voltarATela();
+  });
   aplicarRota({ focar: false });
   monitor.iniciar();
 }
