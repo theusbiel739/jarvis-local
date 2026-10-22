@@ -26,7 +26,7 @@ from .proveniencia import VOCABULARIO as VOCABULARIO_PROVENIENCIA
 from .attachment_contract import (DELETED, ERROR, ERROS, ESTADOS, MEDIA_TYPES,
                                   PRIVACY_LOCAL_PROTECTED, PRIVACY_STANDARD, READY, UPLOADING)
 
-SCHEMA_VERSION = 14  # v14: messages.formato_texto/cerebro_exibicao/modelo_solicitado/esforco_solicitado (M1D.5 — apresentação da resposta, aditivo, ALTER, server-written); v13: messages.proveniencia (DEC-081 — proveniência interna da mensagem, aditivo, ALTER); v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
+SCHEMA_VERSION = 15  # v15: capturas_confirmadas (Product Slice 01 — captura iPhone → rotina, aditivo); v14: messages.formato_texto/cerebro_exibicao/modelo_solicitado/esforco_solicitado (M1D.5 — apresentação da resposta, aditivo, ALTER, server-written); v13: messages.proveniencia (DEC-081 — proveniência interna da mensagem, aditivo, ALTER); v12: conversations.attachment_derived (DEC-078 — conversa protegida, aditivo, ALTER); v11: attachments (M1C.1 — Chat Attachments v1, aditivo); v10: brain_cost_ledger (Sprint 1.3 — ledger de custo do Brain Gateway, aditivo); v9: conversations.mode (conversation modes — aditivo, ALTER); v8: orchestration_tasks/orchestration_leases (Sprint 9 — orquestração); v7: graph_entity/graph_relation/graph_evidence (Sprint 6.2); v6: ingested_source/source_chunk (Sprint 5); v5: memory_proposals (Sprint 4); v4: user_profile/projects/preferences (9.4); v3: study_plans (9.3); v2: conversations+messages (9.1)
 CAMINHO_PADRAO = os.path.join("data", "jarvis_operational.db")
 _ENV_DB = "JARVIS_DB_PATH"
 _TIMEOUT_PADRAO = 5.0    # segundos de espera por lock (busy_timeout)
@@ -408,6 +408,14 @@ _SCHEMA = (
         BEFORE UPDATE OF conversation_id ON attachments
         WHEN NEW.conversation_id IS NOT OLD.conversation_id
         BEGIN SELECT RAISE(ABORT, 'attachment_conversation_id_imutavel'); END""",
+    # Product Slice 01 — captura iPhone → rotina. Aditivo. Uma linha por lembrete CONFIRMADO: a
+    # chave é o id do lembrete na origem (impede duplicata e evita reinterpretar); guarda só a
+    # proposta confirmada (itens finais), nunca o texto bruto da anotação.
+    """CREATE TABLE IF NOT EXISTS capturas_confirmadas (
+        ref_lembrete   TEXT PRIMARY KEY,
+        itens_json     TEXT NOT NULL,
+        confirmado_em  TEXT NOT NULL
+    )""",
 )
 # Uso que CONSOME orçamento: reserva aberta (pior caso) + concluída (real; sem real conhecido,
 # o estimado). released/failed devolvem o saldo.
@@ -1234,6 +1242,31 @@ class PersistenceStore:
     def preferencias_listar(self) -> dict:
         rows = self._consultar("SELECT chave, valor FROM preferences ORDER BY chave", ())
         return {r["chave"]: r["valor"] for r in rows}
+
+    # -- capturas confirmadas (Product Slice 01) ---------------------------
+    def captura_confirmar(self, ref_lembrete, itens_json, confirmado_em) -> bool:
+        """Grava a proposta confirmada do lembrete. True se gravou; False se o lembrete já estava
+        confirmado (a primeira confirmação vale, nada é sobrescrito nem duplicado)."""
+        return self._transacao(lambda c: c.execute(
+            "INSERT OR IGNORE INTO capturas_confirmadas(ref_lembrete, itens_json, confirmado_em) "
+            "VALUES(?, ?, ?)", (ref_lembrete, itens_json, confirmado_em)).rowcount == 1)
+
+    def capturas_ja_confirmadas(self, refs) -> set:
+        """Quais destes lembretes já foram confirmados."""
+        refs = [r for r in dict.fromkeys(refs or ()) if isinstance(r, str)]
+        if not refs:
+            return set()
+        rows = self._consultar("SELECT ref_lembrete FROM capturas_confirmadas WHERE ref_lembrete "
+                               "IN (%s)" % ",".join("?" * len(refs)), tuple(refs))
+        return {r["ref_lembrete"] for r in rows}
+
+    def listar_capturas_confirmadas(self, limite=200) -> list:
+        """As confirmações mais recentes (até `limite`), da mais antiga para a mais nova."""
+        rows = self._consultar(
+            "SELECT ref_lembrete, itens_json, confirmado_em FROM (SELECT * FROM "
+            "capturas_confirmadas ORDER BY confirmado_em DESC LIMIT ?) ORDER BY confirmado_em",
+            (int(limite),))
+        return [dict(r) for r in rows]
 
     # -- helpers de acesso ------------------------------------------------
     # -- propostas de memória (Sprint 4) ---------------------------------

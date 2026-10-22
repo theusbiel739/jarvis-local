@@ -70,6 +70,9 @@ _TIMEOUT_PROCESS = 180
 # Sprint 2.1 — o briefing consulta até 6 fontes em sequência, cada uma com prazo de 5 s
 # (BriefingRequest padrão): o proxy espera mais que esse pior caso.
 _TIMEOUT_BRIEFING = 45
+# Product Slice 01 — `/capturas/run` lê o Lembretes (até 20 s na primeira vez) e interpreta até 2
+# anotações novas com o Qwen local (até 30 s cada): o proxy espera mais que esse pior caso.
+_TIMEOUT_CAPTURAS = 90
 # M1C.2 (DEC-076): prazo por operação de socket do upload de anexo (até 15 MiB, só loopback).
 _TIMEOUT_ANEXO = 60
 _ROTA_ANEXOS = re.compile(r"/conversations/[^/]+/attachments")
@@ -3181,7 +3184,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if (caminho.startswith("/approvals/") or caminho.startswith("/tasks/")
                     or caminho == "/ingest/sources" or caminho.startswith("/ingest/sources/")
-                    or caminho == "/briefing/run"):
+                    or caminho == "/briefing/run"
+                    or caminho in ("/capturas/run", "/capturas/confirmar")):
                 # Sprint 11 — mutações: PROXY para o Runtime, que delega a Approval Gate/
                 # Supervisor/pipeline de ingestão (a UI NUNCA decide autorização/transição/parse).
                 # Host/Origin/Content-Type já passaram pela borda (`_borda_ok`, M1A.3).
@@ -3190,9 +3194,9 @@ class _Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     length = 0
                 body = self.rfile.read(length) if 0 < length <= MAX_BODY_BYTES else b"{}"
-                code, dados = self._proxy_post(
-                    caminho, body, _TIMEOUT_BRIEFING if caminho == "/briefing/run"
-                    else _TIMEOUT_HEALTH)
+                prazo = {"/briefing/run": _TIMEOUT_BRIEFING,
+                         "/capturas/run": _TIMEOUT_CAPTURAS}.get(caminho, _TIMEOUT_HEALTH)
+                code, dados = self._proxy_post(caminho, body, prazo)
                 self._responder(code, dados)
                 return
             if caminho != "/process":

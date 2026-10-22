@@ -165,6 +165,35 @@ a:hover { color: var(--jv-text); }
 }
 .botao:hover { color: var(--jv-on-strong); filter: brightness(1.1); }
 
+button.botao { border: 0; cursor: pointer; font: inherit; font-weight: var(--jv-fw-title); }
+button.botao:disabled { cursor: not-allowed; opacity: 0.5; filter: none; }
+
+/* Hoje: Do iPhone (propostas a confirmar) e Próximos (só o que foi confirmado). */
+.capturas-lista { display: flex; flex-direction: column; gap: var(--jv-sp-16); margin-top: var(--jv-sp-12); }
+.captura {
+  display: flex; flex-direction: column; gap: var(--jv-sp-12); padding: var(--jv-sp-16);
+  border: 1px solid var(--jv-border-control); border-radius: var(--jv-radius-6);
+}
+.captura-origem, .captura-rotulo { color: var(--jv-text-muted); font-size: var(--jv-fs-13); margin: 0; }
+.captura-item { display: flex; flex-direction: column; gap: var(--jv-sp-4); }
+.captura-item p { margin: 0; }
+.captura-nome { font-weight: var(--jv-fw-title); overflow-wrap: anywhere; }
+.captura-quando { color: var(--jv-text-muted); }
+.captura-aviso { font-size: var(--jv-fs-13); }
+.captura-escolha { display: flex; flex-wrap: wrap; gap: var(--jv-sp-8); }
+.captura-escolha [aria-pressed="true"] { background: var(--jv-surface-2); border-color: var(--jv-accent); }
+.captura-campo { display: flex; align-items: center; gap: var(--jv-sp-8); font-size: var(--jv-fs-13); }
+.captura-campo input {
+  min-height: 36px; padding: var(--jv-sp-4) var(--jv-sp-8); font: inherit; color: var(--jv-text);
+  background: var(--jv-surface-2); border: 1px solid var(--jv-border-control); border-radius: var(--jv-radius-6);
+}
+.captura-erro { margin: 0; font-size: var(--jv-fs-13); }
+.proximos-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--jv-sp-8); }
+.proximo { display: grid; grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr); gap: var(--jv-sp-12); }
+.proximo-rotulo { color: var(--jv-text-muted); }
+.proximo-texto { overflow-wrap: anywhere; }
+.proximo-ligado { padding-left: var(--jv-sp-16); }
+
 .dados { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--jv-sp-8) var(--jv-sp-24); margin: 0; }
 .dados > div { display: contents; }
 .dados dt { color: var(--jv-text-muted); }

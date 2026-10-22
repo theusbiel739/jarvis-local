@@ -89,6 +89,10 @@ PLIST = {
     "CFBundleShortVersionString": "9.7.0",
     "LSUIElement": True,        # menu bar app: sem ícone no Dock
     "NSHighResolutionCapable": True,
+    # Product Slice 01: o Runtime lê (só leitura) a lista "Jarvis" do Lembretes via osascript; o
+    # macOS mostra este texto no pedido de permissão de Automação.
+    "NSAppleEventsUsageDescription": "O Jarvis lê a lista “Jarvis” do Lembretes para trazer as "
+                                     "anotações do seu iPhone. Ele nunca altera seus lembretes.",
 }
 
 OPTIONS = {

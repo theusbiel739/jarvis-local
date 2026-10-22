@@ -300,6 +300,8 @@ ROTAS_RUNTIME: Tuple[Rota, ...] = (
     _r(r"/process", **_POST),
     _r(r"/developer/workspaces", **_POST),
     _r(r"/briefing/run", **_POST),
+    _r(r"/capturas/run", **_POST),                # Product Slice 01 — captura iPhone → rotina
+    _r(r"/capturas/confirmar", **_POST),
 )
 
 # Dashboard (:3000) — página, `/health` e `/uploads` locais, `/upload` legado e os proxies
@@ -353,6 +355,8 @@ ROTAS_DASHBOARD: Tuple[Rota, ...] = (
     _r(rf"/ingest/sources/{_ID}/(?:cancel|delete)", **_POST),
     _r(r"/process", **_POST),
     _r(r"/briefing/run", **_POST),
+    _r(r"/capturas/run", **_POST),                # Product Slice 01 — proxies para o Runtime
+    _r(r"/capturas/confirmar", **_POST),
 )
 
 _TABELAS = {SUPERFICIE_RUNTIME: ROTAS_RUNTIME, SUPERFICIE_DASHBOARD: ROTAS_DASHBOARD}

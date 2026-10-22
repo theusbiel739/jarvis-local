@@ -43,7 +43,8 @@ def _think_padrao() -> bool:
 
 class OllamaClient:
     def __init__(self, modelo: str = None, host: str = None, timeout: float = 120.0,
-                 think: bool = None, num_predict: int = None) -> None:
+                 think: bool = None, num_predict: int = None,
+                 temperature: float = None) -> None:
         env_modelo = os.environ.get("OLLAMA_MODEL")
         # Prioridade: argumento explícito > OLLAMA_MODEL > DEFAULT_MODEL.
         self.modelo = modelo or env_modelo or DEFAULT_MODEL
@@ -56,6 +57,8 @@ class OllamaClient:
         # Limite de tokens de saída (perf). Env OLLAMA_NUM_PREDICT tem prioridade.
         env_np = os.environ.get("OLLAMA_NUM_PREDICT")
         self.num_predict = int(env_np) if env_np else num_predict
+        # Opt-in (Product Slice 01: extração estruturada repetível). None = payload de sempre.
+        self.temperature = temperature
 
     def generate(self, prompt: str, num_predict: int = None,
                  format_json: bool = False) -> str:
@@ -71,6 +74,8 @@ class OllamaClient:
         np = num_predict if num_predict is not None else self.num_predict
         if np:
             payload["options"] = {"num_predict": int(np)}
+        if self.temperature is not None:
+            payload.setdefault("options", {})["temperature"] = float(self.temperature)
 
         try:
             bruto = self._post(payload)

@@ -9716,8 +9716,8 @@ class TestSprint4Persistencia(unittest.TestCase):
         # O canário reflete o schema ATUAL; tabelas/dados das sprints anteriores seguem
         # preservados (verificado nos testes de migração).
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
-        self.assertEqual(self._store().health()["schema_versao"], 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
+        self.assertEqual(self._store().health()["schema_versao"], 15)
 
     def test_inserir_obter_atualizar_listar(self):
         st = self._store()
@@ -9943,8 +9943,8 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertNotIn("memory_proposals", tabs_v4)     # de fato "v4"
             # (1)(2)(3) abrir com o store atual migra
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(st2.health()["schema_versao"], 15)
             st2.proposta_inserir(id="mem-x", source="chat", content="c", status="pendente")
             # (4) dados antigos preservados
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
@@ -9953,7 +9953,7 @@ class TestSprint4Migracao(unittest.TestCase):
             self.assertEqual(st2.preferencia_obter("markdown"), "sim")
             # (5) idempotente
             st2.inicializar()
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(st2.health()["schema_versao"], 15)
             # (6) nenhuma MKB no SQLite
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
@@ -10180,13 +10180,13 @@ class TestSprint5Migracao(unittest.TestCase):
             conn.execute("DROP TABLE IF EXISTS source_fts")
             conn.execute("UPDATE schema_info SET versao=5"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(st2.health()["schema_versao"], 15)
             st2.fonte_inserir(id="src-x", hash="h", media_type="txt", status="ready")  # tabela existe
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")                    # v4 preservado
             self.assertTrue(st2.proposta_obter("mem-1"))                                # v5 preservado
             st2.inicializar()                                                           # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(st2.health()["schema_versao"], 15)
 
 
 class TestSprint5Formatos(unittest.TestCase):
@@ -10781,8 +10781,8 @@ class TestSprint62Schema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = _os96.path.join(d, "s.db")
             st = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(st.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(st.health()["schema_versao"], 15)
             conn = sqlite3.connect(db)
             tabs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -10807,15 +10807,15 @@ class TestSprint62Schema(unittest.TestCase):
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             conn.execute("UPDATE schema_info SET versao=6"); conn.commit(); conn.close()
             st2 = PersistenceStore(db).inicializar()
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(st2.health()["schema_versao"], 15)
             self.assertEqual(st2.perfil_obter().get("idioma"), "pt")        # v4 preservado
             self.assertTrue(st2.proposta_obter("m1"))                       # v5 preservado
             self.assertTrue(st2.fonte_obter("src-1"))                       # S5 fonte intacta
             self.assertEqual(len(st2.chunks_de("src-1")), 1)               # S5 chunk intacto
             st2.graph_entity_upsert("ent-x", "project", "X")               # tabela do grafo existe
             st2.inicializar()                                              # idempotente
-            self.assertEqual(st2.health()["schema_versao"], 14)
+            self.assertEqual(st2.health()["schema_versao"], 15)
 
 
 class TestSprint62EntityStore(unittest.TestCase):
@@ -11420,8 +11420,8 @@ class TestSprint64Orchestrator(unittest.TestCase):
             store = _store64(d); gs = GraphStore(store)
             _fonte64(store, "TechBridge Journey usa React")
             propor_do_source(store, "src-1", lexicon=_lex64(), graph_store=gs, persistir=True)
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(store.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(store.health()["schema_versao"], 15)
             conn = sqlite3.connect(store.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -11736,8 +11736,8 @@ class TestSprint65Invariantes(unittest.TestCase):
             st, gs, rb = _rb65(d)
             _fonte65(st, "src-1", "TechBridge usa React")
             r = rb.executar(dry_run=False)
-            self.assertEqual(SCHEMA_VERSION, 14)
-            self.assertEqual(st.health()["schema_versao"], 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(st.health()["schema_versao"], 15)
             self.assertEqual(r.extractor_version, "0.1")
             self.assertTrue(r.lexicon_fingerprint)
             conn = sqlite3.connect(st.caminho)
@@ -11974,7 +11974,7 @@ class TestSprint66RankingLimites(unittest.TestCase):
             for _ in range(4):
                 hs.buscar("React", include_proposed=True, depth=2)
             self.assertEqual(len(st.graph_relacoes()), n)
-            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(SCHEMA_VERSION, 15)
             conn = sqlite3.connect(st.caminho)
             tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
@@ -12110,7 +12110,7 @@ class TestSprint6VizGrafo(unittest.TestCase):
     def test_schema_7_e_mkb_intocada(self):
         import sqlite3
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
         conn = sqlite3.connect(self.rt.jarvis_store.caminho)
         tabs = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
@@ -12620,7 +12620,7 @@ class TestSprint7Host(unittest.TestCase):
     # -- INVARIANTES ------------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_reutiliza_allowlist_do_incremento_1(self):
         # não há segunda allowlist concorrente: host referencia SKILL_CAPABILITIES do manifesto
@@ -12901,7 +12901,7 @@ class TestSprint7Registry(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_reutiliza_allowlist_e_effective_dos_incrementos_anteriores(self):
         from core.skills.registry import _CAPS
@@ -13305,7 +13305,7 @@ class TestSprint7Manager(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_manager_reusa_host_e_registry_sem_ampliar_granted(self):
         # o manager delega permissões ao registry (sem allowlist concorrente)
@@ -13632,7 +13632,7 @@ class TestSprint7Refs(unittest.TestCase):
     def test_registry_em_tmp_e_schema_7(self):
         from core.persistence import SCHEMA_VERSION
         self.assertTrue(self.regpath.startswith(self.tmp))   # isolado, não App Support
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_setup_app_nao_precisa_alterar_para_bundle(self):
         # 'core' já está em PACKAGES → refs empacotam por recursão, sem editar setup_app
@@ -13982,7 +13982,7 @@ class TestSprint8Contract(unittest.TestCase):
 
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_sem_io_persistencia(self):
         # operações puras: não criam arquivos no diretório de trabalho
@@ -14162,7 +14162,7 @@ class TestSprint8Routing(unittest.TestCase):
         import core.specialist_catalog as sc
         self.assertFalse(hasattr(sc, "SpecialistResult"))    # não reimporta/duplica 8.1
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
 
 class TestSprint8JobHunter(unittest.TestCase):
@@ -14303,7 +14303,7 @@ class TestSprint8JobHunter(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_permanece_7(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_skills_permanece_isolado(self):
         # o especialista não depende do subsistema de skills
@@ -14504,7 +14504,7 @@ class TestSprint8Fallback(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
         import core.jarvis_core as jc
         self.assertFalse(hasattr(jc, "SkillRegistry"))
 
@@ -14721,7 +14721,7 @@ class TestSprint8EvalHarness(unittest.TestCase):
     # -- INVARIANTES -----------------------------------------------------
     def test_schema_e_skills_isolados(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
         import core.specialist_eval as ev
         self.assertFalse(hasattr(ev, "SkillRegistry"))
         self.assertFalse(hasattr(ev, "SkillManager"))
@@ -14977,7 +14977,7 @@ class TestSprint86ConversationState(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_isolado_nao_importa_memoria_nem_core(self):
         import core.conversation_state as cs
@@ -15473,7 +15473,7 @@ class TestSprint862ReferenceResolver(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_specialist_sdk_intacto(self):
         from core.specialist_contract import SpecialistResult, SPECIALIST_API_VERSION
@@ -15664,7 +15664,7 @@ class TestSprint86Fechamento(unittest.TestCase):
 
     def test_schema_version_atual_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
 
 class _RelogioFake:
@@ -15964,22 +15964,22 @@ class TestSprint9Orchestrator(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao=7")
         conn.commit(); conn.close()
         st2 = PersistenceStore(db).inicializar()                 # migra v7→v8
-        self.assertEqual(SCHEMA_VERSION, 14)
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
+        self.assertEqual(st2.health()["schema_versao"], 15)
         self.assertTrue(st2.buscar_conversa("conv-1"))           # dados preservados
         self.assertEqual(st2.perfil_obter().get("idioma"), "pt")
         # tabelas recriadas e utilizáveis
         st2.task_upsert({"task_id": "t-mig", "state": "PENDING"})
         self.assertEqual(st2.task_get("t-mig")["state"], "PENDING")
         st2.inicializar()                                         # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
 
     # 23) banco novo nasce em v8
     def test_23_banco_novo_em_v8(self):
         from core.persistence import SCHEMA_VERSION
         st = _store_orq()
-        self.assertEqual(SCHEMA_VERSION, 14)
-        self.assertEqual(st.health()["schema_versao"], 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
+        self.assertEqual(st.health()["schema_versao"], 15)
         self.assertIsNone(st.lease_get("qualquer"))               # tabela existe (retorna None)
 
     # 24) Sprint 8.6 permanece consumível (Artifact derivável; sem 2ª memória)
@@ -16357,7 +16357,7 @@ class TestSprint10CodeAgent(unittest.TestCase):
     def test_17_schema_e_capability(self):
         from core.persistence import SCHEMA_VERSION
         from core.code_agent import CODE_AGENT_CAPABILITY
-        self.assertEqual(SCHEMA_VERSION, 14)                      # sem nova persistência/schema
+        self.assertEqual(SCHEMA_VERSION, 15)                      # sem nova persistência/schema
         self.assertEqual(CODE_AGENT_CAPABILITY, "code_agent")
 
     def test_18_code_policy_reusa_approval_gate(self):
@@ -17068,7 +17068,7 @@ class TestSprint11Dashboard(unittest.TestCase):
 
     def test_30_schema_permanece_8(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_31_navegacao_todas_as_telas(self):
         from core.dashboard import INDEX_HTML
@@ -18745,7 +18745,7 @@ class TestConversationMode(unittest.TestCase):
         conn.execute("INSERT INTO conversations(conversation_id,titulo) VALUES ('old','Antiga')")
         conn.commit(); conn.close()
         st = PersistenceStore(db).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 14)
+        self.assertEqual(st.health()["schema_versao"], 15)
         self.assertEqual(st.buscar_conversa("old", com_mensagens=False)["titulo"], "Antiga")
         self.assertEqual(st.conversa_modo("old"), "automatic")
 
@@ -26901,12 +26901,12 @@ class TestBrainBudgetSprint13(unittest.TestCase):
         conn.execute("UPDATE schema_info SET versao = 9")
         conn.commit(); conn.close()
         st2 = PersistenceStore(self._db).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (14, 14))
+        self.assertEqual((SCHEMA_VERSION, st2.health()["schema_versao"]), (15, 15))
         self.assertEqual(st2.buscar_conversa("c-antiga")["titulo"], "conversa v9")
         self.assertEqual(st2.buscar_execucao("req-antiga")["status"], "sucesso")
         self.assertTrue(self._cheap(self._budget(store=st2)).allowed)
         PersistenceStore(self._db).inicializar()        # idempotente
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
 
     # 15
     def test_privacy_restricted_nunca_chega_ao_orcamento(self):
@@ -28816,7 +28816,7 @@ class TestMorningBriefingSprint20(unittest.TestCase):
                                 detalhe=json.dumps(diag))
             (linha,) = store.listar_eventos(r.request_id)
             self.assertEqual(json.loads(linha["detalhe"]), diag)
-            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (14, 14))
+            self.assertEqual((SCHEMA_VERSION, store.health()["schema_versao"]), (15, 15))
         finally:
             store.fechar()
 
@@ -29125,7 +29125,7 @@ class TestMorningBriefingRuntimeSprint21(unittest.TestCase):
         self.assertEqual(resumo["sections"][0]["items"], 2)        # só a contagem
         self.assertEqual(resumo["request_id"], d["briefing"]["request_id"])
         self.assertEqual(store.health()["schema_versao"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 14)                       # nenhuma tabela nova
+        self.assertEqual(SCHEMA_VERSION, 15)                       # nenhuma tabela nova
 
     def test_execucao_nao_muta_nada_alem_do_evento(self):
         srv = self._servidor()
@@ -36718,7 +36718,7 @@ class TestTruthfulnessM1B1(unittest.TestCase):
 
     def test_schema_inalterado(self):
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
 
 # DOM mínimo para o JS da página: só o que card, fila, Histórico, reabertura, Operações e
@@ -37597,7 +37597,7 @@ class TestTruthfulnessM1B3(unittest.TestCase):
     def test_nenhuma_capability_nova(self):
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(sorted(JarvisCore().especialistas), ["career", "job_hunter", "research", "study"])
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
 
     def test_textos_p3_da_dec069(self):
         # cabeçalho: "Jarvis local ativo" (não "Online", que sugere internet)
@@ -37874,7 +37874,7 @@ class TestTruthfulnessM1B4(unittest.TestCase):
         # DEC-069: nenhuma rota nova; exceção B usa a rota que já existia; exceção C rejeitada
         from core import web_boundary as w
         from core.persistence import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
         dashboard = {r.padrao for r in w.ROTAS_DASHBOARD}
         self.assertIn("/agents", dashboard)
         self.assertFalse([p for p in dashboard if "proposals" in p])    # sem proxy de propostas
@@ -39774,9 +39774,9 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
         self._popular_v10(caminho)
         antes = self._despejo(caminho)
         st = PersistenceStore(caminho).inicializar()
-        self.assertEqual(st.health()["schema_versao"], 14)
+        self.assertEqual(st.health()["schema_versao"], 15)
         depois = self._despejo(caminho)
-        self.assertEqual(depois["schema_info"], [(14,)])
+        self.assertEqual(depois["schema_info"], [(15,)])
         antes["conversations"] = [linha + (0,) for linha in antes["conversations"]]   # coluna v12
         antes["messages"] = [linha + (None,) * 5 for linha in antes["messages"]]   # v13 + v14: NULL
         for tabela in antes:
@@ -39812,7 +39812,7 @@ class TestAnexoMigracaoM1C1(unittest.TestCase):
             con.execute("DELETE FROM conversations WHERE conversation_id = 'c2'")
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
         self.assertEqual(AttachmentStore(st2, os.path.join(self.pasta, "anexos"))
                          .ler("c1", aid).valor, b"sintetico")
 
@@ -43008,7 +43008,7 @@ class TestMigracaoV12DEC078(unittest.TestCase):
         st = PersistenceStore(caminho).inicializar()
         depois = self._despejo(caminho)
         self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"], depois["schema_info"]),
-                         (14, 14, [(14,)]))
+                         (15, 15, [(15,)]))
         self.assertEqual(self._colunas(caminho)[-1], ("attachment_derived", "INTEGER", 1, "0"))
         self.assertEqual(depois["conversations"], [linha + (0,) for linha in antes["conversations"]])
         self.assertEqual(depois["messages"],                       # v13 + v14 (M1D.5): NULL
@@ -43056,7 +43056,7 @@ class TestMigracaoV12DEC078(unittest.TestCase):
                          [("c1", 1), ("c2", 0)])                    # a marca fica guardada
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
         self.assertEqual((st2.conversa_derivada("c1"), st2.conversa_derivada("c2")), (True, False))
         self.assertEqual(len(self._colunas(caminho)), 8)            # sem coluna duplicada
 
@@ -43293,7 +43293,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
         dono.liberar()
         s = self._subir()                                         # agora sobe, migra e reconcilia
         self.assertEqual((s.jarvis_store.health()["schema_versao"], os.path.exists(orfao)),
-                         (14, False))
+                         (15, False))
 
     def test_falha_parcial_de_startup_solta_a_trava_e_o_socket(self):
         import socket
@@ -43335,7 +43335,7 @@ class TestUmRuntimePorBancoDEC078(unittest.TestCase):
                 runtime.criar_servidor("127.0.0.1", 0, db_path=apelido)
         b = self._subir(os.path.join(self.pasta, "outro.db"))     # outro banco: permitido
         self.assertNotEqual(b.jarvis_trava_banco.caminho, trava.caminho)
-        self.assertEqual(a.jarvis_store.health()["schema_versao"], 14)
+        self.assertEqual(a.jarvis_store.health()["schema_versao"], 15)
         a.server_close()                                          # shutdown solta
         self.assertEqual((trava.ativa, a.jarvis_trava_banco, os.path.isfile(trava.caminho)),
                          (False, None, True))                     # arquivo fica, sem instância
@@ -43500,7 +43500,7 @@ class TestUmRuntimePorBancoProcessosDEC078(unittest.TestCase):
         status, corpo = self._health(self._porta(r))
         self.assertEqual((status, os.path.exists(orfao)), (200, False))   # agora migra e reconcilia
         con = sqlite3.connect(db)
-        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 14)
+        self.assertEqual(con.execute("SELECT versao FROM schema_info").fetchone()[0], 15)
         con.close()
 
 
@@ -46161,7 +46161,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         from core.persistence import SCHEMA_VERSION, PersistenceStore
         caminho = os.path.join(self.pasta, "novo.db")
         st = PersistenceStore(caminho).inicializar()
-        self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"]), (14, 14))   # M1D.5: v14
+        self.assertEqual((SCHEMA_VERSION, st.health()["schema_versao"]), (15, 15))   # Product Slice 01: v15
         # (nome, tipo, notnull, default): nullable e SEM default — ausência nunca vira local_plain
         self.assertIn(("proveniencia", "TEXT", 0, None), self._colunas_msg(caminho))
 
@@ -46173,7 +46173,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         antes = self._despejo(caminho)
         st = PersistenceStore(caminho).inicializar()
         depois = self._despejo(caminho)
-        self.assertEqual((st.health()["schema_versao"], depois["schema_info"]), (14, [(14,)]))
+        self.assertEqual((st.health()["schema_versao"], depois["schema_info"]), (15, [(15,)]))
         # a proveniência (v13) e as quatro colunas de apresentação (v14, M1D.5) entram NULL
         self.assertEqual(depois["messages"], [linha + (None,) * 5 for linha in antes["messages"]])
         for tabela in ("conversations", "executions", "attachments", "preferences"):
@@ -46194,7 +46194,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
         st2 = PersistenceStore(caminho).inicializar()               # "restart"
         self.assertEqual((self._despejo(caminho), self._objetos(caminho)), (depois, objetos))
         self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
 
     def test_codigo_v12_abre_o_banco_v13_e_a_volta_nao_duplica_a_coluna(self):
         import sqlite3
@@ -46212,7 +46212,7 @@ class TestProvenienciaSchemaM1D1(unittest.TestCase):
                         "criado_em) VALUES ('c1', 'jarvis', 'escrita pela v12', NULL, NULL, 't')")
         con.close()
         st2 = PersistenceStore(caminho).inicializar()               # volta para a versão atual
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
         self.assertEqual([m["proveniencia"] for m in st2.mensagens_para_historico("c1")],
                          ["user_input", "local_plain", None])       # a da v12 fica NULL
         self.assertEqual([c[0] for c in self._colunas_msg(caminho)].count("proveniencia"), 1)
@@ -50174,7 +50174,7 @@ class TestApresentacaoPersistenciaM1D5(unittest.TestCase):
         antes = self._sql(caminho, "SELECT * FROM messages ORDER BY id")
         st = PersistenceStore(caminho).inicializar()
         self.assertEqual((st.health()["schema_versao"],
-                          self._sql(caminho, "SELECT versao FROM schema_info")), (14, [(14,)]))
+                          self._sql(caminho, "SELECT versao FROM schema_info")), (15, [(15,)]))
         depois = self._sql(caminho, "SELECT * FROM messages ORDER BY id")
         self.assertEqual(depois, [linha + (None,) * 4 for linha in antes])
         colunas = [tuple(r[1:5]) for r in self._sql(caminho, "PRAGMA table_info(messages)")]
@@ -50222,7 +50222,7 @@ class TestApresentacaoPersistenciaM1D5(unittest.TestCase):
                         "'t', 'local_plain')")
         con.close()
         st2 = PersistenceStore(caminho).inicializar()
-        self.assertEqual(st2.health()["schema_versao"], 14)
+        self.assertEqual(st2.health()["schema_versao"], 15)
         conv = st2.buscar_conversa("c1", apresentacao=True)
         self.assertEqual([m["apresentacao"] for m in conv["mensagens"]],
                          [None, {"formato_texto": None, "cerebro": "local", "modelo": None,
@@ -51975,13 +51975,20 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
                 self.assertNotIn(proibido, js, (nome, proibido))
             for imp in re.findall(r'^import .* from "([^"]+)";$', js, re.M):
                 self.assertIn(imp, {"./" + n for n in _M22_ASSETS if n.endswith(".js")}, (nome, imp))
-            self.assertIsNone(re.search(r'"(?:POST|PUT|PATCH|DELETE)"', js), nome)
-        # o v2 só LÊ (GET): `/health` (estado) e, na M2.5, `/conversations` e `/diagnostics` (Hoje);
-        # nenhuma outra URL de dado, e só o app.js chama fetch
+            self.assertIsNone(re.search(r'"(?:PUT|PATCH|DELETE)"', js), nome)
+            if nome != "app.js":
+                self.assertNotIn('"POST"', js, nome)
+        # o v2 LÊ por GET `/health` (estado) e, na M2.5, `/conversations` e `/diagnostics` (Hoje); o
+        # único envio (Product Slice 01) é o da captura do iPhone: um `enviarFn` POST no app.js, usado
+        # só por `/capturas/run` e `/capturas/confirmar`. Nenhuma outra URL; só o app.js chama fetch
         urls = {u for js in self.js.values() for u in re.findall(r'"(/[A-Za-z][^"]*)"', js)}
-        self.assertEqual(urls, {"/health", "/conversations", "/diagnostics"})
+        self.assertEqual(urls, {"/health", "/conversations", "/diagnostics", "/capturas/run",
+                                "/capturas/confirmar"})
         self.assertEqual([n for n, js in self.js.items() if "fetch(" in js], ["app.js"])
         self.assertIn('method: "GET"', self.js["app.js"])
+        self.assertEqual(self.js["app.js"].count('method: "POST"'), 1)
+        self.assertEqual(re.findall(r'enviarFn\(caminho, (\{\}|pedido), sinal\)', self.js["api.js"]),
+                         ["{}", "pedido"])
 
     def test_sidebar_exata_e_dashboard_atual(self):
         nav = [e for e in self.els if e["tag"] == "nav"]
@@ -52050,8 +52057,14 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         self.assertFalse([e for e in self.els if e["tag"] in ("input", "select", "textarea", "form")])
         botoes = [(e["attrs"].get("type"), e["attrs"].get("data-acao"), " ".join(e["texto"].split()))
                   for e in self.els if e["tag"] == "button"]
-        self.assertEqual(botoes, [("button", "tentar-conversas", "Tentar de novo"),
+        self.assertEqual(botoes, [("button", "tentar-capturas", "Tentar de novo"),
+                                  ("button", "tentar-conversas", "Tentar de novo"),
                                   ("button", "tentar-cerebros", "Tentar de novo")])
+        # Product Slice 01: Do iPhone e Próximos entram antes do Continuar, sem mexer nos demais
+        self.assertLess(hoje.index("Do iPhone"), hoje.index("Próximos"))
+        self.assertLess(hoje.index("Próximos"), hoje.index("Continuar"))
+        self.assertIn("Só a lista “Jarvis” do Lembretes é lida, e nada entra na sua rotina sem "
+                      "confirmação.", hoje)
         principal = [e for e in self.els if "bloco-principal" in e["attrs"].get("class", "").split()]
         self.assertEqual([e["attrs"].get("data-campo") for e in principal], ["continuar"])
         # M2.5 (DEC-070, modo discreto): o Continuar não expõe título nem conteúdo — nem oculto
@@ -52160,7 +52173,7 @@ class TestDashboardV2AssetsM22(unittest.TestCase):
         from core.persistence import SCHEMA_VERSION
         self.assertEqual(hashlib.sha256(dashboard.INDEX_HTML.encode("utf-8")).hexdigest(),
                          _M22_LEGADO_SHA256)
-        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(SCHEMA_VERSION, 15)
         relativos = {}
         for no in ast.walk(ast.parse(inspect.getsource(dashboard))):
             if isinstance(no, ast.ImportFrom) and no.level:
@@ -52342,6 +52355,7 @@ function criarDom() {
   };
   const doc = ouvintes({ title: "Hoje · Jarvis", visibilityState: "visible", focado: null });
   const el = (id, extra = {}) => ouvintes(Object.assign({ id, textContent: "", hidden: false, dataset: {}, atributos: {},
+    filhos: [], replaceChildren(...f) { this.filhos = f; }, appendChild(f) { this.filhos.push(f); return f; },
     setAttribute(k, v) { this.atributos[k] = String(v); }, removeAttribute(k) { delete this.atributos[k]; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.atributos, k) ? this.atributos[k] : null; },
     focus() { doc.focado = this.id; } }, extra));
@@ -52373,6 +52387,7 @@ function criarDom() {
   };
   doc.getElementById = (id) => ids[id] || null;
   doc.querySelectorAll = (sel) => (sel === ".nav-item" ? nav : []);
+  doc.createElement = (tag) => el("novo-" + tag, { tag });
   return { doc, ids, nav, conteudo, montagens, ouvintes };
 }
 
@@ -52381,6 +52396,7 @@ const CONVERSAS_OK = { conversations: [
   { conversation_id: "c-a", titulo: "Revisar o plano de estudos", atualizado_em: "2026-10-19T10:15:00+00:00",
     mode: "study", privacy_state: "standard" },
   { conversation_id: "c-b", titulo: "Mais antiga", atualizado_em: "2026-10-17T19:36:00+00:00" }] };
+const CAPTURAS_VAZIA = { status: "ok", estado: "ok", pendentes: [], aguardando: 0, proximos: [] };
 const DIAG_OK = { runtime: "ok", persistencia: { ok: true, caminho: "/Users/<user>/segredo.db" },
   brain_openai: { enabled: true, estado: "available", used_today: 2, daily_limit: 5, remaining: 3,
     provider: "openai_subscription", transport: "codex_cli", profile: "openai_general", model: "gpt-x",
@@ -52408,7 +52424,8 @@ await caso("pagina", async () => {
   const rel = criarRelogio(); const fetches = [], respostas = [];
   const dom = criarDom(); const { doc, ids, nav, conteudo, montagens } = dom;
   const rotas = { "/conversations": () => Promise.resolve(respostaOk(CONVERSAS_OK)),
-                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)) };
+                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)),
+                  "/capturas/run": () => Promise.resolve(respostaOk(CAPTURAS_VAZIA)) };
   const { win, historico } = montarJanela(dom, rel, rotas, respostas, fetches);
   globalThis.window = win; globalThis.document = doc;
   const saude = () => fetches.filter((f) => f.url === "/health").length;
@@ -52457,7 +52474,10 @@ await caso("pagina", async () => {
   foco.resolver(respostaOk({ online: true, persistencia: true, versao: "6.1" })); await esvaziar();
   p.depoisDoFoco = { ativos: rel.ativos(), proximo: rel.proximo() };
   p.maxPolling = rel.maxPorMs()[30000]; p.fetches = fetches.filter((f) => f.url === "/health");
-  p.todasGet = fetches.every((f) => f.metodo === "GET" && f.cache === "no-store" && f.credenciais === "same-origin");
+  p.todasGet = fetches.filter((f) => f.url !== "/capturas/run")
+    .every((f) => f.metodo === "GET" && f.cache === "no-store" && f.credenciais === "same-origin");
+  p.capturas = [...new Set(fetches.filter((f) => f.url === "/capturas/run")
+    .map((f) => JSON.stringify([f.metodo, f.cache, f.credenciais])))].map((x) => JSON.parse(x));
   p.urls = [...new Set(fetches.map((f) => f.url))].sort();
   delete globalThis.window; delete globalThis.document;
   return p;
@@ -52538,7 +52558,8 @@ await caso("hojeApp", async () => {
   const rel = criarRelogio(); const fetches = [], filaSaude = [];
   const dom = criarDom(); const { doc, conteudo } = dom;
   const rotas = { "/conversations": () => Promise.resolve(respostaOk(CONVERSAS_OK)),
-                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)) };
+                  "/diagnostics": () => Promise.resolve(respostaOk(DIAG_OK)),
+                  "/capturas/run": () => Promise.resolve(respostaOk(CAPTURAS_VAZIA)) };
   const { win } = montarJanela(dom, rel, rotas, filaSaude, fetches);
   globalThis.window = win; globalThis.document = doc;
   const leituras = () => fetches.filter((f) => f.url !== "/health").map((f) => f.url);
@@ -52569,12 +52590,14 @@ await caso("hojeApp", async () => {
   filaSaude.push(() => Promise.reject(new TypeError("Failed to fetch")));
   rotas["/conversations"] = () => Promise.reject(new TypeError("Failed to fetch"));
   rotas["/diagnostics"] = () => Promise.reject(new TypeError("Failed to fetch"));
+  rotas["/capturas/run"] = () => Promise.reject(new TypeError("Failed to fetch"));
   doc.visibilityState = "visible"; doc.disparar("visibilitychange"); await esvaziar();
   p.offline = Object.assign(conta(), { cerebros: c()["cerebros-estado"].textContent,
     continuar: c()["continuar-estado"].textContent, conversa: !c()["continuar-conversa"].hidden });
   // polling de 30 s com o Jarvis de volta: a transição offline → ativo recarrega o Hoje uma vez
   rotas["/conversations"] = () => Promise.resolve(respostaOk(CONVERSAS_OK));
   rotas["/diagnostics"] = () => Promise.resolve(respostaOk(DIAG_OK));
+  rotas["/capturas/run"] = () => Promise.resolve(respostaOk(CAPTURAS_VAZIA));
   filaSaude.push(() => Promise.resolve(respostaOk({ online: true, persistencia: true, versao: "6.1" })));
   await rel.avancar(30000);
   p.recuperou = Object.assign(conta(), { cerebros: c()["cerebros-estado"].hidden ? null : c()["cerebros-estado"].textContent });
@@ -52584,6 +52607,7 @@ await caso("hojeApp", async () => {
   const antesPolling = conta(); await rel.avancar(60000);
   p.polling = { antes: antesPolling, depois: conta() };
   p.maxPorMs = rel.maxPorMs(); p.leituras = leituras();
+  p.capturas = fetches.filter((f) => f.url === "/capturas/run").length;
   p.semInternos = !/segredo|codex_cli|openai_general|openai_subscription|config_source|cli_path|codex_home|gpt-x|keys_from_file|Revisar o plano|Mais antiga/
     .test(JSON.stringify(Object.fromEntries(Object.entries(c()).map(([k, v]) => [k, v.textContent]))));
   delete globalThis.window; delete globalThis.document;
@@ -52771,7 +52795,8 @@ class TestDashboardV2JSM22(unittest.TestCase):
                                                           "leiturasHoje")},
                          {"hash": "#/hoje", "tela": "hoje", "titulo": "Hoje · Jarvis", "ativo": ["#/hoje"],
                           "historico": ["#/hoje"], "focado": None, "fetches": 1, "ativos": 1,
-                          "dataPreenchida": True, "leiturasHoje": ["/conversations", "/diagnostics"]})
+                          "dataPreenchida": True,
+                          "leiturasHoje": ["/conversations", "/diagnostics", "/capturas/run"]})
         self.assertEqual(p["carregada"]["topo"], {"estado": None, "orb": "verificando",
                                                  "texto": "Verificando estado…", "faixa": None})
         self.assertEqual(p["depoisDoHealth"], {"topo": {"estado": "local_ativo", "orb": "local_ativo",
@@ -52808,8 +52833,9 @@ class TestDashboardV2JSM22(unittest.TestCase):
         self.assertEqual(p["depoisDoFoco"], {"ativos": 1, "proximo": 30000})            # reagenda
         self.assertEqual(p["maxPolling"], 1)                     # um único timer de polling
         self.assertEqual(len(p["fetches"]), 5)
-        self.assertTrue(p["todasGet"])
-        self.assertEqual(p["urls"], ["/conversations", "/diagnostics", "/health"])
+        self.assertTrue(p["todasGet"])                        # tudo GET, menos a captura (POST)
+        self.assertEqual(p["capturas"], [["POST", "no-store", "same-origin"]])
+        self.assertEqual(p["urls"], ["/capturas/run", "/conversations", "/diagnostics", "/health"])
         for chamada in p["fetches"]:
             self.assertEqual(chamada, {"url": "/health", "metodo": "GET", "cache": "no-store",
                                        "credenciais": "same-origin", "sinal": True})
@@ -52827,7 +52853,7 @@ class TestDashboardV2JSM22(unittest.TestCase):
         self.assertTrue(t["conversa"]["meta"].startswith("Atualizada "))
         # nada de título, conteúdo nem controle para revelar (DEC-070, M2.5)
         self.assertFalse({"titulo", "titulo-oculto", "preview"} & set(t["conversa"]["campos"]))
-        self.assertEqual(t["conversa"]["acoes"], ["tentar-cerebros", "tentar-conversas"])
+        self.assertEqual(t["conversa"]["acoes"], ["tentar-capturas", "tentar-cerebros", "tentar-conversas"])
 
     def test_hoje_estados_carregando_vazio_erro_e_offline_sao_distintos(self):
         t = self._c("hojeTela")
@@ -52930,7 +52956,8 @@ class TestDashboardV2JSM22(unittest.TestCase):
         self.assertEqual(a["polling"]["depois"], {"saude": 7, "conversas": 5, "diagnostico": 5})  # só /health
         self.assertEqual(a["maxPorMs"].get("30000"), 1)
         self.assertLessEqual(a["maxPorMs"].get("7000", 0), 3)              # um prazo por leitura em voo
-        self.assertEqual(set(a["leituras"]), {"/conversations", "/diagnostics"})
+        self.assertEqual(set(a["leituras"]), {"/conversations", "/diagnostics", "/capturas/run"})
+        self.assertEqual(a["capturas"], a["recuperou"]["conversas"])       # nenhuma leitura periódica
 
 
 
@@ -53044,3 +53071,991 @@ class TestHojeContratoRealM25(unittest.TestCase):
         self.assertEqual(set(s["diag"]["dados"]["claude"]), {"habilitado", "bloqueio", "usadas", "limite"})
         self.assertEqual({k for c in s["conv"]["dados"] for k in c}, {"temMensagens", "atualizadoEm"})
         self.assertEqual([c["temMensagens"] for c in s["conv"]["dados"]], [False, True, True])
+
+
+# =============================================================================================
+# Product Slice 01 — captura iPhone → rotina (lista "Jarvis" do Lembretes → Qwen local →
+# confirmação humana no #/hoje). Fixtures do Product Proof 0/0b (21–22/10/2026), só estrutura: o
+# texto que o atalho "Anotar no Jarvis" gravou, o que a Siri pura fez (frase dividida em dois
+# lembretes no mesmo segundo) e saídas REAIS do qwen2.5:7b local — inclusive os erros vistos
+# (data decidida pelo modelo, tarefa com título nulo, compromisso perdido, compromisso alucinado).
+# Nenhum teste toca o Lembretes nem o Ollama reais: o `osascript` e o modelo são falsos.
+# =============================================================================================
+_S01_ATALHO = "Sexta tenho prova sete e preciso estudar antes"
+_S01_CRIADO = "2026-10-22T10:39:58.000Z"                 # qui 22/10 07:39:58 (−03:00)
+_S01_REF = "x-apple-reminder://4B9C0D1E-0000-4000-8000-A7A1H0000001"
+_S01_SIRI_PURA = (("x-apple-reminder://5A1B2C3D-0000-4000-8000-517100000001", "Sexta eu tenho prova",
+                   "2026-10-21T18:50:53.000Z"),
+                  ("x-apple-reminder://5A1B2C3D-0000-4000-8000-517100000002", "Preciso estudar antes",
+                   "2026-10-21T18:50:53.000Z"))
+_S01_ESTUDAR = {"titulo": "Estudar", "prazo_dito": "antes", "relacionada_a": "Prova"}
+_S01_QWEN = {
+    # saída real do prompt final para o texto do atalho ("sete" sem período)
+    "atalho": {"compromissos": [{"titulo": "Prova", "dia_dito": "sexta", "hora_dita": "sete"}],
+               "tarefas": [_S01_ESTUDAR]},
+    "19h": {"compromissos": [{"titulo": "Prova", "dia_dito": "sexta", "hora_dita": "19h"}],
+            "tarefas": [_S01_ESTUDAR]},
+    "sete_da_noite": {"compromissos": [{"titulo": "Prova", "dia_dito": "Sexta",
+                                        "hora_dita": "sete da noite"}], "tarefas": [_S01_ESTUDAR]},
+    # Proof: o modelo tentou decidir a data ("sexta" → 27/10, uma terça) — campo ignorado
+    "data_inventada": {"compromissos": [{"titulo": "Prova", "dia_dito": "sexta",
+                                         "hora_dita": "19h", "data": "2026-10-27", "hora": "08:00"}],
+                       "tarefas": [_S01_ESTUDAR]},
+    # Proof ("amanhã às 8 tenho dentista"): tarefa com título nulo; aqui com "oito e meia"
+    "titulo_nulo": {"compromissos": [{"titulo": "Dentista", "dia_dito": "amanhã",
+                                      "hora_dita": "oito e meia"}],
+                    "tarefas": [{"titulo": None, "prazo_dito": None, "relacionada_a": "Dentista"}]},
+    # Proof (1 em 10 sem temperatura 0): o compromisso sumiu e só a tarefa veio
+    "perdeu_compromisso": {"compromissos": [], "tarefas": [{"titulo": "Estudar", "prazo_dito": "antes",
+                                                            "relacionada_a": None}]},
+    # Proof ("tenho prova e preciso estudar antes", sem dia): compromisso alucinado para "hoje"
+    "alucinou": {"compromissos": [{"titulo": "Estudar", "dia": None, "data": "2026-10-21", "hora": None}],
+                 "tarefas": []},
+    "meio_dia": {"compromissos": [{"titulo": "Almoço", "dia_dito": "amanhã",
+                                   "hora_dita": "meio-dia"}], "tarefas": []},
+}
+
+
+def _s01_fuso():
+    from datetime import timedelta, timezone
+    return timezone(timedelta(hours=-3))
+
+
+class _S01Executor:
+    """`osascript` falso: registra cada chamada e devolve a saída configurada (nunca o real)."""
+
+    def __init__(self, itens=((_S01_REF, _S01_ATALHO, _S01_CRIADO),), estado="ok", rc=0, erro=b"",
+                 excecao=None, saida=None):
+        self.itens, self.estado, self.rc, self.erro = list(itens), estado, rc, erro
+        self.excecao, self.saida, self.chamadas = excecao, saida, []
+
+    def __call__(self, argv, env, timeout):
+        self.chamadas.append((list(argv), dict(env), timeout))
+        if self.excecao is not None:
+            raise self.excecao
+        if self.saida is not None:
+            return self.rc, self.saida, self.erro
+        corpo = {"estado": self.estado, "itens": [{"id": r, "titulo": t, "criado": c} for r, t, c in self.itens]}
+        return self.rc, json.dumps(corpo).encode("utf-8"), self.erro
+
+
+class _S01Modelo:
+    """Qwen falso (host loopback), com as saídas em fila; registra prompt e formato."""
+
+    host = "http://127.0.0.1:11434"
+
+    def __init__(self, *saidas, host=None):
+        self.saidas, self.prompts, self.formatos = list(saidas), [], []
+        if host:
+            self.host = host
+
+    def generate(self, prompt, num_predict=None, format_json=False):
+        self.prompts.append(prompt)
+        self.formatos.append(format_json)
+        saida = self.saidas.pop(0) if len(self.saidas) > 1 else self.saidas[0]
+        if isinstance(saida, Exception):
+            raise saida
+        return saida if isinstance(saida, str) else json.dumps(saida)
+
+
+class TestCapturasSlice01(unittest.TestCase):
+    """Product Slice 01 — backend: leitura SÓ da lista Jarvis (iCloud), sem escrita no Lembretes;
+    o Qwen local dá só estrutura e expressões ditas; data e hora resolvidas de forma determinística
+    e mínima; ambiguidade e expressão não suportada exigem a pessoa; nada é gravado sem
+    confirmação; confirmação idempotente, que sobrevive a restart e não volta ao modelo."""
+
+    def setUp(self):
+        import shutil
+        from core.persistence import PersistenceStore
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        self.db = os.path.join(self.pasta, "s01.db")
+        self.store = PersistenceStore(self.db).inicializar()
+
+    def _capturas(self, executor=None, modelo=None, store=None, agora="2026-10-22T11:00:00+00:00"):
+        from datetime import datetime
+        from core import capturas as c
+        executor = executor if executor is not None else _S01Executor()
+        return c.CapturasLembretes(store or self.store, ler=lambda: c.ler_lembretes(executar=executor),
+                                   modelo=modelo, fuso=_s01_fuso(),
+                                   relogio=lambda: datetime.fromisoformat(agora))
+
+    def _linhas(self):
+        import sqlite3
+        con = sqlite3.connect(self.db)
+        try:
+            return con.execute("SELECT ref_lembrete, itens_json FROM capturas_confirmadas").fetchall()
+        finally:
+            con.close()
+
+    # -- fonte ----------------------------------------------------------------------------
+    def test_le_somente_a_lista_jarvis_do_icloud_sem_escrever_no_lembretes(self):
+        import inspect
+        import re
+        from core import capturas as c
+        js = c.SCRIPT_LEITURA
+        self.assertIn('R.accounts.whose({ name: "iCloud" })()', js)
+        self.assertIn('conta.lists.whose({ name: "Jarvis" })()', js)
+        self.assertIn("listas[0].reminders.whose({ completed: false })", js)
+        # nenhuma outra lista, conta ou lembrete sem filtro; nenhum verbo nem atribuição de escrita
+        self.assertEqual(re.findall(r"\.(accounts|lists|reminders)\b(?!\.whose)", js), [])
+        self.assertIsNone(re.search(r"\.(make|delete|duplicate|move|save|show|quit|open)\(", js))
+        self.assertIsNone(re.search(r"\.(completed|name|body|dueDate|remindMeDate|alldayDueDate|priority|"
+                                    r"flagged|properties)\s*=(?!=)", js))
+        ex = _S01Executor()
+        estado, lembretes = c.ler_lembretes(executar=ex)
+        self.assertEqual((estado, [(l.ref, l.texto) for l in lembretes]), ("ok", [(_S01_REF, _S01_ATALHO)]))
+        (argv, env, timeout), = ex.chamadas
+        self.assertEqual(argv, ["/usr/bin/osascript", "-l", "JavaScript", "-e", js])
+        self.assertEqual(env["PATH"], "/usr/bin:/bin")
+        self.assertLessEqual(set(env), {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"})
+        self.assertEqual(timeout, c.TIMEOUT_LEITURA_S)
+        # o módulo só executa um processo, só o osascript, só com o script de leitura
+        fonte = inspect.getsource(c)
+        self.assertEqual(fonte.count("subprocess.run("), 1)
+        self.assertEqual(fonte.count("SCRIPT_LEITURA]"), 1)
+
+    def test_estados_da_leitura_e_itens_invalidos_nunca_viram_excecao(self):
+        import subprocess as sp
+        from core import capturas as c
+        casos = {
+            "lista_nao_encontrada": _S01Executor(itens=(), estado="lista_nao_encontrada"),
+            "lista_ambigua": _S01Executor(itens=(), estado="lista_ambigua"),
+            "sem_permissao": _S01Executor(rc=1, erro=b"execution error: Not authorized to send Apple events "
+                                                     b"to Reminders. (-1743)"),
+            "indisponivel": _S01Executor(rc=1, erro=b"execution error: Error: timeout"),
+        }
+        for esperado, ex in casos.items():
+            self.assertEqual(c.ler_lembretes(executar=ex), (esperado, ()), esperado)
+        for ex in (_S01Executor(excecao=sp.TimeoutExpired("osascript", 20)), _S01Executor(excecao=OSError("x")),
+                   _S01Executor(saida=b"nao e json"), _S01Executor(saida=b'{"estado": "outro", "itens": []}'),
+                   _S01Executor(saida=b"x" * (c.MAX_SAIDA + 1))):
+            self.assertEqual(c.ler_lembretes(executar=ex), ("indisponivel", ()))
+        ruins = [("x-apple-reminder://OK-1", "   ", _S01_CRIADO), ("outro://ID", "texto", _S01_CRIADO),
+                 ("x-apple-reminder://OK-2", "sem criação", None),
+                 ("x-apple-reminder://OK-3", "sem fuso", "2026-10-22T10:00:00"),
+                 ("x-apple-reminder://OK-4", "válido", "2026-10-22T09:00:00.000Z")]
+        estado, lembretes = c.ler_lembretes(executar=_S01Executor(itens=ruins))
+        self.assertEqual((estado, [l.ref for l in lembretes]), ("ok", ["x-apple-reminder://OK-4"]))
+
+    # -- interpretação ------------------------------------------------------------------------
+    def test_qwen_estrutura_o_texto_real_do_atalho(self):
+        modelo = _S01Modelo(_S01_QWEN["atalho"])
+        estado, dados = self._capturas(modelo=modelo).run()
+        self.assertEqual((estado, dados["estado"], dados["aguardando"]), ("ok", "ok", 0))
+        (p,) = dados["pendentes"]
+        self.assertRegex(p["id"], r"^cap-[0-9a-f]{16}$")
+        self.assertEqual(p["estado"], "pronta")
+        self.assertEqual(p["compromissos"], [{"titulo": "Prova", "data": "2026-10-23",
+                                              "data_status": "definida", "hora": None, "hora_status": "ambigua",
+                                              "opcoes_hora": ["07:00", "19:00"]}])
+        self.assertEqual(p["tarefas"], [{"titulo": "Estudar", "compromisso": 0, "relacao": "antes",
+                                         "prazo_dito": None, "data": None, "data_status": None}])
+        self.assertNotIn("artigo", modelo.prompts[0])               # nenhuma frase montada por artigo
+        self.assertEqual(modelo.formatos, [True])
+        self.assertIn("Anotação: " + _S01_ATALHO, modelo.prompts[0])
+        # nada da origem sai na proposta: nem a referência do lembrete nem o texto bruto
+        self.assertNotIn(_S01_REF, json.dumps(dados))
+        self.assertNotIn(_S01_ATALHO, json.dumps(dados))
+
+    def test_modelo_nao_decide_data_nem_hora_absolutas(self):
+        import re
+        from core import capturas as c
+        modelo = _S01Modelo(_S01_QWEN["data_inventada"])
+        (p,) = self._capturas(modelo=modelo).run()[1]["pendentes"]
+        self.assertEqual((p["compromissos"][0]["data"], p["compromissos"][0]["hora"]), ("2026-10-23", "19:00"))
+        # o modelo não recebe a data de hoje nem nenhuma data
+        self.assertIsNone(re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}|hoje é", modelo.prompts[0]))
+        self.assertIn("Não calcule datas.", c.PROMPT)
+        # sem dia dito, nada é inventado: a data fica para a pessoa
+        (p,) = self._capturas(modelo=_S01Modelo(_S01_QWEN["alucinou"])).run()[1]["pendentes"]
+        self.assertEqual({k: p["compromissos"][0][k] for k in ("data", "data_status", "hora", "hora_status")},
+                         {"data": None, "data_status": "ausente", "hora": None, "hora_status": "ausente"})
+
+    def test_dia_da_semana_resolvido_deterministicamente(self):
+        from datetime import date, datetime
+        from core import capturas as c
+        criado = datetime.fromisoformat("2026-10-22T07:39:58-03:00")          # quinta-feira
+        esperado = {"sexta": date(2026, 10, 23), "Sexta-feira": date(2026, 10, 23), "sábado": date(2026, 10, 24),
+                    "domingo": date(2026, 10, 25), "segunda": date(2026, 10, 26), "quarta": date(2026, 10, 28),
+                    "hoje": date(2026, 10, 22), "amanhã": date(2026, 10, 23), "depois de amanhã": date(2026, 10, 24)}
+        for dito, dia in esperado.items():
+            self.assertEqual(c.resolver_dia(dito, criado, _s01_fuso()), (dia, "definida"), dito)
+        for dito in ("quinta", "na sexta", "dia 24", "24/10", "semana que vem", "próxima sexta"):
+            self.assertEqual(c.resolver_dia(dito, criado, _s01_fuso()), (None, "nao_suportada"), dito)
+        self.assertEqual(c.resolver_dia(None, criado, _s01_fuso()), (None, "ausente"))
+        # a base é o dia LOCAL da criação: 23/10 01:30 UTC ainda é quinta, 22/10, em −03:00
+        noite = datetime.fromisoformat("2026-10-23T01:30:00+00:00")
+        self.assertEqual(c.resolver_dia("sexta", noite, _s01_fuso()), (date(2026, 10, 23), "definida"))
+        self.assertEqual(c.resolver_dia("amanhã", noite, _s01_fuso()), (date(2026, 10, 23), "definida"))
+
+    def test_horas_explicitas_periodo_ambiguas_e_nao_suportadas(self):
+        from core import capturas as c
+        definidas = {"19h": "19:00", "às 19h": "19:00", "19:30": "19:30", "19h30": "19:30", "19 horas": "19:00",
+                     "7h": "07:00", "19": "19:00", "sete da noite": "19:00", "às sete da noite": "19:00",
+                     "sete da manhã": "07:00", "duas da tarde": "14:00", "7 da noite": "19:00",
+                     "onze da noite": "23:00"}
+        for dita, hora in definidas.items():
+            self.assertEqual(c.resolver_hora(dita), (hora, (), "definida"), dita)
+        for dita in ("sete", "às sete", "Sete", "sete horas", "7"):
+            self.assertEqual(c.resolver_hora(dita), (None, ("07:00", "19:00"), "ambigua"), dita)
+        for dita in ("12", "às 12", "doze", "doze horas"):                 # nunca escolhe sozinho
+            self.assertEqual(c.resolver_hora(dita), (None, ("00:00", "12:00"), "ambigua"), dita)
+        self.assertEqual(c.resolver_hora("12h"), ("12:00", (), "definida"))   # 24h explícito
+        for dita in ("oito e meia", "meio-dia", "meia-noite", "três da manhã", "25h", "19 da noite",
+                     "lá pelas sete", "de tarde", "doze da noite", "12 da tarde"):
+            self.assertEqual(c.resolver_hora(dita), (None, (), "nao_suportada"), dita)
+        self.assertEqual(c.resolver_hora(None), (None, (), "ausente"))
+        for chave, hora in (("19h", "19:00"), ("sete_da_noite", "19:00")):
+            (p,) = self._capturas(modelo=_S01Modelo(_S01_QWEN[chave])).run()[1]["pendentes"]
+            self.assertEqual((p["compromissos"][0]["hora"], p["compromissos"][0]["hora_status"]),
+                             (hora, "definida"), chave)
+        for chave in ("titulo_nulo", "meio_dia"):
+            (p,) = self._capturas(modelo=_S01Modelo(_S01_QWEN[chave])).run()[1]["pendentes"]
+            self.assertEqual((p["compromissos"][0]["hora_status"], p["compromissos"][0]["opcoes_hora"]),
+                             ("nao_suportada", []), chave)
+
+    def test_titulo_vazio_e_campos_fora_do_contrato_sao_rejeitados(self):
+        from core import capturas as c
+        comps, tarefas = c.estruturar({
+            "compromissos": [{"titulo": None}, {"titulo": "  "}, {"titulo": "null"}, "lixo",
+                             {"titulo": "Prova", "artigo": "la", "dia_dito": "sexta", "extra": "x"}],
+            "tarefas": [{"titulo": ""}, {"titulo": "Estudar", "relacionada_a": "Outra coisa", "prazo_dito": "antes"},
+                        {"titulo": "Revisar", "relacionada_a": "prova", "prazo_dito": "logo"}]})
+        self.assertEqual(comps, ({"titulo": "Prova", "dia_dito": "sexta", "hora_dita": None},))
+        self.assertEqual(tarefas, ({"titulo": "Estudar", "compromisso": None, "relacao": None, "prazo_dito": "antes"},
+                                   {"titulo": "Revisar", "compromisso": 0, "relacao": None, "prazo_dito": "logo"}))
+        self.assertEqual(c.estruturar({"compromissos": "x", "tarefas": None}), ((), ()))
+        muitos = c.estruturar({"compromissos": [{"titulo": "C%d" % i} for i in range(12)],
+                               "tarefas": [{"titulo": "T%d" % i} for i in range(12)]})
+        self.assertEqual([len(x) for x in muitos], [c.MAX_ITENS, c.MAX_ITENS])
+        with self.assertRaises(ValueError):
+            c.estruturar(["não é objeto"])
+        (p,) = self._capturas(modelo=_S01Modelo(_S01_QWEN["titulo_nulo"])).run()[1]["pendentes"]
+        self.assertEqual(p["tarefas"], [])                                   # a tarefa sem título saiu
+        (p,) = self._capturas(modelo=_S01Modelo({"compromissos": [{"titulo": ""}], "tarefas": []})).run()[1]["pendentes"]
+        self.assertEqual(p["estado"], "sem_itens")
+        (p,) = self._capturas(modelo=_S01Modelo(_S01_QWEN["perdeu_compromisso"])).run()[1]["pendentes"]
+        self.assertEqual((p["compromissos"], p["tarefas"]),
+                         ([], [{"titulo": "Estudar", "compromisso": None, "relacao": None, "prazo_dito": "antes",
+                                "data": None, "data_status": "nao_suportada"}]))
+
+    def test_falha_do_modelo_vira_estado_e_e_tentada_de_novo(self):
+        from core import capturas as c
+        modelo = _S01Modelo(OSError("ollama fora do ar"), "não é json", _S01_QWEN["19h"])
+        cap = self._capturas(modelo=modelo)
+        (p,) = cap.run()[1]["pendentes"]
+        self.assertEqual((p["estado"], p["compromissos"], p["tarefas"]), ("falhou", [], []))
+        with self.assertRaises(c.CapturaError) as erro:
+            cap.confirmar(p["id"])
+        self.assertEqual(erro.exception.codigo, "nada_para_confirmar")
+        self.assertEqual(cap.run()[1]["pendentes"][0]["estado"], "falhou")   # JSON inválido
+        self.assertEqual(cap.run()[1]["pendentes"][0]["estado"], "pronta")   # falha não fica em cache
+        self.assertEqual(len(modelo.prompts), 3)
+
+    def test_interpreta_so_o_que_e_novo_e_no_maximo_dois_por_execucao(self):
+        from core import capturas as c
+        itens = [("x-apple-reminder://N-%d" % i, "sexta tenho prova %d às 19h" % i, "2026-10-22T10:0%d:00.000Z" % i)
+                 for i in range(3)]
+        ex, modelo = _S01Executor(itens=itens), _S01Modelo(_S01_QWEN["19h"])
+        cap = self._capturas(executor=ex, modelo=modelo)
+        d = cap.run()[1]
+        self.assertEqual((len(d["pendentes"]), d["aguardando"], len(modelo.prompts)), (2, 1, 2))
+        d = cap.run()[1]
+        self.assertEqual((len(d["pendentes"]), d["aguardando"], len(modelo.prompts)), (3, 0, 3))
+        cap.run()
+        self.assertEqual(len(modelo.prompts), 3)                             # cache: nada de novo
+        ex.itens[0] = (itens[0][0], "sábado tenho prova às 19h", itens[0][2])   # editado no iPhone
+        cap.run()
+        self.assertEqual(len(modelo.prompts), 4)
+        ex.itens = ex.itens[1:]                                              # apagado: sai do cache
+        self.assertEqual(len(cap.run()[1]["pendentes"]), 2)
+        self.assertEqual(c.MAX_INTERPRETACOES, 2)
+
+    # -- confirmação ------------------------------------------------------------------------
+    def test_nada_e_gravado_sem_confirmacao(self):
+        cap = self._capturas(modelo=_S01Modelo(_S01_QWEN["19h"]))
+        for _ in range(3):
+            cap.run()
+        self.assertEqual(self._linhas(), [])
+        self.assertEqual(self.store.capturas_ja_confirmadas([_S01_REF]), set())
+
+    def test_confirmacao_exige_a_escolha_e_recusa_valor_fora_da_proposta(self):
+        from core import capturas as c
+        cap = self._capturas(modelo=_S01Modelo(_S01_QWEN["atalho"]))
+        (p,) = cap.run()[1]["pendentes"]
+
+        def recusa(*args, codigo="escolha_invalida"):
+            with self.assertRaises(c.CapturaError) as erro:
+                cap.confirmar(*args)
+            self.assertEqual(erro.exception.codigo, codigo, args)
+
+        recusa(p["id"])                                            # hora ambígua sem escolha
+        recusa(p["id"], ["20:00"])                                 # fora das opções
+        recusa(p["id"], ["19:00", "07:00"])                        # tamanho errado
+        recusa(p["id"], "19:00")
+        recusa(p["id"], ["19:00"], ["2026-10-24"])                 # data já definida: não se troca
+        recusa("cap-0000000000000000", ["19:00"], codigo="proposta_desconhecida")
+        recusa("x-apple-reminder://qualquer", codigo="pedido_invalido")
+        recusa(None, codigo="pedido_invalido")
+        self.assertEqual(self._linhas(), [])
+        r = cap.confirmar(p["id"], ["19:00"])
+        self.assertEqual((r["confirmada"], r["ja_confirmada"]), (True, False))
+        (ref, itens), = self._linhas()
+        self.assertEqual(ref, _S01_REF)
+        self.assertEqual(json.loads(itens), {
+            "compromissos": [{"titulo": "Prova", "data": "2026-10-23", "hora": "19:00"}],
+            "tarefas": [{"titulo": "Estudar", "compromisso": 0, "relacao": "antes", "prazo_dito": None,
+                         "data": None}]})
+        self.assertNotIn(_S01_ATALHO, itens)                       # o texto bruto não é guardado
+
+    def test_hora_nao_suportada_e_data_ausente_exigem_informacao_humana(self):
+        from core import capturas as c
+        cap = self._capturas(modelo=_S01Modelo(_S01_QWEN["titulo_nulo"]))
+        (p,) = cap.run()[1]["pendentes"]
+        for horas in (None, [None], ["8h30"], ["8:30"], ["24:00"]):
+            with self.assertRaises(c.CapturaError):
+                cap.confirmar(p["id"], horas)
+        cap.confirmar(p["id"], ["08:30"])
+        self.assertEqual(json.loads(self._linhas()[0][1])["compromissos"][0]["hora"], "08:30")
+        ex = _S01Executor(itens=(("x-apple-reminder://ALUCINOU-1", "tenho prova e preciso estudar antes",
+                                  _S01_CRIADO),))
+        cap = self._capturas(executor=ex, modelo=_S01Modelo(_S01_QWEN["alucinou"]),
+                             agora="2026-10-22T11:05:00+00:00")
+        (p,) = cap.run()[1]["pendentes"]
+        for datas in (None, [None], ["24/10"], ["2026-02-30"], ["amanhã"]):
+            with self.assertRaises(c.CapturaError):
+                cap.confirmar(p["id"], None, datas)
+        cap.confirmar(p["id"], None, ["2026-10-24"])
+        self.assertEqual(json.loads(self.store.listar_capturas_confirmadas()[-1]["itens_json"])["compromissos"],
+                         [{"titulo": "Estudar", "data": "2026-10-24", "hora": None}])
+
+    def test_confirmacao_idempotente_inclusive_em_paralelo(self):
+        import threading
+        cap = self._capturas(modelo=_S01Modelo(_S01_QWEN["19h"]))
+        (p,) = cap.run()[1]["pendentes"]
+        primeira = cap.confirmar(p["id"])
+        segunda = cap.confirmar(p["id"])
+        self.assertEqual((primeira["ja_confirmada"], segunda["ja_confirmada"]), (False, True))
+        self.assertEqual(len(self._linhas()), 1)
+        # duas confirmações ao mesmo tempo de outro lembrete: uma linha só
+        ex = _S01Executor(itens=(("x-apple-reminder://PARALELO-1", "sexta tenho prova às 19h", _S01_CRIADO),))
+        cap = self._capturas(executor=ex, modelo=_S01Modelo(_S01_QWEN["19h"]))
+        (p,) = cap.run()[1]["pendentes"]
+        resultados = []
+        fios = [threading.Thread(target=lambda: resultados.append(cap.confirmar(p["id"]))) for _ in range(4)]
+        for f in fios:
+            f.start()
+        for f in fios:
+            f.join(10)
+        self.assertEqual(len(resultados), 4)
+        self.assertEqual([r["ja_confirmada"] for r in resultados].count(False), 1)
+        self.assertEqual(len(self._linhas()), 2)
+        self.assertFalse(self.store.captura_confirmar("x-apple-reminder://PARALELO-1", "{}", "x"))
+
+    def test_restart_preserva_confirmados_que_nao_voltam_ao_qwen(self):
+        from core.persistence import PersistenceStore
+        modelo = _S01Modelo(_S01_QWEN["19h"])
+        cap = self._capturas(modelo=modelo)
+        (p,) = cap.run()[1]["pendentes"]
+        cap.confirmar(p["id"])
+        self.assertEqual(cap.run()[1]["pendentes"], [])
+        self.assertEqual(len(modelo.prompts), 1)                             # confirmado: nunca mais
+        # "restart": outro store no mesmo banco e outra instância, sem cache nenhum
+        outro_modelo = _S01Modelo(_S01_QWEN["19h"])
+        depois = self._capturas(modelo=outro_modelo, store=PersistenceStore(self.db).inicializar())
+        d = depois.run()[1]
+        self.assertEqual((d["pendentes"], outro_modelo.prompts), ([], []))
+        self.assertEqual(d["proximos"], [{"tipo": "compromisso", "titulo": "Prova", "data": "2026-10-23",
+                                          "hora": "19:00", "tarefas": [{"titulo": "Estudar", "relacao": "antes"}]}])
+
+    def test_proximos_so_com_confirmados_em_ordem_e_sem_o_passado(self):
+        st = self.store
+        st.captura_confirmar("x-apple-reminder://P-1", json.dumps({"compromissos": [
+            {"titulo": "Passou", "data": "2026-10-21", "hora": "10:00"},
+            {"titulo": "Reunião", "data": "2026-10-24", "hora": None}],
+            "tarefas": [{"titulo": "Levar relatório", "compromisso": 1, "relacao": "antes", "prazo_dito": None,
+                         "data": None},
+                        {"titulo": "Some com o passado", "compromisso": 0, "relacao": "antes", "prazo_dito": None,
+                         "data": None}]}), "2026-10-22T09:00:00+00:00")
+        st.captura_confirmar("x-apple-reminder://P-2", json.dumps({"compromissos": [
+            {"titulo": "Prova", "data": "2026-10-23", "hora": "19:00"},
+            {"titulo": "Hoje cedo", "data": "2026-10-22", "hora": "07:00"}],
+            "tarefas": [{"titulo": "Comprar pão", "compromisso": None, "relacao": None, "prazo_dito": None,
+                         "data": "2026-10-23"},
+                        {"titulo": "Tarefa vencida", "compromisso": None, "relacao": None, "prazo_dito": None,
+                         "data": "2026-10-20"},
+                        {"titulo": "Sem data (formato antigo)", "compromisso": None, "relacao": None,
+                         "prazo_dito": None}]}), "2026-10-22T10:00:00+00:00")
+        st.captura_confirmar("x-apple-reminder://P-3", "isto não é json", "2026-10-22T10:30:00+00:00")
+        proximos = self._capturas().proximos()
+        self.assertEqual([(e["tipo"], e["titulo"], e.get("data"), e.get("hora")) for e in proximos],
+                         [("compromisso", "Hoje cedo", "2026-10-22", "07:00"),
+                          ("compromisso", "Prova", "2026-10-23", "19:00"),
+                          ("tarefa", "Comprar pão", "2026-10-23", None),        # depois dos horários do dia
+                          ("compromisso", "Reunião", "2026-10-24", None)])
+        self.assertEqual(proximos[3]["tarefas"], [{"titulo": "Levar relatório", "relacao": "antes"}])
+
+    def test_tarefa_solta_exige_data_ou_usa_o_prazo_dito_resolvido(self):
+        from core import capturas as c
+        ex = _S01Executor(itens=(("x-apple-reminder://SOLTA-1", "preciso comprar pão", _S01_CRIADO),))
+        cap = self._capturas(executor=ex, modelo=_S01Modelo({"compromissos": [], "tarefas": [
+            {"titulo": "Comprar pão", "prazo_dito": None, "relacionada_a": None}]}))
+        (p,) = cap.run()[1]["pendentes"]
+        self.assertEqual(p["tarefas"], [{"titulo": "Comprar pão", "compromisso": None, "relacao": None,
+                                         "prazo_dito": None, "data": None, "data_status": "ausente"}])
+        for datas_tarefas in (None, [None], ["23/10"], ["2026-02-30"], ["2026-10-23", "2026-10-24"]):
+            with self.assertRaises(c.CapturaError) as erro:
+                cap.confirmar(p["id"], None, None, datas_tarefas)
+            self.assertEqual(erro.exception.codigo, "escolha_invalida", datas_tarefas)
+        self.assertEqual(self._linhas(), [])
+        r = cap.confirmar(p["id"], None, None, ["2026-10-23"])
+        self.assertEqual(json.loads(self._linhas()[0][1])["tarefas"][0]["data"], "2026-10-23")
+        self.assertEqual(r["proximos"], [{"tipo": "tarefa", "titulo": "Comprar pão", "data": "2026-10-23"}])
+        # prazo dito que a mesma tabela de dias resolve: data definida, a pessoa não troca
+        ex = _S01Executor(itens=(("x-apple-reminder://SOLTA-2", "amanhã preciso comprar pão", _S01_CRIADO),))
+        cap = self._capturas(executor=ex, modelo=_S01Modelo({"compromissos": [], "tarefas": [
+            {"titulo": "Comprar pão", "prazo_dito": "amanhã", "relacionada_a": None}]}))
+        (p,) = cap.run()[1]["pendentes"]
+        self.assertEqual((p["tarefas"][0]["data"], p["tarefas"][0]["data_status"]), ("2026-10-23", "definida"))
+        with self.assertRaises(c.CapturaError):
+            cap.confirmar(p["id"], None, None, ["2026-10-30"])
+        cap.confirmar(p["id"])
+        # tarefa ligada a um compromisso não recebe data própria
+        cap = self._capturas(modelo=_S01Modelo(_S01_QWEN["19h"]))
+        (p,) = cap.run()[1]["pendentes"]
+        with self.assertRaises(c.CapturaError):
+            cap.confirmar(p["id"], None, None, ["2026-10-23"])
+        self.assertTrue(cap.confirmar(p["id"], None, None, [None])["confirmada"])
+
+    # -- isolamento -------------------------------------------------------------------------
+    def test_nenhum_uso_de_cloud_nem_de_outro_modelo(self):
+        import ast
+        import inspect
+        from core import capturas as c
+        modelo = _S01Modelo(_S01_QWEN["19h"], host="https://api.exemplo.com")
+        (p,) = self._capturas(modelo=modelo).run()[1]["pendentes"]
+        self.assertEqual((p["estado"], modelo.prompts), ("falhou", []))       # host não-local: nem chama
+        importados = set()
+        for no in ast.walk(ast.parse(inspect.getsource(c))):
+            if isinstance(no, ast.Import):
+                importados |= {a.name for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                importados.add(("." * no.level) + (no.module or ""))
+        self.assertEqual(importados, {"__future__", "hashlib", "json", "os", "re", "subprocess", "threading",
+                                      "unicodedata", "dataclasses", "datetime", "typing", "urllib.parse",
+                                      ".ollama"})
+        prod = c.criar_capturas_producao(self.store, env={})
+        self.assertEqual((prod._modelo.temperature, c.modelo_local(prod._modelo)), (0, True))
+        self.assertIsNone(c.criar_capturas_producao(self.store, env={"JARVIS_CAPTURAS": "off"}))
+        self.assertIsNone(c.criar_capturas_producao(None, env={}))
+
+    def test_ollama_temperatura_opcional_nao_muda_o_payload_de_sempre(self):
+        payloads = []
+
+        def falso(self, payload):
+            payloads.append(dict(payload))
+            return json.dumps({"response": "{}"})
+
+        with mock.patch.object(OllamaClient, "_post", falso):
+            OllamaClient(modelo="m").generate("p")
+            OllamaClient(modelo="m", num_predict=10).generate("p")
+            OllamaClient(modelo="m", temperature=0, num_predict=256).generate("p", format_json=True)
+            OllamaClient(modelo="m", temperature=0).generate("p")
+        self.assertEqual(payloads[0], {"model": "m", "prompt": "p", "stream": False, "think": False})
+        self.assertEqual(payloads[1]["options"], {"num_predict": 10})
+        self.assertEqual(payloads[2]["options"], {"num_predict": 256, "temperature": 0.0})
+        self.assertEqual(payloads[2]["format"], "json")
+        self.assertEqual(payloads[3]["options"], {"temperature": 0.0})
+
+
+class TestCapturasRotasSlice01(unittest.TestCase):
+    """Product Slice 01 — HTTP: só `POST /capturas/run` e `POST /capturas/confirmar`, no Runtime e
+    pelo proxy do Dashboard; sem a fábrica explícita (só o `servir` a passa) não há captura, e a
+    suíte offline ainda desliga a de produção."""
+
+    def _servidor(self, ler=None, modelo=None, fabrica=True):
+        import threading as _th
+        from datetime import datetime
+        from core import capturas as c
+        from core.runtime import criar_servidor
+        ex = _S01Executor()
+        fab = (lambda store: c.CapturasLembretes(store, ler=ler or (lambda: c.ler_lembretes(executar=ex)),
+                                                 modelo=modelo or _S01Modelo(_S01_QWEN["atalho"]),
+                                                 fuso=_s01_fuso(),
+                                                 relogio=lambda: datetime.fromisoformat("2026-10-22T11:00:00+00:00"))
+               ) if fabrica else None
+        srv = criar_servidor("127.0.0.1", 0, db_path=os.path.join(tempfile.mkdtemp(), "s01.db"), capturas=fab)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), srv.jarvis_store.fechar()))
+        return srv
+
+    def _http(self, srv, metodo, caminho, corpo=None, headers=None, timeout=10):
+        import http.client as _hc
+        h = {"Host": "127.0.0.1", "Content-Type": "application/json"}
+        h.update(headers or {})
+        c = _hc.HTTPConnection(*srv.server_address[:2], timeout=timeout)
+        c.request(metodo, caminho, body=None if metodo == "GET" else json.dumps(corpo or {}).encode(), headers=h)
+        r = c.getresponse()
+        raw = r.read().decode("utf-8")
+        c.close()
+        try:
+            return r.status, json.loads(raw)
+        except ValueError:
+            return r.status, raw
+
+    def test_sem_fabrica_nao_ha_captura_e_a_suite_desliga_a_de_producao(self):
+        import inspect
+        from core import runtime
+        from core.tests import suite
+        srv = self._servidor(fabrica=False)
+        self.assertIsNone(srv.jarvis_capturas)
+        for caminho in ("/capturas/run", "/capturas/confirmar"):
+            self.assertEqual(self._http(srv, "POST", caminho), (503, {"status": "erro",
+                                                                      "erro": "capturas_indisponivel"}))
+        env = {}
+        suite.aplicar_offline(env)
+        self.assertEqual(env["JARVIS_CAPTURAS"], "off")
+        self.assertIn("capturas=criar_capturas_producao", inspect.getsource(runtime.servir))
+
+    def test_run_e_confirmar_pelo_runtime(self):
+        srv = self._servidor()
+        status, d = self._http(srv, "POST", "/capturas/run")
+        self.assertEqual((status, d["status"], d["estado"], len(d["pendentes"]), d["proximos"]),
+                         (200, "ok", "ok", 1, []))
+        self.assertNotIn("x-apple-reminder", json.dumps(d))
+        pid = d["pendentes"][0]["id"]
+        self.assertEqual(self._http(srv, "POST", "/capturas/confirmar", {"proposta": pid}),
+                         (400, {"status": "erro", "erro": "escolha_invalida"}))
+        self.assertEqual(self._http(srv, "POST", "/capturas/confirmar", {"proposta": "cap-ffffffffffffffff"}),
+                         (404, {"status": "erro", "erro": "proposta_desconhecida"}))
+        self.assertEqual(self._http(srv, "POST", "/capturas/confirmar", ["não é objeto"])[0], 400)
+        self.assertEqual(self._http(srv, "POST", "/capturas/confirmar",            # tarefa ligada: sem data
+                                    {"proposta": pid, "horas": ["19:00"], "datas_tarefas": ["2026-10-23"]}),
+                         (400, {"status": "erro", "erro": "escolha_invalida"}))
+        status, d = self._http(srv, "POST", "/capturas/confirmar", {"proposta": pid, "horas": ["19:00"]})
+        self.assertEqual((status, d["confirmada"], d["ja_confirmada"], d["proximos"][0]["hora"]),
+                         (200, True, False, "19:00"))
+        status, d = self._http(srv, "POST", "/capturas/confirmar", {"proposta": pid, "horas": ["19:00"]})
+        self.assertEqual((status, d["ja_confirmada"]), (200, True))
+        self.assertEqual(len(srv.jarvis_store.listar_capturas_confirmadas()), 1)
+        status, d = self._http(srv, "POST", "/capturas/run")
+        self.assertEqual((d["pendentes"], len(d["proximos"])), ([], 1))
+        for metodo in ("GET", "DELETE"):                            # fora da allowlist da rota
+            self.assertEqual(self._http(srv, metodo, "/capturas/run")[0], 404, metodo)
+        self.assertEqual(self._http(srv, "POST", "/capturas/run", headers={"Origin": "http://127.0.0.1:3000"})[0],
+                         403)                                      # o Runtime não fala com navegador
+
+    def test_uma_execucao_por_vez(self):
+        import threading
+        from core import capturas as c
+        entrou, solta = threading.Event(), threading.Event()
+
+        def ler():
+            entrou.set()
+            solta.wait(5)
+            return c.ler_lembretes(executar=_S01Executor())
+
+        srv = self._servidor(ler=ler)
+        resultado = []
+        fio = threading.Thread(target=lambda: resultado.append(self._http(srv, "POST", "/capturas/run")))
+        fio.start()
+        self.assertTrue(entrou.wait(5))
+        self.assertEqual(self._http(srv, "POST", "/capturas/run"),
+                         (409, {"status": "already_running", "erro": "already_running"}))
+        solta.set()
+        fio.join(10)
+        self.assertEqual(resultado[0][0], 200)
+
+    def test_dashboard_encaminha_com_prazo_maior_que_o_pior_caso(self):
+        import threading as _th
+        from core import capturas as c, dashboard
+        from core.dashboard import criar_servidor
+        srv = self._servidor()
+        dash = criar_servidor("127.0.0.1", 0, runtime_url="http://127.0.0.1:%d" % srv.server_address[1],
+                              uploads_dir=tempfile.mkdtemp())
+        _th.Thread(target=dash.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (dash.shutdown(), dash.server_close()))
+        status, d = self._http(dash, "POST", "/capturas/run")
+        self.assertEqual((status, len(d["pendentes"])), (200, 1))
+        status, d = self._http(dash, "POST", "/capturas/confirmar",
+                               {"proposta": d["pendentes"][0]["id"], "horas": ["07:00"]})
+        self.assertEqual((status, d["proximos"][0]["hora"]), (200, "07:00"))
+        self.assertEqual(self._http(dash, "POST", "/capturas/run", headers={"Origin": "http://evil.example"})[0],
+                         403)
+        self.assertGreater(dashboard._TIMEOUT_CAPTURAS,
+                           c.TIMEOUT_LEITURA_S + c.MAX_INTERPRETACOES * c.TIMEOUT_MODELO_S)
+        import re
+        api = _m22_ler("api.js")
+        pagina_ms = int(re.search(r"export const TIMEOUT_CAPTURAS_MS = (\d+);", api).group(1))
+        self.assertGreater(pagina_ms, dashboard._TIMEOUT_CAPTURAS * 1000)
+
+
+_S01_JS = r"""
+import { pathToFileURL } from "node:url";
+const BASE = __BASE__;
+const modulo = (nome) => import(pathToFileURL(BASE + "/" + nome).href);
+const api = await modulo("api.js");
+const h = await modulo("view_hoje.js");
+const saida = {};
+const esvaziar = async () => { for (let i = 0; i < 40; i++) await null; };
+function adiado() { let resolver; const p = new Promise((a) => { resolver = a; }); return { p, resolver }; }
+const respostaOk = (corpo, status = 200) => ({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(corpo) });
+async function caso(nome, fn) { try { saida[nome] = await fn(); } catch (e) { saida[nome] = { excecao: String((e && e.stack) || e) }; } }
+const deps = (corpo, status = 200, enviados = []) => ({
+  enviarFn: (url, c) => { enviados.push({ url, corpo: c }); return Promise.resolve(respostaOk(corpo, status)); },
+  agendar: (fn, ms) => setTimeout(fn, ms), cancelar: (id) => clearTimeout(id) });
+
+// corpo como o Runtime manda (com campos que NÃO podem passar da API)
+const PROPOSTA = { id: "cap-0123456789abcdef", estado: "pronta", criado: "2026-10-22T10:39:58+00:00",
+  ref: "x-apple-reminder://NAO-SAI", texto: "Sexta tenho prova sete e preciso estudar antes",
+  compromissos: [{ titulo: "Prova", data: "2026-10-23", data_status: "definida", hora: null,
+                   hora_status: "ambigua", opcoes_hora: ["07:00", "19:00"], dia_dito: "sexta" }],
+  tarefas: [{ titulo: "Estudar", compromisso: 0, relacao: "antes", prazo_dito: null, data: null, data_status: null }] };
+const INSEGURA = { id: "cap-fedcba9876543210", estado: "pronta", criado: "2026-10-22T10:40:00+00:00",
+  compromissos: [{ titulo: "Dentista", data: null, data_status: "nao_suportada", hora: null,
+                   hora_status: "nao_suportada", opcoes_hora: [] }], tarefas: [] };
+const SOLTA = { id: "cap-bbbbbbbbbbbbbbbb", estado: "pronta", criado: "2026-10-22T10:42:00+00:00", compromissos: [],
+  tarefas: [{ titulo: "Comprar pão", compromisso: null, relacao: null, prazo_dito: "até sábado", data: null,
+              data_status: "nao_suportada" }] };
+const DOZE = { id: "cap-cccccccccccccccc", estado: "pronta", criado: "2026-10-22T10:43:00+00:00",
+  compromissos: [{ titulo: "Almoço", data: "2026-10-23", data_status: "definida", hora: null,
+                   hora_status: "ambigua", opcoes_hora: ["00:00", "12:00"] }], tarefas: [] };
+const FALHOU = { id: "cap-aaaaaaaaaaaaaaaa", estado: "falhou", criado: "2026-10-22T10:41:00+00:00", compromissos: [], tarefas: [] };
+const PROXIMOS = [{ tipo: "compromisso", titulo: "Prova", data: "2026-10-23", hora: "19:00",
+                    tarefas: [{ titulo: "Estudar", relacao: "antes" }] },
+                  { tipo: "tarefa", titulo: "Comprar pão", data: "2026-10-25" },
+                  { tipo: "tarefa", titulo: "Sem data não passa" }];
+const corpoRun = (pendentes, proximos = []) => ({ status: "ok", estado: "ok", pendentes, aguardando: 0, proximos });
+
+// DOM falso: template com campos sob demanda e nós criados com filhos, eventos e atributos
+function no(tag, extra = {}) {
+  const mapa = {};
+  return Object.assign({ tag, className: "", textContent: "", hidden: false, disabled: false, type: "", value: "",
+    required: false, atributos: {}, filhos: [],
+    setAttribute(k, v) { this.atributos[k] = String(v); }, getAttribute(k) { return k in this.atributos ? this.atributos[k] : null; },
+    addEventListener(t, f) { (mapa[t] = mapa[t] || []).push(f); },
+    disparar(t) { for (const f of mapa[t] || []) f({ preventDefault() {} }); },
+    appendChild(f) { this.filhos.push(f); return f; }, replaceChildren(...f) { this.filhos = f; } }, extra);
+}
+function documento() {
+  const refs = {};
+  const raiz = { querySelector(sel) {
+    const m = /^\[data-(campo|acao)="([a-z-]+)"\]$/.exec(sel);
+    if (!m) return null;
+    const chave = m[1] + ":" + m[2];
+    if (!refs[chave]) refs[chave] = no(m[1], { parentNode: no("pai") });
+    return refs[chave];
+  } };
+  globalThis.document = { getElementById: (id) => (id === "tpl-hoje" ? { content: { cloneNode: () => raiz } } : null),
+                          createElement: (tag) => no(tag) };
+  return { campo: (n) => refs["campo:" + n], acao: (n) => refs["acao:" + n] };
+}
+const arvore = (n) => [n, ...(n.filhos || []).flatMap(arvore)];
+const textoDe = (n) => arvore(n).map((x) => x.textContent).filter(Boolean).join(" | ");
+const botoes = (n) => arvore(n).filter((x) => x.tag === "button");
+const botao = (n, rotulo) => botoes(n).find((b) => b.textContent === rotulo);
+
+await caso("puro", async () => {
+  const c = { nome: "Prova", data: "2026-10-23", dataStatus: "definida", hora: null,
+              horaStatus: "ambigua", opcoesHora: ["07:00", "19:00"] };
+  const p = { id: "cap-0123456789abcdef", estado: "pronta", compromissos: [c],
+              tarefas: [{ nome: "Estudar", compromisso: 0, relacao: "antes", prazo: null, data: null, dataStatus: null }] };
+  const solta = { nome: "Comprar pão", compromisso: null, relacao: null, prazo: null, data: null, dataStatus: "ausente" };
+  return {
+    dias: ["2026-10-23", "2026-10-24", "2026-10-26", "2026-02-30", "23/10", null].map(h.formatarDia),
+    quando: [h.quandoTexto(c, {}), h.quandoTexto(c, { hora: "19:00" }), h.quandoTexto(c, { hora: "20:00" }),
+             h.quandoTexto(Object.assign({}, c, { hora: "19:00", horaStatus: "definida" })),
+             h.quandoTexto(Object.assign({}, c, { horaStatus: "ausente" })),
+             h.quandoTexto(Object.assign({}, c, { data: null, dataStatus: "ausente", horaStatus: "nao_suportada" }),
+                           { hora: "08:30", data: "2026-10-24" })],
+    relacao: [h.relacaoTarefa(p.tarefas[0], p.compromissos),
+              h.relacaoTarefa({ compromisso: 0, relacao: "depois" }, p.compromissos),
+              h.relacaoTarefa({ compromisso: 0, relacao: null }, p.compromissos),
+              h.relacaoTarefa(solta, p.compromissos)],
+    diaTarefa: [h.diaTarefa(solta, {}), h.diaTarefa(solta, { data: "2026-10-24" }),
+                h.diaTarefa(Object.assign({}, solta, { data: "2026-10-23", dataStatus: "definida" }), {})],
+    horas: ["00:00", "12:00", "07:00", "19:00"].map(h.rotuloHora),
+    diaIso: [h.diaIso(new Date(2026, 9, 31, 23, 50), 0), h.diaIso(new Date(2026, 9, 31, 23, 50), 1),
+             h.diaIso(new Date(2026, 11, 31, 8, 0), 1)],
+    rotulos: [h.rotuloTarefa(p.tarefas[0]), h.rotuloTarefa({ compromisso: null })],
+    pedido: [h.pedidoConfirmacao(p, null), h.pedidoConfirmacao(p, { compromissos: [{ hora: "20:00" }] }),
+             h.pedidoConfirmacao(p, { compromissos: [{ hora: "19:00" }] }),
+             h.pedidoConfirmacao(Object.assign({}, p, { estado: "falhou" }), { compromissos: [{ hora: "19:00" }] }),
+             h.pedidoConfirmacao({ id: "cap-x", estado: "pronta", compromissos: [], tarefas: p.tarefas }, null),
+             h.pedidoConfirmacao({ id: "cap-y", estado: "pronta", compromissos: [], tarefas: [solta] }, null),
+             h.pedidoConfirmacao({ id: "cap-y", estado: "pronta", compromissos: [], tarefas: [solta] },
+                                 { tarefas: [{ data: "2026-10-24" }] })],
+    origem: h.origemAnotacao("2026-10-22T10:39:58+00:00").replace(/\d\d:\d\d$/, "HH:MM"),
+    proximos: h.linhasProximos([{ tipo: "compromisso", nome: "Prova", data: "2026-10-23", hora: "19:00",
+                                  tarefas: [{ nome: "Estudar", relacao: "antes" }, { nome: "Revisar", relacao: null }] },
+                                { tipo: "compromisso", nome: "Reunião", data: "2026-10-24", hora: null, tarefas: [] },
+                                { tipo: "tarefa", nome: "Comprar pão", data: "2026-10-25" }]),
+    estados: [h.estadoCapturas({ status: "carregando" }, false), h.estadoCapturas({ status: "erro", falha: { tipo: "http", status: 503 } }, false),
+              h.estadoCapturas({ status: "erro", falha: { tipo: "http", status: 409 } }, false),
+              h.estadoCapturas({ status: "erro", falha: { tipo: "timeout" } }, false),
+              h.estadoCapturas({ status: "erro", falha: { tipo: "falha" } }, true),
+              h.estadoCapturas({ status: "ok", dados: { estado: "sem_permissao", pendentes: [], aguardando: 0 } }, false),
+              h.estadoCapturas({ status: "ok", dados: { estado: "lista_nao_encontrada", pendentes: [], aguardando: 0 } }, false),
+              h.estadoCapturas({ status: "ok", dados: { estado: "ok", pendentes: [], aguardando: 0 } }, false),
+              h.estadoCapturas({ status: "ok", dados: { estado: "ok", pendentes: [], aguardando: 2 } }, false),
+              h.estadoCapturas({ status: "ok", dados: { estado: "ok", pendentes: [{}], aguardando: 0 } }, false)],
+  };
+});
+
+await caso("api", async () => {
+  const enviados = [];
+  const run = await api.rodarCapturas(deps(corpoRun([PROPOSTA, INSEGURA, FALHOU, { id: "x", estado: "pronta" },
+    Object.assign({}, PROPOSTA, { id: "cap-1111111111111111", compromissos: [{ titulo: "" }] })], PROXIMOS), 200, enviados));
+  const conf = await api.confirmarCaptura(deps({ status: "ok", confirmada: true, ja_confirmada: true, proximos: PROXIMOS },
+                                               200, enviados), { proposta: "cap-0123456789abcdef", horas: ["19:00"], datas: [null] });
+  const invalido = await api.rodarCapturas(deps({ estado: "outro", pendentes: [], proximos: [] }));
+  const http409 = await api.rodarCapturas(deps({ status: "already_running" }, 409));
+  return { run, conf, invalido, http409, enviados, prazo: api.TIMEOUT_CAPTURAS_MS };
+});
+
+await caso("tela", async () => {
+  const dom = documento();
+  const pedidos = { capturas: [], confirmar: [] };
+  const servicos = {
+    lerConversas: () => new Promise(() => {}), lerDiagnostico: () => new Promise(() => {}),
+    rodarCapturas: () => { const d = adiado(); pedidos.capturas.push(d); return d.p; },
+    confirmarCaptura: (pedido) => { const d = adiado(); pedidos.confirmar.push({ pedido, d }); return d.p; },
+  };
+  const online = { tipo: "ok", dados: { online: true, persistencia: true, versao: "6.1" } };
+  const lista = () => dom.campo("capturas-lista"), prox = () => dom.campo("proximos-lista");
+  const foto = () => ({ estado: dom.campo("capturas-estado").hidden ? null : dom.campo("capturas-estado").textContent,
+    ocupado: dom.campo("capturas").atributos["aria-busy"], lista: !lista().hidden, texto: textoDe(lista()),
+    botoes: botoes(lista()).map((b) => [b.textContent, b.disabled, b.getAttribute("aria-pressed")]),
+    entradas: arvore(lista()).filter((x) => x.tag === "input").map((x) => [x.type, x.required, x.value]),
+    proximosEstado: dom.campo("proximos-estado").hidden ? null : dom.campo("proximos-estado").textContent,
+    proximos: prox().hidden ? [] : prox().filhos.map((li) => [li.className, ...li.filhos.map((s) => s.textContent)]),
+    tentar: !dom.acao("tentar-capturas").hidden, pedidos: [pedidos.capturas.length, pedidos.confirmar.length] });
+  const ok = (corpo) => api.rodarCapturas(deps(corpo));
+  const p = {};
+  h.montar(online, null, servicos); await esvaziar();
+  p.carregando = foto();
+  pedidos.capturas[0].resolver(await ok(corpoRun([PROPOSTA, FALHOU]))); await esvaziar();
+  p.proposta = foto();
+  botao(lista(), "Confirmar").disparar("click"); await esvaziar();
+  p.semEscolha = foto().pedidos;                                         // desabilitado: nada enviado
+  h.atualizar(null, online); await esvaziar();                           // polling do /health: lista intacta
+  botao(lista(), "19:00").disparar("click"); await esvaziar();
+  p.escolhida = foto();
+  h.atualizar(null, online); await esvaziar();
+  p.escolhaSobreviveAoPolling = foto().botoes;
+  botao(lista(), "Confirmar").disparar("click"); await esvaziar();
+  p.confirmando = foto();
+  p.pedido = pedidos.confirmar[0].pedido;
+  pedidos.confirmar[0].d.resolver({ tipo: "ok", dados: { jaConfirmada: false,
+    proximos: (await ok(corpoRun([], PROXIMOS))).dados.proximos } }); await esvaziar();
+  p.confirmada = foto();
+  // hora e data que o Jarvis não determinou: entrada humana obrigatória
+  h.montar(online, null, servicos); await esvaziar();
+  pedidos.capturas[1].resolver(await ok(corpoRun([INSEGURA]))); await esvaziar();
+  p.insegura = foto();
+  const [hora, data] = arvore(lista()).filter((x) => x.tag === "input");
+  hora.value = "08:30"; hora.disparar("change"); await esvaziar();
+  p.soHora = foto().botoes;
+  const dataNova = arvore(lista()).filter((x) => x.tag === "input")[1];
+  dataNova.value = "2026-10-24"; dataNova.disparar("change"); await esvaziar();
+  p.completa = foto();
+  botao(lista(), "Confirmar").disparar("click"); await esvaziar();
+  p.pedidoInseguro = pedidos.confirmar[1].pedido;
+  pedidos.confirmar[1].d.resolver({ tipo: "falha" }); await esvaziar();
+  p.falhaConfirmar = foto();
+  botao(lista(), "Confirmar").disparar("click"); await esvaziar();
+  pedidos.confirmar[2].d.resolver({ tipo: "http", status: 404 }); await esvaziar();
+  p.expirada = foto().pedidos;                                           // 404: lê de novo
+  // erros de leitura distintos
+  h.montar(online, null, servicos); await esvaziar();
+  pedidos.capturas[3].resolver({ tipo: "http", status: 503 }); await esvaziar();
+  p.desligada = foto();
+  dom.acao("tentar-capturas").disparar("click"); await esvaziar();
+  pedidos.capturas[4].resolver(await ok({ status: "ok", estado: "sem_permissao", pendentes: [], aguardando: 0,
+                                          proximos: PROXIMOS })); await esvaziar();
+  p.semPermissao = foto();
+  // tarefa solta (data pedida, com atalhos) e "12" (Meia-noite / Meio-dia)
+  h.montar(online, null, servicos); await esvaziar();
+  pedidos.capturas[5].resolver(await ok(corpoRun([SOLTA, DOZE]))); await esvaziar();
+  p.soltaEDoze = foto();
+  p.amanha = h.diaIso(new Date(), 1);
+  botao(lista().filhos[0], "Amanhã").disparar("click"); await esvaziar();
+  p.soltaEscolhida = { botoes: botoes(lista().filhos[0]).map((b) => [b.textContent, b.disabled, b.getAttribute("aria-pressed")]),
+                       texto: textoDe(lista().filhos[0]) };
+  botao(lista().filhos[0], "Confirmar").disparar("click"); await esvaziar();
+  p.pedidoSolta = pedidos.confirmar[3].pedido;
+  botao(lista().filhos[1], "Meio-dia").disparar("click"); await esvaziar();
+  p.dozeEscolhido = textoDe(lista().filhos[1]);
+  botao(lista().filhos[1], "Confirmar").disparar("click"); await esvaziar();
+  p.pedidoDoze = pedidos.confirmar[4].pedido;
+  delete globalThis.document;
+  return p;
+});
+
+console.log(JSON.stringify(saida));
+"""
+
+
+class TestCapturasJSSlice01(unittest.TestCase):
+    """Product Slice 01 — o JS REAL do v2 (api.js + view_hoje.js) no node: formatação e textos,
+    nada da origem passa da API, Confirmar só com as escolhas pedidas, escolha preservada entre
+    leituras do /health, entrada humana para hora/data incertas, Próximos depois da confirmação."""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o JS da captura não roda aqui")
+        js = _S01_JS.replace("__BASE__", json.dumps(str(_M22_PASTA)))
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "s01.mjs")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120, cwd=tmp)
+        if r.returncode != 0:
+            raise AssertionError("o JS da captura falhou no node:\n" + r.stderr[-4000:])
+        cls.s = json.loads(r.stdout)
+
+    def _c(self, nome):
+        caso = self.s[nome]
+        self.assertNotIn("excecao", caso, caso.get("excecao") if isinstance(caso, dict) else None)
+        return caso
+
+    def test_funcoes_puras_formatam_sem_adivinhar(self):
+        c = self._c("puro")
+        self.assertEqual(c["dias"], ["Sexta, 23/10", "Sábado, 24/10", "Segunda, 26/10", "", "", ""])
+        self.assertEqual(c["quando"], ["Sexta, 23/10 · horário a escolher", "Sexta, 23/10 · 19:00",
+                                       "Sexta, 23/10 · horário a escolher", "Sexta, 23/10 · 19:00",
+                                       "Sexta, 23/10 · sem horário", "Sábado, 24/10 · 08:30"])
+        # a relação é um rótulo, nunca uma frase montada com artigo
+        self.assertEqual(c["relacao"], ["Antes de: Prova", "Depois de: Prova", "Para: Prova", None])
+        self.assertEqual(c["diaTarefa"], ["data a informar", "Sábado, 24/10", "Sexta, 23/10"])
+        self.assertEqual(c["horas"], ["Meia-noite", "Meio-dia", "07:00", "19:00"])
+        self.assertEqual(c["diaIso"], ["2026-10-31", "2026-11-01", "2027-01-01"])
+        self.assertEqual(c["rotulos"], ["Preparação", "Tarefa"])
+        self.assertEqual(c["pedido"], [
+            None, None, {"proposta": "cap-0123456789abcdef", "horas": ["19:00"], "datas": [None],
+                         "datas_tarefas": [None]}, None,
+            {"proposta": "cap-x", "horas": [], "datas": [], "datas_tarefas": [None]},
+            None,                                                   # tarefa solta sem data: não confirma
+            {"proposta": "cap-y", "horas": [], "datas": [], "datas_tarefas": ["2026-10-24"]}])
+        self.assertEqual(c["origem"], "Anotação de 22/10 às HH:MM")
+        self.assertEqual(c["proximos"], [
+            {"rotulo": "Sexta, 23/10 · 19:00", "texto": "Prova", "ligada": False},
+            {"rotulo": "Antes", "texto": "Estudar", "ligada": True},
+            {"rotulo": "Preparação", "texto": "Revisar", "ligada": True},
+            {"rotulo": "Sábado, 24/10", "texto": "Reunião", "ligada": False},
+            {"rotulo": "Domingo, 25/10", "texto": "Tarefa: Comprar pão", "ligada": False}])
+        textos = [e["texto"] for e in c["estados"]]
+        self.assertEqual(textos, [
+            "Lendo a lista Jarvis do Lembretes… anotações novas podem levar alguns segundos.",
+            "A captura do iPhone está desligada neste Jarvis.",
+            "Já existe uma leitura em andamento. Tente de novo em instantes.",
+            "Não foi possível ler as anotações do iPhone agora.",
+            "Indisponível enquanto o Jarvis estiver offline.",
+            "O Jarvis precisa de permissão para ler o Lembretes: Ajustes do Sistema › Privacidade e Segurança › Automação.",
+            "Lista “Jarvis” não encontrada no Lembretes (iCloud).",
+            "Nenhuma anotação nova do iPhone.",
+            "Há mais anotações novas: elas aparecem na próxima leitura.", ""])
+        self.assertEqual([e["tentar"] for e in c["estados"]],
+                         [False, True, True, True, False, True, True, False, False, False])
+
+    def test_api_so_deixa_passar_o_que_o_card_usa(self):
+        c = self._c("api")
+        run = c["run"]
+        self.assertEqual(run["tipo"], "ok")
+        self.assertEqual([p["id"] for p in run["dados"]["pendentes"]],
+                         ["cap-0123456789abcdef", "cap-fedcba9876543210", "cap-aaaaaaaaaaaaaaaa"])
+        self.assertEqual(run["dados"]["pendentes"][0], {
+            "id": "cap-0123456789abcdef", "estado": "pronta", "criado": "2026-10-22T10:39:58+00:00",
+            "compromissos": [{"nome": "Prova", "data": "2026-10-23", "dataStatus": "definida",
+                              "hora": None, "horaStatus": "ambigua", "opcoesHora": ["07:00", "19:00"]}],
+            "tarefas": [{"nome": "Estudar", "compromisso": 0, "relacao": "antes", "prazo": None,
+                         "data": None, "dataStatus": None}]})
+        texto = json.dumps(run)
+        for proibido in ("x-apple-reminder", "NAO-SAI", "preciso estudar antes", "dia_dito", "\"ref\"", "\"texto\""):
+            self.assertNotIn(proibido, texto, proibido)
+        self.assertEqual(run["dados"]["proximos"][1:], [{"tipo": "tarefa", "nome": "Comprar pão",
+                                                         "data": "2026-10-25"}])   # sem data: não passa
+        self.assertNotIn("artigo", texto)
+        self.assertEqual(c["conf"]["dados"]["jaConfirmada"], True)
+        self.assertEqual(c["enviados"], [{"url": "/capturas/run", "corpo": {}},
+                                         {"url": "/capturas/confirmar", "corpo": {
+                                             "proposta": "cap-0123456789abcdef", "horas": ["19:00"], "datas": [None]}}])
+        self.assertEqual((c["invalido"], c["http409"]), ({"tipo": "invalido"}, {"tipo": "http", "status": 409}))
+        self.assertEqual(c["prazo"], 95000)
+
+    def test_tela_confirma_so_com_a_escolha_e_mostra_os_proximos(self):
+        t = self._c("tela")
+        self.assertEqual({k: t["carregando"][k] for k in ("estado", "ocupado", "lista", "proximosEstado", "pedidos")},
+                         {"estado": "Lendo a lista Jarvis do Lembretes… anotações novas podem levar alguns segundos.",
+                          "ocupado": "true", "lista": False, "proximosEstado": "Carregando…", "pedidos": [1, 0]})
+        pr = t["proposta"]
+        self.assertEqual((pr["estado"], pr["lista"], pr["proximosEstado"]), (None, True, "Nada confirmado ainda."))
+        for trecho in ("Prova", "Sexta, 23/10 · horário a escolher", "Horário ambíguo: escolha antes de confirmar.",
+                       "Preparação | Estudar | Antes de: Prova", "Não consegui interpretar esta anotação agora.",
+                       "Para descartar, apague a anotação no Lembretes."):
+            self.assertIn(trecho, pr["texto"])
+        self.assertEqual(pr["botoes"], [["07:00", False, "false"], ["19:00", False, "false"], ["Confirmar", True, None]])
+        self.assertEqual(t["semEscolha"], [1, 0])
+        self.assertEqual(t["escolhida"]["botoes"], [["07:00", False, "false"], ["19:00", False, "true"],
+                                                    ["Confirmar", False, None]])
+        self.assertIn("Sexta, 23/10 · 19:00", t["escolhida"]["texto"])
+        self.assertEqual(t["escolhaSobreviveAoPolling"], t["escolhida"]["botoes"])
+        self.assertEqual(t["confirmando"]["botoes"][-1], ["Confirmando…", True, None])
+        self.assertEqual(t["pedido"], {"proposta": "cap-0123456789abcdef", "horas": ["19:00"], "datas": [None],
+                                       "datas_tarefas": [None]})
+        c = t["confirmada"]
+        self.assertNotIn("Prova", c["texto"])                               # saiu do Do iPhone
+        self.assertEqual(c["proximos"], [["proximo", "Sexta, 23/10 · 19:00", "Prova"],
+                                         ["proximo proximo-ligado", "Antes", "Estudar"],
+                                         ["proximo", "Domingo, 25/10", "Tarefa: Comprar pão"]])
+        self.assertIsNone(c["proximosEstado"])
+
+    def test_hora_e_data_incertas_exigem_entrada_humana(self):
+        t = self._c("tela")
+        i = t["insegura"]
+        self.assertEqual(i["entradas"], [["time", True, ""], ["date", True, ""]])
+        for trecho in ("Não consegui determinar o horário com segurança.",
+                       "Não consegui determinar a data com segurança.", "data a informar · horário a escolher"):
+            self.assertIn(trecho, i["texto"])
+        self.assertEqual(i["botoes"], [["Hoje", False, "false"], ["Amanhã", False, "false"], ["Confirmar", True, None]])
+        self.assertEqual(t["soHora"][-1], ["Confirmar", True, None])         # falta a data
+        self.assertEqual(t["completa"]["botoes"][-1], ["Confirmar", False, None])
+        self.assertIn("Sábado, 24/10 · 08:30", t["completa"]["texto"])
+        self.assertEqual(t["pedidoInseguro"], {"proposta": "cap-fedcba9876543210", "horas": ["08:30"],
+                                               "datas": ["2026-10-24"], "datas_tarefas": []})
+        self.assertIn("Não foi possível confirmar agora.", t["falhaConfirmar"]["texto"])
+        self.assertEqual(t["falhaConfirmar"]["botoes"][-1], ["Confirmar", False, None])
+        self.assertEqual(t["expirada"], [3, 3])                              # 404 → nova leitura
+
+    def test_tarefa_solta_pede_data_com_atalhos_e_doze_e_meia_noite_ou_meio_dia(self):
+        t = self._c("tela")
+        s = t["soltaEDoze"]
+        for trecho in ("Tarefa | Comprar pão | data a informar", "Prazo anotado: até sábado",
+                       "Não consegui determinar a data com segurança.", "Almoço",
+                       "Horário ambíguo: escolha antes de confirmar."):
+            self.assertIn(trecho, s["texto"])
+        self.assertEqual(s["botoes"], [["Hoje", False, "false"], ["Amanhã", False, "false"], ["Confirmar", True, None],
+                                       ["Meia-noite", False, "false"], ["Meio-dia", False, "false"],
+                                       ["Confirmar", True, None]])
+        self.assertEqual(t["soltaEscolhida"]["botoes"], [["Hoje", False, "false"], ["Amanhã", False, "true"],
+                                                         ["Confirmar", False, None]])
+        self.assertEqual(t["pedidoSolta"], {"proposta": "cap-bbbbbbbbbbbbbbbb", "horas": [], "datas": [],
+                                            "datas_tarefas": [t["amanha"]]})
+        self.assertIn("Sexta, 23/10 · 12:00", t["dozeEscolhido"])
+        self.assertEqual(t["pedidoDoze"], {"proposta": "cap-cccccccccccccccc", "horas": ["12:00"], "datas": [None],
+                                           "datas_tarefas": []})
+
+    def test_erros_de_leitura_sao_distintos_e_proximos_independem_do_lembretes(self):
+        t = self._c("tela")
+        d = t["desligada"]
+        self.assertEqual((d["estado"], d["tentar"], d["proximosEstado"]),
+                         ("A captura do iPhone está desligada neste Jarvis.", True,
+                          "Não foi possível carregar os próximos agora."))
+        s = t["semPermissao"]
+        self.assertTrue(s["estado"].startswith("O Jarvis precisa de permissão para ler o Lembretes"))
+        self.assertEqual((s["tentar"], s["lista"]), (True, False))
+        self.assertEqual(s["proximos"][0], ["proximo", "Sexta, 23/10 · 19:00", "Prova"])

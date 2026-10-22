@@ -1217,6 +1217,12 @@ class _Handler(BaseHTTPRequestHandler):
             if caminho == "/briefing/run":
                 self._briefing_run()                        # Sprint 2.1 — briefing manual read-only
                 return
+            if caminho == "/capturas/run":
+                self._capturas_run()                        # Product Slice 01 — Lembretes → proposta
+                return
+            if caminho == "/capturas/confirmar":
+                self._capturas_confirmar()                  # Product Slice 01 — confirmação humana
+                return
             if caminho != "/process":
                 self._responder(404, {"status": "erro", "erro": "nao_encontrado"})
                 return
@@ -1840,6 +1846,68 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._responder(200, {"status": estado, "briefing": briefing})
 
+    def _ler_corpo_limitado(self):
+        """Corpo de até MAX_BODY_BYTES (None se maior: a rota responde 413 sem ler)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_BODY_BYTES:
+            return None
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _capturas_run(self):
+        """POST /capturas/run (Product Slice 01) — lê a lista "Jarvis" do Lembretes (só leitura),
+        interpreta com o Qwen local só as anotações novas e devolve as propostas pendentes e o
+        Próximos. Sem parâmetros e sem gravar nada; uma execução por vez (409 na segunda)."""
+        if self._ler_corpo_limitado() is None:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        capturas = getattr(self.server, "jarvis_capturas", None)
+        if capturas is None:
+            self._responder(503, {"status": "erro", "erro": "capturas_indisponivel"})
+            return
+        try:
+            estado, dados = capturas.run()
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+            return
+        if dados is None:
+            self._responder(409, {"status": estado, "erro": estado})
+            return
+        self._responder(200, dict(dados, status=estado))
+
+    def _capturas_confirmar(self):
+        """POST /capturas/confirmar {proposta, horas?, datas?, datas_tarefas?} (Product Slice 01)
+        — confirma uma proposta CRIADA PELO SERVIDOR; o cliente só preenche o que ela pede (hora
+        ambígua ou não suportada, data não determinada de compromisso ou de tarefa solta).
+        Confirmar de novo não duplica."""
+        from .capturas import CapturaError
+        corpo = self._ler_corpo_limitado()
+        if corpo is None:
+            self._responder(413, {"status": "erro", "erro": "corpo_muito_grande"})
+            return
+        capturas = getattr(self.server, "jarvis_capturas", None)
+        if capturas is None:
+            self._responder(503, {"status": "erro", "erro": "capturas_indisponivel"})
+            return
+        dados = parse_body(corpo)
+        if not isinstance(dados, dict):
+            self._responder(400, {"status": "erro", "erro": "pedido_invalido"})
+            return
+        codigos = {"pedido_invalido": 400, "escolha_invalida": 400,
+                   "proposta_desconhecida": 404, "nada_para_confirmar": 409}
+        try:
+            resultado = capturas.confirmar(dados.get("proposta"), dados.get("horas"),
+                                           dados.get("datas"), dados.get("datas_tarefas"))
+        except CapturaError as exc:
+            self._responder(codigos.get(exc.codigo, 400), {"status": "erro", "erro": exc.codigo})
+            return
+        except PersistenceError:
+            self._responder(500, {"status": "erro", "erro": "persistencia_falhou"})
+            return
+        self._responder(200, dict(resultado, status="ok"))
+
     # -- M1C.2 (DEC-076): anexos da Conversa --------------------------------------------
     # Toda rota é da conversa da rota: o anexo de outra conversa responde como inexistente.
     # Só o objeto público sai (nunca `storage_ref`, `sha256`, caminho ou conteúdo).
@@ -1942,7 +2010,8 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    core: JarvisCore = None, store: PersistenceStore = None,
                    db_path: str = None, memory=None, ingestion=None,
                    graph=None, briefing_env=None,
-                   config_local: dict = None, openai_resolucao=None) -> ThreadingHTTPServer:
+                   config_local: dict = None, openai_resolucao=None,
+                   capturas=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local: `validar_bind`
     recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.2, DEC-068).
 
@@ -1955,7 +2024,11 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
 
     DEC-082 (082.2): `openai_resolucao` é a fonte da configuração OpenAI (ambiente OU
     `brain_openai.json`, em bloco), montada só por `servir`; sem ela, só o ambiente — o arquivo
-    dedicado nunca é aberto aqui."""
+    dedicado nunca é aberto aqui.
+
+    Product Slice 01: `capturas` é a fábrica `(store) -> CapturasLembretes`; só `servir` passa a de
+    produção (Lembretes real + Qwen local). Sem ela, `/capturas/*` responde 503 — nenhum teste
+    alcança o Lembretes real."""
     validar_bind(host)
     raizes_documentos()          # M1A.4: raiz de uploads inválida (`/`…) → erro antes do socket
     # M1C.1: raiz de anexos inválida, ou banco customizado sem raiz explícita → erro antes do
@@ -1973,7 +2046,8 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         servidor = _ServidorRuntime((host, port), _Handler)
         servidor.jarvis_trava_banco = trava
         _configurar_servidor(servidor, host, core, store, memory, ingestion, graph,
-                             briefing_env, config_local, raiz_de_anexos, openai_resolucao)
+                             briefing_env, config_local, raiz_de_anexos, openai_resolucao,
+                             capturas)
     except BaseException:                  # falha parcial de startup: solta socket e trava
         try:
             if servidor is not None:
@@ -2055,7 +2129,8 @@ class _ServidorRuntime(ThreadingHTTPServer):
 
 
 def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, briefing_env,
-                         config_local, raiz_de_anexos, openai_resolucao=None) -> None:
+                         config_local, raiz_de_anexos, openai_resolucao=None,
+                         capturas=None) -> None:
     """O resto do startup, já com a trava do banco tomada e o socket aberto."""
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -2163,6 +2238,9 @@ def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, 
                                                            env=briefing_env)
     except BriefingContractError:
         servidor.jarvis_briefing = None
+    # Product Slice 01 — captura iPhone → rotina: só com a fábrica explícita (`servir`).
+    servidor.jarvis_capturas = (capturas(servidor.jarvis_store) if capturas is not None
+                                and servidor.jarvis_store is not None else None)
     servidor.jarvis_config_local = config_local
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;
@@ -2208,9 +2286,11 @@ def servir(host: str = HOST_PADRAO, port: int = PORT_PADRAO, db_path: str = None
     # DEC-082 (082.2): qualquer `JARVIS_BRAIN_OPENAI_*` no ambiente vence em bloco e o
     # `brain_openai.json` nem é aberto; senão o arquivo decide. Nunca levanta exceção.
     openai = resolver_openai()
+    from .capturas import criar_capturas_producao
     servidor = criar_servidor(host, port, db_path=db_path,
                               briefing_env=ambiente_efetivo(config=config),
-                              config_local=diagnostico(config), openai_resolucao=openai)
+                              config_local=diagnostico(config), openai_resolucao=openai,
+                              capturas=criar_capturas_producao)
     real_host, real_port = servidor.server_address[0], servidor.server_address[1]
     print(f"[{SERVICE_NAME}] runtime {RUNTIME_VERSION} em http://{real_host}:{real_port} "
           f"(GET /health, /executions, /history; POST /process). "

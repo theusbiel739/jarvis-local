@@ -291,6 +291,8 @@ def aplicar_offline(env) -> None:
     # DEC-082 (082.2): nem o `brain_openai.json` real — `JARVIS_CONFIG_FILE=off` não o desliga,
     # então o desligamento dele é explícito (e o prefixo `JARVIS_BRAIN_OPENAI_*` já saiu acima).
     env["JARVIS_OPENAI_CONFIG_FILE"] = "off"
+    # Product Slice 01: um Runtime de verdade subido pela suíte (`servir`) nunca lê o Lembretes.
+    env["JARVIS_CAPTURAS"] = "off"
     # M1C.5: todo estado local dos testes mora em UM espaço temporário por aplicação do
     # contrato, removido quando o processo que o criou termina. O que o shell do operador
     # exporta para estes recursos nunca chega aos testes — pode apontar para estado real.

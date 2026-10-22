@@ -1,5 +1,6 @@
-// Chamadas do Dashboard v2 (DEC-083). Só a própria origem, só GET: `/health` (estado),
-// `/conversations` e `/diagnostics` (Hoje). Sem DOM e sem globais do navegador: quem chama injeta
+// Chamadas do Dashboard v2 (DEC-083). Só a própria origem. GET: `/health` (estado),
+// `/conversations` e `/diagnostics` (Hoje). POST só para a captura do iPhone (Product Slice 01):
+// `/capturas/run` e `/capturas/confirmar`. Sem DOM e sem globais do navegador: quem chama injeta
 // fetch, timers e visibilidade, o que deixa estas funções testáveis fora do navegador.
 
 // O proxy do Dashboard desiste do Runtime em 5 s e responde `online: false`: ele é a autoridade
@@ -7,6 +8,9 @@
 // prazo só dispare quando o Dashboard não responder — nunca no lugar do proxy.
 export const TIMEOUT_SAUDE_MS = 7000;
 export const INTERVALO_SAUDE_MS = 30000;  // DEC-083, seção 5
+// O proxy espera até 90 s por `/capturas/run` (Lembretes + até 2 anotações no Qwen local); a página
+// espera mais, pelo mesmo motivo do `/health`.
+export const TIMEOUT_CAPTURAS_MS = 95000;
 
 // Lê `caminho` (GET) uma vez. Resolve sempre (nunca rejeita) com um destes resultados:
 //   { tipo: "ok", dados }      o que `validar` aceitou do corpo
@@ -67,8 +71,94 @@ export function lerDiagnostico(dependencias) {
   return lerJson(Object.assign({}, dependencias, { caminho: "/diagnostics", validar: diagnosticoValido }));
 }
 
+// `/capturas/run` (POST, sem parâmetros): estado da leitura do Lembretes, propostas pendentes e
+// Próximos. Quem chama injeta `enviarFn(caminho, corpo, sinal)`.
+export function rodarCapturas(dependencias) {
+  return lerJson(Object.assign({}, dependencias, {
+    caminho: "/capturas/run", validar: capturasValidas, timeoutMs: TIMEOUT_CAPTURAS_MS,
+    buscarFn: (caminho, sinal) => dependencias.enviarFn(caminho, {}, sinal),
+  }));
+}
+
+// `/capturas/confirmar` (POST): o id da proposta criada pelo servidor e só as escolhas que ela pede.
+export function confirmarCaptura(dependencias, pedido) {
+  return lerJson(Object.assign({}, dependencias, {
+    caminho: "/capturas/confirmar", validar: confirmacaoValida,
+    buscarFn: (caminho, sinal) => dependencias.enviarFn(caminho, pedido, sinal),
+  }));
+}
+
 const objeto = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const contagem = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+const curto = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const umDe = (v, opcoes) => (opcoes.includes(v) ? v : null);
+const dataIso = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+const horaHm = (v) => (typeof v === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
+const LEITURAS = ["ok", "lista_nao_encontrada", "lista_ambigua", "sem_permissao", "indisponivel"];
+const STATUS_ITEM = ["definida", "ambigua", "nao_suportada", "ausente"];
+const RELACOES = ["antes", "depois"];
+
+function capturasValidas(corpo) {
+  if (!objeto(corpo) || !LEITURAS.includes(corpo.estado) || !Array.isArray(corpo.pendentes)
+      || !Array.isArray(corpo.proximos)) return { tipo: "invalido" };
+  return { tipo: "ok", dados: {
+    estado: corpo.estado, aguardando: contagem(corpo.aguardando) || 0,
+    pendentes: corpo.pendentes.map(propostaValida).filter(Boolean),
+    proximos: corpo.proximos.map(proximoValido).filter(Boolean),
+  } };
+}
+
+function confirmacaoValida(corpo) {
+  if (!objeto(corpo) || corpo.confirmada !== true || !Array.isArray(corpo.proximos)) return { tipo: "invalido" };
+  return { tipo: "ok", dados: { jaConfirmada: corpo.ja_confirmada === true,
+    proximos: corpo.proximos.map(proximoValido).filter(Boolean) } };
+}
+
+// Proposta: só o que o card mostra. Sem a referência do lembrete e sem o texto bruto da anotação.
+function propostaValida(p) {
+  if (!objeto(p) || typeof p.id !== "string" || !/^cap-[0-9a-f]{16}$/.test(p.id)
+      || !["pronta", "sem_itens", "falhou"].includes(p.estado)) return null;
+  const compromissos = (Array.isArray(p.compromissos) ? p.compromissos : []).map(compromissoValido);
+  if (compromissos.includes(null)) return null;       // as tarefas apontam para a lista inteira
+  const tarefas = (Array.isArray(p.tarefas) ? p.tarefas : [])
+    .map((t) => tarefaValida(t, compromissos.length)).filter(Boolean);
+  return { id: p.id, estado: p.estado, criado: typeof p.criado === "string" ? p.criado : null,
+           compromissos, tarefas };
+}
+
+function compromissoValido(c) {
+  if (!objeto(c)) return null;
+  const nome = curto(c.titulo, 80), dataStatus = umDe(c.data_status, STATUS_ITEM),
+        horaStatus = umDe(c.hora_status, STATUS_ITEM);
+  if (!nome || !dataStatus || !horaStatus) return null;
+  return { nome, data: dataIso(c.data), dataStatus, hora: horaHm(c.hora), horaStatus,
+           opcoesHora: Array.isArray(c.opcoes_hora) ? c.opcoes_hora.map(horaHm).filter(Boolean).slice(0, 2) : [] };
+}
+
+// Tarefa ligada a um compromisso usa a data dele; solta traz a própria (ou pede à pessoa).
+function tarefaValida(t, quantos) {
+  const nome = objeto(t) ? curto(t.titulo, 80) : null;
+  if (!nome) return null;
+  const indice = Number.isInteger(t.compromisso) && t.compromisso >= 0 && t.compromisso < quantos
+    ? t.compromisso : null;
+  return { nome, compromisso: indice, relacao: indice === null ? null : umDe(t.relacao, RELACOES),
+           prazo: curto(t.prazo_dito, 40), data: indice === null ? dataIso(t.data) : null,
+           dataStatus: indice === null ? umDe(t.data_status, STATUS_ITEM) : null };
+}
+
+function proximoValido(e) {
+  if (!objeto(e)) return null;
+  const nome = curto(e.titulo, 80);
+  if (!nome) return null;
+  const data = dataIso(e.data);
+  if (!data) return null;
+  if (e.tipo === "tarefa") return { tipo: "tarefa", nome, data };
+  if (e.tipo !== "compromisso") return null;
+  return { tipo: "compromisso", nome, data, hora: horaHm(e.hora),
+           tarefas: (Array.isArray(e.tarefas) ? e.tarefas : []).filter(objeto)
+             .map((t) => ({ nome: curto(t.titulo, 80), relacao: umDe(t.relacao, RELACOES) }))
+             .filter((t) => t.nome) };
+}
 
 // Só o que a página usa, com tipos conferidos; o resto do corpo é descartado.
 function saudeValida(corpo) {

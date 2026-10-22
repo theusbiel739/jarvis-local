@@ -1,8 +1,10 @@
 // Bootstrap do Dashboard v2 (DEC-083): roteador por hash, estado do Jarvis no topo e polling
-// de `/health`. A página não ganha autoridade nova: só faz GET (`/health`, `/conversations`,
-// `/diagnostics`) e linka para `/legacy`.
+// de `/health`. Lê por GET (`/health`, `/conversations`, `/diagnostics`) e linka para `/legacy`;
+// o único POST é o da captura do iPhone (Product Slice 01): `/capturas/run` e
+// `/capturas/confirmar`, cuja autoridade fica toda no Runtime.
 
-import { lerSaude, lerConversas, lerDiagnostico, criarMonitorSaude } from "./api.js";
+import { lerSaude, lerConversas, lerDiagnostico, rodarCapturas, confirmarCaptura,
+         criarMonitorSaude } from "./api.js";
 import { derivarEstado } from "./orb.js";
 import * as hoje from "./view_hoje.js";
 import * as conversas from "./view_conversas.js";
@@ -67,21 +69,29 @@ function aplicarSaude(resultado, quando) {
   }
 }
 
-// Um só jeito de ler: GET na própria origem, sem cache, com o prazo de `lerJson`.
+// Um só jeito de ler (GET) e um de enviar (POST JSON), na própria origem, sem cache, com o prazo
+// de `lerJson`.
 const dependencias = {
   buscarFn: (url, signal) => window.fetch(url, {
     method: "GET", cache: "no-store", credentials: "same-origin",
     headers: { Accept: "application/json" }, signal,
+  }),
+  enviarFn: (url, corpo, signal) => window.fetch(url, {
+    method: "POST", cache: "no-store", credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(corpo), signal,
   }),
   agendar: (fn, ms) => window.setTimeout(fn, ms),
   cancelar: (id) => window.clearTimeout(id),
   criarControlador: () => new AbortController(),
 };
 
-// O que as telas podem ler além do `/health` (hoje, só a tela Hoje usa).
+// O que as telas podem pedir além do `/health` (hoje, só a tela Hoje usa).
 const servicos = Object.freeze({
   lerConversas: () => lerConversas(dependencias),
   lerDiagnostico: () => lerDiagnostico(dependencias),
+  rodarCapturas: () => rodarCapturas(dependencias),
+  confirmarCaptura: (pedido) => confirmarCaptura(dependencias, pedido),
 });
 
 const monitor = typeof document === "undefined" ? null : criarMonitorSaude({
