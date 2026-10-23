@@ -1,7 +1,8 @@
 // Tela Hoje (`#/hoje`) — a entrada do Jarvis (M2.5): Continuar e Cérebros, só com dados que os
 // contratos atuais já entregam (`/conversations`, `/diagnostics`, `/health`). Product Slice 01:
 // "Do iPhone" (propostas das anotações da lista Jarvis do Lembretes, confirmadas aqui) e
-// "Próximos" (só o que já foi confirmado), pelo `/capturas/run`. Sem polling próprio: carrega ao
+// "Próximos" (só o que já foi confirmado), pelo `/capturas/run`. Product Slice 02: "Para hoje",
+// dentro do Próximos, calculado aqui a partir dele e da hora atual (sem modelo, sem rota). Sem polling próprio: carrega ao
 // montar, ao voltar à página (foco/visível) e quando o Jarvis volta de offline.
 // As funções puras (exportadas) não tocam no DOM.
 
@@ -55,6 +56,11 @@ export const TEXTO = Object.freeze({
   erroConfirmar: "Não foi possível confirmar agora.",
   preparacao: "Preparação",
   tarefa: "Tarefa",
+  nadaUrgente: "Nada urgente para hoje.",
+  ate: "Até",
+  venceHoje: "Vence hoje",
+  venceAmanha: "Vence amanhã",
+  venceAmanhaDepoisDaHora: "vence amanhã",
   carregandoProximos: "Carregando…",
   semProximos: "Nada confirmado ainda.",
   erroProximos: "Não foi possível carregar os próximos agora.",
@@ -277,6 +283,55 @@ export function estadoCapturas(capturas, offline) {
   return { texto: d.aguardando ? TEXTO.aguardando : "", tentar: false };
 }
 
+// ---- Para hoje (Product Slice 02) ---------------------------------------------------------
+// Leitura imediata do Próximos (itens confirmados) com a hora atual. Entram as tarefas cujo prazo
+// efetivo vence hoje ou amanhã, por prazo crescente (empate na ordem dos dados), no máximo 3;
+// compromissos de hoje e amanhã ficam em Atenção. Prazo efetivo: o horário do compromisso para a
+// tarefa ligada a ele ("antes de" ou sem relação); a própria data para a tarefa solta; sem hora,
+// o fim do dia. "Depois de" não tem prazo na v1, e o que já venceu não aparece. Sem score, sem
+// modelo e sem sugestão de horário.
+const MAX_PARA_HOJE = 3;
+const MAX_ATENCAO = 3;
+
+function instante(data, hora) {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data || ""), h = /^(\d{2}):(\d{2})$/.exec(hora || "");
+  if (!d) return null;
+  return h ? new Date(+d[1], +d[2] - 1, +d[3], +h[1], +h[2]) : new Date(+d[1], +d[2] - 1, +d[3], 23, 59, 59, 999);
+}
+
+// "faltam 35 min" (menos de 1 hora) · "faltam 12 h" (horas inteiras, sem precisão artificial).
+function faltam(ms) {
+  const minutos = Math.ceil(ms / 60000);
+  return minutos < 60 ? "faltam " + minutos + " min" : "faltam " + Math.floor(minutos / 60) + " h";
+}
+
+export function paraHoje(proximos, agora) {
+  const hoje = diaIso(agora, 0), amanha = diaIso(agora, 1);
+  const candidatas = [], atencao = [];
+  for (const e of Array.isArray(proximos) ? proximos : []) {
+    if (!e || (e.data !== hoje && e.data !== amanha)) continue;
+    const prazo = instante(e.data, e.hora);
+    if (!prazo || prazo <= agora) continue;                       // vencido: fora da v1
+    if (e.tipo === "compromisso") {
+      atencao.push({ prazo, nome: e.nome, quando: (e.data === hoje ? TEXTO.hoje : TEXTO.amanha) + (e.hora ? " · " + e.hora : "") });
+      for (const t of e.tarefas || []) {
+        if (t.relacao === "depois") continue;
+        candidatas.push({ prazo, dia: e.data, hora: e.hora, nome: t.nome,
+                          ligacao: (t.relacao === "antes" ? TEXTO.antesDe : TEXTO.para) + ": " + e.nome });
+      }
+    } else if (e.tipo === "tarefa") {
+      candidatas.push({ prazo, dia: e.data, hora: null, nome: e.nome, ligacao: null });
+    }
+  }
+  const porPrazo = (a, b) => a.prazo - b.prazo;                     // sort estável: empate na ordem dos dados
+  return {
+    tarefas: candidatas.sort(porPrazo).slice(0, MAX_PARA_HOJE).map((t) => ({ nome: t.nome, ligacao: t.ligacao,
+      prazo: t.hora ? TEXTO.ate + " " + t.hora + " · " + (t.dia === hoje ? faltam(t.prazo - agora) : TEXTO.venceAmanhaDepoisDaHora)
+        : (t.dia === hoje ? TEXTO.venceHoje : TEXTO.venceAmanha) })),
+    atencao: atencao.sort(porPrazo).slice(0, MAX_ATENCAO).map((a) => ({ nome: a.nome, quando: a.quando })),
+  };
+}
+
 // ---- Tela ---------------------------------------------------------------------------------
 // Um estado por montagem, com o próprio controle de pedido em voo (no máximo um por fonte);
 // respostas de uma montagem anterior são descartadas.
@@ -285,7 +340,8 @@ let tela = null;
 const CAMPOS = ["data", "continuar", "continuar-estado", "continuar-conversa", "continuar-meta",
   "continuar-ajuda", "cerebros", "cerebros-estado", "cerebros-lista", "cerebro-local",
   "cerebro-openai", "cerebro-claude", "capturas", "capturas-estado", "capturas-lista", "proximos",
-  "proximos-estado", "proximos-lista"];
+  "proximos-estado", "proximos-lista", "para-hoje", "para-hoje-lista", "para-hoje-vazio", "atencao",
+  "atencao-lista"];
 const ACOES = ["tentar-conversas", "tentar-cerebros", "tentar-capturas"];
 const LEITORES = Object.freeze({ conversas: "lerConversas", diagnostico: "lerDiagnostico",
                                  capturas: "rodarCapturas" });
@@ -419,6 +475,34 @@ function desenhar() {
     r["capturas-lista"].replaceChildren(...cap.dados.pendentes.map(noProposta));
     r["proximos-lista"].replaceChildren(...linhasProximos(cap.dados.proximos).map(noProximo));
   }
+
+  // Para hoje (Product Slice 02): a cada desenho, com a hora de agora (o tempo restante acompanha
+  // as atualizações que a tela já recebe; nenhum timer novo)
+  const plano = comDados ? paraHoje(cap.dados.proximos, new Date()) : null;
+  mostrar(r["para-hoje"], !!plano);
+  mostrar(r["para-hoje-lista"], !!plano && plano.tarefas.length > 0);
+  r["para-hoje-vazio"].textContent = TEXTO.nadaUrgente;
+  mostrar(r["para-hoje-vazio"], !!plano && !plano.tarefas.length);
+  mostrar(r.atencao, !!plano && plano.atencao.length > 0);
+  if (plano) {
+    r["para-hoje-lista"].replaceChildren(...plano.tarefas.map(noParaHoje));
+    r["atencao-lista"].replaceChildren(...plano.atencao.map(noAtencao));
+  }
+}
+
+function noParaHoje(t) {
+  const li = criar("li", "para-hoje-item");
+  li.appendChild(criar("span", "para-hoje-nome", t.nome));
+  li.appendChild(criar("span", "para-hoje-prazo", t.prazo));
+  if (t.ligacao) li.appendChild(criar("span", "para-hoje-ligacao", t.ligacao));
+  return li;
+}
+
+function noAtencao(a) {
+  const li = criar("li", "atencao-item");
+  li.appendChild(criar("span", "atencao-nome", a.nome));
+  li.appendChild(criar("span", "atencao-quando", a.quando));
+  return li;
 }
 
 function redesenhar() {

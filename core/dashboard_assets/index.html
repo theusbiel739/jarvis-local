@@ -53,6 +53,15 @@
 
     <section class="bloco" data-campo="proximos" aria-labelledby="titulo-proximos" aria-busy="true">
       <h2 id="titulo-proximos">Próximos</h2>
+      <div class="para-hoje" data-campo="para-hoje" hidden>
+        <h3>Para hoje</h3>
+        <ol class="para-hoje-lista" data-campo="para-hoje-lista" hidden></ol>
+        <p class="card-estado" data-campo="para-hoje-vazio" hidden>Nada urgente para hoje.</p>
+        <div class="atencao" data-campo="atencao" hidden>
+          <h3>Atenção</h3>
+          <ul class="atencao-lista" data-campo="atencao-lista"></ul>
+        </div>
+      </div>
       <p class="card-estado" data-campo="proximos-estado" role="status">Carregando…</p>
       <ul class="proximos-lista" data-campo="proximos-lista" hidden></ul>
     </section>

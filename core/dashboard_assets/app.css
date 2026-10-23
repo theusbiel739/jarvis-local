@@ -193,6 +193,19 @@ button.botao:disabled { cursor: not-allowed; opacity: 0.5; filter: none; }
 .proximo-rotulo { color: var(--jv-text-muted); }
 .proximo-texto { overflow-wrap: anywhere; }
 .proximo-ligado { padding-left: var(--jv-sp-16); }
+/* Para hoje (Product Slice 02): o foco do dia, no topo do card Próximos. */
+.para-hoje {
+  display: flex; flex-direction: column; gap: var(--jv-sp-8);
+  margin-bottom: var(--jv-sp-16); padding-bottom: var(--jv-sp-16); border-bottom: 1px solid var(--jv-border);
+}
+.para-hoje h3 { margin: 0; font-size: var(--jv-fs-13); color: var(--jv-text-muted); text-transform: uppercase; }
+.para-hoje-lista { margin: 0; padding-left: var(--jv-sp-24); display: flex; flex-direction: column; gap: var(--jv-sp-8); }
+.para-hoje-item span { display: block; }
+.para-hoje-nome { font-weight: var(--jv-fw-title); overflow-wrap: anywhere; }
+.para-hoje-prazo, .para-hoje-ligacao, .atencao-quando { color: var(--jv-text-muted); font-size: var(--jv-fs-13); }
+.atencao { display: flex; flex-direction: column; gap: var(--jv-sp-4); margin-top: var(--jv-sp-8); }
+.atencao-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--jv-sp-4); }
+.atencao-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--jv-sp-8); }
 
 .dados { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--jv-sp-8) var(--jv-sp-24); margin: 0; }
 .dados > div { display: contents; }

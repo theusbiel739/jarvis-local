@@ -54059,3 +54059,238 @@ class TestCapturasJSSlice01(unittest.TestCase):
         self.assertTrue(s["estado"].startswith("O Jarvis precisa de permissão para ler o Lembretes"))
         self.assertEqual((s["tentar"], s["lista"]), (True, False))
         self.assertEqual(s["proximos"][0], ["proximo", "Sexta, 23/10 · 19:00", "Prova"])
+
+
+# =============================================================================================
+# Product Slice 02 — "Para hoje": leitura imediata do que exige atenção hoje, calculada no
+# navegador a partir do Próximos (itens confirmados) + hora atual. Determinístico: sem modelo,
+# sem Calendar, sem rota nova, sem schema. Janela: prazo efetivo hoje ou amanhã; ordem por prazo
+# efetivo (empate estável); no máximo 3 tarefas; compromissos só em Atenção.
+# =============================================================================================
+_S02_JS = r"""
+import { pathToFileURL } from "node:url";
+const BASE = __BASE__;
+const h = await import(pathToFileURL(BASE + "/view_hoje.js").href);
+const api = await import(pathToFileURL(BASE + "/api.js").href);
+const saida = {};
+const esvaziar = async () => { for (let i = 0; i < 40; i++) await null; };
+async function caso(nome, fn) { try { saida[nome] = await fn(); } catch (e) { saida[nome] = { excecao: String((e && e.stack) || e) }; } }
+// Próximos como a API entrega (já validado): compromisso com tarefas ligadas, tarefa solta com data
+const C = (nome, data, hora, tarefas = []) => ({ tipo: "compromisso", nome, data, hora,
+  tarefas: tarefas.map(([n, r]) => ({ nome: n, relacao: r })) });
+const T = (nome, data) => ({ tipo: "tarefa", nome, data });
+const SEXTA_0640 = new Date(2026, 9, 23, 6, 40);
+
+await caso("puro", () => {
+  const r = {};
+  r.ligadaHoje = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])], SEXTA_0640);
+  r.ligadaAmanha = h.paraHoje([C("Reunião", "2026-10-24", "14:30", [["Levar relatório", "antes"]])], SEXTA_0640);
+  r.foraDaJanela = h.paraHoje([C("Viagem", "2026-10-25", "08:00", [["Fazer a mala", "antes"]]),
+                               T("Renovar CNH", "2026-10-26")], SEXTA_0640);
+  r.vencida = h.paraHoje([C("Café", "2026-10-23", "06:00", [["Comprar pó", "antes"]]), T("De ontem", "2026-10-22")],
+                         SEXTA_0640);
+  r.soltaHoje = h.paraHoje([T("Comprar pão", "2026-10-23")], SEXTA_0640);
+  r.soltaAmanha = h.paraHoje([T("Enviar currículo", "2026-10-24")], SEXTA_0640);
+  r.maximo = h.paraHoje([T("A", "2026-10-23"), T("B", "2026-10-23"), T("C", "2026-10-24"), T("D", "2026-10-24"),
+                         T("E", "2026-10-23")], SEXTA_0640);
+  r.ordem = h.paraHoje([T("Solta amanhã", "2026-10-24"), T("Solta hoje", "2026-10-23"),
+                        C("Reunião", "2026-10-24", "09:00", [["Imprimir", "antes"]]),
+                        C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])], SEXTA_0640);
+  r.empate = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Revisar resumo", "antes"], ["Separar caneta", null]]),
+                         T("Primeira solta", "2026-10-24"), T("Segunda solta", "2026-10-24")], SEXTA_0640);
+  r.soCompromisso = h.paraHoje([C("Prova", "2026-10-23", "19:00"), C("Almoço", "2026-10-24", null)], SEXTA_0640);
+  r.vazio = h.paraHoje([], SEXTA_0640);
+  r.depois = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Descansar", "depois"]])], SEXTA_0640);
+  r.semHora = h.paraHoje([C("Feira", "2026-10-23", null, [["Levar sacola", "antes"]])], SEXTA_0640);
+  r.atencaoMax = h.paraHoje([C("A", "2026-10-23", "20:00"), C("B", "2026-10-23", "21:00"),
+                             C("C", "2026-10-24", "08:00"), C("D", "2026-10-24", "09:00")], SEXTA_0640).atencao;
+  const prova = [C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])];
+  r.transicao = [new Date(2026, 9, 21, 20, 0), new Date(2026, 9, 22, 20, 0), SEXTA_0640,
+                 new Date(2026, 9, 23, 18, 25), new Date(2026, 9, 23, 19, 30)].map((agora) => h.paraHoje(prova, agora));
+  r.tempo = [new Date(2026, 9, 23, 18, 25), new Date(2026, 9, 23, 18, 0), new Date(2026, 9, 23, 15, 1),
+             new Date(2026, 9, 23, 18, 59, 30), new Date(2026, 9, 23, 7, 0)]
+    .map((agora) => (h.paraHoje(prova, agora).tarefas[0] || {}).prazo || null);
+  r.virada = h.paraHoje([T("Solta de sábado", "2026-10-24")], new Date(2026, 9, 23, 23, 59));
+  r.entradaRuim = h.paraHoje(null, SEXTA_0640);
+  return r;
+});
+
+// ---- Tela: DOM falso (o mesmo princípio do Slice 01), hora real e dados relativos a ela ------
+function no(tag, extra = {}) {
+  const mapa = {};
+  return Object.assign({ tag, className: "", textContent: "", hidden: false, disabled: false, type: "", value: "",
+    atributos: {}, filhos: [],
+    setAttribute(k, v) { this.atributos[k] = String(v); }, getAttribute(k) { return k in this.atributos ? this.atributos[k] : null; },
+    addEventListener(t, f) { (mapa[t] = mapa[t] || []).push(f); },
+    disparar(t) { for (const f of mapa[t] || []) f({ preventDefault() {} }); },
+    appendChild(f) { this.filhos.push(f); return f; }, replaceChildren(...f) { this.filhos = f; } }, extra);
+}
+function documento() {
+  const refs = {};
+  const raiz = { querySelector(sel) {
+    const m = /^\[data-(campo|acao)="([a-z-]+)"\]$/.exec(sel);
+    if (!m) return null;
+    const chave = m[1] + ":" + m[2];
+    if (!refs[chave]) refs[chave] = no(m[1], { parentNode: no("pai") });
+    return refs[chave];
+  } };
+  globalThis.document = { getElementById: (id) => (id === "tpl-hoje" ? { content: { cloneNode: () => raiz } } : null),
+                          createElement: (tag) => no(tag) };
+  return { campo: (n) => refs["campo:" + n] };
+}
+function adiado() { let resolver; const p = new Promise((a) => { resolver = a; }); return { p, resolver }; }
+const respostaOk = (corpo) => ({ ok: true, status: 200, json: () => Promise.resolve(corpo) });
+const deps = (corpo) => ({ enviarFn: () => Promise.resolve(respostaOk(corpo)),
+                           agendar: (fn, ms) => setTimeout(fn, ms), cancelar: (id) => clearTimeout(id) });
+
+await caso("tela", async () => {
+  const dom = documento();
+  const hoje = h.diaIso(new Date(), 0), amanha = h.diaIso(new Date(), 1);
+  const leituras = [];
+  const servicos = { lerConversas: () => new Promise(() => {}), lerDiagnostico: () => new Promise(() => {}),
+                     rodarCapturas: () => { const d = adiado(); leituras.push(d); return d.p; } };
+  const online = { tipo: "ok", dados: { online: true, persistencia: true, versao: "6.1" } };
+  const corpo = (proximos) => ({ status: "ok", estado: "ok", pendentes: [], aguardando: 0, proximos });
+  const foto = () => {
+    const bloco = dom.campo("para-hoje"), lista = dom.campo("para-hoje-lista"), vazio = dom.campo("para-hoje-vazio");
+    const atencao = dom.campo("atencao"), atencaoLista = dom.campo("atencao-lista");
+    return { bloco: !bloco.hidden, tarefas: lista.hidden ? [] : lista.filhos.map((li) => li.filhos.map((s) => s.textContent)),
+             vazio: vazio.hidden ? null : vazio.textContent,
+             atencao: atencao.hidden ? [] : atencaoLista.filhos.map((li) => li.filhos.map((s) => s.textContent)),
+             proximos: dom.campo("proximos-lista").filhos.length };
+  };
+  const p = {};
+  h.montar(online, null, servicos); await esvaziar();
+  p.carregando = foto();
+  leituras[0].resolver(await api.rodarCapturas(deps(corpo([
+    { tipo: "compromisso", titulo: "Prova", data: amanha, hora: "19:00", tarefas: [{ titulo: "Estudar", relacao: "antes" }] },
+    { tipo: "tarefa", titulo: "Comprar pão", data: hoje },
+    { tipo: "compromisso", titulo: "Viagem", data: h.diaIso(new Date(), 9), hora: "08:00", tarefas: [] }]))));
+  await esvaziar();
+  p.comItens = foto();
+  h.atualizar(null, online); await esvaziar();                 // atualização da tela: recalcula, igual
+  p.depoisDoHealth = foto();
+  h.aoVoltar(); await esvaziar();                                // voltar à página: nova leitura
+  leituras[1].resolver(await api.rodarCapturas(deps(corpo([])))); await esvaziar();
+  p.vazio = foto();
+  p.leituras = leituras.length;
+  delete globalThis.document;
+  return p;
+});
+
+console.log(JSON.stringify(saida));
+"""
+
+
+class TestParaHojeJSSlice02(unittest.TestCase):
+    """Product Slice 02 — o JS REAL do v2 no node: `paraHoje(proximos, agora)` (janela hoje/amanhã,
+    prazo efetivo, ordem estável, máximo 3, vencidos fora, compromissos só em Atenção, tempo sem
+    precisão artificial) e o bloco "Para hoje" dentro do card Próximos."""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node ausente: o JS do Para hoje não roda aqui")
+        js = _S02_JS.replace("__BASE__", json.dumps(str(_M22_PASTA)))
+        with tempfile.TemporaryDirectory() as tmp:
+            arquivo = os.path.join(tmp, "s02.mjs")
+            with open(arquivo, "w", encoding="utf-8") as f:
+                f.write(js)
+            r = subprocess.run([node, arquivo], capture_output=True, text=True, timeout=120, cwd=tmp)
+        if r.returncode != 0:
+            raise AssertionError("o JS do Para hoje falhou no node:\n" + r.stderr[-4000:])
+        cls.s = json.loads(r.stdout)
+
+    def _c(self, nome):
+        caso = self.s[nome]
+        self.assertNotIn("excecao", caso, caso.get("excecao") if isinstance(caso, dict) else None)
+        return caso
+
+    def test_tarefa_ligada_usa_o_horario_do_compromisso(self):
+        r = self._c("puro")
+        self.assertEqual(r["ligadaHoje"], {
+            "tarefas": [{"nome": "Estudar", "prazo": "Até 19:00 · faltam 12 h", "ligacao": "Antes de: Prova"}],
+            "atencao": [{"nome": "Prova", "quando": "Hoje · 19:00"}]})
+        self.assertEqual(r["ligadaAmanha"], {
+            "tarefas": [{"nome": "Levar relatório", "prazo": "Até 14:30 · vence amanhã", "ligacao": "Antes de: Reunião"}],
+            "atencao": [{"nome": "Reunião", "quando": "Amanhã · 14:30"}]})
+        # compromisso sem hora: o prazo é o fim do dia; "depois de" não tem prazo na v1
+        self.assertEqual(r["semHora"], {
+            "tarefas": [{"nome": "Levar sacola", "prazo": "Vence hoje", "ligacao": "Antes de: Feira"}],
+            "atencao": [{"nome": "Feira", "quando": "Hoje"}]})
+        self.assertEqual(r["depois"], {"tarefas": [], "atencao": [{"nome": "Prova", "quando": "Hoje · 19:00"}]})
+
+    def test_tarefa_solta_hoje_e_amanha(self):
+        r = self._c("puro")
+        self.assertEqual(r["soltaHoje"], {"tarefas": [{"nome": "Comprar pão", "prazo": "Vence hoje", "ligacao": None}],
+                                          "atencao": []})
+        self.assertEqual(r["soltaAmanha"], {"tarefas": [{"nome": "Enviar currículo", "prazo": "Vence amanhã",
+                                                         "ligacao": None}], "atencao": []})
+        self.assertEqual(r["virada"]["tarefas"][0]["prazo"], "Vence amanhã")        # 23:59 de sexta
+
+    def test_fora_da_janela_e_vencidos_nao_entram(self):
+        r = self._c("puro")
+        self.assertEqual(r["foraDaJanela"], {"tarefas": [], "atencao": []})
+        self.assertEqual(r["vencida"], {"tarefas": [], "atencao": []})              # nem o compromisso passado
+        self.assertEqual(r["vazio"], {"tarefas": [], "atencao": []})
+        self.assertEqual(r["entradaRuim"], {"tarefas": [], "atencao": []})
+
+    def test_ordem_por_prazo_efetivo_empate_estavel_e_maximo_tres(self):
+        r = self._c("puro")
+        self.assertEqual([t["nome"] for t in r["maximo"]["tarefas"]], ["A", "B", "E"])
+        self.assertEqual([t["nome"] for t in r["ordem"]["tarefas"]], ["Estudar", "Solta hoje", "Imprimir"])
+        self.assertEqual([(t["nome"], t["ligacao"]) for t in r["empate"]["tarefas"]],
+                         [("Revisar resumo", "Antes de: Prova"), ("Separar caneta", "Para: Prova"),
+                          ("Primeira solta", None)])
+
+    def test_compromisso_so_em_atencao_e_atencao_pequena(self):
+        r = self._c("puro")
+        self.assertEqual(r["soCompromisso"], {"tarefas": [], "atencao": [{"nome": "Prova", "quando": "Hoje · 19:00"},
+                                                                         {"nome": "Almoço", "quando": "Amanhã"}]})
+        self.assertEqual(r["atencaoMax"], [{"nome": "A", "quando": "Hoje · 20:00"}, {"nome": "B", "quando": "Hoje · 21:00"},
+                                           {"nome": "C", "quando": "Amanhã · 08:00"}])
+
+    def test_transicao_de_hoje_para_amanha_e_tempo_restante(self):
+        r = self._c("puro")
+        quarta, quinta, sexta, quase, depois = r["transicao"]
+        self.assertEqual(quarta, {"tarefas": [], "atencao": []})                   # sexta ainda fora da janela
+        self.assertEqual(quinta, {"tarefas": [{"nome": "Estudar", "prazo": "Até 19:00 · vence amanhã",
+                                               "ligacao": "Antes de: Prova"}],
+                                  "atencao": [{"nome": "Prova", "quando": "Amanhã · 19:00"}]})
+        self.assertEqual(sexta["tarefas"][0]["prazo"], "Até 19:00 · faltam 12 h")
+        self.assertEqual(quase["tarefas"][0]["prazo"], "Até 19:00 · faltam 35 min")
+        self.assertEqual(depois, {"tarefas": [], "atencao": []})                    # passou: some dos dois
+        self.assertEqual(r["tempo"], ["Até 19:00 · faltam 35 min", "Até 19:00 · faltam 1 h",
+                                      "Até 19:00 · faltam 3 h", "Até 19:00 · faltam 1 min",
+                                      "Até 19:00 · faltam 12 h"])
+
+    def test_tela_mostra_para_hoje_dentro_do_proximos_e_recalcula(self):
+        t = self._c("tela")
+        self.assertEqual((t["carregando"]["bloco"], t["carregando"]["tarefas"]), (False, []))
+        c = t["comItens"]
+        self.assertTrue(c["bloco"])
+        self.assertEqual(c["tarefas"], [["Comprar pão", "Vence hoje"],
+                                        ["Estudar", "Até 19:00 · vence amanhã", "Antes de: Prova"]])
+        self.assertEqual(c["atencao"], [["Prova", "Amanhã · 19:00"]])
+        self.assertIsNone(c["vazio"])
+        self.assertEqual(c["proximos"], 4)                     # o Próximos completo continua embaixo
+        self.assertEqual(t["depoisDoHealth"], c)
+        self.assertEqual((t["vazio"]["bloco"], t["vazio"]["tarefas"], t["vazio"]["vazio"], t["vazio"]["atencao"]),
+                         (True, [], "Nada urgente para hoje.", []))
+        self.assertEqual(t["leituras"], 2)
+
+    def test_so_frontend_sem_fonte_nem_rota_nova(self):
+        import re
+        html = _m22_ler("index.html")
+        proximos = html[html.index('data-campo="proximos"'):html.index('data-campo="continuar"')]
+        for campo in ("para-hoje", "para-hoje-lista", "para-hoje-vazio", "atencao", "atencao-lista"):
+            self.assertIn('data-campo="%s"' % campo, proximos, campo)   # dentro do card Próximos
+        self.assertIn("Para hoje", proximos)
+        js = _m22_ler("view_hoje.js")
+        corpo = js[js.index("export function paraHoje("):]
+        corpo = corpo[:corpo.index("\n}\n") + 2]
+        for proibido in ("fetch", "servicos", "study", "brain", "calendar", "agendar", "setTimeout"):
+            self.assertNotIn(proibido, corpo, proibido)
+        self.assertIsNone(re.search(r'"/[a-z]', corpo))                  # nenhuma URL
