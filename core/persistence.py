@@ -637,6 +637,13 @@ class PersistenceStore:
                 (request_id, int(limite)))
         return [dict(r) for r in rows]
 
+    def ultimo_evento(self, evento: str):
+        """Último evento de um tipo, sem depender da janela genérica de histórico."""
+        row = self._consultar_um(
+            "SELECT * FROM operational_events WHERE evento = ? ORDER BY id DESC LIMIT 1",
+            (evento,))
+        return dict(row) if row else None
+
     # -- aprovações -------------------------------------------------------
     @staticmethod
     def _upsert_aprovacao_pendente(conn, solicitacao_id, request_id, solicitacao, motivos) -> None:

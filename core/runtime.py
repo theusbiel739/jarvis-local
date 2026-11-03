@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import urllib.parse
+import webbrowser
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Condition, Lock
@@ -2011,7 +2012,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
                    db_path: str = None, memory=None, ingestion=None,
                    graph=None, briefing_env=None,
                    config_local: dict = None, openai_resolucao=None,
-                   capturas=None) -> ThreadingHTTPServer:
+                   capturas=None, abrir_hoje=None) -> ThreadingHTTPServer:
     """Cria o servidor HTTP local (não inicia o loop). bind apenas local: `validar_bind`
     recusa qualquer host fora de 127.0.0.1/localhost antes do socket (M1A.2, DEC-068).
 
@@ -2047,7 +2048,7 @@ def criar_servidor(host: str = HOST_PADRAO, port: int = PORT_PADRAO,
         servidor.jarvis_trava_banco = trava
         _configurar_servidor(servidor, host, core, store, memory, ingestion, graph,
                              briefing_env, config_local, raiz_de_anexos, openai_resolucao,
-                             capturas)
+                             capturas, abrir_hoje)
     except BaseException:                  # falha parcial de startup: solta socket e trava
         try:
             if servidor is not None:
@@ -2130,7 +2131,7 @@ class _ServidorRuntime(ThreadingHTTPServer):
 
 def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, briefing_env,
                          config_local, raiz_de_anexos, openai_resolucao=None,
-                         capturas=None) -> None:
+                         capturas=None, abrir_hoje=None) -> None:
     """O resto do startup, já com a trava do banco tomada e o socket aberto."""
     if servidor.server_address[0] != "127.0.0.1":     # `localhost` tem de cair no loopback
         endereco = servidor.server_address[0]
@@ -2241,6 +2242,16 @@ def _configurar_servidor(servidor, host, core, store, memory, ingestion, graph, 
     # Product Slice 01 — captura iPhone → rotina: só com a fábrica explícita (`servir`).
     servidor.jarvis_capturas = (capturas(servidor.jarvis_store) if capturas is not None
                                 and servidor.jarvis_store is not None else None)
+    if servidor.jarvis_capturas is not None and hasattr(servidor.jarvis_core,
+                                                        "configurar_sessao_estudo"):
+        from .runtime_manager import url_dashboard
+        abrir = abrir_hoje or (lambda: webbrowser.open(
+            url_dashboard().rstrip("/") + "/#/hoje"))
+        cap = servidor.jarvis_capturas
+        servidor.jarvis_core.configurar_sessao_estudo(
+            candidatos=cap.prioridades_estudo, atual=cap.sessao_estudo,
+            iniciar=cap.iniciar_sessao_estudo, abrir_hoje=abrir,
+            relogio=cap.agora)
     servidor.jarvis_config_local = config_local
     # Sprint 9.4 — injeção OPCIONAL do MemoryEngine nos especialistas (migração
     # gradual). Default: cada especialista tem `memory=None` e funciona sem memória;

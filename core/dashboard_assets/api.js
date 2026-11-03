@@ -100,12 +100,34 @@ const RELACOES = ["antes", "depois"];
 
 function capturasValidas(corpo) {
   if (!objeto(corpo) || !LEITURAS.includes(corpo.estado) || !Array.isArray(corpo.pendentes)
-      || !Array.isArray(corpo.proximos)) return { tipo: "invalido" };
+      || !Array.isArray(corpo.proximos) || !objeto(corpo.para_hoje)) return { tipo: "invalido" };
+  const plano = paraHojeValido(corpo.para_hoje);
+  if (!plano) return { tipo: "invalido" };
   return { tipo: "ok", dados: {
     estado: corpo.estado, aguardando: contagem(corpo.aguardando) || 0,
     pendentes: corpo.pendentes.map(propostaValida).filter(Boolean),
     proximos: corpo.proximos.map(proximoValido).filter(Boolean),
+    paraHoje: plano, sessaoEstudo: sessaoEstudoValida(corpo.sessao_estudo),
   } };
+}
+
+function paraHojeValido(valor) {
+  if (!objeto(valor) || !Array.isArray(valor.tarefas) || !Array.isArray(valor.atencao)) return null;
+  const tarefas = valor.tarefas.map((t) => objeto(t) ? {
+    nome: curto(t.titulo, 80), prazo: curto(t.prazo, 80), ligacao: curto(t.ligacao, 100),
+  } : null).filter((t) => t && t.nome && t.prazo).slice(0, 3);
+  const atencao = valor.atencao.map((a) => objeto(a) ? {
+    nome: curto(a.titulo, 80), quando: curto(a.quando, 80),
+  } : null).filter((a) => a && a.nome && a.quando).slice(0, 3);
+  return { tarefas, atencao };
+}
+
+function sessaoEstudoValida(valor) {
+  if (valor === null || valor === undefined) return null;
+  if (!objeto(valor) || !["ativa", "concluida"].includes(valor.status)) return null;
+  const tarefa = curto(valor.tarefa, 80), inicio = curto(valor.started_at, 40), fim = curto(valor.ends_at, 40);
+  if (!tarefa || !inicio || !fim || !Number.isFinite(Date.parse(inicio)) || !Number.isFinite(Date.parse(fim))) return null;
+  return { tarefa, relacao: curto(valor.relacao, 100), inicio, fim, status: valor.status };
 }
 
 function confirmacaoValida(corpo) {

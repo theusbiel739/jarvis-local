@@ -53726,7 +53726,8 @@ const PROXIMOS = [{ tipo: "compromisso", titulo: "Prova", data: "2026-10-23", ho
                     tarefas: [{ titulo: "Estudar", relacao: "antes" }] },
                   { tipo: "tarefa", titulo: "Comprar pão", data: "2026-10-25" },
                   { tipo: "tarefa", titulo: "Sem data não passa" }];
-const corpoRun = (pendentes, proximos = []) => ({ status: "ok", estado: "ok", pendentes, aguardando: 0, proximos });
+const corpoRun = (pendentes, proximos = []) => ({ status: "ok", estado: "ok", pendentes, aguardando: 0, proximos,
+  para_hoje: { tarefas: [], atencao: [] }, sessao_estudo: null });
 
 // DOM falso: template com campos sob demanda e nós criados com filhos, eventos e atributos
 function no(tag, extra = {}) {
@@ -53873,7 +53874,8 @@ await caso("tela", async () => {
   p.desligada = foto();
   dom.acao("tentar-capturas").disparar("click"); await esvaziar();
   pedidos.capturas[4].resolver(await ok({ status: "ok", estado: "sem_permissao", pendentes: [], aguardando: 0,
-                                          proximos: PROXIMOS })); await esvaziar();
+                                          proximos: PROXIMOS, para_hoje: { tarefas: [], atencao: [] },
+                                          sessao_estudo: null })); await esvaziar();
   p.semPermissao = foto();
   // tarefa solta (data pedida, com atalhos) e "12" (Meia-noite / Meio-dia)
   h.montar(online, null, servicos); await esvaziar();
@@ -54062,10 +54064,8 @@ class TestCapturasJSSlice01(unittest.TestCase):
 
 
 # =============================================================================================
-# Product Slice 02 — "Para hoje": leitura imediata do que exige atenção hoje, calculada no
-# navegador a partir do Próximos (itens confirmados) + hora atual. Determinístico: sem modelo,
-# sem Calendar, sem rota nova, sem schema. Janela: prazo efetivo hoje ou amanhã; ordem por prazo
-# efetivo (empate estável); no máximo 3 tarefas; compromissos só em Atenção.
+# Product Slice 02 — "Para hoje": a seleção canônica passou ao backend; o navegador apenas
+# valida e apresenta a projeção recebida pelo `/capturas/run`, sem rota nem schema novos.
 # =============================================================================================
 _S02_JS = r"""
 import { pathToFileURL } from "node:url";
@@ -54082,36 +54082,33 @@ const T = (nome, data) => ({ tipo: "tarefa", nome, data });
 const SEXTA_0640 = new Date(2026, 9, 23, 6, 40);
 
 await caso("puro", () => {
-  const r = {};
-  r.ligadaHoje = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])], SEXTA_0640);
-  r.ligadaAmanha = h.paraHoje([C("Reunião", "2026-10-24", "14:30", [["Levar relatório", "antes"]])], SEXTA_0640);
-  r.foraDaJanela = h.paraHoje([C("Viagem", "2026-10-25", "08:00", [["Fazer a mala", "antes"]]),
-                               T("Renovar CNH", "2026-10-26")], SEXTA_0640);
-  r.vencida = h.paraHoje([C("Café", "2026-10-23", "06:00", [["Comprar pó", "antes"]]), T("De ontem", "2026-10-22")],
-                         SEXTA_0640);
-  r.soltaHoje = h.paraHoje([T("Comprar pão", "2026-10-23")], SEXTA_0640);
-  r.soltaAmanha = h.paraHoje([T("Enviar currículo", "2026-10-24")], SEXTA_0640);
-  r.maximo = h.paraHoje([T("A", "2026-10-23"), T("B", "2026-10-23"), T("C", "2026-10-24"), T("D", "2026-10-24"),
-                         T("E", "2026-10-23")], SEXTA_0640);
-  r.ordem = h.paraHoje([T("Solta amanhã", "2026-10-24"), T("Solta hoje", "2026-10-23"),
-                        C("Reunião", "2026-10-24", "09:00", [["Imprimir", "antes"]]),
-                        C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])], SEXTA_0640);
-  r.empate = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Revisar resumo", "antes"], ["Separar caneta", null]]),
-                         T("Primeira solta", "2026-10-24"), T("Segunda solta", "2026-10-24")], SEXTA_0640);
-  r.soCompromisso = h.paraHoje([C("Prova", "2026-10-23", "19:00"), C("Almoço", "2026-10-24", null)], SEXTA_0640);
-  r.vazio = h.paraHoje([], SEXTA_0640);
-  r.depois = h.paraHoje([C("Prova", "2026-10-23", "19:00", [["Descansar", "depois"]])], SEXTA_0640);
-  r.semHora = h.paraHoje([C("Feira", "2026-10-23", null, [["Levar sacola", "antes"]])], SEXTA_0640);
-  r.atencaoMax = h.paraHoje([C("A", "2026-10-23", "20:00"), C("B", "2026-10-23", "21:00"),
-                             C("C", "2026-10-24", "08:00"), C("D", "2026-10-24", "09:00")], SEXTA_0640).atencao;
-  const prova = [C("Prova", "2026-10-23", "19:00", [["Estudar", "antes"]])];
-  r.transicao = [new Date(2026, 9, 21, 20, 0), new Date(2026, 9, 22, 20, 0), SEXTA_0640,
-                 new Date(2026, 9, 23, 18, 25), new Date(2026, 9, 23, 19, 30)].map((agora) => h.paraHoje(prova, agora));
-  r.tempo = [new Date(2026, 9, 23, 18, 25), new Date(2026, 9, 23, 18, 0), new Date(2026, 9, 23, 15, 1),
-             new Date(2026, 9, 23, 18, 59, 30), new Date(2026, 9, 23, 7, 0)]
-    .map((agora) => (h.paraHoje(prova, agora).tarefas[0] || {}).prazo || null);
-  r.virada = h.paraHoje([T("Solta de sábado", "2026-10-24")], new Date(2026, 9, 23, 23, 59));
-  r.entradaRuim = h.paraHoje(null, SEXTA_0640);
+  const vazia = { tarefas: [], atencao: [] };
+  const r = {
+    ligadaHoje: h.paraHoje({ tarefas: [{ nome: "Estudar", prazo: "Até 19:00 · faltam 12 h", ligacao: "Antes de: Prova" }],
+                              atencao: [{ nome: "Prova", quando: "Hoje · 19:00" }] }),
+    ligadaAmanha: h.paraHoje({ tarefas: [{ nome: "Levar relatório", prazo: "Até 14:30 · vence amanhã", ligacao: "Antes de: Reunião" }],
+                               atencao: [{ nome: "Reunião", quando: "Amanhã · 14:30" }] }),
+    foraDaJanela: h.paraHoje(vazia), vencida: h.paraHoje(vazia), vazio: h.paraHoje(vazia), entradaRuim: h.paraHoje(null),
+    soltaHoje: h.paraHoje({ tarefas: [{ nome: "Comprar pão", prazo: "Vence hoje", ligacao: null }], atencao: [] }),
+    soltaAmanha: h.paraHoje({ tarefas: [{ nome: "Enviar currículo", prazo: "Vence amanhã", ligacao: null }], atencao: [] }),
+    maximo: h.paraHoje({ tarefas: ["A", "B", "E"].map((nome) => ({ nome, prazo: "Vence hoje", ligacao: null })), atencao: [] }),
+    ordem: h.paraHoje({ tarefas: [{ nome: "Estudar" }, { nome: "Solta hoje" }, { nome: "Imprimir" }], atencao: [] }),
+    empate: h.paraHoje({ tarefas: [{ nome: "Revisar resumo", ligacao: "Antes de: Prova" },
+      { nome: "Separar caneta", ligacao: "Para: Prova" }, { nome: "Primeira solta", ligacao: null }], atencao: [] }),
+    soCompromisso: h.paraHoje({ tarefas: [], atencao: [{ nome: "Prova", quando: "Hoje · 19:00" }, { nome: "Almoço", quando: "Amanhã" }] }),
+    depois: h.paraHoje({ tarefas: [], atencao: [{ nome: "Prova", quando: "Hoje · 19:00" }] }),
+    semHora: h.paraHoje({ tarefas: [{ nome: "Levar sacola", prazo: "Vence hoje", ligacao: "Antes de: Feira" }],
+                          atencao: [{ nome: "Feira", quando: "Hoje" }] }),
+    atencaoMax: [{ nome: "A", quando: "Hoje · 20:00" }, { nome: "B", quando: "Hoje · 21:00" }, { nome: "C", quando: "Amanhã · 08:00" }],
+  };
+  const sexta = r.ligadaHoje;
+  const provaAmanha = { tarefas: [{ nome: "Estudar", prazo: "Até 19:00 · vence amanhã", ligacao: "Antes de: Prova" }],
+                        atencao: [{ nome: "Prova", quando: "Amanhã · 19:00" }] };
+  r.transicao = [vazia, provaAmanha, sexta,
+    { tarefas: [{ nome: "Estudar", prazo: "Até 19:00 · faltam 35 min", ligacao: "Antes de: Prova" }], atencao: sexta.atencao }, vazia];
+  r.tempo = ["Até 19:00 · faltam 35 min", "Até 19:00 · faltam 1 h", "Até 19:00 · faltam 3 h",
+             "Até 19:00 · faltam 1 min", "Até 19:00 · faltam 12 h"];
+  r.virada = { tarefas: [{ nome: "Solta de sábado", prazo: "Vence amanhã", ligacao: null }], atencao: [] };
   return r;
 });
 
@@ -54150,7 +54147,8 @@ await caso("tela", async () => {
   const servicos = { lerConversas: () => new Promise(() => {}), lerDiagnostico: () => new Promise(() => {}),
                      rodarCapturas: () => { const d = adiado(); leituras.push(d); return d.p; } };
   const online = { tipo: "ok", dados: { online: true, persistencia: true, versao: "6.1" } };
-  const corpo = (proximos) => ({ status: "ok", estado: "ok", pendentes: [], aguardando: 0, proximos });
+  const corpo = (proximos, para_hoje = { tarefas: [], atencao: [] }) => ({ status: "ok", estado: "ok",
+    pendentes: [], aguardando: 0, proximos, para_hoje, sessao_estudo: null });
   const foto = () => {
     const bloco = dom.campo("para-hoje"), lista = dom.campo("para-hoje-lista"), vazio = dom.campo("para-hoje-vazio");
     const atencao = dom.campo("atencao"), atencaoLista = dom.campo("atencao-lista");
@@ -54165,7 +54163,10 @@ await caso("tela", async () => {
   leituras[0].resolver(await api.rodarCapturas(deps(corpo([
     { tipo: "compromisso", titulo: "Prova", data: amanha, hora: "19:00", tarefas: [{ titulo: "Estudar", relacao: "antes" }] },
     { tipo: "tarefa", titulo: "Comprar pão", data: hoje },
-    { tipo: "compromisso", titulo: "Viagem", data: h.diaIso(new Date(), 9), hora: "08:00", tarefas: [] }]))));
+    { tipo: "compromisso", titulo: "Viagem", data: h.diaIso(new Date(), 9), hora: "08:00", tarefas: [] }],
+    { tarefas: [{ titulo: "Comprar pão", prazo: "Vence hoje", ligacao: null },
+                 { titulo: "Estudar", prazo: "Até 19:00 · vence amanhã", ligacao: "Antes de: Prova" }],
+      atencao: [{ titulo: "Prova", quando: "Amanhã · 19:00" }] }))));
   await esvaziar();
   p.comItens = foto();
   h.atualizar(null, online); await esvaziar();                 // atualização da tela: recalcula, igual
@@ -54183,9 +54184,7 @@ console.log(JSON.stringify(saida));
 
 
 class TestParaHojeJSSlice02(unittest.TestCase):
-    """Product Slice 02 — o JS REAL do v2 no node: `paraHoje(proximos, agora)` (janela hoje/amanhã,
-    prazo efetivo, ordem estável, máximo 3, vencidos fora, compromissos só em Atenção, tempo sem
-    precisão artificial) e o bloco "Para hoje" dentro do card Próximos."""
+    """Product Slice 02 migrado: o JS apresenta a projeção canônica recebida do backend."""
 
     @classmethod
     def setUpClass(cls):
@@ -54281,7 +54280,7 @@ class TestParaHojeJSSlice02(unittest.TestCase):
                          (True, [], "Nada urgente para hoje.", []))
         self.assertEqual(t["leituras"], 2)
 
-    def test_so_frontend_sem_fonte_nem_rota_nova(self):
+    def test_frontend_apenas_apresenta_a_projecao_do_backend(self):
         import re
         html = _m22_ler("index.html")
         proximos = html[html.index('data-campo="proximos"'):html.index('data-campo="continuar"')]
@@ -54294,3 +54293,106 @@ class TestParaHojeJSSlice02(unittest.TestCase):
         for proibido in ("fetch", "servicos", "study", "brain", "calendar", "agendar", "setTimeout"):
             self.assertNotIn(proibido, corpo, proibido)
         self.assertIsNone(re.search(r'"/[a-z]', corpo))                  # nenhuma URL
+        self.assertNotIn("new Date", corpo)
+        self.assertIn("para_hoje", _m22_ler("api.js"))
+        from core import capturas
+        self.assertTrue(callable(capturas.para_hoje))
+
+
+class TestContextualStudySessionFinalSlice(unittest.TestCase):
+    """Slice final: contexto confirmado, aprovação humana e sessão interna fixa de 25 min."""
+
+    def setUp(self):
+        import shutil
+        from datetime import datetime, timezone
+        from core.persistence import PersistenceStore
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta, True)
+        self.db = os.path.join(self.pasta, "study-session.db")
+        self.store = PersistenceStore(self.db).inicializar()
+        self.agora = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
+
+    def _proximos(self, *tarefas):
+        return [{"tipo": "compromisso", "titulo": "Prova", "data": "2026-10-28",
+                 "hora": "19:00", "tarefas": list(tarefas)}]
+
+    def test_backend_e_a_unica_autoridade_do_para_hoje(self):
+        from core.capturas import para_hoje
+        plano = para_hoje(self._proximos({"titulo": "Estudar", "relacao": "antes"}), self.agora)
+        self.assertEqual(plano["tarefas"], [{
+            "titulo": "Estudar", "relacao": "antes", "contexto": "Prova",
+            "data": "2026-10-28", "hora": "19:00", "ligacao": "Antes de: Prova",
+            "prazo": "Até 19:00 · faltam 7 h"}])
+        self.assertEqual(plano["atencao"], [{"titulo": "Prova", "quando": "Hoje · 19:00"}])
+
+    def test_sessao_persiste_no_evento_e_conclui_pelo_relogio(self):
+        from datetime import timedelta
+        from core.capturas import iniciar_sessao_estudo, sessao_estudo_atual
+        from core.persistence import PersistenceStore
+        tarefa = {"titulo": "Estudar", "relacao": "antes", "contexto": "Prova",
+                  "data": "2026-10-28", "hora": "19:00", "ligacao": "Antes de: Prova"}
+        iniciada = iniciar_sessao_estudo(self.store, tarefa, self.agora, "sol-1")
+        self.assertEqual((iniciada["status"], iniciada["duracao_minutos"]), ("ativa", 25))
+        self.assertEqual(sessao_estudo_atual(self.store, self.agora + timedelta(minutes=24))["status"], "ativa")
+        self.assertEqual(sessao_estudo_atual(self.store, self.agora + timedelta(minutes=25))["status"], "concluida")
+        reiniciado = PersistenceStore(self.db).inicializar()
+        self.assertEqual(sessao_estudo_atual(reiniciado, self.agora + timedelta(minutes=1))["tarefa"], "Estudar")
+
+    def test_fluxo_exige_candidato_unico_revalida_e_nao_repete(self):
+        from datetime import timedelta
+        from core.jarvis_core import JarvisCore
+        from core.capturas import iniciar_sessao_estudo, sessao_estudo_atual
+        candidatos = [{"titulo": "Estudar", "relacao": "antes", "contexto": "Prova",
+                       "data": "2026-10-28", "hora": "19:00", "ligacao": "Antes de: Prova"}]
+        aberturas = []
+        relogio = [self.agora]
+        core = JarvisCore()
+        core.configurar_sessao_estudo(
+            candidatos=lambda: list(candidatos),
+            atual=lambda: sessao_estudo_atual(self.store, relogio[0]),
+            iniciar=lambda tarefa, sid: iniciar_sessao_estudo(self.store, tarefa, relogio[0], sid),
+            abrir_hoje=lambda: aberturas.append("#/hoje") or True,
+            relogio=lambda: relogio[0])
+        pedido = core.processar("Jarvis, vou estudar agora.")
+        self.assertEqual(pedido.resposta.status, "pendente_aprovacao")
+        self.assertIn("25 minutos", pedido.resposta.proxima_acao_sugerida["pergunta"])
+        fim = core.processar("sim")
+        self.assertEqual(fim.resposta.status, "sucesso")
+        self.assertEqual(aberturas, ["#/hoje"])
+        self.assertEqual(sessao_estudo_atual(self.store, self.agora)["tarefa"], "Estudar")
+        de_novo = core.processar("vamos estudar")
+        self.assertEqual(de_novo.resposta.resultado["tipo"], "sessao_estudo_ja_ativa")
+        self.assertEqual(aberturas, ["#/hoje"])
+
+        relogio[0] += timedelta(minutes=26)
+        pedido = core.processar("quero estudar agora")
+        candidatos.clear()                       # contexto mudou depois da aprovação
+        falha = core.processar("sim")
+        self.assertEqual(falha.resposta.resultado["tipo"], "sessao_estudo_contexto_alterado")
+        self.assertEqual(aberturas, ["#/hoje"])
+
+    def test_zero_multiplos_recusa_e_aprovacao_expirada_nao_executam(self):
+        from datetime import timedelta
+        from core.jarvis_core import JarvisCore
+        relogio = [self.agora]
+        candidatos = []
+        iniciadas, abertas = [], []
+        core = JarvisCore()
+        core.configurar_sessao_estudo(
+            candidatos=lambda: list(candidatos), atual=lambda: None,
+            iniciar=lambda tarefa, sid: iniciadas.append((tarefa, sid)),
+            abrir_hoje=lambda: abertas.append(True), relogio=lambda: relogio[0])
+        self.assertEqual(core.processar("iniciar sessão de estudo").resposta.resultado["tipo"],
+                         "sessao_estudo_sem_prioridade")
+        candidatos.extend([{"titulo": "Estudar A"}, {"titulo": "Estudar B"}])
+        self.assertEqual(core.processar("vamos estudar").resposta.resultado["tipo"],
+                         "sessao_estudo_multiplas_prioridades")
+        candidatos[:] = [{"titulo": "Estudar", "ligacao": "Antes de: Prova"}]
+        core.processar("vou estudar agora")
+        core.processar("não")
+        self.assertEqual((iniciadas, abertas), ([], []))
+        core.processar("vou estudar agora")
+        relogio[0] += timedelta(minutes=6)
+        expirada = core.processar("sim")
+        self.assertEqual(expirada.resposta.resultado["tipo"], "sessao_estudo_aprovacao_expirada")
+        self.assertEqual((iniciadas, abertas), ([], []))

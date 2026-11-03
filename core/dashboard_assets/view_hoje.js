@@ -283,53 +283,11 @@ export function estadoCapturas(capturas, offline) {
   return { texto: d.aguardando ? TEXTO.aguardando : "", tentar: false };
 }
 
-// ---- Para hoje (Product Slice 02) ---------------------------------------------------------
-// Leitura imediata do Próximos (itens confirmados) com a hora atual. Entram as tarefas cujo prazo
-// efetivo vence hoje ou amanhã, por prazo crescente (empate na ordem dos dados), no máximo 3;
-// compromissos de hoje e amanhã ficam em Atenção. Prazo efetivo: o horário do compromisso para a
-// tarefa ligada a ele ("antes de" ou sem relação); a própria data para a tarefa solta; sem hora,
-// o fim do dia. "Depois de" não tem prazo na v1, e o que já venceu não aparece. Sem score, sem
-// modelo e sem sugestão de horário.
-const MAX_PARA_HOJE = 3;
-const MAX_ATENCAO = 3;
-
-function instante(data, hora) {
-  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data || ""), h = /^(\d{2}):(\d{2})$/.exec(hora || "");
-  if (!d) return null;
-  return h ? new Date(+d[1], +d[2] - 1, +d[3], +h[1], +h[2]) : new Date(+d[1], +d[2] - 1, +d[3], 23, 59, 59, 999);
-}
-
-// "faltam 35 min" (menos de 1 hora) · "faltam 12 h" (horas inteiras, sem precisão artificial).
-function faltam(ms) {
-  const minutos = Math.ceil(ms / 60000);
-  return minutos < 60 ? "faltam " + minutos + " min" : "faltam " + Math.floor(minutos / 60) + " h";
-}
-
-export function paraHoje(proximos, agora) {
-  const hoje = diaIso(agora, 0), amanha = diaIso(agora, 1);
-  const candidatas = [], atencao = [];
-  for (const e of Array.isArray(proximos) ? proximos : []) {
-    if (!e || (e.data !== hoje && e.data !== amanha)) continue;
-    const prazo = instante(e.data, e.hora);
-    if (!prazo || prazo <= agora) continue;                       // vencido: fora da v1
-    if (e.tipo === "compromisso") {
-      atencao.push({ prazo, nome: e.nome, quando: (e.data === hoje ? TEXTO.hoje : TEXTO.amanha) + (e.hora ? " · " + e.hora : "") });
-      for (const t of e.tarefas || []) {
-        if (t.relacao === "depois") continue;
-        candidatas.push({ prazo, dia: e.data, hora: e.hora, nome: t.nome,
-                          ligacao: (t.relacao === "antes" ? TEXTO.antesDe : TEXTO.para) + ": " + e.nome });
-      }
-    } else if (e.tipo === "tarefa") {
-      candidatas.push({ prazo, dia: e.data, hora: null, nome: e.nome, ligacao: null });
-    }
-  }
-  const porPrazo = (a, b) => a.prazo - b.prazo;                     // sort estável: empate na ordem dos dados
-  return {
-    tarefas: candidatas.sort(porPrazo).slice(0, MAX_PARA_HOJE).map((t) => ({ nome: t.nome, ligacao: t.ligacao,
-      prazo: t.hora ? TEXTO.ate + " " + t.hora + " · " + (t.dia === hoje ? faltam(t.prazo - agora) : TEXTO.venceAmanhaDepoisDaHora)
-        : (t.dia === hoje ? TEXTO.venceHoje : TEXTO.venceAmanha) })),
-    atencao: atencao.sort(porPrazo).slice(0, MAX_ATENCAO).map((a) => ({ nome: a.nome, quando: a.quando })),
-  };
+// ---- Para hoje ---------------------------------------------------------------------------
+// A seleção e os prazos vêm prontos do backend. Este módulo não mantém uma segunda regra.
+export function paraHoje(projecao) {
+  return projecao && Array.isArray(projecao.tarefas) && Array.isArray(projecao.atencao)
+    ? projecao : { tarefas: [], atencao: [] };
 }
 
 // ---- Tela ---------------------------------------------------------------------------------
@@ -341,7 +299,7 @@ const CAMPOS = ["data", "continuar", "continuar-estado", "continuar-conversa", "
   "continuar-ajuda", "cerebros", "cerebros-estado", "cerebros-lista", "cerebro-local",
   "cerebro-openai", "cerebro-claude", "capturas", "capturas-estado", "capturas-lista", "proximos",
   "proximos-estado", "proximos-lista", "para-hoje", "para-hoje-lista", "para-hoje-vazio", "atencao",
-  "atencao-lista"];
+  "atencao-lista", "foco-atual", "foco-tarefa", "foco-relacao", "foco-tempo", "foco-estado"];
 const ACOES = ["tentar-conversas", "tentar-cerebros", "tentar-capturas"];
 const LEITORES = Object.freeze({ conversas: "lerConversas", diagnostico: "lerDiagnostico",
                                  capturas: "rodarCapturas" });
@@ -476,9 +434,8 @@ function desenhar() {
     r["proximos-lista"].replaceChildren(...linhasProximos(cap.dados.proximos).map(noProximo));
   }
 
-  // Para hoje (Product Slice 02): a cada desenho, com a hora de agora (o tempo restante acompanha
-  // as atualizações que a tela já recebe; nenhum timer novo)
-  const plano = comDados ? paraHoje(cap.dados.proximos, new Date()) : null;
+  // Para hoje: projeção canônica do backend; nenhum cálculo de prioridade no navegador.
+  const plano = comDados ? paraHoje(cap.dados.paraHoje) : null;
   mostrar(r["para-hoje"], !!plano);
   mostrar(r["para-hoje-lista"], !!plano && plano.tarefas.length > 0);
   r["para-hoje-vazio"].textContent = TEXTO.nadaUrgente;
@@ -487,6 +444,20 @@ function desenhar() {
   if (plano) {
     r["para-hoje-lista"].replaceChildren(...plano.tarefas.map(noParaHoje));
     r["atencao-lista"].replaceChildren(...plano.atencao.map(noAtencao));
+  }
+
+  // Foco atual: o tempo visual deriva apenas de `ends_at` e acompanha os redesenhos já existentes.
+  const sessao = comDados ? cap.dados.sessaoEstudo : null;
+  mostrar(r["foco-atual"], !!sessao);
+  if (sessao) {
+    const segundos = Math.max(0, Math.ceil((Date.parse(sessao.fim) - Date.now()) / 1000));
+    const concluida = sessao.status === "concluida" || segundos === 0;
+    r["foco-tarefa"].textContent = sessao.tarefa;
+    r["foco-relacao"].textContent = sessao.relacao || "";
+    mostrar(r["foco-relacao"], !!sessao.relacao);
+    r["foco-tempo"].textContent = concluida ? "00:00" : String(Math.floor(segundos / 60)).padStart(2, "0")
+      + ":" + String(segundos % 60).padStart(2, "0");
+    r["foco-estado"].textContent = concluida ? "Concluído" : "Em andamento";
   }
 }
 

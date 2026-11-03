@@ -43,6 +43,18 @@
       <p class="tela-sub" data-campo="data"></p>
     </header>
 
+    <section class="bloco foco-atual" data-campo="foco-atual" aria-labelledby="titulo-foco-atual" hidden>
+      <h2 id="titulo-foco-atual">Foco atual</h2>
+      <div class="foco-linha">
+        <div>
+          <p class="foco-tarefa" data-campo="foco-tarefa"></p>
+          <p class="discreto" data-campo="foco-relacao" hidden></p>
+        </div>
+        <p class="foco-tempo" data-campo="foco-tempo" aria-label="Tempo restante"></p>
+      </div>
+      <p class="foco-estado" data-campo="foco-estado" role="status"></p>
+    </section>
+
     <section class="bloco" data-campo="capturas" aria-labelledby="titulo-capturas" aria-busy="true">
       <h2 id="titulo-capturas">Do iPhone</h2>
       <p class="card-estado" data-campo="capturas-estado" role="status">Lendo a lista Jarvis do Lembretes… anotações novas podem levar alguns segundos.</p>

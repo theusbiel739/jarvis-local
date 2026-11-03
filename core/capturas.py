@@ -48,6 +48,10 @@ MAX_TITULO = 80
 MAX_DITO = 40
 LIMITE_CONFIRMADAS = 200     # capturas confirmadas lidas para o Próximos
 MAX_PROXIMOS = 12
+MAX_PARA_HOJE = 3
+MAX_ATENCAO = 3
+DURACAO_SESSAO_ESTUDO_MINUTOS = 25
+EVENTO_SESSAO_ESTUDO = "study_session.started"
 
 # Leitura do Lembretes
 LEITURA_OK = "ok"
@@ -147,6 +151,115 @@ def _texto(valor, limite: int) -> Optional[str]:
     if not texto or texto.lower() == "null":
         return None
     return texto[:limite]
+
+
+def _instante_local(data_valor, hora_valor, agora: datetime) -> Optional[datetime]:
+    try:
+        dia = date.fromisoformat(data_valor)
+        hora, minuto = (23, 59) if not hora_valor else map(int, hora_valor.split(":"))
+        return datetime(dia.year, dia.month, dia.day, hora, minuto,
+                        59 if not hora_valor else 0, tzinfo=agora.tzinfo)
+    except (TypeError, ValueError):
+        return None
+
+
+def para_hoje(proximos, agora: datetime) -> dict:
+    """Projeção canônica e determinística do Dashboard; o frontend apenas a apresenta."""
+    if not isinstance(agora, datetime):
+        return {"tarefas": [], "atencao": []}
+    hoje, amanha = agora.date(), agora.date() + timedelta(days=1)
+    tarefas, atencao = [], []
+    for ordem, item in enumerate(proximos if isinstance(proximos, list) else []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            dia = date.fromisoformat(item.get("data"))
+        except (TypeError, ValueError):
+            continue
+        if dia not in (hoje, amanha):
+            continue
+        prazo = _instante_local(item.get("data"), item.get("hora"), agora)
+        if prazo is None or prazo <= agora:
+            continue
+        if item.get("tipo") == "compromisso":
+            titulo = _texto(item.get("titulo"), MAX_TITULO)
+            if not titulo:
+                continue
+            quando = ("Hoje" if dia == hoje else "Amanhã")
+            if item.get("hora"):
+                quando += " · " + item["hora"]
+            atencao.append((prazo, ordem, {"titulo": titulo, "quando": quando}))
+            for subordem, tarefa in enumerate(item.get("tarefas") or []):
+                if not isinstance(tarefa, dict) or tarefa.get("relacao") == "depois":
+                    continue
+                nome = _texto(tarefa.get("titulo"), MAX_TITULO)
+                if not nome:
+                    continue
+                relacao = tarefa.get("relacao") if tarefa.get("relacao") in ("antes", "depois") else None
+                ligacao = ("Antes de" if relacao == "antes" else "Para") + ": " + titulo
+                tarefas.append((prazo, ordem, subordem, {
+                    "titulo": nome, "relacao": relacao, "contexto": titulo,
+                    "data": item["data"], "hora": item.get("hora"), "ligacao": ligacao}))
+        elif item.get("tipo") == "tarefa":
+            nome = _texto(item.get("titulo"), MAX_TITULO)
+            if nome:
+                tarefas.append((prazo, ordem, 0, {
+                    "titulo": nome, "relacao": None, "contexto": None,
+                    "data": item["data"], "hora": None, "ligacao": None}))
+
+    def com_prazo(entrada):
+        prazo, _, _, tarefa = entrada
+        if tarefa["hora"]:
+            minutos = max(1, int((prazo - agora).total_seconds() / 60 + 0.999999))
+            restante = (f"faltam {minutos} min" if minutos < 60
+                         else f"faltam {minutos // 60} h")
+            tarefa["prazo"] = (f"Até {tarefa['hora']} · {restante}" if tarefa["data"] == hoje.isoformat()
+                               else f"Até {tarefa['hora']} · vence amanhã")
+        else:
+            tarefa["prazo"] = "Vence hoje" if tarefa["data"] == hoje.isoformat() else "Vence amanhã"
+        return tarefa
+
+    tarefas.sort(key=lambda e: (e[0], e[1], e[2]))
+    atencao.sort(key=lambda e: (e[0], e[1]))
+    return {"tarefas": [com_prazo(e) for e in tarefas[:MAX_PARA_HOJE]],
+            "atencao": [e[2] for e in atencao[:MAX_ATENCAO]]}
+
+
+def prioridades_estudo(plano) -> list:
+    """Candidatos explícitos de estudo; nunca usa modelo nem escolhe entre empates."""
+    raizes = ("estud", "revis", "pratic", "exerc", "simulad", "leitura", "ler ")
+    tarefas = plano.get("tarefas", []) if isinstance(plano, dict) else []
+    return [dict(t) for t in tarefas if isinstance(t, dict)
+            and any(r in (_norm(t.get("titulo")) + " ") for r in raizes)]
+
+
+def sessao_estudo_atual(store, agora: datetime):
+    linha = store.ultimo_evento(EVENTO_SESSAO_ESTUDO)
+    if not linha:
+        return None
+    try:
+        dados = json.loads(linha.get("detalhe") or "")
+        inicio = datetime.fromisoformat(dados["started_at"])
+        fim = datetime.fromisoformat(dados["ends_at"])
+        tarefa = dados["tarefa"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    return {"tarefa": tarefa.get("titulo"), "relacao": tarefa.get("ligacao"),
+            "started_at": inicio.isoformat(), "ends_at": fim.isoformat(),
+            "duracao_minutos": DURACAO_SESSAO_ESTUDO_MINUTOS,
+            "status": "ativa" if agora < fim else "concluida"}
+
+
+def iniciar_sessao_estudo(store, tarefa: dict, agora: datetime, solicitacao_id: str) -> dict:
+    atual = sessao_estudo_atual(store, agora)
+    if atual and atual["status"] == "ativa":
+        raise CapturaError("sessao_ativa")
+    fim = agora + timedelta(minutes=DURACAO_SESSAO_ESTUDO_MINUTOS)
+    detalhe = json.dumps({"versao": 1, "tarefa": dict(tarefa),
+                          "started_at": agora.isoformat(), "ends_at": fim.isoformat()},
+                         ensure_ascii=False, sort_keys=True)
+    store.salvar_evento(solicitacao_id, solicitacao_id, "study", EVENTO_SESSAO_ESTUDO, detalhe)
+    return sessao_estudo_atual(store, agora)
 
 
 def _instante(valor) -> Optional[datetime]:
@@ -418,8 +531,11 @@ class CapturasLembretes:
                     pendentes.append(proposta)
                 with self._mutex:                         # sai quem foi apagado, editado ou confirmado
                     self._cache, self._propostas = vivos, propostas
+            proximos = self.proximos()
+            agora = self._relogio().astimezone(self._fuso)
             return OK, {"estado": estado, "pendentes": pendentes, "aguardando": aguardando,
-                        "proximos": self.proximos()}
+                        "proximos": proximos, "para_hoje": para_hoje(proximos, agora),
+                        "sessao_estudo": sessao_estudo_atual(self._store, agora)}
         finally:
             self._execucao.release()
 
@@ -483,6 +599,20 @@ class CapturasLembretes:
                                     {"tipo": "tarefa", "titulo": t.get("titulo"), "data": t["data"]}))
         datados.sort(key=lambda e: e[0])
         return [e for _, e in datados][:MAX_PROXIMOS]
+
+    def prioridades_estudo(self) -> list:
+        agora = self.agora()
+        return prioridades_estudo(para_hoje(self.proximos(), agora))
+
+    def agora(self) -> datetime:
+        return self._relogio().astimezone(self._fuso)
+
+    def sessao_estudo(self):
+        return sessao_estudo_atual(self._store, self.agora())
+
+    def iniciar_sessao_estudo(self, tarefa: dict, solicitacao_id: str) -> dict:
+        return iniciar_sessao_estudo(
+            self._store, tarefa, self.agora(), solicitacao_id)
 
 
 def criar_capturas_producao(store, env=None) -> Optional[CapturasLembretes]:

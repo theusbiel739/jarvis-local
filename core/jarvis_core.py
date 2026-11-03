@@ -17,6 +17,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import re
+import unicodedata
 from typing import Optional
 
 from .contract import Solicitacao, Resposta
@@ -178,6 +181,7 @@ class JarvisCore:
         # persistente/MKB continua global (na persistência), como deve ser.
         self._workings = {"__sem_conversa__": self.working}
         self._conversa_ativa = "__sem_conversa__"   # Fase 3.2: conversa corrente (isolamento)
+        self._sessao_estudo = None
         self._max_conversas_ram = 200
         # Contextual Intelligence v1 / Fase A: shadow state passivo. O builder apenas lê
         # estado já existente; o observer guarda metadados bounded, nunca contexto bruto.
@@ -188,6 +192,126 @@ class JarvisCore:
         # implementação padrão; testes podem injetar fake ou None sem mudar o Core.
         self.semantic_shadow = semantic_shadow
         self.semantic_observer = getattr(semantic_shadow, "observer", None)
+
+    def configurar_sessao_estudo(self, *, candidatos, atual, iniciar, abrir_hoje,
+                                  relogio=None) -> None:
+        """Liga apenas o slice fixo de 25 min; sem executor, argv ou capability genérica."""
+        self._sessao_estudo = {
+            "candidatos": candidatos, "atual": atual, "iniciar": iniciar,
+            "abrir_hoje": abrir_hoje,
+            "relogio": relogio or (lambda: datetime.now(timezone.utc)),
+        }
+
+    @staticmethod
+    def _pedido_sessao_estudo(texto: str) -> bool:
+        normal = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode()
+        normal = re.sub(r"[^a-z0-9 ]+", " ", normal.lower())
+        normal = " ".join(normal.split())
+        if normal.startswith("jarvis "):
+            normal = normal[7:]
+        return normal in {"vou estudar agora", "quero estudar agora", "vamos estudar",
+                          "iniciar sessao de estudo"}
+
+    @staticmethod
+    def _identidade_tarefa(tarefa) -> dict:
+        campos = ("titulo", "relacao", "contexto", "data", "hora", "ligacao")
+        return {campo: tarefa.get(campo) for campo in campos} if isinstance(tarefa, dict) else {}
+
+    def _resposta_sessao(self, sol, tipo, mensagem, *, status="erro", lacunas=None,
+                         extra=None) -> Resposta:
+        resultado = {"tipo": tipo, "mensagem": mensagem}
+        if extra:
+            resultado.update(extra)
+        return Resposta(
+            linhagem=sistema(), id=sol.id, status=status, confianca="alta", fontes=[],
+            evidencias=[], lacunas=list(lacunas or []), resultado=resultado,
+            proxima_acao_sugerida={"acao": "nenhuma", "necessidade_aprovacao": False})
+
+    def _preparar_sessao_estudo(self) -> Interacao:
+        sol_base = Solicitacao("iniciar_sessao_estudo", {}, "study", ["duracao_fixa_25_minutos"],
+                               "baixo", False)
+        if self._sessao_estudo is None:
+            return Interacao(sol_base, self._resposta_sessao(
+                sol_base, "sessao_estudo_indisponivel", "A sessão de estudo está indisponível.",
+                lacunas=["sessao_estudo_nao_conectada"]))
+        atual = self._sessao_estudo["atual"]()
+        if atual and atual.get("status") == "ativa":
+            return Interacao(sol_base, self._resposta_sessao(
+                sol_base, "sessao_estudo_ja_ativa", "Já existe uma sessão de estudo em andamento.",
+                status="parcial", extra={"sessao": atual}))
+        candidatos = self._sessao_estudo["candidatos"]()
+        if not candidatos:
+            return Interacao(sol_base, self._resposta_sessao(
+                sol_base, "sessao_estudo_sem_prioridade",
+                "Não há prioridade de estudo confirmada e não vencida para hoje."))
+        if len(candidatos) != 1:
+            opcoes = [self._identidade_tarefa(t) for t in candidatos]
+            return Interacao(sol_base, self._resposta_sessao(
+                sol_base, "sessao_estudo_multiplas_prioridades",
+                "Há mais de uma prioridade de estudo. Nenhuma foi escolhida automaticamente.",
+                status="parcial", extra={"opcoes": opcoes}))
+        agora = self._sessao_estudo["relogio"]()
+        tarefa = self._identidade_tarefa(candidatos[0])
+        contexto = {"tarefa": tarefa,
+                    "aprovacao_expira_em": (agora + timedelta(minutes=5)).isoformat()}
+        sol = Solicitacao("iniciar_sessao_estudo", contexto, "study",
+                          ["duracao_fixa_25_minutos", "revalidar_antes_de_iniciar"],
+                          "medio", True)
+        reg = self.aprovacao.criar_pendencia(sol, ["inicia_sessao_interna_e_abre_dashboard"])
+        self.working.definir_pendente(sol)
+        self.history.registrar(APROVACAO_CRIADA, sol.id, sol.modulo,
+                               "aprovação solicitada para sessão de estudo")
+        self._auditar(sol, PENDENTE_APROVACAO, "pendente_aprovacao")
+        resposta = Resposta(
+            linhagem=sistema(), id=sol.id, status="pendente_aprovacao", confianca="alta",
+            fontes=[], evidencias=[], lacunas=["aguardando_aprovacao_humana"], resultado=None,
+            proxima_acao_sugerida={
+                "acao": "confirmar_aprovacao", "aprovacao_id": sol.id,
+                "pergunta": (f"Sua prioridade confirmada é {tarefa.get('titulo')}"
+                             + (f", {tarefa.get('ligacao').lower()}" if tarefa.get("ligacao") else "")
+                             + ". Preparar uma sessão de foco de 25 minutos? (sim/não)"),
+                "necessidade_aprovacao": True})
+        return Interacao(sol, resposta)
+
+    def _executar_sessao_estudo(self, reg) -> Interacao:
+        sol = reg.solicitacao
+        cfg = self._sessao_estudo
+        if cfg is None:
+            return Interacao(sol, self._resposta_sessao(
+                sol, "sessao_estudo_indisponivel", "A sessão de estudo está indisponível."))
+        agora = cfg["relogio"]()
+        try:
+            expira = datetime.fromisoformat(sol.contexto_autorizado["aprovacao_expira_em"])
+        except (KeyError, TypeError, ValueError):
+            expira = agora
+        if agora >= expira:
+            return Interacao(sol, self._resposta_sessao(
+                sol, "sessao_estudo_aprovacao_expirada",
+                "A aprovação expirou. Nenhuma sessão foi iniciada."))
+        esperado = self._identidade_tarefa(sol.contexto_autorizado.get("tarefa"))
+        atuais = [self._identidade_tarefa(t) for t in cfg["candidatos"]()]
+        if len(atuais) != 1 or atuais[0] != esperado:
+            return Interacao(sol, self._resposta_sessao(
+                sol, "sessao_estudo_contexto_alterado",
+                "A prioridade mudou depois da aprovação. Nenhuma sessão foi iniciada."))
+        ativa = cfg["atual"]()
+        if ativa and ativa.get("status") == "ativa":
+            return Interacao(sol, self._resposta_sessao(
+                sol, "sessao_estudo_ja_ativa", "Já existe uma sessão de estudo em andamento.",
+                status="parcial", extra={"sessao": ativa}))
+        sessao = cfg["iniciar"](esperado, sol.id)
+        try:
+            abriu = cfg["abrir_hoje"]() is not False
+        except Exception:  # noqa: BLE001 — sessão existe; relata a falha parcial da abertura
+            abriu = False
+        if not abriu:
+            return Interacao(sol, self._resposta_sessao(
+                sol, "sessao_estudo_iniciada_dashboard_falhou",
+                "Sessão iniciada, mas o Dashboard Hoje não pôde ser aberto.", status="parcial",
+                lacunas=["dashboard_hoje_nao_abriu"], extra={"sessao": sessao}))
+        return Interacao(sol, self._resposta_sessao(
+            sol, "sessao_estudo_iniciada", "Sessão de estudo de 25 minutos iniciada.",
+            status="sucesso", extra={"sessao": sessao, "dashboard": "#/hoje"}))
 
     def usar_working(self, wm) -> None:
         """Aponta o Core E todos os especialistas (inclusive research/assistente aninhados)
@@ -745,6 +869,10 @@ class JarvisCore:
         if not texto_usuario or not texto_usuario.strip():
             return self._interacao_entrada_vazia()
 
+        # Slice final — cue fechado e determinístico; nenhuma frase genérica de estudo entra aqui.
+        if self._pedido_sessao_estudo(texto_usuario):
+            return self._preparar_sessao_estudo()
+
         # DEVELOPER 9 — comando EXPLÍCITO de depuração nesta conversa. Cue específico
         # ("prepare a próxima tentativa" / "pare a depuração"); nunca por palavra genérica.
         # Só intercepta se ESTA conversa tem sessão de depuração, ou em modo automático — numa
@@ -1106,6 +1234,8 @@ class JarvisCore:
             audit_ok = self._auditar(sol, APROVADO, "parcial")
             if not policy.pode_executar(sol.nivel_risco, aprovado=True, auditoria_ok=audit_ok):
                 return Interacao(sol, self._resposta_auditoria_indisponivel(reg))
+            if sol.intencao == "iniciar_sessao_estudo":
+                return self._executar_sessao_estudo(reg)
             return Interacao(sol, self._resposta_aprovada(reg))
         self.history.registrar(APROVACAO_RECUSADA, sol_id, modulo, "aprovacao recusada")
         self._auditar(sol, RECUSADO, "erro")

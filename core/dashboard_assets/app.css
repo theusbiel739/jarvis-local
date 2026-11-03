@@ -193,6 +193,12 @@ button.botao:disabled { cursor: not-allowed; opacity: 0.5; filter: none; }
 .proximo-rotulo { color: var(--jv-text-muted); }
 .proximo-texto { overflow-wrap: anywhere; }
 .proximo-ligado { padding-left: var(--jv-sp-16); }
+.foco-atual { border-color: var(--jv-accent); }
+.foco-linha { display: flex; justify-content: space-between; align-items: center; gap: var(--jv-sp-16); }
+.foco-tarefa, .foco-tempo, .foco-estado { margin: 0; }
+.foco-tarefa { font-weight: var(--jv-fw-title); }
+.foco-tempo { font-size: var(--jv-fs-24); font-variant-numeric: tabular-nums; }
+.foco-estado { color: var(--jv-text-muted); font-size: var(--jv-fs-13); }
 /* Para hoje (Product Slice 02): o foco do dia, no topo do card Próximos. */
 .para-hoje {
   display: flex; flex-direction: column; gap: var(--jv-sp-8);
