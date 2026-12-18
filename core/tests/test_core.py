@@ -10119,6 +10119,54 @@ def _mk_pdf(caminho, texto):
     return caminho
 
 
+def _mk_pdf_paginas(caminho, paginas):
+    """PDF sintético com várias linhas por página (WinAnsi: acentos e marcadores legíveis)."""
+    def _escapar(linha):
+        bruto = linha.encode("cp1252")
+        return bruto.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+    n = len(paginas)
+    filhos = b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(n))
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[" + filhos + b"]/Count %d>>" % n,
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"]
+    for i, linhas in enumerate(paginas):
+        stream = (b"BT /F1 9 Tf 12 TL 40 800 Td "
+                  + b" ".join(b"(" + _escapar(x) + b") Tj T*" for x in linhas) + b" ET")
+        objs.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents %d 0 R"
+                    b"/Resources<</Font<</F1 3 0 R>>>>>>" % (5 + 2 * i))
+        objs.append(b"<</Length %d>>stream\n" % len(stream) + stream + b"\nendstream")
+    out = _io5.BytesIO(); out.write(b"%PDF-1.4\n"); offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(out.tell()); out.write(b"%d 0 obj\n" % i + o + b"\nendobj\n")
+    xref = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1))
+    for off in offs:
+        out.write(b"%010d 00000 n \n" % off)
+    out.write(b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objs) + 1, xref))
+    with open(caminho, "wb") as fh:
+        fh.write(out.getvalue())
+    return caminho
+
+
+def _facts_cv_ficticio(teste):
+    """CandidateFacts do currículo FICTÍCIO `_CV_PDF_TXT` pelo caminho completo do produto: PDF na
+    raiz autorizada → DocumentReader → extrair_facts. Nunca lê documento pessoal de `data/`."""
+    import re
+    import shutil
+    from core.candidate_facts import extrair_facts
+    from core.document_reader import DocumentReader
+    if not _HAS_PDF:
+        teste.skipTest("pypdf/PyPDF2 não instalado (pip install -r requirements.txt)")
+    pasta = os.path.realpath(tempfile.mkdtemp())     # macOS: /var → /private/var
+    teste.addCleanup(shutil.rmtree, pasta, True)
+    _raiz_autorizada(teste, pasta)     # M1A.4 (DEC-068): só se lê DENTRO da raiz de uploads
+    paginas = [p.strip("\n").split("\n")
+               for p in re.split(r"\[Página \d+\]\n", _CV_PDF_TXT) if p.strip()]
+    caminho = _mk_pdf_paginas(os.path.join(pasta, "curriculo_ficticio.pdf"), paginas)
+    r = DocumentReader().ler(caminho)
+    return extrair_facts("\n".join(s.texto for s in r.segmentos), ollama=None)
+
+
 def _mk_docx(caminho, paragrafos):
     W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     ps = "".join(f'<w:p><w:r><w:t>{p}</w:t></w:r></w:p>' for p in paragrafos)
@@ -17132,24 +17180,8 @@ class TestSprint11QAFixes(unittest.TestCase):
     """Sprint 11 — correções do QA: matching (Linux/formação/score), validação factual
     (não inventar experiência/expertise) e upload→ingestão. Determinísticos, sem Ollama."""
 
-    def _cv_path(self):
-        import glob as _glob
-        cvs = sorted(_glob.glob("data/uploads/curriculo/*.pdf"))
-        if not cvs:
-            self.skipTest("nenhum CV .pdf em data/uploads/curriculo (fixture ausente)")
-        # M1A.4 (DEC-068): só se lê DENTRO da raiz de uploads (aqui a do Terminal,
-        # <repo>/data/uploads) e por caminho absoluto — nada depende do cwd.
-        _raiz_autorizada(self, os.path.join("data", "uploads"))
-        return os.path.abspath(cvs[0])
-
-    def _cv_real(self):
-        from core.document_reader import DocumentReader
-        r = DocumentReader().ler(self._cv_path())
-        return "\n".join(s.texto for s in r.segmentos)
-
     def _facts(self):
-        from core.candidate_facts import extrair_facts
-        return extrair_facts(self._cv_real(), ollama=None)
+        return _facts_cv_ficticio(self)
 
     # 1) 'Linux básico' no CV + vaga exige Linux → NÃO pode ser ausente
     def test_01_linux_comprovado_nao_ausente(self):
@@ -17271,15 +17303,7 @@ class TestSprint11QAFixes2(unittest.TestCase):
     """Sprint 11 — QA rodada: gate de qualidade final (C) + relabel honesto do score (B)."""
 
     def _facts(self):
-        import glob
-        from core.document_reader import DocumentReader
-        from core.candidate_facts import extrair_facts
-        cvs = sorted(glob.glob("data/uploads/curriculo/*.pdf"))
-        if not cvs:
-            self.skipTest("sem CV")
-        _raiz_autorizada(self, os.path.join("data", "uploads"))   # M1A.4: raiz do Terminal
-        cv = "\n".join(s.texto for s in DocumentReader().ler(os.path.abspath(cvs[0])).segmentos)
-        return extrair_facts(cv, ollama=None)
+        return _facts_cv_ficticio(self)
 
     # C1) placeholders [...] → gate rejeita (rascunho incompleto)
     def test_c1_placeholder_rejeitado(self):
@@ -30177,9 +30201,11 @@ class TestMorningBriefingNewsSprint222(unittest.TestCase):
         from core.brain_gateway import BrainGateway
         from core.brain_provider_claude import ClaudeSubscriptionProvider
         from core.briefing_runtime import criar_briefing_producao
+        from email.utils import formatdate
         store = self._store()
-        http = self._http(corpo=self._feed([self._item("Manchete sigilosa", "manchete",
-                                                       categoria="Política")]))
+        http = self._http(corpo=self._feed([self._item(                    # relógio real: data de hoje
+            "Manchete sigilosa", "manchete", data=formatdate(localtime=True),
+            categoria="Política")]))
         with mock.patch("core.briefing_news._http_get", http):
             b = criar_briefing_producao(store, env={"JARVIS_BRIEFING_NEWS": "1"})
         self.assertIn("noticias", b.diagnostics()["configured_sections"])
@@ -31335,8 +31361,10 @@ class TestMorningBriefingGmailSprint23B(unittest.TestCase):
         from core.persistence import PersistenceStore
         store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "g23.db")).inicializar()
         self.addCleanup(store.fechar)
+        from email.utils import formatdate
         msgs = [self._msg("msgsecreta1", "thrsecreta1", assunto="Resultado do exame",
-                          de="Dra. Lima <clinica@exemplo.org>")]
+                          de="Dra. Lima <clinica@exemplo.org>",
+                          data=formatdate(localtime=True))]                # relógio real: data de hoje
         b = BriefingRuntime([self._fonte(http=self._http(msgs))], store=store)
         with contextlib.ExitStack() as pilha:
             espioes = [pilha.enter_context(mock.patch.object(c, n)) for c, n in (
@@ -31692,6 +31720,7 @@ class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
 
     # 11 e 16. produção: sem rede real, sem tokens fora do Keychain
     def test_producao_gmail_sem_rede_real_e_sem_tokens(self):
+        from email.utils import formatdate                             # relógio real: data de hoje
         from core.briefing_runtime import criar_briefing_producao
         from core.persistence import PersistenceStore
         store = PersistenceStore(os.path.join(tempfile.mkdtemp(), "s23b.db")).inicializar()
@@ -31712,7 +31741,7 @@ class TestGoogleOAuthSeparacaoSprint23B(unittest.TestCase):
         msg = json.dumps({"id": "msgX", "threadId": "thrX", "labelIds": ["INBOX"], "payload": {
             "headers": [{"name": "From", "value": "Ana <ana@exemplo.org>"},
                         {"name": "Subject", "value": "Assunto sigiloso"},
-                        {"name": "Date", "value": "Fri, 2 Oct 2026 07:30:00 -0300"}]}}).encode()
+                        {"name": "Date", "value": formatdate(localtime=True)}]}}).encode()
         gets = []
 
         def _gmail_get(url, token, timeout):

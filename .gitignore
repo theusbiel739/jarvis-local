@@ -9,6 +9,8 @@
 *.swp
 *.swo
 *~
+.claude/
+.codex/
 
 # Segredos e configuração local
 .env
@@ -18,8 +20,18 @@
 *.key
 secrets/
 credentials/
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
 # Cliente OAuth do Google (Desktop app): fica FORA do repositório; nunca versionar
 client_secret*.json
+credentials*.json
+token*.json
+# Configuração local do Jarvis (vive em ~/Library/Application Support/Jarvis)
+/config.json
+brain_openai.json
 
 # Logs, temporários e caches
 *.log
@@ -46,6 +58,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
+.venv-*/
 venv/
 
 # n8n local: runtime, banco e credenciais

@@ -73,6 +73,9 @@ def main() -> int:
     # Banco temporário para o smoke ser determinístico (não toca o banco real).
     _tmp = tempfile.TemporaryDirectory()
     _db = os.path.join(_tmp.name, "smoke.db")
+    # Banco customizado exige raiz de anexos própria (M1C.1): também temporária.
+    os.environ["JARVIS_ATTACHMENTS_DIR"] = os.path.join(_tmp.name, "attachments")
+    os.mkdir(os.environ["JARVIS_ATTACHMENTS_DIR"], 0o700)
     servidor = criar_servidor(parsed.hostname, parsed.port or 80, db_path=_db)
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
     print(f"[smoke] runtime local em {url} | contrato do workflow: {contrato}")
