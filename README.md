@@ -1,332 +1,178 @@
 # Jarvis Local
 
-Assistente pessoal modular, prioritariamente local, com roteamento de intenções, memória de trabalho, aprovação humana e integração opcional com modelos executados pelo Ollama.
+![Status](https://img.shields.io/badge/status-em%20desenvolvimento-yellow)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Licença](https://img.shields.io/badge/licen%C3%A7a-MIT-green)
 
-O projeto separa três responsabilidades:
+> [!WARNING]
+> **Work in Progress.** Projeto pessoal em desenvolvimento ativo. Parte das funcionalidades é experimental e a interface está em migração. Não é um produto pronto para produção.
 
-- o **Jarvis Core** interpreta, classifica e coordena solicitações;
-- a **MKB** fornece somente o contexto pessoal autorizado;
-- o **n8n** executa automações controladas fora do Core.
+Assistente pessoal modular em Python que roda na sua máquina. Ele interpreta o pedido, avalia o risco, encaminha para um especialista e pede aprovação humana antes de ações sensíveis. Os modelos rodam localmente pelo Ollama; o uso de Claude ou OpenAI é opcional e só acontece quando o usuário pede.
 
-O objetivo é apoiar estudos, pesquisa, carreira e leitura de documentos sem executar ações sensíveis silenciosamente ou transformar inferências em fatos pessoais.
+## O que já funciona
 
-## Estado atual
+| Área | O que faz |
+|---|---|
+| **Core** | Classificação de intenção por regras, avaliação de risco (baixo, médio, alto) e roteamento explicável |
+| **Aprovação humana** | Ações sensíveis ficam pendentes até um "sim" ou "não". Para ações externas, aprovar só registra a decisão: o Jarvis não envia candidaturas, mensagens ou publicações |
+| **Especialistas** | Estudos, Pesquisa (web, via DuckDuckGo), Carreira e Vagas |
+| **Documentos** | Leitura local de PDF, DOCX, XLSX, CSV, TXT e Markdown, com anexos na conversa |
+| **Memória** | Conversas, planos de estudo com progresso, perfil e preferências em SQLite |
+| **Conhecimento** | Ingestão de arquivos com busca textual (FTS5) e grafo de conhecimento com origem rastreável |
+| **Candidatura assistida** | Compara currículo e vaga e gera um rascunho com validação factual. O envio é sempre do usuário |
+| **Morning Briefing** | Resumo manual e somente leitura: pendências locais, clima, notícias, Google Agenda e metadados do Gmail |
+| **Developer Agent v1** | Investiga projetos autorizados, propõe mudanças e, após aprovação, aplica substituições de texto e valida o resultado |
+| **Brain Gateway** | Camada única de acesso a modelos: Ollama por padrão; Claude Code CLI e Codex CLI por opt-in, com barreira de privacidade e limite diário |
+| **Interfaces** | CLI, API HTTP local, dashboard web e app de barra de menu para macOS |
+| **n8n** | Workflow de exemplo que chama a API local do Jarvis |
 
-O repositório contém uma implementação local funcional do Core e sua documentação arquitetural.
+## Em desenvolvimento
 
-Principais capacidades:
-
-- interface de linha de comando interativa e execução de pedidos únicos;
-- classificação de intenção, avaliação de risco e roteamento por módulo;
-- aprovação humana vinculada à solicitação para ações sensíveis;
-- memória de trabalho limitada à sessão e histórico operacional;
-- acesso governado a arquivos Markdown da MKB;
-- leitura local de Markdown, TXT, DOCX e PDF com texto extraível;
-- pesquisa web e integração opcional com Ollama;
-- especialistas de estudo, pesquisa e carreira em evolução;
-- respostas estruturadas com fontes, lacunas e próxima ação sugerida.
-
-O Core não executa candidaturas, publicações ou outras ações externas. Os workflows n8n e a base pessoal de conhecimento permanecem fora deste repositório.
+- **Dashboard v2** (`/v2/`): a tela *Hoje* já tem lembretes do iPhone (macOS), prioridades do dia e foco de 25 minutos. Conversas e as demais funções continuam no dashboard atual.
+- **Compreensão de contexto**: os módulos de interpretação semântica rodam só em modo de observação e não decidem rotas.
+- **Documentos** e **Organização pessoal** como especialistas próprios: previstos no catálogo, ainda não conectados ao Core.
+- **Execução pelo n8n** de ações aprovadas: prevista na arquitetura, ainda não implementada.
+- **App macOS**: funciona em build local; ainda sem assinatura válida, notarização ou atualização automática.
 
 ## Arquitetura
 
 ```mermaid
-flowchart LR
-    U["Usuário"] --> G["Chat Gateway (CLI)"]
-    G --> C["Jarvis Core"]
-    C <--> K["MKB e memória autorizada"]
-    C --> M["Módulos especialistas"]
-    C --> A["Aprovação humana"]
-    A --> N["n8n"]
-    N --> C
+flowchart TD
+    CLI["CLI"] --> CORE
+    DASH["Dashboard web<br/>127.0.0.1:3000"] --> RT
+    N8N["n8n (opcional)"] --> RT
+    APP["App macOS"] -. inicia e monitora .-> RT
+    APP -. inicia e monitora .-> DASH
+
+    RT["Runtime HTTP<br/>127.0.0.1:8765"] --> CORE["Jarvis Core<br/>intenção, risco e roteamento"]
+    RT <--> DB[("SQLite local")]
+
+    CORE --> GATE["Aprovação humana"]
+    CORE --> ESP["Especialistas<br/>Estudos, Pesquisa, Carreira, Vagas"]
+    CORE --> DEV["Developer Agent"]
+    DEV --> GATE
+
+    ESP --> BG["Brain Gateway<br/>privacidade e limites"]
+    BG --> OLL["Ollama (padrão)"]
+    BG -. opt-in .-> CLOUD["Claude Code CLI<br/>Codex CLI"]
 ```
 
-A descrição completa está em [00_CONTEXT/ARCHITECTURE.md](00_CONTEXT/ARCHITECTURE.md). As decisões arquiteturais ficam registradas em [00_CONTEXT/DECISIONS.md](00_CONTEXT/DECISIONS.md).
+Princípios do projeto:
 
-## Requisitos
+- **O modelo gera texto, não autoriza ações.** Risco, aprovação e validação são código determinístico.
+- **Local por padrão.** Runtime e dashboard só escutam em `127.0.0.1`.
+- **Falha segura.** Sem modelo, sem permissão ou sem fonte, o Jarvis informa a limitação em vez de inventar.
 
-- Python 3.10 ou superior;
-- `pypdf` para leitura de PDFs e execução integral dos testes;
-- `defusedxml` ([`requirements-security.txt`](requirements-security.txt), instalado à parte e com hash conferido) — o parser XML seguro de DOCX/XLSX; sem ele, DOCX e XLSX são recusados (não há fallback);
-- Ollama opcional para tarefas que utilizam um modelo local.
+Detalhes em [ARCHITECTURE.md](00_CONTEXT/ARCHITECTURE.md) e nas decisões registradas em [DECISIONS.md](00_CONTEXT/DECISIONS.md).
 
-Nenhum serviço pago é obrigatório.
+## Tecnologias
+
+- **Linguagem:** Python, com o Core quase todo em biblioteca padrão
+- **Dados:** SQLite (com FTS5)
+- **IA:** Ollama; Claude Code CLI e Codex CLI opcionais
+- **Documentos:** pypdf, openpyxl e defusedxml
+- **Interface:** HTML, CSS e JavaScript sem framework
+- **macOS:** rumps, PyObjC e py2app
+- **Testes:** unittest
+- **Integração:** n8n, Google Calendar e Gmail (somente leitura)
 
 ## Como executar
 
-Clone o repositório, entre na pasta e crie um ambiente virtual:
+Requisitos: Python 3.10 ou superior. O [Ollama](https://ollama.com) é opcional.
 
 ```bash
+git clone https://github.com/theusbiel739/jarvis-local.git
+cd jarvis-local
+
 python3 -m venv .venv
 source .venv/bin/activate
-python3 -m pip install pypdf
+python3 -m pip install -r requirements.txt
 python3 -m pip install --require-hashes -r requirements-security.txt
 ```
 
-Inicie a interface interativa:
-
-```bash
-python3 -m core.cli
-```
-
-Outras opções:
+**Terminal**
 
 ```bash
 python3 -m core.cli "monte um plano de estudos de Python"
-python3 -m core.cli --json "explique o que é SQL"
-python3 -m core.cli --demo
-python3 -m core.cli --demo-aprovacao
+python3 -m core.cli --demo-aprovacao    # demonstra o fluxo de aprovação
+python3 -m core.cli                     # modo interativo
 ```
 
-Quando o Ollama não está disponível, o Core mantém respostas estruturadas e informa a limitação sem interromper o fluxo.
-
-## Runtime local (HTTP)
-
-Além da CLI, o Core pode ser usado por outros sistemas locais (n8n, scripts, testes) através de um runtime HTTP mínimo, em biblioteca padrão, que faz apenas o transporte: recebe JSON, encaminha ao `JarvisCore` e devolve a resposta estruturada. O Approval Gate e toda a validação factual permanecem intactos.
-
-Inicie o serviço (bind apenas em `127.0.0.1`):
+**Dashboard** (em dois terminais)
 
 ```bash
-python3 -m core.runtime            # http://127.0.0.1:8765
-python3 -m core.runtime --port 9000
+python3 -m core.runtime      # API em http://127.0.0.1:8765
+python3 -m core.dashboard    # abra http://127.0.0.1:3000
 ```
 
-Endpoints:
-
-- `GET /health` — verificação de saúde;
-- `POST /process` — processa uma solicitação.
-
-Entrada do `POST /process` (apenas `texto` é obrigatório; `request_id` é gerado se ausente, `origem` assume `api` e `metadados` é opcional):
-
-```json
-{ "request_id": "opcional", "texto": "pedido do usuário", "origem": "cli|n8n|api|teste", "metadados": {} }
-```
-
-Saída (envelope de runtime em torno do contrato do Core, sem alterá-lo):
-
-```json
-{
-  "request_id": "req-...",
-  "status": "sucesso|parcial|erro|pendente_aprovacao",
-  "solicitacao": { "...": "contrato do Core" },
-  "resposta": { "...": "contrato do Core" },
-  "runtime": { "versao": "6.1", "duracao_ms": 0, "origem": "api" }
-}
-```
-
-Exemplos com `curl`:
+**API**
 
 ```bash
-curl -s http://127.0.0.1:8765/health
-# {"status":"ok","service":"jarvis-local"}
-
 curl -s -X POST http://127.0.0.1:8765/process \
   -H 'Content-Type: application/json' \
-  -d '{"texto":"monte um plano de estudos de Python","origem":"teste"}'
+  -d '{"texto":"monte um plano de estudos de Python","origem":"api"}'
 ```
 
-Erros de contrato (JSON inválido, `texto` ausente, corpo acima do limite) retornam um erro estruturado e nunca expõem stack trace. O runtime não abre porta em rede pública, não usa HTTPS e não possui autenticação nesta fase — é destinado a uso estritamente local.
-
-### Persistência operacional (SQLite)
-
-O runtime persiste automaticamente o estado operacional em um banco SQLite local (somente `sqlite3` da biblioteca padrão), para que solicitações, respostas, histórico operacional e aprovações pendentes sobrevivam a um reinício. Documentos, PDFs, CandidateFacts completos, prompts e credenciais **não** são persistidos.
-
-Caminho do banco: `data/jarvis_operational.db` por padrão, sobrescrito por `JARVIS_DB_PATH` ou pela opção `--db`:
+**Com modelo local:** explicações, resumos e textos de candidatura usam o Ollama. Sem ele, o Jarvis usa respostas por regras quando existem e avisa quando não consegue responder.
 
 ```bash
-JARVIS_DB_PATH=/tmp/jarvis_qa.db \
-JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
-python3 -m core.runtime
-
-JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
-python3 -m core.runtime --db /tmp/jarvis_qa.db
+ollama pull llama3
+OLLAMA_MODEL=llama3 python3 -m core.runtime
 ```
 
-Bancos customizados exigem uma raiz de attachments explicitamente associada. Não reutilize a mesma raiz de attachments entre bancos diferentes.
-
-O arquivo do banco (e seus auxiliares WAL/SHM) está no `.gitignore` e nunca deve ser versionado.
-
-Endpoints de consulta (somente `127.0.0.1`, para QA e uso operacional básico):
-
-- `GET /executions` — lista resumida das execuções persistidas;
-- `GET /executions/{request_id}` — execução completa (solicitação + resposta);
-- `GET /history` — eventos operacionais persistidos;
-- `GET /study/plans?conversation_id=` — planos de estudo de uma conversa (Sprint 9.3, só-leitura);
-- `GET /study/plans/{plan_id}` — um plano de estudo completo (só-leitura);
-- `GET /memory?conversation_id=` — visão agregada das memórias (Sprint 9.4, só-leitura): `{conversation, study, profile, projects, preferences}`.
-
-Testar a persistência com reinício:
-
-```bash
-JARVIS_DB_PATH=/tmp/jarvis_qa.db \
-JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
-python3 -m core.runtime &                                           # sobe o runtime
-curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
-  -d '{"texto":"envie minha candidatura para esta vaga","origem":"cli"}'   # -> pendente_aprovacao
-curl -s http://127.0.0.1:8765/executions                            # execução gravada
-kill %1                                                             # encerra o runtime
-JARVIS_DB_PATH=/tmp/jarvis_qa.db \
-JARVIS_ATTACHMENTS_DIR=/tmp/jarvis_qa_attachments \
-python3 -m core.runtime &                                           # reinicia no mesmo banco
-curl -s -X POST http://127.0.0.1:8765/process -H 'Content-Type: application/json' \
-  -d '{"texto":"nao","origem":"cli"}'                              # resolve a aprovação restaurada
-```
-
-Se houver mais de uma aprovação pendente, o runtime restaura de forma determinística a **mais recente**. Falhas do banco retornam erro estruturado (`persistencia_falhou`) sem gravação parcial e sem expor stack trace.
-
-## Dashboard web (MVP)
-
-Interface web mínima para conversar com o Jarvis sem terminal/curl/JSON. É uma tela única (HTML/CSS/JS puro, tema escuro) servida por um pequeno servidor local que faz *proxy* das chamadas do navegador para o Runtime — assim o navegador usa uma única origem (sem CORS) e a interface consome **exclusivamente** o Runtime via `POST /process`. Não altera o Runtime nem o Core.
-
-**Abrir com um duplo-clique — Jarvis.app (Sprint 9.6, macOS).** A experiência oficial é
-o **Jarvis.app**: um app de **menu bar** que só *controla* o RuntimeManager headless
-(Sprint 9.5) — não reimplementa nada. Duplo-clique → sobe Runtime + Dashboard → health
-OK → o Dashboard abre no navegador. Sem terminal, sem comandos, sem Tkinter.
-
-**Build reproduzível (Sprint 9.7).** Um único comando roda testes → limpa → build →
-valida o bundle (no macOS, da raiz do projeto, com o venv do app ativo):
-
-```bash
-python3 -m pip install rumps py2app          # dependências só do app (macOS), uma vez
-python3 app/build.py all                     # test + clean + build + validate
-python3 app/build.py install                 # copia dist/Jarvis.app → /Applications (ditto)
-open /Applications/Jarvis.app                # ou abra pelo Finder
-```
-
-Etapas avulsas: `python3 app/build.py test|clean|build|validate|install`. A validação
-(`app/validar_bundle.py`) confere os essenciais do bundle (o `Contents/MacOS/python`, o
-`Info.plist` com `LSUIElement`, o pacote `core`, a extensão nativa `_sqlite3` e a
-`libsqlite3.dylib`). **Os dados do usuário ficam FORA do bundle** em
-`~/Library/Application Support/Jarvis` (SQLite, PID/lock e `app_logs/`) — por isso copiar
-o `.app` para `/Applications` não perde nada.
-
-O menu bar (ícone "J") tem: **Abrir Dashboard**, **Reiniciar Jarvis**, **Parar Jarvis**,
-**Status**, **Iniciar com o Mac** e **Sair**. Se o Jarvis já estiver rodando ao abrir, ele
-**não sobe outro** — só abre o Dashboard e avisa "Jarvis já está em execução". Ao
-**Sair/Parar**, encerra **somente** os processos que o próprio manager iniciou (prova de
-posse da Sprint 9.5 — nunca mata processo externo). **Iniciar com o Mac** liga/desliga um
-LaunchAgent (`~/Library/LaunchAgents/com.jarvislocal.app.plist`) com **efeito imediato**
-(via `launchctl`); o item mostra um ✓ quando ativo. O ícone é um placeholder trocável
-(`app/resources/`; ou aponte `JARVIS_APP_ICON`).
-
-Modo desenvolvimento / scripts (o **RuntimeManager headless permanece idêntico**):
-
-```bash
-python3 -m core.runtime_manager --headless start|stop|status   # sem janela
-python3 -m app.jarvis_app                                       # menu bar em dev (requer rumps)
-python3 start_jarvis.py                                         # janela Tkinter — só p/ desenvolvimento
-```
-
-> A janela **Tkinter** (Sprint 9.5.x) deixou de ser a interface oficial; permanece apenas
-> como ferramenta de desenvolvimento/diagnóstico (`--ui-debug`). Ao ficar **Online**, o
-> Dashboard abre automaticamente (desligue com `JARVIS_AUTO_OPEN_BROWSER=0`). O manager
-> avisa se a porta 8765/3000 já estiver ocupada por outro processo. Variáveis opcionais:
-> `JARVIS_RUNTIME_PORT`, `JARVIS_DASHBOARD_PORT`, `JARVIS_DASHBOARD_URL`,
-> `JARVIS_AUTO_OPEN_BROWSER` (reaproveita `JARVIS_DB_PATH`, `JARVIS_UPLOADS_DIR`,
-> `OLLAMA_*`, `JARVIS_RUNTIME_URL`).
-
-**Troubleshooting.** Se ao iniciar aparecer "Falha ao iniciar", o traceback completo do
-subprocesso fica em `~/Library/Application Support/Jarvis/app_logs/servico_runtime.log`
-(e `servico_dashboard.log`); o log geral do app é `jarvis_app.log` na mesma pasta. Porta
-8765/3000 ocupada por outro processo → o app avisa (não mata processo externo). Para
-resetar os dados locais, feche o app e apague `~/Library/Application Support/Jarvis`.
-
-**QA do Jarvis.app instalado (Sprint 9.7).** Roteiro manual no Mac depois de
-`app/build.py install`: abrir por **/Applications no Finder** (sem Terminal) → ícone "J"
-no menu bar → **Runtime online** e **Dashboard online** (127.0.0.1:3000) → **Status** = 🟢
-online → **Abrir Dashboard** abre o navegador → **Parar** libera 8765/3000 → **Reiniciar**
-volta a Online → **Sair** encerra só os processos próprios → **abrir de novo** funciona →
-**persistência** (uma conversa criada continua lá após reabrir) → **Iniciar com o Mac**:
-ativar (✓), reiniciar/relogar o Mac e conferir que o app sobe sozinho; desativar remove o
-início automático.
-
-**Limitações (9.7):** o `.app` só é **construído/rodado no macOS** (rumps/pyobjc/py2app
-não existem em Linux) — por isso os testes cobrem a *camada* do app (lógica, menu,
-LaunchAgent, build, validação do bundle, logs) com fakes, e o build + QA visual do menu
-bar são **manuais no Mac**. O ícone é provisório. Fora do escopo desta sprint: DMG, auto
--update, assinatura Developer ID, notarização e App Store.
-
-Alternativa manual (dois serviços; o Runtime precisa estar rodando):
-
-```bash
-python3 -m core.runtime &                                   # Runtime em 127.0.0.1:8765
-python3 -m core.dashboard                                   # Dashboard em 127.0.0.1:3000
-# opcional: python3 -m core.dashboard --port 3000 --runtime http://127.0.0.1:8765
-```
-
-Abra **http://127.0.0.1:3000** no navegador e converse. O cabeçalho mostra o estado do Jarvis local (🟢 Jarvis local ativo ou 🔴 Offline), a versão e a persistência (via `GET /health`). Escreva no campo de texto e pressione **Enter** para enviar (**Shift+Enter** quebra linha). Cada mensagem vira `POST /process` com `origem: "dashboard"`.
-
-Quando uma resposta vem com `status = pendente_aprovacao`, aparece um card **⚠ Aprovação necessária** com os botões **Aprovar** e **Recusar**, que enviam `sim`/`não` pelo mesmo `POST /process` — o Approval Gate do Core é preservado.
-
-A barra lateral tem uma aba **Conversas** (padrão, estilo ChatGPT): o botão **+ Nova conversa** cria uma conversa e a seleciona; a lista mostra as conversas (mais recente no topo, ativa destacada) e clicar reabre **todas** as mensagens anteriores. Cada mensagem enviada pertence à conversa aberta e é persistida; a conversa é nomeada automaticamente pela primeira mensagem. As conversas sobrevivem a reinício do Runtime e do Dashboard. O Runtime ganhou endpoints aditivos `GET /conversations`, `POST /conversations` e `GET /conversations/{id}`, e o `POST /process` aceita um campo opcional `conversation_id` (sem ele, o comportamento é o de antes).
-
-Quando a conversa tem um **plano de estudos** (Sprint 9.3), um painel só-leitura aparece no topo dela com o tema, o status, o progresso percentual, as etapas concluídas/total, a lista de etapas (com indicador visual) e a próxima etapa recomendada. O plano é criado ao pedir "monte um plano de estudos de X" e o acompanhamento é por **linguagem natural** no próprio chat ("concluí a etapa 1", "qual é meu progresso?", "o que falta estudar?", "continue o plano") — não há botão de edição nesta fase. O painel lê os endpoints só-leitura `GET /study/plans?conversation_id=` e `GET /study/plans/{plan_id}`, atualiza após cada mensagem e reaparece após reinício.
-
-A mesma barra lateral também tem a aba **Histórico**, que lista as execuções persistidas (via `GET /executions`), mostrando o texto da solicitação, a hora e um indicador de status (🟢 sucesso, 🟠 aprovação pendente, 🔴 erro). Clicar em um item abre aquela execução (via `GET /executions/{request_id}`) na área de conversa, só para leitura: uma aprovação pendente aparece como "🟠 Aprovação pendente. Decida no card da conversa de origem.", sem botões. A lista se atualiza sozinha a cada nova mensagem. O dashboard consome apenas endpoints já existentes — nenhuma API nova.
-
-### Fluxo de candidatura no dashboard (Sprint 8)
-
-A barra lateral tem três abas — **Histórico**, **Biblioteca** e **Aprovações** — e a área principal alterna entre **Conversa** e **Candidatura**. Na aba Candidatura você conduz quase todo o fluxo sem terminal:
-
-1. **Carregar documentos** — botões *Currículo* e *Vaga* aceitam PDF, DOCX, TXT ou Markdown. O arquivo é gravado em `data/uploads/<slot>/` (nunca no banco) e pode ser substituído. Opcionalmente, cole a descrição da vaga como texto.
-2. **Analisar candidatura** — o dashboard chama o pipeline existente via `POST /process` e mostra **compatibilidade (%)**, **tecnologias encontradas/ausentes**, **pontos fortes/fracos** e **recomendações**. A análise roda em contexto próprio, independente da conversa aberta: não herda o modo, não grava mensagem nem muda o título da conversa e nunca lê ou decide aprovação pendente (o pedido vai sem `conversation_id`, com `metadados.fluxo = "assisted_application"` — DEC-075).
-3. **Ver rascunho da candidatura** — revela o **currículo adaptado**, a **mensagem de apresentação** e as **perguntas previstas** do mesmo pacote, com o aviso "⚠ RASCUNHO — revise antes de usar. O Jarvis não envia candidaturas: o envio é feito por você fora do Jarvis."; a edição do texto é temporária ("Alterações não são salvas.").
-4. **Sem envio** — não há botão de envio: o Jarvis não envia candidaturas, e o envio é feito por você fora do Jarvis (DEC-069).
-
-A **Biblioteca** lista os currículos e vagas carregados (de `GET /uploads`) e as candidaturas persistidas (de `GET /executions`); clicar reutiliza ou reabre o item. A fila **Aprovações** é somente leitura e reflete o estado real do SQLite (pendentes, decisões registradas e recusas registradas); a decisão é só no card da conversa de origem, e aprovar apenas registra a decisão — nada é executado nesta versão. O upload usa uma rota local do dashboard (`POST /upload`); o Runtime e o Core não ganharam nenhuma API nova. A **geração de texto** da candidatura depende do Ollama local (passo de homologação); upload, leitura, análise determinística, persistência e fila funcionam sem IA.
-
-Suba os dois serviços como acima; para escolher o diretório de uploads use `--uploads` ou a variável **`JARVIS_UPLOADS_DIR`** (nome oficial, no plural). O nome antigo no singular `JARVIS_UPLOAD_DIR` ainda é aceito por compatibilidade; a precedência é: `--uploads` > `JARVIS_UPLOADS_DIR` > `JARVIS_UPLOAD_DIR` > `data/uploads` (padrão).
+Configuração do runtime, persistência, uploads e build do app: [guia de operação](01_DOCUMENTATION/OPERACAO.md).
 
 ## Testes
 
 ```bash
-python3 -m unittest discover -s core/tests -v
+python3 -m pip install setuptools    # necessário no Python 3.12 ou superior
+python3 -m core.tests.suite          # suíte offline completa, leva alguns minutos
+python3 -m core.tests.suite unit     # só os testes unitários
+python3 03_N8N/smoke_test.py         # contrato com o n8n
 ```
 
-A suíte cobre contratos, roteamento, aprovação humana, memória, leitura de documentos, pesquisa, integração local e cenários de falha.
+A suíte tem 3.187 testes e não usa internet, modelos reais nem arquivos pessoais da pasta `data/`. Parte dos testes executa o JavaScript do dashboard e é pulada sem o Node.js.
+
+No Linux com Python 3.10, 2 testes de isolamento falham. Eles proíbem o módulo `subprocess`, que o próprio Python carrega junto com `uuid` nessa combinação. Com Python 3.13, eles passam.
+
+## Privacidade e limitações conhecidas
+
+- Bancos, uploads, logs e credenciais ficam fora do repositório.
+- Os tokens do Google ficam no Keychain do macOS.
+- Conversas com anexos são marcadas como somente locais e não vão para a nuvem.
+- A pesquisa web envia a consulta ao DuckDuckGo.
+- A API local não tem autenticação: outros usuários do mesmo computador podem acessá-la. Não exponha as portas na rede.
 
 ## Estrutura
 
 ```text
-Jarvis/
-├── core/                 # Core, CLI, integrações locais e testes automatizados
-├── app/                  # Jarvis.app (Sprint 9.6): launcher de menu bar do RuntimeManager
-├── 00_CONTEXT/           # Missão, princípios, arquitetura, decisões e roadmap
-├── 01_DOCUMENTATION/     # Contratos e documentação transversal
-├── 02_MKB/               # Limites da integração com a base pessoal
-├── 03_N8N/               # Limites e futuros artefatos de automação
-├── 04_MODULES/           # Especificações dos módulos
-├── 05_PROMPTS/           # Prompts versionados
-├── 06_TESTS/             # Estratégia e critérios de teste
-├── CONTRIBUTING.md
-├── LICENSE
-└── README.md
+core/               Core, runtime, dashboard, especialistas e testes
+app/                App de barra de menu para macOS e build
+00_CONTEXT/         Arquitetura, decisões e roadmap
+01_DOCUMENTATION/   Contratos e guias técnicos
+03_N8N/             Workflow de exemplo e smoke test
+scripts/            Ambiente de build e verificações de migração
 ```
 
-## Privacidade e segurança
-
-- credenciais, arquivos `.env`, chaves, bancos locais e dados privados são ignorados pelo Git;
-- a MKB real e os workflows locais não são incluídos;
-- ações externas exigem aprovação humana;
-- fixtures de teste usam somente dados sintéticos ou anonimizados;
-- segredos não devem ser adicionados ao código, aos prompts ou à documentação.
+`02_MKB/`, `04_MODULES/`, `05_PROMPTS/` e `06_TESTS/` guardam, por enquanto, só as regras de cada área.
 
 ## Roadmap
 
-O desenvolvimento é incremental:
+- [x] Core, aprovação humana, runtime local e persistência
+- [x] Brain Gateway e Morning Briefing manual
+- [x] Developer Agent v1 e anexos locais na conversa
+- [ ] **Agora:** Dashboard v2
+- [ ] Voz com push-to-talk
+- [ ] Consolidação das integrações
+- [ ] Briefing agendado e sugestões proativas
+- [ ] Distribuição do app (assinatura e atualização)
 
-1. fundação arquitetural;
-2. conversação e Core;
-3. conhecimento e documentos;
-4. especialistas;
-5. evolução, observabilidade e novas interfaces.
+O planejamento completo está no [roadmap canônico](00_CONTEXT/ROADMAP_CANONICO.md).
 
-Consulte [00_CONTEXT/ROADMAP.md](00_CONTEXT/ROADMAP.md) para o escopo e os critérios de conclusão de cada fase.
+## Sobre o desenvolvimento
 
-## Contribuição
-
-Antes de propor mudanças, leia [CONTRIBUTING.md](CONTRIBUTING.md). Alterações devem preservar a operação local, a aprovação humana e a separação entre decisão e execução.
+Projeto criado por [Matheus da Silva Santos](https://github.com/theusbiel739), com Claude Code e Codex como apoio na implementação, na revisão e nos testes.
 
 ## Licença
 
-Distribuído sob a [Licença MIT](LICENSE).
+[MIT](LICENSE)
